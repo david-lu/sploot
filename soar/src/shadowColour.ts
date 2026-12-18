@@ -493,6 +493,7 @@ export function surfaceShadows(shader: THREE.WebGLProgramParametersWithUniforms)
       // Measure the light actually lost to relief, orientation and shadow maps.
       vec3 shaded = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse;
       float shelter = 0.0;
+      float exposureToSun = 1.0 - soarCast;
       #ifdef CITY_SHELTER
         // Leave some bounce in window recesses. Cover affects the room's
         // illumination once, while the air in front still gets the full sky.
@@ -501,6 +502,10 @@ export function surfaceShadows(shader: THREE.WebGLProgramParametersWithUniforms)
         #else
           shelter = texture(tShelter, vShelter).r;
         #endif
+        // The actual shadow map decides whether low sunlight gets in
+        // from the side. The floor above reduces only reflected skylight.
+        exposureToSun *= 1.0 - shelter;
+        shelter = max(shelter, slabShelter());
         // Carve the openings out of reflected light only. Let the added
         // definition give way to the old broad shadow before the skyline.
         float depth = mix(windowDepth, buildingAwayWindowDepth, away);
@@ -522,7 +527,6 @@ export function surfaceShadows(shader: THREE.WebGLProgramParametersWithUniforms)
       // the illumination. The shared mask already includes the slider.
       strength = max(strength, 0.5 * soarCast);
       blocked = mix(blocked, 1.0, soarCast);
-      float exposureToSun = (1.0 - shelter) * (1.0 - soarCast);
       vec3 reflection = vec3(0.0);
       vec3 film = vec3(0.0);
       float gloss = 0.65;

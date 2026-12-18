@@ -228,6 +228,11 @@ well as triangle counts before replacing the game asset.
    on nearby concrete. The [shelter volume](src/shelter.ts) stores sky cover in red
    and signed offsets to the closest nearly axis-aligned surfaces along X, Y and Z
    in the other channels. Each instance converts those offsets back to metres.
+   In Painted mode, follow each joint with its own brush. Where the strokes meet,
+   apply the second wash only to the area left uncovered by the first. Check
+   ceiling corners for a diagonal seam. Inward joints use the wash alone.
+   The brush should break up the falloff while leaving open
+   surfaces and direct sunlight unchanged.
    At the side and depth limits of the wide shadow map, blend into the
    [baked city shadows](src/cityShadow.ts). Bake every storey at full detail so
    slabs and window openings cast across buildings, even outside the draw distance.
@@ -256,7 +261,13 @@ well as triangle counts before replacing the game asset.
    Apply the same sun tint and gain to the incident beam and its unoccluded reference
    so the cast shadow stays in place. Keep the away shade tint local to the wall.
    Interpolate between **Window depth** and **Away window depth** for the fraction
-   of indirect fill lost under a slab. From 35% to 100% of **Window fade distance**,
+   of indirect fill lost under a slab. On stacked ruins, the next section's
+   base can shelter the posts and broken floors below it. Approximate that
+   floor by its footprint and soften the cover near its perimeter and farther
+   below it. Take the greater of this estimate and the model's own cover.
+   Check that an unobstructed low beam still enters from the side in
+   [Interior light](http://localhost:5181/test/interior-light.html).
+   From 35% to 100% of **Window fade distance**,
    ease back to 54% fill under full cover so distant rooms share the broad shadow.
    Apply the wall wash after that. Each colour
    channel transmits 1 / (1 + pigment) so even the densest joint keeps some light.
@@ -332,10 +343,14 @@ well as triangle counts before replacing the game asset.
    `public/characters/walrus-lods.bin` alongside the geometry.
    The [building pencil](src/city.ts) draws after the opaque cloud mask has
    cleared hidden surfaces. Test strokes against the cloud front at their own
-   distance so a buried window grid cannot reappear below a tower.
-   Use the projected size of a page pixel to thin the pencil above 15 cm per
-   pixel and fade it between 27 and 60 cm. This keeps neighbouring strokes
-   from filling in the gaps between slabs as the tower recedes.
+   distance so a buried window grid cannot reappear below a tower. Check the
+   stroke centre and each covered pixel against the scene. Write the nearest
+   surviving pencil depth first, then blend only the strokes at that depth.
+   In perspective, keep the full pencil width to 5 m of camera depth.
+   Beyond that, multiply the width at each endpoint by `15 / (10 + depth)`
+   with depth in metres. Interpolate the widths linearly along the projected
+   edge. Keep the pencil grain fixed in page pixels on both axes and fade the
+   stroke as a page pixel grows from 27 to 60 cm on the wall.
 3. [Cloud compositing](src/cloudvol.ts) evaluates a separate sightline to
    each visible wall, puff and bank. Before lighting the puffs, the renderer
    draws depth for the four largest projected size ranges. The depth shader
@@ -383,11 +398,18 @@ well as triangle counts before replacing the game asset.
    above world zero. Scale distance optical depth and blur by the mean density
    along the sightline. Scale the painted tint by the density at the far end
    so low roofs keep their warm air when seen from above.
+   **Ground haze** fades in over 750 m above the player's **Flight threshold**.
+   The camera determines the vertical drop from the layer ceiling to each
+   surface, clipped to the visible segment above zero. Optical depth scales
+   with the square of this drop divided by the square of the ceiling altitude.
+   Add its depth and first moment to the bank mist so both layers share the
+   same light and directional tint. Check **Wind garden** looking down at
+   1,150 m, 1,525 m and 1,900 m. Level views and nearby clouds stay clear.
    **Upper atmosphere** rises linearly from zero at **Start altitude** to
    full density 800 m higher. Strength sets the opacity of 2 km at full
    density. Integrate both parts of the path, including on descent.
    The cloud-top integral stays independent. [Haze lighting](src/hazeLighting.ts)
-   adds the three optical depths. Their
+   adds the optical depths of all four layers. Their
    relative contributions determine the scattering colour and where to
    sample light. Clouds and buildings use the same directional sky colour
    without the sun disc. **Sky colour in haze** can reduce this to neutral
@@ -396,7 +418,7 @@ well as triangle counts before replacing the game asset.
    bright gold tint from overpowering the blue sky above the launch roof.
    The height gradient colours the wall itself. The resulting pixel is the
    transmitted surface colour plus light scattered into the view. Open sky
-   receives the bank and upper layers because it already includes distance scattering.
+   receives the ground, bank and upper layers because it already includes distance scattering.
 5. Resolve partial coverage, draw the transparent wisps and rain, then apply optional
    distance blur, bloom, tone mapping and paint. Keep texture at colour
    boundaries and broad areas quiet as distant contrast falls.

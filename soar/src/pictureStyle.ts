@@ -46,6 +46,7 @@ export function configurePicture(picture: Picture | GpuPicture, options: Style,
   picture.clouds.setLook({ density: options.cloudDensity });
   picture.clouds.setHaze(HAZE_BETA * options.haze, options.draw);
   picture.clouds.haze.setHeight(options, options.awayHaze);
+  picture.clouds.haze.setGroundHaze(options.groundHaze, options.groundHazeCeiling, options.groundHazeStart);
   picture.clouds.haze.setUpperAtmosphere(options.upperAtmosphere, options.upperAltitude);
   picture.setHazeProfile(options.hazeProfile, matchingAir(options, options.awayHaze) ? undefined : options.awayHaze);
   picture.setCloudHaze(options, options.awayHaze);

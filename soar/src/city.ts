@@ -38,6 +38,7 @@ import { random, type Block, type World } from './world';
 
 // Hysteresis at the draw distance keeps storeys from flickering in and out.
 const SLACK = 0.08;
+const STOREY_INSET = 0.985;
 const PARTS = ['building', 'rebar'];
 const WHITE = new THREE.Color(1, 1, 1), M = new THREE.Matrix4();
 
@@ -47,12 +48,15 @@ interface Batch {
   count: number;
   changed: boolean;
   fade: THREE.InstancedBufferAttribute;
+  slabAbove: THREE.InstancedBufferAttribute;
   fading: boolean;
 }
 interface Kind { size: THREE.Vector3; shelter: Shelter; seat: number; lods: Batch[]; edges?: ReturnType<City['makeEdges']> }
 interface Storey {
   kind: number; matrix: THREE.Matrix4; centre: THREE.Vector3; reach: number; tint: THREE.Color; box: THREE.Box3;
   roof?: Block;
+  /** Bottom of the next section and half its footprint, in this section's shelter coordinates. */
+  slabAbove?: THREE.Vector2;
   garden?: { matrix: THREE.Matrix4; bounds: THREE.Box3; moss: Shelter['garden'] };
   /** One scale for the whole stack, including its turned and inset storeys. */
   washScale: THREE.Vector3;
@@ -309,7 +313,7 @@ export class City {
         // Turn to fit and sometimes turn half a turn more. Inset alternate
         // storeys a little so overlapping walls don't flicker.
         q.setFromAxisAngle(up, (s.fit.turned ? Math.PI / 2 : 0) + (rnd() < 0.5 ? Math.PI : 0));
-        const inset = level % 2 ? 0.985 : 1;
+        const inset = level % 2 ? STOREY_INSET : 1;
         const matrix = new THREE.Matrix4().compose(new THREE.Vector3(cx, y, cz), q, new THREE.Vector3(s.sx * inset, sy, s.sz * inset));
         const h = k.size.y * sy, light = SHADE + 0 * rnd();
         const box = k.box.clone().applyMatrix4(matrix).expandByScalar(0.1);
@@ -323,6 +327,11 @@ export class City {
           const bounds = new THREE.Box3(new THREE.Vector3(0, GARDEN_FROM, 0), new THREE.Vector3(1, 1, 1))
             .applyMatrix4(roof).expandByScalar(3);
           storey.garden = { matrix: roof, bounds, moss: shelter.garden };
+        } else {
+          // Adjacent sections share the same centre and alternate inset.
+          // The upper one's base slab is outside this model's shelter volume.
+          const nextInset = level % 2 ? 1 : STOREY_INSET;
+          storey.slabAbove = new THREE.Vector2(k.seat, 0.5 * nextInset / inset);
         }
         counts[s.fit.i]++;
         y += h * k.seat;
@@ -343,6 +352,7 @@ export class City {
         const room = counts[i];
         const fade = new THREE.InstancedBufferAttribute(new Float32Array(room * 4), 4).setUsage(THREE.DynamicDrawUsage);
         const colour = new THREE.InstancedBufferAttribute(new Float32Array(room * 3), 3).setUsage(THREE.DynamicDrawUsage);
+        const slabAbove = new THREE.InstancedBufferAttribute(new Float32Array(room * 2), 2).setUsage(THREE.DynamicDrawUsage);
         for (const p of PARTS) {
           const mesh = k.parts[`${p}${lod}`] ?? k.parts[`${p}${lod - 1}`];
           if (!mesh || !counts[i]) continue;
@@ -356,6 +366,7 @@ export class City {
           inst.userData.unpack = mesh.matrixWorld.clone();
           inst.instanceColor = colour;
           inst.geometry.setAttribute('fade', fade);
+          inst.geometry.setAttribute('slabAbove', slabAbove);
           if (p === 'building') inst.geometry.setAttribute('washScale', new THREE.InstancedBufferAttribute(new Float32Array(room * 3), 3).setUsage(THREE.DynamicDrawUsage));
           inst.count = 0;
           inst.frustumCulled = false;
@@ -372,7 +383,7 @@ export class City {
             });
           }
         }
-        return { meshes, slots: [], count: 0, changed: false, fade, fading: false };
+        return { meshes, slots: [], count: 0, changed: false, fade, slabAbove, fading: false };
       };
       const edges = counts[i] ? this.makeEdges(k.parts.building0!, counts[i], shelter) : undefined;
       this.kinds.push({ size: k.size, shelter, seat: k.seat, lods: [set(0), set(1), set(2)], edges });
@@ -410,26 +421,37 @@ export class City {
     if (!edges.segments.length) return;
     const geo = ribbons(edges);
     // The nearby storeys have their own instance order. Keep the tint and wash scale beside each transform.
-    const data = new Float32Array(count * 22);
-    const instances = new THREE.InstancedInterleavedBuffer(data, 22).setUsage(THREE.DynamicDrawUsage);
+    const data = new Float32Array(count * 24);
+    const instances = new THREE.InstancedInterleavedBuffer(data, 24).setUsage(THREE.DynamicDrawUsage);
     for (let c = 0; c < 4; c++) geo.setAttribute(`m${c}`, new THREE.InterleavedBufferAttribute(instances, 4, c * 4));
     geo.setAttribute('color', new THREE.InterleavedBufferAttribute(instances, 3, 16));
     geo.setAttribute('washScale', new THREE.InterleavedBufferAttribute(instances, 3, 19));
-    const setInstance = (index: number, transform: THREE.Matrix4, tint = WHITE, washScale?: THREE.Vector3) => {
+    geo.setAttribute('slabAbove', new THREE.InterleavedBufferAttribute(instances, 2, 22));
+    const setInstance = (index: number, transform: THREE.Matrix4, tint = WHITE, washScale?: THREE.Vector3, slabAbove?: THREE.Vector2) => {
       const offset = index * instances.stride;
       transform.toArray(data, offset);
       tint.toArray(data, offset + 16);
       washScale?.toArray(data, offset + 19);
+      data[offset + 22] = slabAbove?.x ?? 0;
+      data[offset + 23] = slabAbove?.y ?? 0;
     };
     geo.instanceCount = 0;
     // (Its own material for its own texture: each line takes the colour of the concrete it runs along.)
-    const material = edgeMaterial((mesh.material as THREE.MeshStandardMaterial).map, this.tone, this.paint, shelter);
+    const map = (mesh.material as THREE.MeshStandardMaterial).map;
+    const material = edgeMaterial(map, this.tone, this.paint, shelter, false);
+    const depth = edgeMaterial(map, this.tone, this.paint, shelter, true);
     if (shelter) wallSurfaces.set(material, { shelter, uv: shelter.toUV });
-    this.edges.materials.push(material);
+    this.edges.materials.push(material, depth);
     const lines = new THREE.Mesh(geo, material);
     lines.receiveShadow = true;
+    // All opaque depth draws precede the transparent pencils, including
+    // crossings between instances of the same mesh. Share the geometry,
+    // transform, draw range and visibility with the colour draw.
+    const depthLines = new THREE.Mesh(geo, depth);
+    lines.add(depthLines);
     if (this.edges.layer >= 0) lines.layers.set(this.edges.layer);
-    lines.frustumCulled = false;
+    depthLines.layers = lines.layers;
+    lines.frustumCulled = depthLines.frustumCulled = false;
     lines.visible = this.edges.on;
     this.group.add(lines);
     return { lines, instances, setInstance, slots: [] as Storey[], count: 0, changed: false };
@@ -576,6 +598,7 @@ export class City {
       batch.slots[at] = s;
       batch.changed = true;
       batch.fade.setXYZW(at, fade, s.centre.x, s.centre.y, s.centre.z);
+      batch.slabAbove.setXY(at, s.slabAbove?.x ?? 0, s.slabAbove?.y ?? 0);
       batch.meshes[0]?.setColorAt(at, s.tint);
       for (const mesh of batch.meshes) {
         mesh.setMatrixAt(at, M.multiplyMatrices(s.matrix, mesh.userData.unpack as THREE.Matrix4));
@@ -615,7 +638,7 @@ export class City {
         const slot = edges.count++;
         if (edges.slots[slot] !== s) {
           edges.slots[slot] = s;
-          edges.setInstance(slot, s.matrix, s.tint, s.washScale);
+          edges.setInstance(slot, s.matrix, s.tint, s.washScale, s.slabAbove);
           edges.changed = true;
         }
       }
@@ -643,6 +666,7 @@ export class City {
       const { count, changed, fade } = batch;
       batch.slots.length = count;
       if (changed || batch.fading) uploadPrefix(fade, count * 4);
+      if (changed) uploadPrefix(batch.slabAbove, count * 2);
       const colour = batch.meshes[0]?.instanceColor;
       if (changed && colour) uploadPrefix(colour, count * 3);
       for (const mesh of batch.meshes) {
@@ -869,11 +893,15 @@ function creases(mesh: THREE.Mesh): Creases {
     if (second && first.normal.dot(second.normal) > cos) continue;
     const other = second ?? first; // A rim uses its sole face twice.
     const i = id[first.start], j = id[first.end];
+    // A concave fold is shaded by the wall wash. The first triangle
+    // traverses i -> j. Swapping the faces reverses both vectors.
+    const same = id[other.start] === i;
+    if (!same && a.crossVectors(first.normal, other.normal)
+      .dot(b.fromArray(p, j * 3).sub(c.fromArray(p, i * 3)).normalize()) < -1e-5) continue;
     segments.push(p[i * 3], p[i * 3 + 1], p[i * 3 + 2], p[j * 3], p[j * 3 + 1], p[j * 3 + 2]);
     first.normal.toArray(normals, normals.length);
     other.normal.toArray(normals, normals.length);
     // Adjacent triangles usually traverse the edge in opposite directions.
-    const same = id[other.start] === i;
     addUV(first.start); addUV(same ? other.start : other.end);
     addUV(first.end); addUV(same ? other.end : other.start);
   }
@@ -944,25 +972,26 @@ function edgeWobble(material: THREE.MeshLambertMaterial, wobble: number) {
 
 /**
  * The edges' material: a pencil stroke along each, lit as the buildings are (three.js's Lambert, by the sun, the sky's
- * light and the sun's shadows). Outside corners catch light on a bevel. Inside corners average the two lit faces.
- * Debug mode draws the strokes in red. Both are `width` page pixels wide and fade over the last third of `reach` so they
- * don't pop.
+ * light and the sun's shadows). Outside corners catch light on a bevel. Recesses keep their painted occlusion.
+ * Debug mode draws the strokes in red. Both fade over the last third of `reach`.
  *
  * The stroke is a drawn pencil line, a texture laid along the edge, as WYSIWYG NPR draws its strokes (the image's own
  * graphite streaks, pressure and paper tooth: public/edges/pencil.png, made by scripts/make_pencil_texture.py). It
  * follows the true edge unless `wobble` is raised. The pencil tapers at the corners and lifts off the paper
- * between strokes. The `sketch` control adds two fainter passes within the same endpoints. The
- * texture, wobble and breaks are keyed to the distance along the edge in the world, so they stay on the building
- * as the camera moves rather than crawling. All of it is drawn within the ribbon: no extra geometry.
+ * between strokes. The `sketch` control adds two fainter passes within the same endpoints. Pencil
+ * grain and pressure use page pixels along and across the projected edge. Only the coverage
+ * tapers between the endpoint widths. The concrete underneath keeps its own perspective UVs.
  *
  * In the world pass a small depth bias keeps faces from hiding their own lines.
  * In the separate pencil pass use the exact depth to test against other objects.
  */
-function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: BuildingPaint, shelter?: Shelter) {
+function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: BuildingPaint, shelter: Shelter | undefined, depthOnly: boolean) {
   const m = new THREE.MeshLambertMaterial({
-    map, color: tone.clone(), vertexColors: true, transparent: true, depthWrite: false,
-    depthFunc: THREE.LessDepth,
+    map, color: tone.clone(), vertexColors: true,
+    transparent: !depthOnly, colorWrite: !depthOnly, depthWrite: depthOnly,
+    depthFunc: depthOnly ? THREE.LessDepth : THREE.EqualDepth,
   });
+  if (depthOnly) m.defines = { PENCIL_DEPTH: 1 };
   edgeWobble(m, EDGE_UNIFORMS.wobble.value);
   m.customProgramCacheKey = () => `city-edge:${!!shelter}`;
   m.onBeforeCompile = (shader) => {
@@ -972,9 +1001,10 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
     shader.uniforms.saturation = SATURATION;
     shader.vertexShader = shader.vertexShader
       .replace('void main() {', /* glsl */ `
+        invariant gl_Position;
         attribute vec4 m0, m1, m2, m3;
         attribute vec3 b, otherNormal;
-        flat varying vec4 vInnerFace; // second normal and whether the corner folds inward
+        flat varying vec4 vEdgeFace; // second normal and direction of the open side
         #ifdef USE_MAP
           attribute vec4 uvStart, uvEnd;
           flat varying vec4 vUvStart, vUvEnd;
@@ -986,11 +1016,11 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
         attribute vec2 corner;
         uniform float reach, width, ratio, debug, wobble, after;
         uniform vec2 resolution;
-        varying float vFade, vAlong;
+        varying float vFade;
         // The stroke hash must be constant across both triangles of the ribbon.
         flat varying float vSeed;
-        // (How many pixels across the line a metre's wobble one way or the other off the edge comes to, there.)
-        varying vec3 vSway;
+        // Projected wobble per metre and width at this end of the stroke.
+        varying vec3 vPencil;
         // (Screen-straight values, kept from perspective's interpolation: each times w, and w.)
         varying vec4 vScreen;
         // The direction across the edge on screen for the spine test.
@@ -1017,23 +1047,16 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
           vec3 bevel = first + second;
           // Opposite faces of a thin wall have no bisector. Use the face we can see.
           vec3 transformedNormal = dot(bevel, bevel) > 0.04 ? normalize(bevel) : (facing.x >= facing.y ? first : second);
-          // The segment follows the first triangle's winding. Swapping the faces
-          // reverses both the cross product and the segment, preserving the sign.
-          bool concave = dot(cross(objectNormal, otherNormal), normalize(b - position)) < -1e-5;
-          // A ridge can form a silhouette. A recess is hidden as soon as
-          // either wall turns away from the camera.
-          bool hidden = (concave ? min(facing.x, facing.y) : max(facing.x, facing.y)) <= 0.0;
-          vInnerFace = vec4(second, concave ? 1.0 : 0.0);`)
-      .replace('#include <normal_vertex>', /* glsl */ `
-          // Keep the common shadow bias and wobble independent of face order.
-          // Lighting and visibility use the individual normals.
-          vNormal = concave ? first : transformedNormal;`)
+          // The first face projects to the left of the directed edge.
+          // On a silhouette the opposite side must open onto deeper space.
+          bool hidden = max(facing.x, facing.y) <= 0.0;
+          float outside = facing.x <= 0.0 ? 1.0 : (facing.y <= 0.0 ? -1.0 : 0.0);
+          vEdgeFace = vec4(second, outside);`)
       .replace('#include <project_vertex>', /* glsl */ `
-          float worldLength = length((modelMatrix * inst * vec4(b - position, 0.0)).xyz);
           vSeed = fract(sin(dot(position + b * 1.7, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
           float near = -0.05, startT = 0.0, endT = 1.0;
           vec4 mvPosition;
-          if (hidden || (va.z > near && vb.z > near)) { mvPosition = va; gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vFade = 0.0; vScreen = vec4(0.0); vSway = vec3(0.0); vSide = vec2(0.0); }
+          if (hidden || (va.z > near && vb.z > near)) { mvPosition = va; gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vFade = 0.0; vScreen = vec4(0.0); vPencil = vec3(0.0); vSide = vec2(0.0); }
           else {
             if (va.z > near) { startT = (va.z - near) / (va.z - vb.z); va = mix(va, vb, startT); }
             if (vb.z > near) { endT = (va.z - near) / (va.z - vb.z); vb = mix(va, vb, endT); }
@@ -1063,31 +1086,35 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
               s2 = dot(p2.xy / p2.w * resolution * 0.5 - se, side);
             }
             #endif
-            // Widen the ribbon across the edge only, keeping its projected endpoints fixed.
-            float w = width * ratio, sway = wobble * 1.3 * (abs(s1) + abs(s2)), hw = 1.2 * w + min(sway, 3.0 * w + 6.0 * ratio) + 1.5;
+            // Bound both draws by the tapered ink plus its antialiasing
+            // fringe. Preserve the full displacement range for wobble.
+            float w = width * ratio;
+            float taper = isOrthographic ? 1.0 : 15.0 / (10.0 + max(5.0, -mvPosition.z));
+            float sway = wobble * 1.3 * (abs(s1) + abs(s2));
+            float hw = 0.5 * w * taper + min(sway, 3.0 * w + 6.0 * ratio) + 0.25 * ratio + 1.0;
             vec4 c = corner.x < 0.5 ? ca : cb;
             c.xy += side * corner.y * hw * 2.0 / resolution * c.w;
             gl_Position = c;
             // (Across from the edge, along it from its start, and its length: pixels.)
             vScreen = vec4(corner.y * hw, corner.x * px, px, 1.0) * c.w;
-            vSway = vec3(s1, s2, 1.0) * c.w;
+            // Linearly interpolate pressure on screen, including on a
+            // foreshortened edge. Share the perspective correction with vScreen.
+            vPencil = vec3(s1, s2, w * taper) * c.w;
             vSide = side;
           }
-          float edgeT = mix(startT, endT, corner.x);
-          vAlong = edgeT * worldLength;`)
+          float edgeT = mix(startT, endT, corner.x);`)
       .replace('#include <worldpos_vertex>', /* glsl */ `
           vec4 worldPosition = modelMatrix * inst * vec4(mix(position, b, edgeT), 1.0);`);
-    // Wrap Lambert and surfaceShadows in a function so a concave stroke can
-    // shade each texel with its own normal before blending in linear space.
+    // The depth and colour passes use identical stroke coverage and cutouts.
     shader.fragmentShader = shader.fragmentShader
       .replace('void main() {', /* glsl */ `
         #define CITY_EDGE
         uniform float width, ratio, debug, sketch, wobble, edgeOpacity, saturation;
         uniform vec3 debugColour;
         uniform sampler2D strokeMap;
-        flat varying vec4 vInnerFace;
+        flat varying vec4 vEdgeFace;
         varying vec4 vScreen;
-        varying vec3 vSway;
+        varying vec3 vPencil;
         uniform float after;
         ${SCENE_DEPTH_GLSL}
         ${CLOUD_LAYERS_GLSL}
@@ -1098,33 +1125,20 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
           flat varying vec3 vSurface;
         #endif
         varying vec2 vSide;
-        /** How far off the world is at a place on the screen (pixels; very far where there's nothing). */
-        float worldAt(vec2 px) {
-          vec2 suv = px / uRes;
-          return sceneDistance(suv);
-        }
-        // Check the surface actually drawn at a depth texel against the plane
-        // of the adjoining face. Either face can be closer than the seam itself,
-        // especially at a grazing angle. Allow a pixel for MSAA depth resolve.
-        float faceAt(vec2 px, float side) {
+        // Closer plaster may be one of the edge's own sloping faces.
+        // Compare with the actual planes, allowing for the resolved MSAA
+        // sample's offset within the texel.
+        float clearAt(vec2 px, vec3 first, vec3 second) {
           vec2 uv = (floor(px) + 0.5) / uRes;
           float depth = sceneViewDepth(uv);
-          if (depth >= 1e8) return 0.0;
+          if (depth >= vViewPosition.z - 0.0005) return 1.0;
           vec3 ray = (uProjInv * vec4(uv * 2.0 - 1.0, 0.0, 1.0)).xyz;
           vec3 point = isOrthographic ? vec3(ray.xy, -depth) : ray * (-depth / ray.z);
           float pixel = 2.0 * uProjInv[1][1] * (isOrthographic ? 1.0 : depth) / uRes.y;
           vec3 delta = point + vViewPosition;
-          float first = abs(dot(vNormal, delta)), second = abs(dot(vInnerFace.xyz, delta));
-          // The centre texel can resolve to either of the two faces.
-          float gap = side > 0.0 ? first : (side < 0.0 ? second : min(first, second));
-          return 1.0 - smoothstep(0.6 * pixel + 0.001, 1.2 * pixel + 0.002, gap);
+          float gap = min(abs(dot(first, delta)), abs(dot(second, delta)));
+          return 1.0 - smoothstep(0.45 * pixel + 0.0005, 0.85 * pixel + 0.001, gap);
         }
-        /**
-         * Whether the edge is seen here: the spine test (Cole and Finkelstein's, for stylized lines). Not this pixel's
-         * own depth, which belongs to whatever face the stroke lies over, but the edge's: at the place on the edge
-         * across from it, and a pixel or two either side (one side of an edge is its own face, the other may be
-         * further), is the world at least as far off as the edge? Then the whole width of the stroke is drawn.
-         */
         float seen() {
           if (after < 0.5) return 1.0;
           // The cloud mask cleared the buried wall's colour but kept its
@@ -1140,67 +1154,65 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
           if (ink < 0.01) return 0.0;
           vec3 s = vScreen.xyz / vScreen.w;
           vec2 spine = gl_FragCoord.xy - vSide * s.x;
-          if (vInnerFace.w > 0.5) {
-            // With both faces front-facing, the first lies to the left of
-            // the directed edge. Stay within one depth texel of the centre
-            // so a narrow obstruction can't fall between the samples.
-            vec2 offset = 0.95 * vSide;
-            float sides = min(faceAt(spine + offset, 1.0), faceAt(spine - offset, -1.0));
-            return ink * min(sides, faceAt(spine, 0.0));
+          if (vEdgeFace.w != 0.0) {
+            // Slabs can meet a wall without a shared mesh edge. The end
+            // of that slab looks like a silhouette in isolation, but in a
+            // room the adjoining surface comes toward us at the joint.
+            float beyond = sceneViewDepth((spine + vSide * vEdgeFace.w * 1.5) / uRes);
+            float pixel = 2.0 * uProjInv[1][1] * (isOrthographic ? 1.0 : vViewPosition.z) / uRes.y;
+            ink *= smoothstep(0.2 * pixel, 0.95 * pixel, beyond - vViewPosition.z);
           }
-          // (The edge's own place, between its ends in the world, and how far that is: exact all along, where the
-          // distances of its ends blended wouldn't be on a long edge passing close.)
-          float t = 0.15 + edge * 0.006, far = 0.0;
-          for (int i = -1; i <= 1; i++) far = max(far, worldAt(spine + vSide * float(i) * 1.5 * ratio));
-          return ink * smoothstep(edge - 1.5 * t, edge - 0.5 * t, far);
+          // Test the two depth texels straddling the spine, then the
+          // actual stroke pixel. A narrow lip can cover only one side.
+          vec3 first = reflect(-vEdgeFace.xyz, normalize(vNormal));
+          vec2 halfPixel = 0.5 * vSide;
+          float spineClear = min(clearAt(spine - halfPixel, first, vEdgeFace.xyz),
+                                 clearAt(spine + halfPixel, first, vEdgeFace.xyz));
+          return ink * min(spineClear, clearAt(gl_FragCoord.xy, first, vEdgeFace.xyz));
         }
-        varying float vFade, vAlong;
+        varying float vFade;
         flat varying float vSeed;
-        #define STROKE_LENGTH 6.0
         float hash1(float x) { return fract(sin(x * 127.1) * 43758.5453); }
         float noise1(float x) { float i = floor(x), f = fract(x); return mix(hash1(i), hash1(i + 1.0), f * f * (3.0 - 2.0 * f)); }
-        /** How much of a pass of the pencil covers this pixel: its centre wobbling off the edge, its pressure varying. */
-        /** A loose hand's wander off the edge (m per metre of wobble): a slow swing, a quicker waver and a tremble, along it in the world. */
-        float wander(float seed) {
-          return (noise1(vAlong * 0.3 + seed * 91.0) - 0.5) * 1.2 + (noise1(vAlong * 1.1 + seed * 13.0) - 0.5) * 0.6 + (noise1(vAlong * 5.0 + seed * 7.0) - 0.5) * 0.2;
+        float wander(float seed, float along) {
+          return (noise1(along / 240.0 + seed * 91.0) - 0.5) * 1.2 + (noise1(along / 64.0 + seed * 13.0) - 0.5) * 0.6 + (noise1(along / 14.0 + seed * 7.0) - 0.5) * 0.2;
         }
-        /**
-         * How much of a pass of the pencil covers this pixel: one of the texture's four strokes (by its seed), laid along
-         * the edge (so many metres to the texture's length, from a point along it of its own), its middle wobbling
-         * off the edge in the world.
-         */
-        float pass(float across, float seed, float w) {
+        float pass(float across, float along, float seed, float w) {
           float off = 0.0;
           #ifndef STRAIGHT_PENCIL
           if (wobble > 0.0 && debug < 0.5) {
-            vec2 sway = vSway.xy / vSway.z;
-            off = wobble * (wander(seed) * sway.x + wander(seed + 0.5) * sway.y);
+            vec2 sway = vPencil.xy / vScreen.w;
+            off = wobble * (wander(seed, along) * sway.x + wander(seed + 0.5, along) * sway.y);
           }
           #endif
           // (Never further off its edge than a few of its own widths: the wobble's in the world, so right by a wall
           // it came to hundreds of pixels, and the strokes were drawn out across the face, nowhere near their edge.)
           float most = 3.0 * width * ratio + 6.0 * ratio;
           off = clamp(off, -most, most);
-          // (The texture's strokes are about 9 of its row's 64 pixels wide.)
-          float v = 0.5 + (across - off) / w * (9.0 / 64.0);
+          // The atlas contains four 1024 x 64 strokes. Keep a fixed
+          // texel pitch on both axes and trim the ink with the width mask.
+          float side = across - off;
           float row = floor(hash1(seed * 17.3) * 4.0);
-          float ink = texture2D(strokeMap, vec2(vAlong / STROKE_LENGTH + hash1(seed * 29.1), (row + v) / 4.0)).a;
-          ink *= smoothstep(0.03, 0.08, min(v, 1.0 - v));
-          // Above the original pencil strength, fill the core while keeping the ragged fringe.
-          float core = 1.0 - smoothstep(0.5 * w - 0.5, 0.5 * w + 0.5, abs(across - off));
+          vec2 uv = vec2(along / 1024.0 + hash1(seed * 29.1), (row + 0.5 + side / (64.0 * ratio)) * 0.25);
+          float ink = texture2D(strokeMap, uv).a;
+          float edge = abs(side) - 0.5 * w;
+          // Subpixel tips carry proportionally less ink. A whole extra
+          // pixel of feather would give a thin line a second, fixed width.
+          float core = clamp(0.5 - edge, 0.0, min(1.0, w));
+          ink *= clamp(0.5 - edge + min(0.25 * ratio, 0.15 * w), 0.0, min(1.0, w));
           return mix(ink, max(ink, core), max(2.0 * edgeOpacity - 1.0, 0.0));
         }
-        /** The line's coverage of this pixel (0-1). */
-        float stroke(float taper) {
+        float stroke() {
           vec3 s = vScreen.xyz / vScreen.w;
-          float w = width * ratio * taper, end = min(s.y, s.z - s.y);
+          float w = vPencil.z / vScreen.w, end = min(s.y, s.z - s.y);
+          float along = s.y / ratio;
           // Keep the tips identical even when the pencil lifts off in the middle.
           float breaks = min(sketch, 1.0) * smoothstep(0.5 * w, 1.5 * w, end);
           float extra = breaks * (0.7 + 0.15 * clamp(sketch - 1.0, 0.0, 2.0));
           float a = 0.0;
           for (int k = 0; k < 3; k++) {
-            float seed = vSeed + float(k) * 0.37, gone = noise1(vAlong * 0.18 + seed * 53.0);
-            float p = pass(s.x, seed, w * (1.0 - 0.15 * float(k))) * (k == 0 ? 1.0 : extra)
+            float seed = vSeed + float(k) * 0.37, gone = noise1(along / 400.0 + seed * 53.0);
+            float p = pass(s.x, along, seed, w * (1.0 - 0.15 * float(k))) * (k == 0 ? 1.0 : extra)
               * mix(1.0, smoothstep(0.18, 0.38, gone), breaks);
             a = max(a, p);
           }
@@ -1219,9 +1231,7 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
         }
         void main() {
           if (vFade <= 0.0) discard;
-          // Keep a nearby pencil stroke at its chosen width. Once a page
-          // pixel spans more than 15 cm of wall, narrow the stroke and
-          // fade it out before adjacent sills and jambs merge.
+          // Fade unresolved sills independently of the stroke width.
           float metres = after > 0.5 && debug < 0.5
             ? 2.0 * uProjInv[1][1] * (isOrthographic ? 1.0 : vViewPosition.z) * ratio / uRes.y : 0.0;
           if (metres >= 0.60) discard;
@@ -1229,50 +1239,37 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
           // walls and clouds, before computing their wobble and sampling ink.
           float visibility = seen();
           if (visibility < 0.01) discard;
-          float taper = clamp(0.15 / max(metres, 0.15), 0.28, 1.0);
-          float coverage = stroke(taper) * (1.0 - smoothstep(0.27, 0.60, metres)) * vFade * visibility;
+          float coverage = stroke() * (1.0 - smoothstep(0.27, 0.60, metres)) * vFade * visibility;
           if (coverage < 0.01) discard;
           #include <logdepthbuf_fragment>
-          bool concave = vInnerFace.w > 0.5;
-          vec3 first = vec3(1.0), second = vec3(1.0);
+          vec3 texel = vec3(1.0);
           #ifdef USE_MAP
             // Follow the actual edge in perspective.
             float x = clamp(vScreen.y / max(vScreen.z, 1e-5), 0.0, 1.0);
             float t = x * vSurface.y / mix(vSurface.z, vSurface.y, x);
             vec4 coords = mix(vUvStart, vUvEnd, t);
             vec4 a = texture2D(map, coords.xy), b = texture2D(map, coords.zw);
-            if (concave) {
-              coverage *= smoothstep(0.25, 0.75, min(a.a, b.a));
-              first = a.rgb;
-              second = b.rgb;
-            } else {
-              vec2 weights = vec2(1.0 - vSurface.x, vSurface.x) * vec2(a.a, b.a);
-              float alpha = weights.x + weights.y;
-              coverage *= smoothstep(0.25, 0.75, alpha);
-              first = (a.rgb * weights.x + b.rgb * weights.y) / max(alpha, 1e-5);
-            }
+            vec2 weights = vec2(1.0 - vSurface.x, vSurface.x) * vec2(a.a, b.a);
+            float opacity = weights.x + weights.y;
+            coverage *= smoothstep(0.25, 0.75, opacity);
+            texel = (a.rgb * weights.x + b.rgb * weights.y) / max(opacity, 1e-5);
           #endif
           if (coverage <= 0.0) discard;
+          #ifdef PENCIL_DEPTH
+            gl_FragColor = vec4(0.0);
+            return;
+          #endif
           vec3 n = normalize(vNormal);
           vec3 joint = vec3(1.0);
           float shelterAtEdge = 0.0;
           #ifdef CITY_CONCRETE
-            // A recess has one contact and one shelter value, even though
-            // its two faces can have different colours and sun exposure.
             shelterAtEdge = texture(tShelter, vShelter).r;
             float eye = length(vViewPosition);
-            if (concave) {
-              joint = insideJoint(eye);
-            } else {
-              // Recover the other face by reflecting about the bevel.
-              vec3 outer = reflect(-vInnerFace.xyz, n);
-              joint = min(wallOcclusion(wallNormal(outer), eye),
-                          wallOcclusion(wallNormal(vInnerFace.xyz), eye));
-            }
+            vec3 outer = reflect(-vEdgeFace.xyz, n);
+            joint = min(wallOcclusion(wallNormal(outer), eye),
+                        wallOcclusion(wallNormal(vEdgeFace.xyz), eye));
           #endif
-          vec3 colour = shadeFace(n, first, joint, shelterAtEdge);
-          if (concave) colour = 0.5 * (colour + shadeFace(vInnerFace.xyz, second, joint, shelterAtEdge));
-          gl_FragColor.rgb = colour;
+          gl_FragColor.rgb = shadeFace(n, texel, joint, shelterAtEdge);
           // Pencil pressure changes coverage. Keep the corner's full Lambert colour.
           float alpha = debug > 0.5 ? coverage : coverage * (1.38 - 0.38 * coverage);
           gl_FragColor.a = alpha * min(2.0 * edgeOpacity, 1.0);`);

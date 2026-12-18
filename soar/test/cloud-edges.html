@@ -783,6 +783,38 @@
     output.textContent += `cloud vertex noise  ${noiseChanges === 0 ? 'PASS' : 'FAIL'}  ${noiseChanges} changed channels\n`;
     const same = depthMeshes.some(mesh => mesh.geometry.instanceCount > 0) && changed === 0 && gl.getError() === gl.NO_ERROR;
     output.textContent += `cloud depth prepass  ${same ? 'PASS' : 'FAIL'}  ${changed} changed channels\n`;
+    // The close puff at sea level must use the rounded mesh too.
+    const rounded = clouds.ballLods.some(({ geo, ids }) => geo.hasAttribute('samples')
+      && ids.array.subarray(0, geo.instanceCount).some(id => clouds.field.balls.data[id * BALL_STRIDE] === puff.x));
+    output.textContent += `rounded low cloud  ${rounded ? 'PASS' : 'FAIL'}\n`;
+
+    // Back out of the fly-through fade so the whole puff is opaque.
+    // Hold the lighting, geometry and brush fixed. Change only the colour
+    // mix in the resolve, then compare the linear cloud buffers directly.
+    camera.position.copy(puff).addScaledVector(direction, -290);
+    const uniforms = clouds.ballFixMat.uniforms, original = uniforms.puffBlend;
+    function resolve(blend) {
+      uniforms.puffBlend = { value: blend };
+      clouds.restart();
+      picture.render(0);
+      const pixels = new Uint16Array(width * height * 4);
+      renderer.readRenderTargetPixels(clouds.out, 0, 0, width, height, pixels, undefined, 0);
+      return pixels;
+    }
+    for (const [name, preset] of Object.entries(QUALITY_PRESETS)) {
+      picture.setQuality(preset, NEAR_CLOUD_DEFAULTS[name]);
+      const flat = resolve(0), blended = resolve(0.85);
+      let colour = 0, mask = 0;
+      for (let i = 0; i < flat.length; i += 4) {
+        if (flat[i] !== blended[i]) colour++;
+        if (flat[i + 3] !== blended[i + 3]) mask++;
+      }
+      const ok = !mask && (name === 'Low' ? colour === 0 : colour > 100) && gl.getError() === gl.NO_ERROR;
+      output.textContent += `${name} puff blending  ${ok ? 'PASS' : 'FAIL'}  ${colour} changed colours, ${mask} changed coverage\n`;
+    }
+    uniforms.puffBlend = original;
+    picture.setQuality(QUALITY_PRESETS.High);
+    clouds.restart();
   }
   // At this distance a few millimetres of travel are much less than a pixel.
   // On a flat shared base, depth rounding used to swap entire patches of paint.
@@ -1096,6 +1128,25 @@
     && Math.abs(upperLift(1400, 1400, 1600)) < 1 && upperLift(400, 1400) > 5 && upperLift(1400, 400) > 5
     && gl.getError() === gl.NO_ERROR;
   output.textContent += `upper atmosphere  ${upperOK ? 'PASS' : 'FAIL'}  below, inside, above rise ${[low, rising, high].map(Math.round)}\n`;
+  // Keep the camera overhead and move only the player. Zooming out
+  // above the threshold during low flight must leave the city unchanged.
+  function groundLift(playerY, target, eyeY = 1800) {
+    camera.position.set(-2000, eyeY, 500);
+    picture.playerAt(-2000, playerY, 500, false);
+    wall.position.set(-2000, target, 0);
+    camera.lookAt(wall.position);
+    const haze = picture.clouds.haze;
+    haze.setGroundHaze(0.86, 1150, 1150);
+    const hazy = brightnessAt(bankFrame(), 72);
+    haze.setGroundHaze(0, 1150, 1150);
+    return hazy - brightnessAt(bankFrame(), 72);
+  }
+  const ground = [600, 1150, 1525, 1900, 2100].map(y => groundLift(y, 250));
+  const groundOK = Math.abs(ground[0]) < 1 && Math.abs(ground[1]) < 1
+    && ground[2] > 5 && ground[3] > ground[2] + 2 && Math.abs(ground[3] - ground[4]) < 1
+    && Math.abs(groundLift(1800, 1300)) < 1 && Math.abs(groundLift(1800, 900, 900)) < 1
+    && Math.abs(groundLift(1800, 1100, 900)) < 1 && gl.getError() === gl.NO_ERROR;
+  output.textContent += `ground haze by player altitude  ${groundOK ? 'PASS' : 'FAIL'}  ${ground.map(v => v.toFixed(1))}\n`;
   // Keep the camera fixed. Moving just the player should swap the near and far strengths.
   const farOnly = { cloudHazeNear: 550, cloudHazeFar: 950, cloudHazeNearStrength: 0, cloudHazeFarStrength: 0.5 };
   const nearOnly = { ...farOnly, cloudHazeNearStrength: 0.5, cloudHazeFarStrength: 0 };
@@ -1396,34 +1447,117 @@
     const ordered = values[0] < values[1] && gl.getError() === gl.NO_ERROR;
     output.textContent += `${name} cloud fold, shade and light  ${ordered ? 'PASS' : 'FAIL'}  ${values.map(v => v.toFixed(1))}\n`;
     if (name === 'Sunshower' || name === 'Apricot sky') {
-      // Test both a shaded bank and a sunlit fold at flight resolution.
-      // The brush should stay on the fold during a one-pixel pan.
+      // This puff has strong changes of light but a continuous surface.
+      // A fold should pick up short dabs. The contour should stay on the rim.
       const w = 768, h = 480;
       renderer.setSize(w, h);
       picture.clouds.textureStrength = preset.cloudTextureStrength;
-      texture({ cloudFoldWash: preset.cloudFoldWash });
       const sunlit = name === 'Apricot sky';
       sun.position.set((sunlit ? 1 : -1) * Math.cos(angle), Math.sin(angle), 0);
       picture.light(sun, sky, 20);
-      function bankPaint(amount) {
-        BRUSHWORK.value = amount;
+      function bankPaint(edge, folds = 0, bleed = preset.cloudBleed, variation = 0, jitter = 0) {
+        picture.clouds.setWatercolour(edge, bleed, folds, variation, jitter);
         picture.render(0);
         const pixels = new Uint8Array(w * h * 4);
         gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
         return pixels;
       }
-      const dry = bankPaint(0), painted = bankPaint(preset.brushwork);
-      camera.setViewOffset(w, h, 1, 0, w, h);
-      const panned = bankPaint(preset.brushwork);
-      camera.clearViewOffset();
-      let marks = 0, drift = 0;
+      texture({ cloudFoldWash: preset.cloudFoldWash });
+      BRUSHWORK.value = 0;
+      const noContour = bankPaint(0, preset.cloudFoldWash);
+      BRUSHWORK.value = preset.brushwork;
+      const cleanFold = bankPaint(0), washedFold = bankPaint(0, preset.cloudFoldWash);
+      const painted = bankPaint(1, preset.cloudFoldWash);
+      let lightBreaks = 0, dabs = 0, flats = 0, specks = 0, leaks = 0;
       for (let y = h / 4; y < 3 * h / 4; y++) for (let x = w / 4; x < 3 * w / 4; x++) {
+        // The puff's curved silhouette enters all four corners of this crop.
+        if (Math.hypot(x - w / 2, y - h / 2) > 190) continue;
         const i = 4 * (y * w + x);
-        if (Math.abs(luma(painted, i) - luma(dry, i)) > 2) marks++;
-        if (Math.abs(luma(painted, i + 4) - luma(panned, i)) > 2) drift++;
+        const tone = luma(cleanFold, i);
+        const change = Math.abs(luma(washedFold, i) - tone);
+        const left = luma(cleanFold, i - 32), right = luma(cleanFold, i + 32);
+        const down = luma(cleanFold, i - 32 * w), up = luma(cleanFold, i + 32 * w);
+        if (Math.hypot(right - left, up - down) >= 12) {
+          lightBreaks++;
+          if (change > 5) dabs++;
+        }
+        if (Math.max(tone, left, right, down, up) - Math.min(tone, left, right, down, up) <= 2) {
+          flats++;
+          if (change > 2) specks++;
+        }
+        if (Math.abs(luma(painted, i) - luma(noContour, i)) > 1) leaks++;
       }
-      const stable = marks > 100 && drift < marks / 10 && gl.getError() === gl.NO_ERROR;
-      output.textContent += `${sunlit ? 'sunlit fold' : 'shaded bank'} brushwork  ${stable ? 'PASS' : 'FAIL'}  ${marks} painted pixels, ${drift} changed after pan\n`;
+      const textured = lightBreaks > 500 && dabs > lightBreaks / 5 && flats > 1000 && !specks;
+      output.textContent += `${name} close fold wash  ${textured ? 'PASS' : 'FAIL'}  ${dabs}/${lightBreaks} strong dabs, ${specks}/${flats} changes on flat paint\n`;
+      const quiet = !leaks && lightBreaks > 500;
+      output.textContent += `${name} continuous surface  ${quiet ? 'PASS' : 'FAIL'}  ${leaks} changes, ${lightBreaks} high contrast pixels\n`;
+
+      // Hold both other washes at zero. Measure the same transition through
+      // the final tone curve, then back away from the same puff.
+      function colourMarks(z) {
+        camera.position.z = z;
+        picture.playerAt(...camera.position.toArray(), false);
+        const [off, partial, full, reset] = [0, 0.4, 1, 0].map(opacity => {
+          picture.clouds.colourStrokeOpacity = opacity;
+          return bankPaint(0);
+        });
+        let ink = 0, tint = 0, marks = 0, residual = 0;
+        const r = Math.floor(174 * 260 / z);
+        for (let y = -r; y <= r; y++) for (let x = -r; x <= r; x++) {
+          if (x * x + y * y > r * r) continue;
+          const i = 4 * ((h / 2 + y) * w + w / 2 + x);
+          const change = Math.abs(luma(full, i) - luma(off, i));
+          if (change > 4) {
+            marks++;
+            ink += change;
+            tint += Math.abs(luma(partial, i) - luma(off, i));
+          }
+          if (Math.abs(luma(reset, i) - luma(off, i)) > 1) residual++;
+        }
+        return { marks, ratio: tint / ink, residual };
+      }
+      const ink = [320, 640, 960].map(colourMarks);
+      const scaled = ink[0].marks > 1.5 * ink[1].marks && ink[1].marks > 1.5 * ink[2].marks
+        && ink.every(t => t.marks > 50 && !t.residual && Math.abs(t.ratio - 0.4) < 0.06);
+      output.textContent += `${name} colour stroke opacity and distance  ${scaled ? 'PASS' : 'FAIL'}  ${ink.map(t => t.marks).join('/')} marks, 40% response ${ink.map(t => t.ratio.toFixed(2)).join('/')}\n`;
+
+      // Pan across two real overlapping layers. Count the changes away
+      // from sky so a painted sky silhouette alone cannot pass this check.
+      camera.position.set(3500, 1040, 760);
+      camera.lookAt(3500, 1280, 0);
+      picture.playerAt(...camera.position.toArray(), false);
+      const plain = bankPaint(0), stroked = bankPaint(1);
+      const narrow = bankPaint(1, 0, 0), varied = bankPaint(1, 0, preset.cloudBleed, 1);
+      const tapered = bankPaint(1, 0, preset.cloudBleed, 0, 1);
+      const depth = new Uint16Array(w * h * 4);
+      renderer.readRenderTargetPixels(picture.clouds.ballRT, 0, 0, w, h, depth, undefined, 1);
+      camera.setViewOffset(w, h, 1, 0, w, h);
+      const panned = bankPaint(1);
+      camera.clearViewOffset();
+      let marks = 0, strong = 0, drift = 0, thinner = 0, gaps = 0, jitter = 0;
+      for (let y = 16; y < h - 16; y++) for (let x = 16; x < w - 16; x++) {
+        const i = 4 * (y * w + x);
+        const change = Math.abs(luma(stroked, i) - luma(plain, i));
+        if (change <= 2) continue;
+        let opaque = true;
+        for (let dy = -10; dy <= 10 && opaque; ++dy) for (let dx = -10; dx <= 10; ++dx) {
+          if (depth[i + 4 * (dy * w + dx) + 3] !== full) { opaque = false; break; }
+        }
+        if (!opaque) continue;
+        marks++;
+        if (change > 10) strong++;
+        if (Math.abs(luma(narrow, i) - luma(plain, i)) < 1) thinner++;
+        if (Math.abs(luma(varied, i) - luma(plain, i)) < 1) gaps++;
+        if (Math.abs(luma(tapered, i) - luma(stroked, i)) > 2) jitter++;
+        if (Math.abs(luma(stroked, i) - luma(panned, i - 4)) > 2) drift++;
+      }
+      const stable = marks > 100 && strong > 10 && drift < marks / 10 && gl.getError() === gl.NO_ERROR;
+      output.textContent += `${name} overlap strokes  ${stable ? 'PASS' : 'FAIL'}  ${strong}/${marks} strong marks, ${drift} changed after pan\n`;
+      const controls = thinner > 50 && gaps > 50 && jitter > 50;
+      output.textContent += `${name} overlap controls  ${controls ? 'PASS' : 'FAIL'}  width, dry gaps and jitter ${thinner}/${gaps}/${jitter}\n`;
+      camera.position.set(2420, 0, 260);
+      camera.quaternion.identity();
+      picture.playerAt(...camera.position.toArray(), false);
       renderer.setSize(width, height);
       picture.clouds.textureStrength = 0;
     }

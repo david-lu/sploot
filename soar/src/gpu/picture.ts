@@ -21,6 +21,7 @@ import composite from './composite.wgsl?raw';
 import cloud from './cloud.wgsl?raw';
 import materials from './materials.wgsl?raw';
 import mesh from './mesh.wgsl?raw';
+import { DECK_CURVE_SCALE } from '../cloudvol';
 import pencil from './pencil.wgsl?raw';
 import schools from './schools.wgsl?raw';
 import type { SchoolLight } from '../fishLight';
@@ -44,6 +45,7 @@ function targets(
   const depth = device.createTexture({ size, format: 'depth32float', sampleCount: 4, usage: render | sample });
   const hdr = device.createTexture({ size, format: 'rgba16float', usage: render | sample });
   const ridge = device.createTexture({ size, format: 'rgba16float', sampleCount: 4, usage: render });
+  const pencilDepth = device.createTexture({ size, format: 'depth32float', usage: render });
   const ridgeDepth = device.createTexture({ size, format: 'depth24plus', sampleCount: 4, usage: render });
   const skyline = device.createTexture({ size, format: 'rgba16float', usage: render | sample });
   const layer = skyline.createView();
@@ -78,11 +80,12 @@ function targets(
     layer,
     colour: colour.createView(),
     depth: depthView,
+    pencilDepth: pencilDepth.createView(),
     hdr: hdr.createView(),
     destroy() {
       post.destroy();
       cloud.destroy();
-      for (const t of [colour, depth, hdr, ridge, ridgeDepth, skyline, opaque]) t.destroy();
+      for (const t of [colour, depth, pencilDepth, hdr, ridge, ridgeDepth, skyline, opaque]) t.destroy();
     },
   };
 }
@@ -222,6 +225,7 @@ export class GpuPicture extends Lighting {
     this.playerOn = on;
     this.soldiersOn = on && soldiers;
     this.player.set(x, y, z);
+    this.clouds.haze.setPlayerAltitude(y);
     this.clouds.uniforms.get('cloudHazePlayer')!.value.copy(this.player);
   }
 
@@ -455,7 +459,9 @@ export class GpuPicture extends Lighting {
     if (this.rain?.roofs.value) {
       for (const key of ['roofMin', 'roofMax']) for (const corner of this.rain[key].value) copy(corner);
     } else at += 64;
-    vec(VOLUMETRIC_MAX_BLUR, +u('hazeHasBlur'), +!q.perPixelAir, 0);
+    vec(VOLUMETRIC_MAX_BLUR, +u('hazeHasBlur'), +!q.perPixelAir, DECK_CURVE_SCALE);
+    const ground = u('groundHaze');
+    vec(ground.x, ground.y, u('colourWidth'), u('colourStrokeOpacity'));
     const school = this.sceneDraw.schools?.light;
     vec(school?.width ?? 1, school?.sampleCount ?? 0, 1 - Math.exp(-dt / 0.18), +q.fishLight);
     this.device.queue.writeBuffer(this.frameBuffer, 0, d, 0, at);
@@ -507,7 +513,7 @@ export class GpuPicture extends Lighting {
     world.setBindGroup(3, size.world);
     sceneDraw.drawWorld(world);
     world.end();
-    sceneDraw.drawLines(encoder, size.surface, this.frameGroup, lighting, size.visibility.pencil);
+    sceneDraw.drawLines(encoder, size.surface, size.pencilDepth, this.frameGroup, lighting, size.visibility.pencil);
     if (!sceneDraw.mask) {
       const mix = encoder.beginRenderPass({
         label: 'Cloud contact, air and translucent effects',

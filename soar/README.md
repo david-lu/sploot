@@ -235,9 +235,12 @@ Enable **Debug → Animation state** to see the animation blend, movement speed 
 - **No ground, and the sky.** The tower and the rocks stand up out of a sea of cloud. Falling below `BOTTOM` in `world.ts` puts her back where she last started ("Lost in the clouds"). A hand-built `World` without `bottom` still has ground at y = 0, which is what most of the tests use. The picture is takram's [three-geospatial](https://github.com/takram-design-engineering/three-geospatial) (`src/takram.ts`), through pmndrs' postprocessing. The sky, the sun's colour, the sky's light and the aerial perspective are `@takram/three-atmosphere`: Eric Bruneton's precomputed atmospheric scattering (its tables are in `public/takram`). soar's world is set down on the equator 200 m up (x north, y up, z east), and lit as takram's "light-source lighting": three's own materials and shadow maps, under a sun whose colour is worked out through the air to the camera and a light probe of the sky's irradiance as spherical harmonics. The clouds are soar's own (`src/cloudvol.ts`), set into takram's picture, laid over it after the aerial perspective, upsampled against the depth so building edges stay sharp, seen through a haze that also swallows the far city at the draw distance. The cloud layout comes from `cloudsOver` in `src/world.ts`. Each updraft has a cloud just above its top. Tall cumulus rise between lower banks, and thin clouds stretch along the wind high above them. Below the city, interlocking banks follow winding ridges over a continuous bed. In `src/puffs.ts` each visible cloud has shoulders stepping up to an off-centre crown. On floating clouds, small folds curl under the rim and larger billows hang at different heights across the middle. The same rounded shapes carry fog and cast shadows. Smaller folds grow inside the larger volumes so they stay attached as they come into view. The renderer draws these overlapping ellipsoids as instanced meshes with slightly irregular outlines, following the approach in Coding Pixel’s [3D Procedural Ghibli Style Cloud Making](https://www.youtube.com/watch?v=ePMyIYbls5w). The cloud sea and the isolated clouds share one lighting shader. It reads the slope of the combined puffs, samples toward the sun at six distances, and estimates sky exposure from the surrounding cloud volume. This keeps the hollows cool and the crests bright even from directly overhead. Reflected light picks out the thin edges of the underside. Sunlit crests take a narrow ivory highlight. World-space brush marks break up the edges of the light and the highlights while leaving broad areas of colour quiet. They're drawn into a target of their own with a depth buffer and four samples a pixel (`BALL_VERT`, `BALL_FRAG`, `placeBalls` in `cloudvol.ts`), so they hide each other by depth and nothing changes places as the camera moves; each frame the clouds in sight are listed nearest first, each one's balls into one of five levels of detail by their size on the screen, fading out below 2.5 pixels in radius. A ball grows from nothing at a few pixels and its roughness comes in as it grows, so none appears or changes all at once; in shadow each billow's still modelled (its top lighter, its underside and creases deeper); the buildings' shadows fade out toward the edge of the sun's shadow map (in every lit material too: `soarShadowEdge`, `takram.ts`). The speed streaks and the gunners' bolts (a white-hot core in a red glow, `npcsView.ts`) are drawn after the clouds with the wisps, or the clouds would be laid over them. Their colours are the Ghibli Cloud blend's own palette (its four-stop ramp, its blue and its white, measured off Blender's render) by day, the hour's painted keys otherwise. (There used to be other cloud styles: the blend's own cards, the puffs as raymarched volumes, and realistic billowy volumes. They're gone: the balls are the look.) Each look has its own sky, and the distant towers fade into its colours. In a cloud, its fog (the cards are gone that close). The clouds' shadows on the world are read from the puffs' field all the way up the sun's way (8 km, in growing steps, each from the field's mips at about its own length, so no cloud's missed between samples and far clouds' shadows are soft). The updrafts' wisps are drawn after the clouds, among them (`SeeThroughPass`, `takram.ts`: hidden behind the world by its depth, behind a cloud by how much of it is there), not with the world, where every cloud covered them. After sunset the painted sky's glow lights the world (takram's twilight alone leaves it black), and the exposure takes a change of look at once rather than adapting to it. The renderer bakes the overlapping volumes into a shared 3D distance field at load time. It smooths the joins between them and supplies the cloud normals, the fog during flight and the shadows on the world. Their colours are matched to the blend's own render: by day its colours measured off it (the cloud's shade, its pale middle and its cream, its underside; the shade turned a little toward the painting's blue-grey), put on the volumes by how each part faces the sun (the normal from the cloud's overall shape, with its billows on top), a lighter rim where a shaded billow turns away, with soft cut edges. Lower suns have painted keys of their own (`src/paintsky.ts`): warm cream over cool blue-grey at golden hour, peach and rose over lavender at sunset, then rose and violet, blue-violet in the dusk. The painted sky (`src/paintsky.ts`) blends separate gradients toward and away from the sun. The gradient fades into takram's sky after dark. Every colour is solved back through AgX each frame (at the exposure less its compensation, so a storm's still darker and a mist lighter) so the screen shows the painted colours whatever the exposure. Their shadows fall on the world: the cloud toward the sun summed for each pixel, the sun's share of the light taken off by it. Below the horizon, the mirrored sky supplies the haze behind the cloud sea. The sky light is takram's times 2.2 (Bruneton's sky irradiance alone leaves sunlit shade near black; it's kept the sky's blue, so shade reads open and cool against the warm sun). Cloud cover leaves enough directional light for her silhouette to stay visible on the roof. Then bloom (the sun's, mostly), AgX with its Punchy look (power 1.35, saturation 1.4: its base is deliberately flat), and 4x MSAA with SMAA on the world (its rebar and window grids are finer than a pixel); the exposure is metered off the light where the camera is. The sky light takes the sea of cloud's bounce from below (albedo 0.6). Screen-space ambient occlusion uses a dozen depth samples to shade the sky light's share. Nearby concrete also uses the wall wash described below. Soar uses its own contact shading, as N8AO's and postprocessing's SSAO draw the city again for its normals, which costs most of a frame here. The buildings' concrete has only colour maps, so each gets a relief (a normal map from its brightness's slope) to catch a raking light. What's see-through (the updrafts' wisps) is drawn with the world over a frame cleared to nothing, and kept over the sky. The world uses 4× MSAA. Edge pixels retain their own colour and fractional coverage through the aerial perspective. If the resolved depth falls on sky, `src/cloudDepth.ts` recovers the missing surface depth from neighbours. The clouds, their strokes and their outlines stay continuous behind buildings. Before the world resolves its four samples, a depth-tested mask clears the ones behind opaque cloud. The full-resolution composite blends the remaining surface with the cloud and sky using the pixel’s coverage. Compressing highlights during that blend keeps a single bright sample from lighting up the whole pixel. The cloud texture stores distance, intersection softness and shading weighted by coverage, so a thin rim keeps its depth when upsampled. A light final SMAA blend keeps the already antialiased silhouettes stable. Far things go into the sky: the world's haze (the Haze option) is toward the sky's own colour along each ray, in takram's pass, and from 55% of the draw distance to 90% the world is lost in that sky outright, so new storeys (which come in at 92% of it, by their nearest point) come out of the sky rather than popping in, and nothing out there leaves a silhouette; the local clouds fade over the same range and show through the world as it disappears. Not takram's: soar's own sun glare overlay (off by default), her moving shadow, and the colour grade (brightness, contrast, saturation and a soft-light tint, in the tone curve's pass, not as CSS filters on the canvas). The clouds' passes and the composite never pass a NaN on (it would stay in the history and the bloom would spread it over the whole picture). The wisps use native instanced lines with soft edges. The looks include the sky colours, the sun's height, the exposure, the clouds' density, billows, wisps and silver lining, the haze, and the grade.
 - **Bloom** is off by default. Turning it on in Picture adds a small glow to bright highlights (intensity 0.05). The painted sky has its own halo around the sun, independent of bloom and the optional glare overlay.
 - **Painted clouds** (`src/cloudvol.ts`). The renderer lights the smooth cloud forms first and stores
-  the brush pattern separately. Within a fold it compares neighbouring colours at equal coverage,
-  ignoring sky and distant banks. A separate pass handles silhouettes and overlaps between clouds.
-  Within 460 m, finer brush marks gradually break up the watercolour along the rims and folds.
+  the brush pattern separately. Coverage traces the silhouette against the sky. A sudden step
+  in depth traces the rim of a puff in front of another cloud. Bristles follow these curves,
+  carrying each puff's colour and haze across the rim. Light and shade can move across a smooth
+  surface without drawing a contour. **Fold wash** pulls neighbouring colours into
+  each other with short dabs anchored to the cloud. Their fine tips break up the
+  transitions from light to half-tone and shade.
   **Bleed width** limits how far the wash reaches. **Billows** curls these edges up close. The fine curls fade
   with distance and at grazing angles. Each puff gains detail gradually as the camera approaches. New
   vertices start on the existing displaced edges. The renderer filters partial sample coverage together with
@@ -272,7 +275,7 @@ Enable **Debug → Animation state** to see the animation blend, movement speed 
 - **Near shadows.** Two shadow maps for the one sun, as cascaded shadow maps have it (Microsoft's "Cascaded Shadow Maps"; Valient's stable cascades: each box moved in whole texels so edges don't crawl): the far one as it was (4096 over Shadow reach, about half a metre a texel at 1,000 m), and a near one close about the camera (`sunNear` in `src/main.ts`: 4096 over 72 m either way, about 3.5 cm a texel). Within 30 m of the camera the world's lit by the near sun, past 39 m by the far, between by a share of each (the split's in every lit material: `soarCascade` in `src/takram.ts`). Each map's made again only when its own box steps (the near one's every 9 m), the sun moves, or what casts changes.
 - **Building depth.** The world uses logarithmic depth so distant windows, slabs and walls stay in the right order. The cloud mask writes the same depth. Postprocessing reads projection depth and see-through objects decode the depth texture in `src/cloudDepth.ts`. The shadow filter uses fixed taps.
 - **[Contact shading](http://localhost:5181/test/ambient-occlusion.html).** Ambient occlusion rotates its 12 depth samples per pixel and keeps each rotation fixed across frames. Up close, the sampling radius approaches 10% of the image height to keep shading near the feet.
-- **Buildings.** Where the world has a rock or its tower (a box, in `world.ts`) there's a building (`src/city.ts`): one of the nine in `public/city/buildings.glb`, fitted to the box's footprint, and where one isn't as tall as the box, one stood on another to the top, each storey of the stack picked afresh from the three buildings nearest the box's shape and turned to fit. The same colour wash continues across all the storeys. They're ruins, broken off unevenly at the top, so each sits on the one below where that one's outer walls still stand most of the way round (measured from the model when it loads), its broken top inside the one above. Each building is kept three times (nearly as modelled within 900 m, a third of that to 2,600 m, a tenth beyond; the Building detail option scales those), drawn as instances, one version dissolving into the next over a moment, and nothing past the draw distance drawn. **The buildings are what's solid** (`src/solid.ts`): each storey's walls are a triangle mesh in the physics engine (Rapier), and the flight, her feet, the gunners' feet and the ragdoll (which tumbles in that same physics world) ask it, in place of the boxes; so she can stand on a ruin's floors, fall down its shafts and fly through its holes. Only the storeys within 320 m of her are in the engine, put in one a frame as she comes and taken out behind her. She starts on the tower's building where there's most level floor, facing the nearest edge to run off. `scripts/bake-city.mjs` makes the file from the pack ("Post-Apocalyptic City Buildings", a Sketchfab download: the pack and the baked file aren't in the repository). The game requires the baked file. If it fails to load, the loading screen offers a retry. **Edges**: low-poly models have knife-sharp corners where real ones are rounded and catch the light, so as a stand-in for bevels each building's hard edges (faces meeting at more than 30°, and the open rims of its broken tops and holes) are found once as it loads, each with the way a bevel along it would face (halfway between its two faces), and drawn as pencil lines on the storeys near the camera. Each line takes the colour of the building's texture where it runs (as rich as the buildings are drawn) and is lit as the walls are (Lambert, by the sun, the sky's light and the shadows) but facing its bevel's way, so it's the colour a rounded corner there would be. The pencil is a drawn stroke, a texture laid along the edge (`public/edges/pencil.png`: four strokes, one to a row, white with the graphite in the alpha, made by `scripts/make_pencil_texture.py`; swap in a scan of a real one), in up to three passes that taper at the corners and lift off now and then. The wobble is in the world (metres off the edge, both ways square to it, keyed to the distance along it), so it shrinks with distance and stays put on the building as you move. They're drawn after the world (in takram.ts's pass for what's drawn after it), not cut off by the faces they lie over: each is drawn whole wherever its edge itself is seen, tested against the world's depth along the edge rather than at each pixel of the stroke (the spine test, from Cole and Finkelstein's work on line visibility), and behind a cloud by as much as it's there. **Debug → Red debug lines** shows the sketchy pencil in bright red, without the wobble, exactly on the edges. The Edges section turns lines on or off and sets the line width, line opacity, wobble (m), sketchiness and the distance (300 m, fading out over its last third; never past where buildings are drawn in full).
+- **Buildings.** Where the world has a rock or its tower (a box, in `world.ts`) there's a building (`src/city.ts`): one of the nine in `public/city/buildings.glb`, fitted to the box's footprint, and where one isn't as tall as the box, one stood on another to the top, each storey of the stack picked afresh from the three buildings nearest the box's shape and turned to fit. The same colour wash continues across all the storeys. They're ruins, broken off unevenly at the top, so each sits on the one below where that one's outer walls still stand most of the way round (measured from the model when it loads), its broken top inside the one above. Each building is kept three times (nearly as modelled within 900 m, a third of that to 2,600 m, a tenth beyond; the Building detail option scales those), drawn as instances, one version dissolving into the next over a moment, and nothing past the draw distance drawn. **The buildings are what's solid** (`src/solid.ts`): each storey's walls are a triangle mesh in the physics engine (Rapier), and the flight, her feet, the gunners' feet and the ragdoll (which tumbles in that same physics world) ask it, in place of the boxes; so she can stand on a ruin's floors, fall down its shafts and fly through its holes. Only the storeys within 320 m of her are in the engine, put in one a frame as she comes and taken out behind her. She starts on the tower's building where there's most level floor, facing the nearest edge to run off. `scripts/bake-city.mjs` makes the file from the pack ("Post-Apocalyptic City Buildings", a Sketchfab download: the pack and the baked file aren't in the repository). The game requires the baked file. If it fails to load, the loading screen offers a retry. **Edges**: low-poly models have knife-sharp corners where real ones are rounded and catch the light, so as a stand-in for bevels each building's exposed edges (outside corners of at least 30°, and the open rims of its broken tops and holes) are found once as it loads, each with the way a bevel along it would face (halfway between its two faces), and drawn as pencil lines on the storeys near the camera. Each line takes the colour of the building's texture where it runs (as rich as the buildings are drawn) and is lit as the walls are (Lambert, by the sun, the sky's light and the shadows) but facing its bevel's way, so it's the colour a rounded corner there would be. The pencil is a drawn stroke, a texture laid along the edge (`public/edges/pencil.png`: four strokes, one to a row, white with the graphite in the alpha, made by `scripts/make_pencil_texture.py`; swap in a scan of a real one), in up to three passes that taper at the corners and lift off now and then. The wobble is in the world (metres off the edge, both ways square to it, keyed to the distance along it), so it shrinks with distance and stays put on the building as you move. The pencil pass in `src/takram.ts` tests the centre and visible width of each stroke against the world and clips the stroke against clouds. Where strokes cross, only the nearest pencil mark contributes colour. **Debug → Red debug lines** shows the sketchy pencil in bright red, without the wobble, exactly on the edges. The Edges section turns lines on or off and sets the line width, line opacity, wobble (m), sketchiness and the distance (300 m, fading out over its last third; never past where buildings are drawn in full).
 - **Debug → Frame rate** shows frames per second, average and slowest frame times, and the pixel ratio.
 - **Options** (`src/panel.ts`, `src/panel.css`). Collapse the panel with its arrow, drag its edge to resize it and open a section to adjust its controls. Display preferences persist between visits. The frame rate, position and animation readouts start hidden.
 - **Sound** (`src/sound.ts` and `src/actionSounds.ts`). Sound starts on the first key or click. Press **M** to mute or unmute, or adjust **Sound → Volume**. The game saves your choices and goes quiet when paused.
@@ -296,9 +299,18 @@ Tuning lives at the top of `flight.ts` (`K_AREA`, the lift and drag coefficients
 See [Light, colour and depth in Soar](RENDERING.md) for how light, shadow,
 reflections and atmosphere work together and how to check them in flight.
 
-**Cloud texture belongs only where colours meet.** In every preset, concentrate brush marks
-where highlights meet midtones and midtones meet shadow. Check the middle of a sunlit patch
-and the middle of a shadow up close. Both should look smooth and free of visible grain.
+**Contour strokes follow cloud shapes.** Check the outer silhouette and the curves where
+one puff overlaps another. Swing the sun across a puff to check that the stroke stays
+on its rim. Broad areas of light and shade should stay smooth and free of visible grain.
+
+**Colour boundary strokes** is a separate switch in **Style → Clouds**. Turn it on for
+longer strokes along changes in light and shade. **Colour stroke opacity** starts at 40%
+and can be adjusted from 0% to 100%. The brush follows the colours before the short dabs
+are applied. Its projected width and texture detail decrease with distance.
+
+Every preset gives the shadow and half-tone transitions 30% more width around their
+original centres. The transition into the lightest colour keeps its original width.
+Custom gradients use the widths you set in the gradient editor.
 
 Use **Clouds → Texture strength** to adjust all the cloud brushwork together. At 0% the
 colour transitions are smooth. Each preset starts at 100%. Raise it to 200% for stronger
@@ -306,8 +318,8 @@ marks along the same boundaries. The slider also scales silhouette grain.
 Your individual brush settings stay in place when you turn the strength down.
 
 Use **Clouds → Texture size** for finer marks at 25% or broader marks at up to 400%.
-Each preset starts at 100%. The size changes the spacing and scale of the brushwork
-along colour boundaries. The transition width and texture strength stay the same.
+Each preset starts at 100%. The size changes the spacing and scale of the brushwork.
+The transition width and texture strength stay the same.
 
 The [debug mode](http://localhost:5181/?debug=1) sidebar holds **Style**, **Quality** and **Debug**. Click a heading to
 fold or expand its panel. **Debug** starts folded and groups the readouts,
@@ -386,21 +398,21 @@ clouds keep their original corners. The default 50% rounds off the tips while
 keeping the larger bumps. Move toward 100% to soften those bumps too.
 **Edge softness** controls how blurry the outline looks.
 
-Turn **Clouds → Watercolour** on or off to compare the wash without losing your settings.
-**Wash variation** leaves stretches of the original outline between soft washes and
-distinct dapples. The patches stay on the cloud as you fly. **Edge wash** controls
-the effect against the sky and across overlapping clouds. **Fold wash** controls the
-transitions between light and shade. Both reach the low banks and the distant cloud deck.
+**Blend overlaps** controls how much neighbouring puffs share their lighting.
+Medium, High and Ultra also mix the colours along nearby joins. Low skips this
+extra blend. Large puffs use rounded geometry on the low deck and in floating banks.
 
-**Bleed width** sets the maximum distance pigment spreads across a boundary. At the preset
-7% on a full-size view, the wash reaches about 5 pixels along the outline and up to
-10 pixels across a nearby fold. **Bleed width jitter** varies that
-distance along the cloud. The default 55% allows narrow traces and broad pools on
-the same edge. Set it to 0% for a constant width wherever the edge is wet.
+**Bleed width** sets the maximum stroke thickness. At the preset 7% on a full-size
+view, the brush can reach about 5 pixels into the sky and 16 pixels across a nearby
+sunlit overlap. Shaded joins get a wider wash.
+**Bleed width jitter** varies that reach along the contour. The default 55%
+allows narrow traces and broad pools on the same edge. **Wash variation** lets the
+brush run dry along parts of the curve. Set both to 0% for an even stroke.
 
 **Edge texture size** changes the size of the drops within that band. **Edge blur**
 softens their rims. **Edge size jitter** and **Edge blur jitter** vary those two
 properties independently along each cloud.
+**Edge softness** still controls the underlying silhouette, even with the wash off.
 
 **Style preset** sets weather, sky colours, building strokes, cloud outlines,
 brushwork, lighting and grading. Selecting the style again restores those values.
@@ -419,6 +431,13 @@ Watercolour dabs break up the glints and puddle reflections. The marks stay on t
 as the highlight moves. **Picture → Brushwork** controls how pronounced they are.
 Try 0% **Specularity** to remove the shine while the rain keeps falling, 100% for the
 preset or 200% for brighter reflections. The building and cloud settings keep their individual values.
+
+**Ground haze** softens the low clouds and tower bases when you look down from high up.
+In **Weather**, **Flight threshold** sets how high you must fly for it to appear.
+By default it stays off through 1,150 m and reaches full strength at 1,900 m.
+**Ground haze ceiling** sets the top of the hazy part of the city, also 1,150 m by default.
+The deeper you look below that height, the more detail recedes. Set **Ground haze**
+to 0% to switch it off or 86% to restore the preset strength.
 
 **Upper atmosphere** adds haze above **Start altitude** in both directions. Try 35% at
 650 m to soften the tallest towers and the overhead sky while leaving the lower streets
@@ -585,7 +604,7 @@ Select a preset to adopt the new lighting and mist.
   Switching the layer off keeps your edits. **Reset cloud-top mist** restores the selected
   preset’s layer and leaves the distance curve alone.
 - **Picture → Brushwork** controls the strokes in Fey’s hair, the fine plaster texture on nearby walls and roofs, the paint
-  on rooftop equipment, the sky wash, watercolour shadow edges and the strokes between cloud colours.
+  on rooftop equipment, the sky wash, watercolour shadow edges and strokes on nearby cloud contours.
   The broad building colours have their own controls.
   Morning mist uses 40%, Clear day uses 75% and Storm light uses 80%. **Clouds → Bounce texture**
   controls the reflected light separately. **Brush strokes**, **Bounce texture** and **Transition noise**
@@ -597,12 +616,13 @@ Select a preset to adopt the new lighting and mist.
   The slider keeps your chosen value when you switch the effect off and back on.
 - **Building lines** (`src/city.ts`, `src/takram.ts`). The pencil follows open rims and creases
   where the face normals differ by at least 30°. An outside corner catches light like a narrow bevel,
-  using the normal halfway between the two face normals after scaling. One visible face is enough
-  for a silhouette. An inside corner draws only where both faces turn toward the camera and the
-  scene depth matches the seam and both sides. Each side contributes half its lit colour at that
-  point, including the texture and storey tint. The pencil texture controls pressure and grain.
+  using the normal halfway between the two face normals after scaling. A silhouette needs a
+  visible face and a drop in depth on the exposed side. Inside corners get their definition
+  from wall occlusion. At crossings the nearest stroke wins wherever it deposits graphite.
+  The pencil texture controls pressure and grain.
   All looks start with a 5 px line width and zero wobble. **Line width** sets the
-  width up close. The stroke narrows and fades as a window shrinks on screen.
+  width up to 5 m from the camera. More distant endpoints get thinner. The stroke
+  tapers evenly between its endpoints on screen while the pencil grain stays the same size.
   In painted mode the rust on exposed bars shows through up close. The muted steel
   undercoat grows stronger from 70 to 480 m so individual spots recede with the tower.
   **Line opacity** fades the pencil from invisible at 0% to its original strength at 50%.
@@ -613,7 +633,7 @@ Select a preset to adopt the new lighting and mist.
   samples in the stencil buffer. The pencil checks their depth at each sample, so they cover a
   stroke only where they are in front of it.
   Open [the pencil test](http://localhost:5181/test/building-lines.html)
-  on the dev server to check texture seams, bevel lighting, silhouettes and partially hidden recesses. It also
+  on the dev server to check bevel lighting, silhouettes, inward corners and overlapping strokes. It also
   checks fixed stroke endpoints, opacity, shadow coverage and clipping against a bar on either side
   of the line at three pixel ratios, moving soldier shadows at 4, 40 and
   160 m, and the colour and contrast of a shaded ledge and a cast shadow at five distances from 4 to 780 m.
@@ -650,13 +670,17 @@ Select a preset to adopt the new lighting and mist.
     corresponding light sources. At 100% each keeps its regular strength. Cast shadows
     still determine which surfaces receive direct light.
   - **Window depth** and **Away window depth** set how much indirect light a covered
-    floor loses. Raise them to separate openings from the surrounding concrete.
+    floor loses. This includes structures under the base of the next section
+    of a tower. Raise them to separate openings from the surrounding concrete.
     **Window fade distance** defaults to 440 m. Reduce it to let the openings blend together sooner.
     **Reset building lighting** restores the selected look’s lighting settings, including facade contrast.
 - **Wall occlusion** adds a wash where nearby walls, ledges and floors meet. **Wall AO** switches
-  between **Off**, **Smooth** and **Painted**. Every look starts with Painted, 72% strength,
-  a 67 cm reach and indigo pigment. Adjust **AO brushwork** and **AO brush size** to break up the
-  transition. **Picture → Brushwork** scales the marks along with the rest of the painting.
+  between **Off**, **Smooth** and **Painted**. Every look starts with Painted, 90% strength,
+  a 132 cm reach and **Neutral** pigment. This darkens the reflected light in its existing
+  colour. Choose a different **Pigment** to tint the wash. **Wash reach** sets how far the shade spreads across
+  each surface. Strokes follow the joins and overlap where two joins meet. **AO brushwork**
+  controls how broken the transition looks, and **AO brush size** changes the size of the marks.
+  **Picture → Brushwork** scales the marks along with the rest of the painting.
   In **Debug → Rendering**, try **AO only** to see the wash against white or **Grayscale** to check the final values.
   Both views clear on reload. **Reset wall occlusion** restores the look's settings for this section.
   **Lighting → Sun height** changes the direct light across the same joints.
@@ -704,7 +728,7 @@ Select a preset to adopt the new lighting and mist.
     dabs (0–100%, initially 65%). **Dab variation** (0–100%, initially 90%) groups the marks into
     irregular clusters with broader pools between them. At 0% the spacing stays regular.
     Turn off the wash to keep the settings and see the smooth shadow.
-    The cloud watercolour controls work independently.
+    The cloud **Contour strokes** controls work independently.
   - **Sun intensity** sets direct light on buildings, characters and haze from 0 to 200% (123% in Clear day).
     The exposure meter and cloud palette stay fixed. **Cloud shadow strength** sets how much of the
     sun a cloud can block on surfaces and in the intervening air from 0 to 100% (30% in Clear day).
@@ -766,7 +790,7 @@ Select a preset to adopt the new lighting and mist.
   brighter, the extra lift in deep shade can bring its brightness up to the equivalent of
   160% density without adding more tint. At 0%, both receive the same density. The city uses brightness
   relative to daylight at the current hour. Clouds carry their shade from the lighting pass.
-- **Light in the air.** Distance haze, cloud-top mist and upper atmosphere add together along the view to each
+- **Light in the air.** Distance haze, ground haze, cloud-top mist and upper atmosphere add together along the view to each
   visible surface. The same air softens diffuse colour and specular highlights before bloom.
   Sunlight scatters more strongly looking toward the sun. Buildings and clouds block some
   of that light along the view, while skylight continues to fill the mist. Distance haze

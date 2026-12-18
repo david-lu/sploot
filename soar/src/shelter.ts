@@ -109,12 +109,27 @@ const VOLUME = /* glsl */ `
   varying vec3 vShelter;
   flat varying vec3 vWallExtent;
   flat varying vec2 vWallX;
+  flat varying vec2 vSlabAbove;
 `;
 
 const SHELTER_GLSL = /* glsl */ `
   #define CITY_SHELTER
   ${CITY_SHADOW_GLSL}
   uniform highp sampler3D tShelter;
+  // The volume ends at the broken roof of one model. In a stack the
+  // next model starts with a broad floor. Estimate its share of the sky
+  // from the gap below it and the distance inside its nearest open edge.
+  float slabShelter() {
+    float gap = (vSlabAbove.x - vShelter.y) * vWallExtent.y;
+    if (vSlabAbove.y <= 0.0 || gap < 0.0) return 0.0;
+    vec2 inset = (vSlabAbove.y - abs(vShelter.xz - 0.5)) * vWallExtent.xz;
+    float span = min(vWallExtent.x, vWallExtent.z);
+    float edge = min(inset.x, inset.y);
+    float cover = smoothstep(-0.045 * span, 0.03 * span, edge);
+    float reach = 0.32 * span + max(0.0, edge);
+    return cover * (1.0 - smoothstep(0.0, reach, gap));
+  }
+
   vec3 wallNormal(vec3 viewN) {
     vec3 worldN = viewN * mat3(viewMatrix);
     return vec3(dot(worldN.xz, vWallX), worldN.y, dot(worldN.xz, vec2(-vWallX.y, vWallX.x)));
@@ -149,8 +164,9 @@ export function bindShelter(shader: THREE.WebGLProgramParametersWithUniforms, sh
   Object.assign(shader.uniforms, shelter.shadows);
   shader.uniforms.shelterUV = { value: unpack ? shelter.toUV.clone().multiply(unpack) : shelter.toUV };
   shader.uniforms.tShelter = { value: shelter.texture };
-  shader.vertexShader = 'uniform mat4 shelterUV;\n' + VOLUME + shader.vertexShader.replace(
+  shader.vertexShader = 'uniform mat4 shelterUV;\nattribute vec2 slabAbove;\n' + VOLUME + shader.vertexShader.replace(
     '#include <fog_vertex>', `
+    vSlabAbove = slabAbove;
     vShelter = (shelterUV * vec4(${unpack ? 'position' : 'mix(position, b, edgeT)'}, 1.0)).xyz;
     // Recover the scale and turn of the volume for both wall contacts
     // and sunlight, including the instance's non-uniform stretch.

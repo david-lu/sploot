@@ -77,7 +77,11 @@ const LIT_FIELDS = [...WEATHER_FIELDS, ...LIGHTING_FIELDS] as const;
 const FACADE_FIELDS = [...LIT_FIELDS, 'facadeContrast'] as const;
 const EDGE_FIELDS = [...FACADE_FIELDS, 'edgeOpacity'] as const;
 const PLANT_FIELDS = [...EDGE_FIELDS, 'plantShadows'] as const;
-const LINK_FIELDS = [...PLANT_FIELDS, 'cloudRoundness'] as const;
+const ROUNDNESS_FIELDS = [...PLANT_FIELDS, 'cloudRoundness'] as const;
+const COLOUR_STROKE_FIELDS = ['cloudColourStrokes', 'cloudColourOpacity'] as const;
+const STROKE_FIELDS = [...ROUNDNESS_FIELDS, ...COLOUR_STROKE_FIELDS] as const;
+const GROUND_HAZE_FIELDS = ['groundHaze', 'groundHazeStart', 'groundHazeCeiling'] as const;
+const LINK_FIELDS = [...STROKE_FIELDS, ...GROUND_HAZE_FIELDS] as const;
 
 // Only the settings themselves travel. The editor's restore history, storage
 // metadata and unrelated debug fields all stay on the sender's device.
@@ -104,7 +108,9 @@ export function settingsFile(o: Options, personal: boolean) {
 }
 export async function settingsCode(o: Options, personal: boolean) {
   const state = snapshot(o, personal);
-  const keys = o.cloudRoundness !== CLEAR.cloudRoundness ? LINK_FIELDS
+  const keys = GROUND_HAZE_FIELDS.some(k => o[k] !== CLEAR[k]) ? LINK_FIELDS
+    : COLOUR_STROKE_FIELDS.some(k => o[k] !== CLEAR[k]) ? STROKE_FIELDS
+    : o.cloudRoundness !== CLEAR.cloudRoundness ? ROUNDNESS_FIELDS
     : o.plantShadows ? PLANT_FIELDS
     : o.edgeOpacity !== 0.5 ? EDGE_FIELDS
     : o.facadeContrast !== CLEAR.facadeContrast ? FACADE_FIELDS
@@ -158,8 +164,10 @@ function readSnapshot(data: Record<string, unknown> | null, inRange: InRange) {
   if (!('edgeOpacity' in fields)) fields.edgeOpacity = 0.5;
   if (!('plantShadows' in fields)) fields.plantShadows = CLEAR.plantShadows;
   if (!('cloudRoundness' in fields)) fields.cloudRoundness = CLEAR.cloudRoundness;
-  if (LIGHTING_FIELDS.every(k => !(k in fields))) {
-    for (const k of LIGHTING_FIELDS) fields[k] = CLEAR[k];
+  for (const group of [GROUND_HAZE_FIELDS, COLOUR_STROKE_FIELDS, LIGHTING_FIELDS]) {
+    if (group.every(k => !(k in fields))) {
+      for (const k of group) fields[k] = CLEAR[k];
+    }
   }
   if (!readFields(look, s.look)) return null;
   const awayHaze = copyViewHaze(look);
@@ -229,7 +237,8 @@ export async function openSettingsCode(code: string, inRange: InRange) {
   }
   const values = data.soar.look;
   if (!Array.isArray(values)) return null;
-  const keys = [LINK_FIELDS_V1, WEATHER_FIELDS, LIT_FIELDS, FACADE_FIELDS, EDGE_FIELDS, PLANT_FIELDS, LINK_FIELDS].find(fields => fields.length === values.length);
+  const keys = [LINK_FIELDS_V1, WEATHER_FIELDS, LIT_FIELDS, FACADE_FIELDS, EDGE_FIELDS, PLANT_FIELDS,
+    ROUNDNESS_FIELDS, STROKE_FIELDS, LINK_FIELDS].find(fields => fields.length === values.length);
   if (!keys) return null;
   data.soar.look = Object.fromEntries(keys.map((key, i) => [key, values[i]]));
   return restore(data, inRange);

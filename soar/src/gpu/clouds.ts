@@ -138,7 +138,7 @@ export class Clouds {
         depthStencil,
       })
     );
-    const raw = device.createBindGroupLayout({ entries: [image(0), image(1), image(2), image(3)] });
+    const raw = device.createBindGroupLayout({ entries: [image(0), image(1), image(2), image(3), image(7, '3d')] });
     this.resolve = device.createRenderPipeline({
       label: 'Cloud pigment, coverage and layer depths',
       layout: device.createPipelineLayout({ bindGroupLayouts: [frame, raw, lighting] }),
@@ -213,7 +213,16 @@ export class Clouds {
     const attachments: GPURenderPassColorAttachment[] = [colour, data, make('rgba8unorm', 4), make('rg16float', 4)].map(
       (view, i) => ({ view, resolveTarget: [unpainted, rawDist, drag, near][i], loadOp: 'clear', storeOp: 'discard' })
     );
-    const source = bind(this.device, this.resolve.getBindGroupLayout(1), unpainted, near, drag, rawDist);
+    const source = this.device.createBindGroup({
+      layout: this.resolve.getBindGroupLayout(1),
+      entries: [
+        { binding: 0, resource: unpainted },
+        { binding: 1, resource: near },
+        { binding: 2, resource: drag },
+        { binding: 3, resource: rawDist },
+        { binding: 7, resource: this.dabs },
+      ],
+    });
     const pigment = fast ? unpainted : make('rgba16float'),
       dist = fast ? rawDist : make('rgba16float'),
       close = fast ? near : make('rg16float');

@@ -12,7 +12,7 @@ import { leafBrush } from '../garden';
 import { plasterTexture, stippleTexture, washField } from '../plaster';
 
 const uniformStride = 256;
-type WorldPass = 'buildingDepth' | 'meshColour' | 'effectColour' | 'particleColour' | 'boltColour' | 'pencilColour';
+type WorldPass = 'buildingDepth' | 'meshColour' | 'effectColour' | 'particleColour' | 'boltColour' | 'pencilDepth' | 'pencilColour';
 type Material = THREE.Material & {
   color?: THREE.Color;
   map?: THREE.Texture;
@@ -211,12 +211,12 @@ export class SceneDraw {
   }
 
   private pipeline(cullMode: GPUCullMode, entryPoint: WorldPass, additive = false, lines = false) {
-    const depthOnly = entryPoint === 'buildingDepth';
-    const pencil = entryPoint === 'pencilColour';
+    const depthOnly = entryPoint === 'buildingDepth' || entryPoint === 'pencilDepth';
+    const pencil = entryPoint === 'pencilColour' || entryPoint === 'pencilDepth';
     const bolt = entryPoint === 'boltColour';
     const transparent = pencil || bolt || entryPoint === 'effectColour' || entryPoint === 'particleColour';
-    const shaded = pencil || entryPoint === 'meshColour' || entryPoint === 'effectColour';
-    const cachedSun = this.cachedSun && (pencil || entryPoint === 'meshColour');
+    const shaded = (pencil && !depthOnly) || entryPoint === 'meshColour' || entryPoint === 'effectColour';
+    const cachedSun = this.cachedSun && shaded && (pencil || entryPoint === 'meshColour');
     const key =
       cullMode +
       ' ' +
@@ -249,7 +249,7 @@ export class SceneDraw {
         primitive: { cullMode, topology: lines ? 'line-list' : 'triangle-list' },
         multisample: { count: pencil ? 1 : 4 },
         depthStencil: pencil
-          ? undefined
+          ? { format: 'depth32float', depthWriteEnabled: depthOnly, depthCompare: depthOnly ? 'greater' : 'equal' }
           : { format: 'depth32float', depthWriteEnabled: !transparent, depthCompare: 'greater-equal' },
       });
       this.pipelines.set(key, pipeline);
@@ -496,6 +496,7 @@ export class SceneDraw {
   drawLines(
     encoder: GPUCommandEncoder,
     view: GPUTextureView,
+    pencilDepth: GPUTextureView,
     frame: GPUBindGroup,
     lighting: GPUBindGroup,
     depth: GPUBindGroup
@@ -503,11 +504,13 @@ export class SceneDraw {
     if (!this.lines.length || this.mask) return;
     const pass = encoder.beginRenderPass({
       label: 'Building edges',
+      depthStencilAttachment: { view: pencilDepth, depthLoadOp: 'clear', depthClearValue: 0, depthStoreOp: 'discard' },
       colorAttachments: [{ view, loadOp: 'load', storeOp: 'store' }],
     });
     pass.setBindGroup(0, frame);
     pass.setBindGroup(2, lighting);
     pass.setBindGroup(3, depth);
+    this.draw(pass, false, -1, this.lines, true);
     this.draw(pass, false, -1, this.lines);
     pass.end();
   }
@@ -541,7 +544,7 @@ export class SceneDraw {
             ? 'front'
             : 'back';
       let pipeline: GPURenderPipeline;
-      if (kind === Kind.Pencil && cascade < 0) pipeline = this.pipeline('back', 'pencilColour');
+      if (kind === Kind.Pencil && cascade < 0) pipeline = this.pipeline('back', depthOnly ? 'pencilDepth' : 'pencilColour');
       else if (kind === Kind.Bolt && cascade < 0) pipeline = this.pipeline('none', 'boltColour');
       else if (cascade < 0) {
         const entry = depthOnly

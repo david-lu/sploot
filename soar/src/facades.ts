@@ -64,6 +64,7 @@ export class BakedFacades {
         facade.matrixWorld.copy(mesh.userData.unpack);
         const geometry = facade.geometry.applyMatrix4(facade.matrixWorld.clone().invert());
         geometry.setAttribute('fade', original.geometry.getAttribute('fade'));
+        geometry.setAttribute('slabAbove', original.geometry.getAttribute('slabAbove'));
         geometry.setAttribute('washScale', original.geometry.getAttribute('washScale'));
         baked = { geometry, material: makeMaterial(facade) };
       }

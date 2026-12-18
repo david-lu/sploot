@@ -325,7 +325,7 @@ fn hazeLight(ray: vec3f, metres: f32, centre: f32, share: f32, phase: f32) -> ve
 
 // Clip to the actual entry and exit of the bank. The sample distances
 // stay fixed at the entry even when an intervening roof moves across it.
-fn cloudHazePath(ray: vec3f, metres: f32, away: f32) -> vec2f {
+fn bankMistPath(ray: vec3f, metres: f32, away: f32) -> vec2f {
   let layer = mix(f.mist,f.mistAway,away);
   let distances = mix(f.ranges.xy,f.ranges.zw,away);
   if f.sea.w==0. || max(layer.x,layer.y)<=0. { return vec2f(0); }
@@ -362,6 +362,18 @@ fn cloudHazePath(ray: vec3f, metres: f32, away: f32) -> vec2f {
     }
   }
   return sum;
+}
+// As in haze.ts, add the first moment of the vertical drop to the bank
+// mist. Keep level views clear and stop at the bottom of the city.
+fn cloudHazePath(ray: vec3f, metres: f32, away: f32) -> vec2f {
+  let bank = bankMistPath(ray,metres,away);
+  if f.groundHaze.y<=0. || f.groundHaze.x<=0. || ray.y>=0. { return bank; }
+  let entry = max(f.eye.y-f.groundHaze.x,0.);
+  let drop = min(-ray.y*metres,f.eye.y)-entry;
+  if drop<=0. { return bank; }
+  let fraction = drop/f.groundHaze.x;
+  let centre = (entry+(2./3.)*drop)/-ray.y;
+  return bank+f.groundHaze.y*fraction*fraction*vec2f(1.,centre);
 }
 fn upperHazePath(y: f32, metres: f32) -> vec2f {
   let h = f.eye.y-f.height.z;

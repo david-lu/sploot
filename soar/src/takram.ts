@@ -207,6 +207,7 @@ function pencilDepthMask() {
       }`,
     fragmentShader: 'void main() { gl_FragColor = vec4(0.0); }',
   }));
+  mesh.renderOrder = -1; // Clear non-actor depth before the opaque pencil depth draws.
   mesh.layers.set(EDGE_LAYER);
   mesh.frustumCulled = false;
   return mesh;
@@ -827,6 +828,7 @@ export class Picture extends Lighting {
   }
   playerAt(x: number, y: number, z: number, on: boolean, soldiers = false) {
     this.clouds.uniforms.get('cloudHazePlayer')!.value.set(x, y, z);
+    this.clouds.haze.setPlayerAltitude(y);
     if (!this.player) return;
     this.player.at.set(x, y, z);
     this.player.on = on;

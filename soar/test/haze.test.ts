@@ -13,6 +13,24 @@ describe('cloud-top haze', () => {
 });
 
 describe('haze by distance', () => {
+  it('fades ground haze only as the player climbs, including after live edits', () => {
+    const effect = new DistanceHaze();
+    const layer = effect.uniforms.groundHaze.value;
+    effect.setGroundHaze(0.86, 950, 1150);
+    for (const [altitude, fraction] of [
+      [600, 0], [1150, 0], [1400, 7 / 27], [1525, 0.5], [1650, 20 / 27], [1900, 1], [3000, 1], [1150, 0],
+    ]) {
+      effect.setPlayerAltitude(altitude);
+      expect(layer.x).toBe(950);
+      expect(layer.y).toBeCloseTo(-Math.log(0.14) * fraction);
+    }
+    effect.setGroundHaze(1, 1250, 600);
+    expect(layer.y).toBeGreaterThan(1);
+    expect(Number.isFinite(layer.y)).toBe(true);
+    effect.setGroundHaze(0, 1250, 600);
+    expect(layer.y).toBeCloseTo(0);
+  });
+
   it('keeps upper air independent of distance and height falloff, including at full strength', () => {
     const effect = new DistanceHaze();
     const upper = effect.uniforms.upperHaze.value;

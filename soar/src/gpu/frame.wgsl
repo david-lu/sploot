@@ -90,7 +90,9 @@ struct Frame {
   cloudRay: vec4f,  // cloud cover light direction and maximum receiver distance
   roofMin: array<vec4f,8>,
   roofMax: array<vec4f,8>,
-  blur: vec4f,      // maximum radius in pixels, enabled, short paint kernel
+  blur: vec4f,      // maximum radius in pixels, enabled, short paint kernel, low deck curvature scale
+  groundHaze: vec2f, // ceiling and optical depth at the player’s altitude
+  colourStroke: vec2f, // preset transition width and optional stroke opacity
   school: vec4f,    // grid width, active samples, response, individual fish lighting
 }
 @group(0) @binding(0) var<uniform> f: Frame;

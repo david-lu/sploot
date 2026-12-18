@@ -177,6 +177,7 @@ export class Geometry {
       version(matrix) +
       version(colour) +
       version(a.fade) +
+      version(a.slabAbove) +
       version(a.aOffset) +
       version(a.aHead) +
       version(a.root) +
@@ -245,6 +246,12 @@ export class Geometry {
           read(data, j + 8, a.m2, i);
           read(data, j + 12, a.m3, i);
           break;
+      }
+      // A negative affine w marks a stacked storey. Carry the half-width
+      // there and the seat height in its otherwise opaque tint.
+      if (a.slabAbove && a.slabAbove.getY(i) > 0) {
+        data[j + 15] = -a.slabAbove.getY(i);
+        data[j + 19] = a.slabAbove.getX(i);
       }
       // Store facade scale in the unused affine row of the instance.
       if (a.washScale) {

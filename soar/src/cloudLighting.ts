@@ -6,6 +6,8 @@ export const CLOUD_DIRECTION_GLSL = /* glsl */ `
   }
 `;
 
+export const PRESET_TRANSITION_WIDTH = 1.3;
+
 export const CLOUD_LIGHTING_GLSL = /* glsl */ `
   ${CLOUD_DIRECTION_GLSL}
   uniform vec3 toonRamp[4], awayRamp[5];
@@ -16,6 +18,12 @@ export const CLOUD_LIGHTING_GLSL = /* glsl */ `
   }
   float awayBandSoftness(float away) {
     return directionalClouds * away * cloudAwaySoftness;
+  }
+  // Give the preset's shadow and half-tone transitions 30% more room
+  // about their original centres. Edited ramps own their blend widths.
+  float cloudTransition(float low, float high, float value, float custom) {
+    float extra = 0.5 * (${PRESET_TRANSITION_WIDTH} - 1.0) * (high - low) * (1.0 - custom);
+    return smoothstep(low - extra, high + extra, value);
   }
   // Widen the last blend around its centre. Distant banks already have
   // a broader transition, so they need less extra feathering.

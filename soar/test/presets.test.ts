@@ -4,7 +4,7 @@ import { applyQuality, currentQuality, QUALITY_KEYS, QUALITY_NAMES, QUALITY_PRES
 import { AWAY_KEYS, CLOUD_LIGHT_DEFAULTS, awayColoursAt } from '../src/lookColours';
 import { CLOUD_HAZE } from '../src/cloudHaze';
 import { newCloudGradient } from '../src/cloudGradient';
-import { HAZE_HEIGHT, hazeFromDensity, presetHaze, validHazeProfile } from '../src/haze';
+import { GROUND_HAZE, HAZE_HEIGHT, hazeFromDensity, presetHaze, validHazeProfile } from '../src/haze';
 import * as v3 from '../src/looksV3';
 import * as legacy from '../src/legacyLooks';
 import { BUILDING_LIGHT_DEFAULTS, LIGHT_AND_SHADE } from '../src/shadowColour';
@@ -81,9 +81,10 @@ describe('quality presets', () => {
 describe('painted presets', () => {
   const textureDefaults = {
     edgeOpacity: 0.36, plantShadows: false,
-    wallAO: 'Painted', wallStrength: 0.72, wallReach: 0.67, wallBrush: 1.18, wallBrushSize: 1.24, wallPigment: 'Indigo',
+    wallAO: 'Painted', wallStrength: 0.9, wallReach: 1.32, wallBrush: 1.36, wallBrushSize: 1.85, wallPigment: 'Neutral',
     shadowBrush: true, shadowBrushAmount: 0.8, shadowBrushSize: 1, shadowBrushSoft: 0.65, shadowBrushVariation: 0.9,
     cloudRoundness: 0.5, cloudTextureStrength: 1, cloudTextureSize: 1, cloudWatercolour: true,
+    cloudColourStrokes: false, cloudColourOpacity: 0.4,
     cloudEdgeWash: 1, cloudBleed: 0.07, cloudBleedJitter: 0.55, cloudFoldWash: 0.58,
     cloudEdgeTextureSize: 1.12, cloudEdgeSizeJitter: 1, cloudEdgeBlur: 0.12, cloudEdgeBlurJitter: 0.36, cloudWashVariation: 0.86,
   };
@@ -641,10 +642,14 @@ describe('painted presets', () => {
   it('loads earlier lighting defaults, keeps edited sliders including zeroes and resets them on preset selection', () => {
     const saved: Record<string, unknown> = { ...CLEAR, cloudPalette: 'Clear day', cloudRev: PALETTE_REV };
     for (const key of Object.keys(LIGHT_AND_SHADE)) delete saved[key];
+    delete saved.groundHaze;
+    delete saved.groundHazeStart;
+    delete saved.groundHazeCeiling;
     upgradeLighting(saved);
     expect(saved).toMatchObject(CLEAR);
 
     const edits = {
+      groundHaze: 0, groundHazeStart: 1900, groundHazeCeiling: 770,
       sunIntensity: 0, buildingSpecular: 0, cloudShadowStrength: 0, cloudShadeMix: 0, skyHazeMix: 0, localShadowDepth: 0, localShadowStart: 2000,
       lightSkyFade: 5400, skyShadowContrast: 0, skyShadowFill: 0, hazeLiftLimit: 0,
     };
@@ -689,6 +694,7 @@ describe('painted presets', () => {
     const original = structuredClone(options);
     upgradeLighting(options);
     expect(options).toEqual({ ...original, cloudPalette: 'v3:Morning mist', rain: 0, wetness: 0,
+      ...GROUND_HAZE,
       specularity: 1, upperAtmosphere: 0, upperAltitude: 650, ...textureDefaults, edgeOpacity: 0.5, ...HAZE_HEIGHT,
       ...BUILDING_LIGHT_DEFAULTS, ...CLOUD_LIGHT_DEFAULTS, ...awayColoursAt(original.sunHeight),
       directionalSky: 0, directionalHaze: 0, sunSpread: 60, horizonScale: 1, hazeHighlightFade: 0, buildingBounce: 0, distantWisps: 1 });
@@ -765,6 +771,7 @@ describe('painted presets', () => {
       const custom = { ...previous, ...edit };
       upgradeLighting(custom);
       expect(custom).toEqual({ ...previous, ...edit, cloudPalette: 'v3:Clear day', rain: 0, wetness: 0,
+        ...GROUND_HAZE,
         specularity: 1, upperAtmosphere: 0, upperAltitude: 650, ...textureDefaults, edgeOpacity: 0.5, ...HAZE_HEIGHT,
         ...BUILDING_LIGHT_DEFAULTS, ...CLOUD_LIGHT_DEFAULTS, ...awayColoursAt(previous.sunHeight),
         directionalSky: 0, directionalHaze: 0, sunSpread: 60, horizonScale: 1, hazeHighlightFade: 0, buildingBounce: 0, distantWisps: 1 });

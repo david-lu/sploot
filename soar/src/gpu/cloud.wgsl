@@ -155,11 +155,11 @@ fn distantSea(ray: vec3f, v: HazeView, horizon: vec4f) -> vec4f {
   }
   let crest = mix(f.ramp[3].rgb,f.away[3].rgb,share);
   let ink = mix(f.ramp[1].rgb,f.away[1].rgb,share);
-  let exposed = smoothstep(-.46,.24,light);
+  let exposed = cloudTransition(-.46,.24,light,0.);
   var shade = mix(mix(f.ramp[0].rgb,f.away[0].rgb,share),ink,exposed);
   shade += max(vec3f(0),mix(ink,f.anti.rgb,.55)-shade)*(away*f.softness.w*exposed);
   let lit = mix(fogInk(ray),crest,cloudHighlight(.26,.65,light,share*f.softness.z));
-  let sun = mix(smoothstep(.03,.3,light),smoothstep(-.08,.62,light),away*f.softness.x);
+  let sun = mix(cloudTransition(.03,.3,light,0.),cloudTransition(-.08,.62,light,0.),away*f.softness.x);
   var c = mix(shade,max(shade,lit),sun);
   if custom>0. {
     let world = vec3f(p.x,f.sea.x+height*f.sea.y,p.y);
@@ -198,11 +198,11 @@ fn skylineLayer(ray: vec3f, pixel: vec2f, v: HazeView, horizon: vec4f) -> vec4f 
     let brush = dapple(p,.002/(f.pigment.y*f.edgeBrush.x),foot,0.);
     light += 1.35*(brush-.5)*edge*f.folds.z*f.pigment.x*bank*(1.-custom);
   }
-  let exposed = smoothstep(-.68,.18,light);
+  let exposed = cloudTransition(-.68,.18,light,0.);
   var shade = mix(deep,ink,exposed);
   shade += max(vec3f(0),mix(ink,f.anti.rgb,.55)-shade)*(away*f.softness.w*exposed);
   let lit = mix(fogInk(ray),crest,cloudHighlight(.24,.58,light,share*f.softness.z));
-  let sun = mix(smoothstep(.04,.25,light),smoothstep(-.08,.62,light),away*f.softness.x);
+  let sun = mix(cloudTransition(.04,.25,light,0.),cloudTransition(-.08,.62,light,0.),away*f.softness.x);
   var cloud = mix(shade,max(shade,lit),sun);
   if custom>0. && bank>0. {
     cloud = mix(cloud,bandPaint(0,bandValue(exposed,light,away),share,p,foot,true).rgb,custom);
@@ -245,6 +245,13 @@ fn background(d: vec3f) -> vec3f {
   return c;
 }
 
+// Widen the shadow and half-tone boundaries around their original centres.
+// Custom ramps and the final highlight retain their own widths.
+fn cloudTransition(low: f32, high: f32, value: f32, custom: f32) -> f32 {
+  let extra = .5*(f.colourStroke.x-1.)*(high-low)*(1.-custom);
+  return smoothstep(low-extra,high+extra,value);
+}
+
 struct Ball { centre: vec4f, radii: vec4f, form: vec4f, extent: vec4f }
 @group(1) @binding(0) var<storage, read> balls: array<Ball>;
 @group(1) @binding(1) var<storage, read> puffDirections: array<vec4f>;
@@ -254,7 +261,7 @@ struct PuffVertex {
   @location(1) normal: vec3f,
   @location(2) form: vec3f,
   @location(3) facing: f32,
-  @location(4) @interpolate(flat) bank: vec3f,
+  @location(4) @interpolate(flat) bank: vec4f,
   @location(5) @interpolate(flat) centre: vec3f,
   @location(6) lighting: vec4f,
   @location(7) pressure: vec4f,
@@ -311,13 +318,14 @@ fn curvedPuff(b: Ball, first: vec4f, last: vec4f, scale: vec3f, r: f32) -> PuffP
   var n: vec3f;
   var facing: f32;
   if a.w<0. {
+    let curve = lod*quality*select(f.blur.w,1.,b.radii.w>0.);
     let fine = curvedPuff(b,e,a,scale,r);
     p = fine.p;
     n = fine.n;
     facing = fine.facing;
-    if lod*quality < -1.65*a.w {
+    if curve < -1.65*a.w {
       let coarse = curvedPuff(b,coarseB,coarseA,scale,r);
-      let t = smoothstep(-a.w,-1.65*a.w,lod*quality);
+      let t = smoothstep(-a.w,-1.65*a.w,curve);
       p = mix(coarse.p,p,t);
       n = mix(coarse.n,n,t);
       facing = mix(coarse.facing,facing,t);
@@ -339,7 +347,7 @@ fn curvedPuff(b: Ball, first: vec4f, last: vec4f, scale: vec3f, r: f32) -> PuffP
     n = mix(.5*(na+nb),n,t);
     facing = mix(.5*(fa+fb),facing,t);
   }
-  let bank = vec3f(b.form.y,b.radii.w,r);
+  let bank = vec4f(b.form.y,b.radii.w,r,r/max(b.extent.x,b.extent.z));
   var result = PuffVertex(f.vp*vec4f(p,1),p,n,(p-b.form.xyz)/b.extent.xyz,facing,bank,b.form.xyz,vec4f(0),vec4f(0));
   if fastLighting {
     let eye = p-f.eye.xyz;
@@ -462,10 +470,10 @@ fn bankVisibility(p: vec3f, dist: f32) -> f32 {
 fn cloudTones(light: f32, feather: f32, width: f32, soft: f32) -> vec3f {
   let penumbra = .22*f.pigment.w;
   let edge = feather+.07*soft;
-  var sun = mix(smoothstep(-.32-penumbra,.45+penumbra,light),smoothstep(.055-edge,.055+edge,light),.82);
-  sun = mix(sun,smoothstep(-.08-feather,.84+feather,light),width);
+  var sun = mix(cloudTransition(-.32-penumbra,.45+penumbra,light,0.),cloudTransition(.055-edge,.055+edge,light,0.),.82);
+  sun = mix(sun,cloudTransition(-.08-feather,.84+feather,light,0.),width);
   let shoulder = .6*feather+.14*soft;
-  let face = smoothstep(.28-shoulder,.33+shoulder,light);
+  let face = cloudTransition(.28-shoulder,.33+shoulder,light,0.);
   let peak = cloudHighlight(.63-.55*feather,.67+.55*feather,light,soft);
   let highlight = smoothstep(.37,.96,light);
   return vec3f(sun,face,.02*face+.62*peak+.32*highlight*highlight);
@@ -497,7 +505,8 @@ fn cloudPaint(v: PuffVertex, ray: vec3f, dist: f32, foot: f32) -> CloudPigment {
   // read a finer patch of the field to keep its shallow folds visible.
   let close = f.transition.w*(1.-smoothstep(175.,670.,dist));
   let sea = close*deck;
-  let joint = mix(.53,.21,deck)*close;
+  let merge = close*(1.-smoothstep(.65,1.,v.bank.w))*max(f.cloud.z,nearby(dist));
+  let joint = mix(mix(.53,.21,deck)*close,1.,merge);
   var nb = ns;
   if f.transition.w>0. {
     var q = p;
@@ -506,11 +515,11 @@ fn cloudPaint(v: PuffVertex, ray: vec3f, dist: f32, foot: f32) -> CloudPigment {
       let curl = textureSampleLevel(detail,repeatLinear,sweep/vec3f(430,140,215),0);
       q += (base+.48*sea)*(curl.gra-.5)*vec3f(120,66,135);
     }
-    let u = unionFacing(q,max(underside,.72*(1.-deck)+.97*sea)*(1.-.38*base));
+    let u = unionFacing(q,max(underside,.72*(1.-deck)+.97*sea-.33*deck*merge)*(1.-.38*base));
     nb = normalize(mix(ns,u.xyz,mix(f.transition.w,1.,max(base,joint))*smoothstep(.03,.12,u.w)));
     nb = normalize(nb-vec3f(0,.18*base,0));
   }
-  let form = mix(.39,.16,underside)*(1.-.24*sea)*normalize(v.form);
+  let form = mix(.39,.16,underside)*(1.-.24*sea)*normalize(v.form)*(1.-merge);
   let n = normalize(nb+form+mix(.20,.38,underside)*(1.-base)*(1.-joint)*ns);
   let diffuse = dot(n,f.sun.xyz);
   let ndv = saturate(dot(n,-ray));
@@ -558,8 +567,8 @@ fn cloudPaint(v: PuffVertex, ray: vec3f, dist: f32, foot: f32) -> CloudPigment {
     light -= loss*blocked;
   }
   let sun = tones.x;
-  let shade = .1*dark+.25*smoothstep(.24,.56,dark)+.39*smoothstep(.20,.49,dark)+.26*smoothstep(.49,.73,dark);
-  let sideShade = .08*dark+.48*smoothstep(.20,.37,dark)+.44*smoothstep(.43,.62,dark);
+  let shade = .1*dark+.25*cloudTransition(.24,.56,dark,custom)+.39*cloudTransition(.20,.49,dark,custom)+.26*cloudTransition(.49,.73,dark,custom);
+  let sideShade = .08*dark+.48*cloudTransition(.20,.37,dark,custom)+.44*cloudTransition(.43,.62,dark,custom);
   // Separate open shoulders from the sheltered creases even when the
   // whole bank is out of the sun. Keep the reflected light in shade ink.
   let folds = smoothstep(.03,1.04,.12+.44*exposed+.18*diffuse+.31*n.y+.11*open-.28*cover);
@@ -568,7 +577,7 @@ fn cloudPaint(v: PuffVertex, ray: vec3f, dist: f32, foot: f32) -> CloudPigment {
   if f.pigment.z>=.5 {
     let bands = max(1.,f.pigment.z-1.);
     let x = level*bands;
-    banded = select(.5,(floor(x)+smoothstep(.42,.58,fract(x)))/bands,f.pigment.z>=1.5);
+    banded = select(.5,(floor(x)+cloudTransition(.42,.58,fract(x),0.))/bands,f.pigment.z>=1.5);
   }
   let deepInk = mix(f.ramp[0].rgb,f.away[0].rgb,share);
   var shadeInk = mix(f.ramp[1].rgb,f.away[1].rgb,share);
@@ -742,24 +751,26 @@ fn strokePressure(v: PuffVertex, n: vec3f, dist: f32, foot: f32, deck: f32, sun:
     breadth = bleedScale(v.p);
     pigment = dapple(v.p,unit,foot,f.edgeWash.w*(1.-smoothstep(.51,.76,moisture)));
     sheenDabs = f.folds.z*(2.*smoothstep(.34,.66,pigment)-1.);
-    let close = 1.-smoothstep(110.,460.,dist);
+    let close = 1.-smoothstep(215.,655.,dist);
     if close>0. {
-      let fine = unit*4.5;
-      let q = edgePoint(v.p,fine);
+      let fine = unit*4.1;
+      var p = vec3f(v.p.x+.42*v.p.z,v.p.y,v.p.z-.42*v.p.x);
+      p.y += 4.5*sin(.048*p.x+.08*p.y);
+      let q = edgePoint(p*vec3f(.30,1.1,.9),fine);
       let lod = log2(max(1.,foot*fine*f32(textureDimensions(water).x))+edgeBlur(v.p));
       let sweep = textureSampleLevel(water,repeatLinear,q,lod).r;
-      let tip = textureSampleLevel(water,repeatLinear,q.zyx*2.7,lod+1.43).r;
-      let pressure = 2.4*(sweep-.5)+1.6*(tip-.5);
+      let tip = textureSampleLevel(water,repeatLinear,q.zyx*2.5,lod+1.18).r;
+      let pressure = 2.*(sweep-.5)+1.4*(tip-.5);
       pigment = saturate(mix(pigment,.5+pressure,.76*close));
     }
-    let drops = 2.*smoothstep(.27,.73,pigment)-1.;
+    let drops = 2.*smoothstep(.19,.81,pigment)-1.;
     let amount = 1.-pow(1.-f.folds.z,2.2+1.6*deck);
     let stain = mix(.48,1.,smoothstep(.29,.55,moisture));
     drag = mix(drag,drops*stain,amount);
   }
   drag = mix(drag,bandDrag,custom)+bouncePressure;
   drag += 4.*f.material.x*sheenDabs*sheen*(1.-sheen);
-  drag *= smoothstep(106.,136.,dist);
+  drag *= smoothstep(48.,112.,dist);
   let pressure = clamp(drag*1.65*f.pigment.x,-1.,1.);
   return mix(neutral,vec4f((128.+127.*pressure)/255.,pigment,moisture,breadth),quality);
 }

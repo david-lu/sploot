@@ -8,7 +8,7 @@
   import { createRenderer } from '../src/takram';
   import { CityShadow } from '../src/cityShadow';
   import { buildingShelter, bindShelter } from '../src/shelter';
-  import { surfaceShadows } from '../src/shadowColour';
+  import { surfaceShadows, SHADOW_UNIFORMS } from '../src/shadowColour';
 
   const renderer = createRenderer();
   renderer.setSize(480, 240);
@@ -148,5 +148,29 @@
   const removed = draw(780, 1, 2, 500);
   check('replacing city geometry clears the old shadow',
     bakes === 4 && same(removed.open, clear.open) && same(removed.room, dark.room), [bakes, removed.open, removed.room]);
+
+  // Place a separate storey's base 3 m above this floor. The low sun
+  // clears the opening while the overhead sky is still obscured.
+  const slab = new THREE.Float32BufferAttribute(new Float32Array(2 * geo.attributes.position.count), 2);
+  geo.setAttribute('slabAbove', slab);
+  function stacked(height, width) {
+    for (let i = 0; i < slab.count; ++i) slab.setXY(i, height, width);
+    slab.needsUpdate = true;
+    return draw(8, 1, 0.3, 72);
+  }
+  const crown = stacked(0, 0), covered = stacked(0.75, 0.5), inset = stacked(0.75, 0.17);
+  check('upper storey reduces skylight only inside its footprint, without doubling existing shelter',
+    brightness(covered.open) < brightness(crown.open) - 3 && same(covered.room, crown.room)
+    && same(inset.open, crown.open), [crown.open, covered.open, inset.open, crown.room, covered.room]);
+  const depthSetting = SHADOW_UNIFORMS.windowDepth;
+  const savedDepth = depthSetting.value;
+  depthSetting.value = 0;
+  const clearFill = stacked(0.75, 0.5);
+  depthSetting.value = savedDepth;
+  sky.intensity = 0;
+  const beamOnly = stacked(0.75, 0.5), bareBeam = stacked(0, 0);
+  check('window depth controls fill while a low beam enters beneath the upper floor',
+    same(clearFill.open, crown.open) && same(beamOnly.open, bareBeam.open) && brightness(beamOnly.open) > 40,
+    [clearFill.open, crown.open, beamOnly.open, bareBeam.open]);
   output.textContent += 'Done';
 </script>

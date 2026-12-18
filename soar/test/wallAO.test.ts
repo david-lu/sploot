@@ -35,6 +35,36 @@ describe('wall occlusion', () => {
     expect(plane(4.57, 8, 5.7, 1)).toBeNull();
   });
 
+  it('widens the original wash once without changing custom brushes or lighting', () => {
+    const original = {
+      ...SKIES['Clear day'], cloudPalette: 'Clear day', cloudRev: PALETTE_REV, buildingRev: 3,
+      wallStrength: 0.72, wallReach: 0.67, wallBrush: 1.18, wallBrushSize: 1.24, wallPigment: 'Indigo', skyFill: 1.5,
+    };
+    const saved = { ...original };
+    upgradeLighting(saved);
+    expect(saved).toEqual({ ...original, ...WALL_AO });
+    for (const edit of [{ wallAO: 'Off' }, { wallAO: 'Smooth' }, { wallStrength: 0 }, { wallReach: 0.5 },
+      { wallBrush: 0 }, { wallBrushSize: 2 }, { wallPigment: 'Violet' }, { buildingRev: 4 }]) {
+      const custom = { ...original, ...edit };
+      upgradeLighting(custom);
+      expect(custom).toEqual({ ...original, ...edit });
+    }
+  });
+
+  it('removes the old indigo tint once and leaves edited wide brushes alone', () => {
+    const preset = { ...SKIES['Clear day'], cloudPalette: 'Clear day', cloudRev: PALETTE_REV, buildingRev: 4 };
+    const indigo = { ...preset, wallPigment: 'Indigo' };
+    const saved = { ...indigo };
+    upgradeLighting(saved);
+    expect(saved).toEqual(preset);
+    expect(saved.wallPigment).toBe('Neutral');
+    for (const edit of [{ wallReach: 1.2 }, { wallPigment: 'Violet' }, { buildingRev: 5 }]) {
+      const custom = { ...indigo, ...edit };
+      upgradeLighting(custom);
+      expect(custom).toEqual({ ...indigo, ...edit });
+    }
+  });
+
   it('softens the first facade preset once and preserves edited strengths', () => {
     const name = 'Apricot sky';
     for (const [buildingRev, facadeContrast, expected] of [[2, 0.7, 0.42], [2, 0, 0], [2, 0.55, 0.55], [3, 0.7, 0.7]]) {

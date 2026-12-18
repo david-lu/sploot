@@ -143,6 +143,29 @@
       && solid.slice(48, 272).every(a => a === 255) && pencil.some((a, x) => a > 0 && a < solid[x])
       && solid.every((a, x) => x >= 39 && x <= 280 || a === 0);
     output.textContent += `${opacity ? 'PASS' : 'FAIL'}  edge opacity from invisible through pencil to solid\n`;
+    // Keep both projected tips fixed as the right endpoint recedes.
+    // The centreline must sample the very same graphite in both views.
+    lines.matrixAutoUpdate = false;
+    lines.matrix.set(
+      4.375, 0, 0, 6.25,
+      -6.25, 1, 0, -13.5,
+      0, 0, 1, 0,
+      0, 0, 0, 1,
+    );
+    lines.matrixWorldNeedsUpdate = true;
+    const oblique = strokeRow(0, 0.5);
+    const grain = pencil.slice(55, 265).every((a, i) => Math.abs(a - oblique[i + 55]) <= 1);
+    strokeRow(0, 1);
+    const widths = [52, 160, 268].map(x => {
+      const pixels = new Uint8Array(16 * 12 * 4);
+      renderer.readRenderTargetPixels(target, x - 8, 94, 16, 12, pixels);
+      return pixels.reduce((sum, a, i) => sum + (i % 4 === 3 ? a : 0), 0) / (255 * 16);
+    });
+    const [near, mid, far] = widths;
+    const pressure = near > 4 && far > 1 && far < near * 0.55 && Math.abs(mid - 0.5 * (near + far)) < 0.35;
+    output.textContent += `${grain && pressure ? 'PASS' : 'FAIL'}  5–30 m pencil widths ${widths.map(x => x.toFixed(2)).join(' / ')} px, fixed grain ${grain}\n`;
+    lines.matrixAutoUpdate = true;
+    lines.updateMatrix();
     lines.geometry.setDrawRange(0, Infinity);
     test.setEdgeStyle(false, 8, 0, 0);
     // A live change must switch both the ribbon and its pencil stroke.
@@ -168,33 +191,55 @@
     const ridge = seam(new THREE.Matrix4().makeRotationX(-Math.PI / 12));
     check('30° convex bevel', sample(0), [[0.5, 0, 0.4], [0.5, 0.3, 0]]);
 
-    // Fold the same seam inward. The red face occupies more of the view,
-    // but each side supplies half its own lit colour at the point sampled.
+    // Both faces of a recess can be visible. Only the wall wash should
+    // mark their inward joint, irrespective of triangle order.
     ridge.visible = false;
     positions.setXYZ(5, 0, 2, 0);
-    const transform = new THREE.Matrix4().makeRotationX(Math.PI / 6);
-    const inside = seam(transform);
-    const red = Math.sqrt(3) / 4;
-    check('concave face average', sample(0), [[red, 0, 0.2], [red, 0.15, 0]]);
-    check('concave red side in shade', sample(-Math.sqrt(3)), [[0, 0, 0.4], [0, 0.3, 0]]);
-    check('concave blue and green side in shade', sample(Math.sqrt(3)), [[red, 0, 0], [red, 0, 0]]);
+    const inside = seam(new THREE.Matrix4().makeRotationX(Math.PI / 6));
+    visibility('concave fold with both faces visible', false, false);
     test.group.rotation.x = -Math.PI / 3;
     visibility('only first concave face toward camera', false, false);
     test.group.rotation.x = Math.PI / 2;
     visibility('only second concave face toward camera', false, false);
     test.group.rotation.x = 0;
 
-    // Render the surfaces separately, as in the game's world and pencil passes.
-    // A narrow lip hides just one side of the left half of the seam.
+    inside.visible = false;
+    geo.setIndex([3, 4, 5, 0, 1, 2]);
+    const reversed = seam(new THREE.Matrix4().makeRotationX(Math.PI / 6));
+    visibility('concave fold with faces reversed', false, false);
+    reversed.visible = false;
+
+    // Two translucent strokes cross in a single instanced draw. Reversing
+    // the instances must give the same centre as the near stroke alone.
+    positions.setXYZ(5, 0, -2, 0);
+    const transform = new THREE.Matrix4().makeRotationX(-Math.PI / 4);
+    const crossing = test.makeEdges(new THREE.Mesh(geo), 2);
+    crossing.lines.geometry.setDrawRange(0, 6);
+    const rear = new THREE.Matrix4().makeRotationY(Math.PI / 2).multiply(transform).setPosition(0, -0.25, 0);
+    function cross(order) {
+      crossing.lines.geometry.instanceCount = order.length;
+      order.forEach((front, i) => crossing.setInstance(i, front ? transform : rear,
+        new THREE.Color(front ? 0xff0000 : 0x00ff00)));
+      crossing.instances.needsUpdate = true;
+      renderSeam(0);
+      const pixels = new Uint8Array(4 * 4 * 4);
+      renderer.readRenderTargetPixels(target, 158, 98, 4, 4, pixels);
+      return pixels;
+    }
+    const nearOnly = cross([true]), farOnly = cross([false]);
+    const frontFirst = cross([true, false]), frontLast = cross([false, true]);
+    const crosses = nearOnly.some((v, i) => i % 4 === 0 && v > 20 && v < 235 && farOnly[i + 1] > 20);
+    const ordered = crosses && nearOnly.every((v, i) => frontFirst[i] === v && frontLast[i] === v);
+    output.textContent += `${ordered ? 'PASS' : 'FAIL'}  translucent crossing in either instance order\n`;
+    crossing.lines.visible = false;
+
+    // Render a convex corner and its surfaces separately, as in the game.
     const depth = new THREE.WebGLRenderTarget(320, 200, { depthTexture: new THREE.DepthTexture(320, 200), samples: 4 });
     test.drawEdgesAfterWorld(EDGE_LAYER, {
       tSceneDepth: { value: depth.depthTexture }, tCloudDist: { value: null }, tCloudNear: { value: null }, uRes: { value: new THREE.Vector2(320, 200) },
       uProjInv: { value: camera.projectionMatrixInverse },
     });
-    inside.visible = false;
-    // Reverse the order of the two triangles for the depth checks.
-    geo.setIndex([3, 4, 5, 0, 1, 2]);
-    seam(transform);
+    const outside = seam(transform);
     camera.layers.enable(EDGE_LAYER);
     const surfaces = new THREE.Scene(), material = new THREE.MeshBasicMaterial();
     const fold = new THREE.Mesh(geo, material);
@@ -218,7 +263,7 @@
     lip.visible = false;
     drawDepth();
     visibility('both sides of the seam revealed', true, true);
-    check('concave colour with faces reversed', sample(0), [[red, 0, 0.2], [red, 0.15, 0]]);
+    check('convex colour with faces reversed', sample(0), [[0.5, 0, 0.4], [0.5, 0.3, 0]]);
     // Keep the projected corner identical while increasing the metres
     // covered by each pixel. All three views are inside the reach fade.
     function pencilCoverage(scale) {
@@ -234,11 +279,23 @@
       return strip.reduce((sum, v, i) => sum + (i % 4 === 3 ? v : 0), 0);
     }
     const nearInk = pencilCoverage(1), middleInk = pencilCoverage(15), farInk = pencilCoverage(40);
-    const tapered = nearInk > middleInk && middleInk > 1000 && farInk === 0 && pencilCoverage(1) === nearInk;
+    const restoredInk = pencilCoverage(1);
+    const tapered = nearInk > middleInk && middleInk > 1000 && farInk === 0 && restoredInk === nearInk;
     output.textContent += `${tapered ? 'PASS' : 'FAIL'}  pencil coverage at 4, 60 and 160 m  ${nearInk}, ${middleInk}, ${farInk}\n`;
-    fold.visible = false;
+    // A wall and a ceiling can meet without sharing vertices. Only the
+    // right half opens onto empty space and forms a genuine silhouette.
+    outside.visible = false;
+    fold.rotation.x = Math.PI / 6;
+    seam(new THREE.Matrix4().makeRotationX(fold.rotation.x));
+    const ceiling = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
+    ceiling.rotation.x = -Math.PI / 2;
+    ceiling.position.set(-1, 0, 1);
+    surfaces.add(ceiling);
     drawDepth();
-    visibility('no surfaces behind the seam', false, false);
+    visibility('independent slab meeting the wall, then open air', false, true);
+    ceiling.visible = false;
+    drawDepth();
+    visibility('silhouette restored when slab moves away', true, true);
     camera.layers.disable(EDGE_LAYER);
     depth.dispose();
     renderer.setRenderTarget(null);
@@ -1634,15 +1691,28 @@
     const contact = buildings.paint.occlusion;
     contact.wallMask.value = true;
     const painted = wall(6), fixed = difference(painted, wall(7));
+    contact.wallReach.value = 0.67;
+    const narrow = wall(6);
+    contact.wallReach.value = SKIES['Clear day'].wallReach;
     contact.wallBrush.value = 0;
     const wet = difference(painted, wall(6));
     contact.wallBrush.value = SKIES['Clear day'].wallBrush;
-    contact.wallDye.value.set(1, 1, 1);
+    contact.set({ ...SKIES['Clear day'], wallPigment: 'Indigo' });
     const pigment = difference(painted, wall(6));
     contact.wallMode.value = 1;
     const smooth = wall(6);
     contact.wallMode.value = 0;
     const off = wall(6);
+    // Only plaster turns white with AO disabled. Rebar keeps its material.
+    const neutral = painted.every((v, i) => i % 4 !== 0 || off[i] !== 255 || off[i + 1] !== 255 || off[i + 2] !== 255
+      || v === painted[i + 1] && v === painted[i + 2]);
+    output.textContent += `${neutral ? 'PASS' : 'FAIL'}  wall AO retains local colour with equal RGB transmission\n`;
+    // Count wall pixels losing at least 5% of their green channel to the
+    // wash. Hold strength and brush settings fixed to isolate the reach.
+    const area = pixels => pixels.reduce((count, v, i) =>
+      count + Number(i % 4 === 1 && off[i] === 255 && v <= 242), 0);
+    const oldArea = area(narrow), newArea = area(painted);
+    output.textContent += `${newArea > oldArea * 1.2 ? 'PASS' : 'FAIL'}  wall AO area at 67 cm and preset reach  ${oldArea} / ${newArea}\n`;
     // The raw mask is in linear light. Check the darkest channel on
     // actual plaster, ignoring the background and alpha coverage.
     const retained = pixels => pixels.reduce((min, v, i) =>

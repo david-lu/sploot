@@ -44,7 +44,7 @@ import { debugEnabled } from './panelLayout';
 import { adjustSetting, playerSettings } from './playerSettings';
 import { PERSONAL, PITCH_RANGE, validPitchStrength } from './share';
 import { sharePanel } from './sharePanel';
-import { UPPER_RISE, validHazeProfile, type HazeProfile } from './haze';
+import { GROUND_HAZE_FADE, UPPER_RISE, validHazeProfile, type HazeProfile } from './haze';
 import { readAwayGradients, validCloudGradient, type CloudColourKey, type CloudGradient, type GradientSettings } from './cloudGradient';
 import { CLOUD_HAZE_KNOBS, hazePanel } from './hazePanel';
 import { configurePicture, updateCloudPaint } from './pictureStyle';
@@ -939,7 +939,7 @@ const KEPT_ACROSS = new Set(['sick', 'steerWithCamera', 'help', 'anim', 'hud', '
 const DEFAULT_LOOK = 'Apricot sky';
 const options = (() => {
   const o = {
-    ...structuredClone(SKIES[DEFAULT_LOOK]), cloudPalette: DEFAULT_LOOK, cloudRev: PALETTE_REV, shadowRev: 1, edgeRev: 2, skyRev: 2, buildingRev: 3, air: 12,
+    ...structuredClone(SKIES[DEFAULT_LOOK]), cloudPalette: DEFAULT_LOOK, cloudRev: PALETTE_REV, shadowRev: 1, edgeRev: 2, skyRev: 2, buildingRev: 5, air: 12,
     customHaze: null as HazeProfile | null, awayHaze: copyViewHaze(SKIES[DEFAULT_LOOK]),
     skyToward: null as SkyStop[] | null, skyAway: null as SkyStop[] | null, skyFlat: null as string | null,
     awayGradients: {} as GradientSettings,
@@ -977,6 +977,8 @@ const options = (() => {
     delete saved.cloudRoughAmount;
     delete saved.cloudRev; // Keep the current revision even when upgrading an existing palette.
     delete saved.edgeRev;
+    const buildingRev = saved.buildingRev;
+    delete saved.buildingRev;
     // Older custom mixes followed the unmodified hourly palette.
     if (saved.cloudPalette === undefined && saved.cloudColDeep !== undefined) {
       o.cloudPalette = '';
@@ -994,11 +996,10 @@ const options = (() => {
     // (The shade lighter than it was kept: once, over what was saved before.)
     if (saved.skyRev !== 2) { if (saved.skyFill === undefined || saved.skyFill === 2.2) o.skyFill = 3.2; o.skyRev = 2; }
     // (The buildings paler and less coloured than they were kept: once, over what was saved before.)
-    if (saved.buildingRev !== 2 && saved.buildingRev !== 3) {
+    if (typeof buildingRev !== 'number' || buildingRev < 2) {
       if (saved.buildingLight === undefined || saved.buildingLight === 1.35) o.buildingLight = 1.6;
       if (saved.buildingSat === undefined || saved.buildingSat === 0.85) o.buildingSat = 0.55;
     }
-    o.buildingRev = 3;
   } catch { Object.assign(o, presetViews(DEFAULT_LOOK)); }
   return o;
 })();
@@ -1036,6 +1037,7 @@ const SKY_KNOBS: Record<Exclude<keyof Look, 'hazeProfile' | CloudColourKey>, str
   gradeTint: 'Tint', gradeTintAmount: 'Tint amount',
   rain: 'Rainfall', wetness: 'Surface wetness', specularity: 'Specularity',
   upperAtmosphere: 'Upper atmosphere', upperAltitude: 'Start altitude',
+  groundHaze: 'Ground haze', groundHazeStart: 'Flight threshold', groundHazeCeiling: 'Ground haze ceiling',
   skySingle: 'Single colour', skyMid: 'Base middle sky', skyZenith: 'Base overhead', skyHorizon: 'Base horizon',
   directionalSky: 'Sun–shade contrast', directionalHaze: 'Directional haze',
   sunSpread: 'Sunward spread', horizonScale: 'Horizon band height',
@@ -1047,7 +1049,8 @@ const SKY_KNOBS: Record<Exclude<keyof Look, 'hazeProfile' | CloudColourKey>, str
   hazeHalfHeight: 'Half-density height', glare: 'Sun glare',
   glareBloom: 'Glare bloom', glareWash: 'Glare wash-out', glareGhosts: 'Lens ghosts',
   cloudTextureStrength: 'Texture strength', cloudTextureSize: 'Texture size',
-  cloudWatercolour: 'Watercolour', cloudEdgeWash: 'Edge wash', cloudBleed: 'Bleed width', cloudFoldWash: 'Fold wash',
+  cloudColourStrokes: 'Colour boundary strokes', cloudColourOpacity: 'Colour stroke opacity',
+  cloudWatercolour: 'Contour strokes', cloudEdgeWash: 'Edge wash', cloudBleed: 'Bleed width', cloudFoldWash: 'Fold wash',
   cloudBleedJitter: 'Bleed width jitter', cloudWashVariation: 'Wash variation',
   cloudEdgeTextureSize: 'Edge texture size', cloudEdgeBlur: 'Edge blur',
   cloudEdgeSizeJitter: 'Edge size jitter', cloudEdgeBlurJitter: 'Edge blur jitter',
@@ -1078,6 +1081,7 @@ function lightWorld(dt = 0) {
 let syncSky: ReturnType<typeof skyGradientPanel>;
 const skyBlendControls: HTMLInputElement[] = [];
 const watercolourControls: HTMLInputElement[] = [];
+let colourStrokeOpacity: HTMLInputElement;
 let cloudSpecularSlider: HTMLInputElement;
 let syncLightPanel: () => void;
 let syncCloudGradient: () => void;
@@ -1104,6 +1108,7 @@ function applyOptions() {
   glare.strength = { bloom: options.glareBloom, wash: options.glareWash, ghosts: options.glareGhosts };
   syncLightPanel();
   syncSky(configurePicture(picture, options, sun, sunNear));
+  colourStrokeOpacity.disabled = !options.cloudColourStrokes;
   rain.setAmount(options.rain);
   for (const control of skyBlendControls) control.disabled = !options.matchShadowsToSky;
   view.setWispSun(skySun);
@@ -1200,6 +1205,21 @@ let mouseLook: HTMLInputElement;
     label: SKY_KNOBS.specularity, value: options.specularity, min: 0, max: 200, step: 1, scale: 100, suffix: '%',
     tip: 'Scale highlights on buildings, wet surfaces and sunlit clouds. At 100% each material uses its own setting. Adjust the watercolour dabs with Picture → Brushwork.',
     set: v => { options.specularity = v; applyOptions(); },
+  });
+  panel.percentSlider(weather, {
+    label: SKY_KNOBS.groundHaze, value: options.groundHaze,
+    tip: 'Soften the city and low clouds when looking down from high up. Set to zero to clear this layer and keep the cloud-top mist.',
+    set: v => { options.groundHaze = v; applyOptions(); },
+  });
+  panel.slider(weather, {
+    label: SKY_KNOBS.groundHazeStart, value: options.groundHazeStart, min: 0, max: 4000, step: 10, suffix: ' m',
+    tip: `Ground haze stays off until you fly above this altitude. It fades in over the next ${GROUND_HAZE_FADE} m.`,
+    set: v => { options.groundHazeStart = v; applyOptions(); },
+  });
+  panel.slider(weather, {
+    label: SKY_KNOBS.groundHazeCeiling, value: options.groundHazeCeiling, min: 100, max: 4000, step: 10, suffix: ' m',
+    tip: 'Altitude where ground haze starts as you look down. Raise it to soften more of the tall towers.',
+    set: v => { options.groundHazeCeiling = v; applyOptions(); },
   });
   panel.percentSlider(weather, {
     label: SKY_KNOBS.upperAtmosphere, value: options.upperAtmosphere,
@@ -1304,7 +1324,7 @@ let mouseLook: HTMLInputElement;
   panel.number(picture, { label: SKY_KNOBS.aoRadius, tip: 'How far the occlusion reaches from what casts it (m)', value: options.aoRadius, min: 0.5, max: 20, step: 0.5, reset: 2, format: (v) => `${v.toFixed(1)} m`, set: (v) => { options.aoRadius = v; applyOptions(); } });
   syncWallPanel = wallPanel(panel, options, inspectWalls, applyOptions);
   const edgePanel = panel.section('Edges');
-  panel.toggle(edgePanel, { label: SKY_KNOBS.edges, tip: 'Trace nearby buildings in coloured pencil. The strokes follow the light and shadow on each corner.', value: options.edges, set: (v) => { options.edges = v; applyOptions(); } });
+  panel.toggle(edgePanel, { label: SKY_KNOBS.edges, tip: 'Trace open rims and outside corners in coloured pencil. The strokes follow the light and shadow on the building.', value: options.edges, set: (v) => { options.edges = v; applyOptions(); } });
   panel.number(edgePanel, { label: SKY_KNOBS.edgeWidth, tip: 'Width in page pixels up close. The pencil narrows as the building recedes.', value: options.edgeWidth, min: 0.5, max: 8, step: 0.1, reset: CLEAR.edgeWidth, format: (v) => `${v.toFixed(1)} px`, set: (v) => { options.edgeWidth = v; applyOptions(); } });
   panel.percentSlider(edgePanel, {
     label: SKY_KNOBS.edgeOpacity, value: options.edgeOpacity,
@@ -1439,25 +1459,35 @@ let mouseLook: HTMLInputElement;
   panel.slider(clouds, {
     label: SKY_KNOBS.cloudTextureStrength, value: options.cloudTextureStrength,
     min: 0, max: 200, step: 1, scale: 100, suffix: '%',
-    tip: 'Control the brushwork where cloud colours meet. Choose 0% for smooth shapes, 100% for the preset or up to 200% for bolder edges.',
+    tip: 'Control cloud brushwork. Choose 0% for smooth shapes, 100% for the preset or up to 200% for bolder edges.',
     set: (v) => { options.cloudTextureStrength = v; applyOptions(); },
   });
   panel.slider(clouds, {
     label: SKY_KNOBS.cloudTextureSize, value: options.cloudTextureSize,
     min: 25, max: 400, step: 1, scale: 100, suffix: '%',
-    tip: 'Make brush marks finer or larger where cloud colours meet. At 100% they use the preset size.',
+    tip: 'Make cloud brush marks finer or larger. At 100% they use the preset size.',
     set: (v) => { options.cloudTextureSize = v; applyOptions(); },
   });
   panel.toggle(clouds, {
+    label: SKY_KNOBS.cloudColourStrokes, value: options.cloudColourStrokes,
+    tip: 'Follow changes of colour across a puff with long bristles. Contour strokes follow the shape separately.',
+    set: v => { options.cloudColourStrokes = v; applyOptions(); },
+  });
+  colourStrokeOpacity = panel.percentSlider(clouds, {
+    label: SKY_KNOBS.cloudColourOpacity, value: options.cloudColourOpacity,
+    tip: 'Blend the colour strokes into the painted cloud. At 40% most of the underlying dabs show through.',
+    set: v => { options.cloudColourOpacity = v; applyOptions(); },
+  });
+  panel.toggle(clouds, {
     label: SKY_KNOBS.cloudWatercolour, value: options.cloudWatercolour,
-    tip: 'Add pools of pigment along cloud edges and folds. Set Cloud brushwork to Full in Quality for local strokes.',
+    tip: 'Use Edge wash for strokes along cloud silhouettes and overlaps. Use Fold wash for the paint between light and shade.',
     set: (v) => { options.cloudWatercolour = v; applyOptions(); },
   });
   for (const [key, tip] of [
-    ['cloudEdgeWash', 'Set the strength of the wash against the sky, across overlapping clouds and on the low banks.'],
-    ['cloudBleed', 'Set the widest reach of the watercolour across outlines and folds.'],
+    ['cloudEdgeWash', 'Set the strength of strokes along silhouettes and overlapping cloud shapes.'],
+    ['cloudBleed', 'Set the maximum thickness of the contour strokes and the reach of the fold wash.'],
     ['cloudBleedJitter', 'Vary the width of the whole wash from a thin trace to the full bleed width. At 0% the width stays constant.'],
-    ['cloudFoldWash', 'Pull light and shade into each other along the folds, including those in the ground clouds.'],
+    ['cloudFoldWash', 'Blend light, half-tone and shade with short brush dabs. Raise this for more texture along colour transitions.'],
     ['cloudEdgeTextureSize', 'Make the individual dapples smaller or larger. Bleed width sets how far the wash spreads.'],
     ['cloudEdgeSizeJitter', 'Vary the size of the dapples along the same edge.'],
     ['cloudEdgeBlur', 'Soften the rims of the individual pools of pigment.'],

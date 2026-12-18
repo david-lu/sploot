@@ -6,7 +6,8 @@ import { presetViews, SKIES } from '../src/looks';
 import { openSettingsCode, openSettingsFile, PERSONAL, settingsCode, settingsFile, type InRange, type Options } from '../src/share';
 import { initialSkyStops } from '../src/skyGradient';
 
-const range: InRange = (k, n) => k === 'edgeOpacity' || k === 'cloudRoundness' ? n >= 0 && n <= 1 : k !== 'draw' || (n >= 1500 && n <= 16000);
+const range: InRange = (k, n) => k === 'edgeOpacity' || k === 'cloudRoundness' || k === 'cloudColourOpacity'
+  ? n >= 0 && n <= 1 : k !== 'draw' || (n >= 1500 && n <= 16000);
 function settings(cloudPalette = 'Apricot sky'): Options {
   const look = SKIES[cloudPalette];
   return {
@@ -17,6 +18,26 @@ function settings(cloudPalette = 'Apricot sky'): Options {
 }
 
 describe('sharing Soar settings', () => {
+  it('keeps colour strokes optional and remembers opacity independently of contours', async () => {
+    const source = settings();
+    for (const look of Object.values(SKIES)) {
+      expect(look).toMatchObject({ cloudColourStrokes: false, cloudColourOpacity: 0.4 });
+    }
+    const file = JSON.parse(settingsFile(source, true));
+    delete file.soar.look.cloudColourStrokes;
+    delete file.soar.look.cloudColourOpacity;
+    expect(openSettingsFile(JSON.stringify(file), range)).toEqual(source);
+    for (const cloudColourOpacity of [0, 0.4, 1]) {
+      const edited = { ...source, cloudColourStrokes: true, cloudWatercolour: false, cloudColourOpacity };
+      expect(await openSettingsCode(await settingsCode(edited, true), range)).toEqual(edited);
+      expect(openSettingsFile(settingsFile(edited, true), range)).toEqual(edited);
+    }
+    file.soar.look.cloudColourStrokes = true;
+    expect(openSettingsFile(JSON.stringify(file), range)).toBeNull();
+    file.soar.look.cloudColourOpacity = 1.01;
+    expect(openSettingsFile(JSON.stringify(file), range)).toBeNull();
+  });
+
   it.each(Object.keys(SKIES))('opens %s from a link or a complete file', async name => {
     const source = settings(name);
     const code = await settingsCode(source, true);
@@ -60,11 +81,15 @@ describe('sharing Soar settings', () => {
     delete file.soar.look.specularity;
     delete file.soar.look.upperAtmosphere;
     delete file.soar.look.upperAltitude;
+    delete file.soar.look.groundHaze;
+    delete file.soar.look.groundHazeStart;
+    delete file.soar.look.groundHazeCeiling;
     expect(openSettingsFile(JSON.stringify(file), range)).toEqual(source);
     delete file.soar.look.rain;
     delete file.soar.look.wetness;
     expect(openSettingsFile(JSON.stringify(file), range)).toEqual(source);
     for (const weather of [{ rain: 0, wetness: 0.5 }, { rain: 0.17, wetness: 0 }, { specularity: 0 },
+      { groundHaze: 0 }, { groundHazeStart: 1650 }, { groundHazeCeiling: 850 },
       { upperAltitude: 0 }, { upperAtmosphere: 1 }, { rain: 0.7, wetness: 1, specularity: 1.8, upperAtmosphere: 0.6, upperAltitude: 840 }]) {
       const custom = { ...source, ...weather };
       expect(await openSettingsCode(await settingsCode(custom, true), range)).toEqual(custom);

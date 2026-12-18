@@ -1,6 +1,6 @@
 import { layout } from './mobile';
 import { keepQuality, QUALITY_LABELS, QUALITY_RANGES } from './quality';
-import { HAZE_HEIGHT, presetHaze as haze, validHazeProfile, type HazeProfile, type ViewHaze } from './haze';
+import { GROUND_HAZE, HAZE_HEIGHT, presetHaze as haze, validHazeProfile, type HazeProfile, type ViewHaze } from './haze';
 import { usesGradient, type DirectionalGradients } from './cloudGradient';
 import { sameSky, validSkyStops, type SkyGradients, type SkyStop } from './skyGradient';
 import { apricotV12, AWAY } from './awayLooks';
@@ -17,6 +17,7 @@ export { CLOUD_KEYS } from './lookColours';
 export const HOUR_KEYS = [...ORIGINAL_KEYS, ...AWAY_KEYS];
 
 const WATERCOLOUR = {
+  cloudColourStrokes: false, cloudColourOpacity: 0.4,
   cloudWatercolour: true, cloudEdgeWash: 1, cloudBleed: 0.07, cloudBleedJitter: 0.55, cloudFoldWash: 0.58,
   cloudEdgeTextureSize: 1.12, cloudEdgeSizeJitter: 1, cloudEdgeBlur: 0.12, cloudEdgeBlurJitter: 0.36, cloudWashVariation: 0.86,
 };
@@ -36,7 +37,7 @@ const BASE = {
   shadowByHeight: true, skySingle: false, cloudHazeOn: true, skyHazeMix: 1,
   arrows: false, distantWisps: 0.2, cloudBlend: 0.85, cloudBillows: 1, cloudLitNoise: 0,
   cloudRoundness: 0.5, cloudTextureStrength: 1, cloudTextureSize: 1,
-  ...HAZE_HEIGHT, ...WATERCOLOUR, ...SHADOW_BRUSH, ...WALL_AO,
+  ...HAZE_HEIGHT, ...GROUND_HAZE, ...WATERCOLOUR, ...SHADOW_BRUSH, ...WALL_AO,
   cloudStrokes: 0, cloudStrokeSoft: 0.6, cloudBands: 0, cloudEdgeSoft: 0.5, cloudDryLight: 0.32,
   cloudSpecularOn: false, cloudSpecular: 0.22,
   cloudLine: true, cloudOutlineWidth: 1.6, cloudOutlineByDist: 0.7, cloudLineDark: 0, cloudOutlineGrain: 0.35,
@@ -940,9 +941,20 @@ export function upgradeLighting(saved: Record<string, unknown>) {
   // Pick up the softer preset once for browsers that saved the first
   // facade setting. Keep other strengths, including an explicit zero.
   if (saved.buildingRev === 2 && saved.facadeContrast === 0.7) saved.facadeContrast = CLEAR.facadeContrast;
+  // Both prior brushes used indigo. Keep all settings together if the
+  // artist adjusted any part of the wash, including the pigment.
+  const oldBrush = saved.buildingRev === 4 ? WALL_AO
+    : saved.buildingRev === 2 || saved.buildingRev === 3
+      ? { wallStrength: 0.72, wallReach: 0.67, wallBrush: 1.18, wallBrushSize: 1.24 } : null;
+  if (oldBrush && saved.wallAO === 'Painted' && saved.wallPigment === 'Indigo'
+      && saved.wallStrength === oldBrush.wallStrength && saved.wallReach === oldBrush.wallReach
+      && saved.wallBrush === oldBrush.wallBrush && saved.wallBrushSize === oldBrush.wallBrushSize) {
+    Object.assign(saved, WALL_AO);
+  }
   const prior = saved.cloudRev !== PALETTE_REV;
   const defaults = prior ? clearV14 : CLEAR;
-  for (const key of ['rain', 'wetness', 'specularity', 'upperAtmosphere', 'upperAltitude', 'edgeOpacity', 'plantShadows', 'cloudRoundness'] as const) {
+  for (const key of ['rain', 'wetness', 'specularity', 'upperAtmosphere', 'upperAltitude', 'edgeOpacity', 'plantShadows', 'cloudRoundness',
+    'cloudColourStrokes', 'cloudColourOpacity', 'groundHaze', 'groundHazeStart', 'groundHazeCeiling'] as const) {
     saved[key] ??= defaults[key];
   }
   const oldAway = saved.awayHaze as ViewHaze | undefined;

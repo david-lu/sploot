@@ -4,8 +4,9 @@ import * as THREE from 'three';
 // retain sub-cell precision at the base of a wall. Zero means open space.
 export const CELL_STEPS = 16;
 
+const DEFAULT_PIGMENT = 'Neutral';
 export const WALL_AO = {
-  wallAO: 'Painted', wallStrength: 0.72, wallReach: 0.67, wallBrush: 1.18, wallBrushSize: 1.24, wallPigment: 'Indigo',
+  wallAO: 'Painted', wallStrength: 0.9, wallReach: 1.32, wallBrush: 1.36, wallBrushSize: 1.85, wallPigment: DEFAULT_PIGMENT,
 };
 export const WALL_MODES = ['Off', 'Smooth', 'Painted'];
 // Relative absorption of RGB in linear light. Concentrated paint in a
@@ -21,7 +22,7 @@ export class WallAO {
   readonly wallReach = new THREE.Uniform(WALL_AO.wallReach);
   readonly wallBrush = new THREE.Uniform(WALL_AO.wallBrush);
   readonly wallBrushSize = new THREE.Uniform(WALL_AO.wallBrushSize);
-  readonly wallDye = new THREE.Uniform(new THREE.Vector3().fromArray(PIGMENTS.Indigo));
+  readonly wallDye = new THREE.Uniform(new THREE.Vector3().fromArray(PIGMENTS[DEFAULT_PIGMENT]));
   readonly wallMask = new THREE.Uniform(false);
   readonly wallGray = new THREE.Uniform(false);
 
@@ -31,7 +32,7 @@ export class WallAO {
     this.wallReach.value = settings.wallReach;
     this.wallBrush.value = settings.wallBrush;
     this.wallBrushSize.value = settings.wallBrushSize;
-    const dye = Object.hasOwn(PIGMENTS, settings.wallPigment) ? settings.wallPigment as keyof typeof PIGMENTS : 'Indigo';
+    const dye = Object.hasOwn(PIGMENTS, settings.wallPigment) ? settings.wallPigment as keyof typeof PIGMENTS : DEFAULT_PIGMENT;
     this.wallDye.value.fromArray(PIGMENTS[dye]);
   }
 }
@@ -86,13 +87,20 @@ export const WALL_AO_GLSL = /* glsl */ `
     return 1. / (1. + pigment);
   }
 
-  // At the centre of a recess both falloffs are one. The brush only
-  // changes their transition, so no plane search or paint samples apply.
-  vec3 insideJoint(float eye) {
-    if (wallMode == 0 || wallStrength <= 0. || eye >= 65.) return vec3(1.);
-    float strength = wallStrength * (1. - smoothstep(18., 65., eye));
-    if (wallMode == 1) return wallTransmission(vec3(strength * (0.67 + 0.22)));
-    return wallTransmission(mix(wallDye, vec3(1.), 0.45) * (strength * (0.70 + 0.215)));
+  // Lay two sizes of brush along the seam. Fade the displacement at
+  // both ends of the wash to keep the seam solid and the open wall clean.
+  float wallStrokeBand(float d, vec2 st, vec2 dx, vec2 dy, float amount) {
+    if (d >= 1.) return 0.;
+    float wash = (1. - d) * (1. - d);
+    if (amount <= 0.) return wash;
+    vec2 broad = vec2(0.55, 0.86), small = vec2(1.42, 2.05);
+    vec2 body = textureGrad(skyBrush, st * broad, dx * broad, dy * broad).rg - 0.5;
+    vec2 tips = textureGrad(skyBrush, st * small + 0.035 * body, dx * small, dy * small).rg - 0.5;
+    float mark = dot(body, vec2(2.45, 1.02)) + dot(tips, vec2(1.25, -0.58));
+    float wet = clamp(wash + amount * mark * wash * (1. - wash), 0., 1.);
+    float blocks = 0.19 * smoothstep(0.044, 0.115, wet) + 0.31 * smoothstep(0.21, 0.295, wet)
+                 + 0.32 * smoothstep(0.46, 0.585, wet) + 0.18 * smoothstep(0.70, 0.88, wet);
+    return mix(wet, blocks, min(0.84, 0.8 * amount));
   }
 
   vec3 wallOcclusion(vec3 normal, float eye) {
@@ -109,35 +117,26 @@ export const WALL_AO_GLSL = /* glsl */ `
     if (nearest >= reach) return vec3(1.);
     float fade = 1. - smoothstep(18., 65., eye);
     float d = nearest / reach;
-    float wide = 1. - smoothstep(0., 1., sqrt(d));
-    float tight = exp(-d / 0.052);
     float strength = wallStrength * fade;
-    if (wallMode == 1) return wallTransmission(vec3(strength * (0.67 * wide + 0.22 * tight)));
-
-    // Brush parallel to the joint. On floors the local axes may have
-    // turned a quarter turn with the storey.
-    bool alongY = horizontal < dist.y;
-    if (abs(face.y) > 0.5) alongY = (dist.x < dist.z) != (abs(vWallX.y) > 0.5);
-    float scale = 1. / max(0.22, wallBrushSize);
-    vec2 st = (alongY ? uv.yx : uv) * scale;
-    dx = (alongY ? dx.yx : dx) * scale;
-    dy = (alongY ? dy.yx : dy) * scale;
-    float amount = wallBrush * brushwork;
-    float pigment = wide;
-    if (amount > 0.) {
-      vec2 broad = vec2(0.86, 1.3), small = vec2(2.3, 3.9);
-      vec2 rough = textureGrad(plaster, st / 0.91, dx / 0.91, dy / 0.91).rb - 0.5;
-      vec2 br = textureGrad(skyBrush, st * broad + 0.047 * rough, dx * broad, dy * broad).rg - 0.5;
-      vec2 fine = textureGrad(skyBrush, st * small + 0.072 * br, dx * small, dy * small).rg - 0.5;
-      float edge = 1.36 * br.r + 0.7 * fine.r + 0.52 * rough.y + 0.2 * br.g;
-      // Only the transition breaks. Preserve both clear plaster and the
-      // deepest contact, with a small pool of pigment along the drying rim.
-      float wet = clamp(wide + amount * edge * min(wide * 2.2, 0.62 * (1. - wide)), 0., 1.);
-      float steps = 0.25 * smoothstep(0.047, 0.105, wet) + 0.24 * smoothstep(0.22, 0.29, wet)
-                  + 0.23 * smoothstep(0.405, 0.50, wet) + 0.28 * smoothstep(0.64, 0.90, wet);
-      float pool = 1. - smoothstep(0., 0.056, abs(wet - 0.17));
-      pigment = mix(wet, steps, min(0.88, amount * 0.78)) + 0.075 * pool * amount;
+    if (wallMode == 1) {
+      float wide = 1. - smoothstep(0., 1., sqrt(d));
+      return wallTransmission(vec3(strength * (0.67 * wide + 0.22 * exp(-d / 0.052))));
     }
+
+    // Horizontal and vertical strokes overlap through the turn. On
+    // floors account for the storey's rotation relative to the world.
+    vec2 gaps = vec2(dist.y, horizontal);
+    if (abs(face.y) > 0.5) gaps = abs(vWallX.y) > 0.5 ? dist.xz : dist.zx;
+    float scale = 1. / max(0.22, wallBrushSize);
+    float amount = textureSize(skyBrush, 0).x > 1 ? wallBrush * brushwork : 0.;
+    vec2 st = uv * scale;
+    dx *= scale;
+    dy *= scale;
+    float a = wallStrokeBand(gaps.x / reach, st, dx, dy, amount);
+    float b = wallStrokeBand(gaps.y / reach, st.yx, dx.yx, dy.yx, amount);
+    // Cover the remaining unpainted area at a corner.
+    float pigment = a + (1. - a) * b;
+    float tight = exp(-d / 0.095);
     float occ = 0.70 * pigment + 0.215 * tight;
     vec3 dye = mix(wallDye, vec3(1.), 0.45 * tight);
     return wallTransmission(dye * (strength * occ));

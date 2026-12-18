@@ -50,6 +50,7 @@ struct Surface {
   @location(10) projection: vec3f,
   @location(11) @interpolate(flat) axis: vec2f,
   @location(12) root: vec3f,
+  @location(13) @interpolate(flat) slab: vec2f,
 }
 fn transform(v: Vertex) -> mat4x4f {
   if draw.flags.x == 1 {
@@ -58,7 +59,7 @@ fn transform(v: Vertex) -> mat4x4f {
     return draw.model*skin*draw.bindPose;
   }
   if draw.flags.x >= 2 && draw.flags.x != 7 { return draw.model; }
-  return draw.model*mat4x4f(vec4f(v.m0.xyz,0),vec4f(v.m1.xyz,0),vec4f(v.m2.xyz,0),v.m3);
+  return draw.model*mat4x4f(vec4f(v.m0.xyz,0),vec4f(v.m1.xyz,0),vec4f(v.m2.xyz,0),vec4f(v.m3.xyz,1));
 }
 
 @vertex fn depthVertex(v: Vertex) -> @builtin(position) vec4f {
@@ -105,7 +106,9 @@ fn dissolvePixel(centre: vec3f) -> vec2f {
     normal = normalize(axes*(v.normal+vec3f(0,0,slope*v.normal.x)));
     p += axes*vec3f(.29*tail*tail*wave,max(0.,abs(v.pos.x)-.084)*.32*sin(.5*beat),0);
   }
-  var colour = draw.base*v.tint*select(vec4f(1),v.colour,draw.features.z>0.);
+  var tint = v.tint;
+  if kind==0 && v.m3.w<0. { tint.a = 1.; }
+  var colour = draw.base*tint*select(vec4f(1),v.colour,draw.features.z>0.);
   var paper = v.pos;
   var projection = abs(v.normal);
   var rootInfo = vec3f(0);
@@ -290,7 +293,7 @@ fn dissolvePixel(centre: vec3f) -> vec2f {
     projection = vec3f((p.xz-v.data.yw)*washScale.xz,abs(normal.y));
     face = normalize((t*vec4f(v.normal,0)).xyz);
   }
-  return Surface(clip,p,normal,tex,colour,fade,v.a.xy,volume,extent,face,paper,projection,axis,rootInfo);
+  return Surface(clip,p,normal,tex,colour,fade,v.a.xy,volume,extent,face,paper,projection,axis,rootInfo,vec2f(v.tint.w,-v.m3.w));
 }
 fn stroke(x: f32, width: f32, pixel: f32) -> f32 {
   let edge = smoothstep(max(0.,.25*width-.5*pixel),width+.5*pixel,abs(x));
@@ -316,25 +319,71 @@ fn wisp(v: Surface, pixel: f32, front: bool, d: f32) -> vec4f {
   return vec4f(rgb*(.92+.32*glint)*(1.+near*core),a);
 }
 // Green, blue and alpha store the nearest perpendicular planes in sixteenths of a cell.
-fn wallJoint(v: Surface, metres: f32) -> vec3f {
-  if f.wallAO.x < 1 || metres >= 65. || f.wallAO.y == 0 { return vec3f(1); }
+fn wallPlane(cell: vec3i, p: vec3f, u: vec3f, v: vec3f) -> vec2f {
+  let planes = textureLoad(shelter,cell,0).gba*255.;
+  let offset = abs((planes-128.)/16.+vec3f(cell)+.5-p);
+  let dist = select(offset,vec3f(100),planes<vec3f(.5));
+  return vec2f(dot(dist,u),dot(dist,v));
+}
+// Pick the closest plane across a joint, then interpolate along it.
+fn wallDistances(s: Surface, face: vec3f) -> vec3f {
   let size = vec3f(textureDimensions(shelter));
-  let p = v.volume*size;
+  let p = s.volume*size;
+  let u = abs(face.yzx);
+  let v = abs(face.zxy);
+  let pos = p+.51*face-.5*(u+v);
+  let outward = pos*abs(face);
+  if any(outward<vec3f(0)) || any(outward>=size) { return vec3f(100); }
+  let sample = clamp(pos,vec3f(0),size-1.001*(u+v));
+  let cell = vec3i(sample);
+  let a = wallPlane(cell,p,u,v);
+  let b = wallPlane(cell+vec3i(u),p,u,v);
+  let c = wallPlane(cell+vec3i(v),p,u,v);
+  let e = wallPlane(cell+vec3i(u+v),p,u,v);
+  let pitch = vec2f(dot(s.extent/size,u),dot(s.extent/size,v));
+  let t = vec2f(dot(fract(sample),v),dot(fract(sample),u));
+  let first = min(vec2f(min(a.x,b.x),min(a.y,c.y))*pitch,vec2f(f.wallAO.z));
+  let last = min(vec2f(min(c.x,e.x),min(b.y,e.y))*pitch,vec2f(f.wallAO.z));
+  let gaps = mix(first,last,smoothstep(vec2f(0),vec2f(1),t));
+  return u*gaps.x+v*gaps.y+abs(face)*100.;
+}
+fn wallStrokeBand(d: f32, st: vec2f, foot: f32) -> f32 {
+  if d>=1. { return 0.; }
+  let wash = (1.-d)*(1.-d);
+  let amount = f.dye.w*f.material.x;
+  if amount<=0. { return wash; }
+  let texels = foot*f32(textureDimensions(plaster).x);
+  let body = textureSampleLevel(plaster,repeatLinear,st/5.4,log2(max(1.,texels/5.4))).a-.5;
+  let tips = textureSampleLevel(plaster,repeatLinear,st/2.+.035*body,log2(max(1.,texels/2.))).a-.5;
+  let wet = saturate(wash+amount*(2.45*body+1.25*tips)*wash*(1.-wash));
+  let blocks = .19*smoothstep(.044,.115,wet)+.31*smoothstep(.21,.295,wet)
+              +.32*smoothstep(.46,.585,wet)+.18*smoothstep(.70,.88,wet);
+  return mix(wet,blocks,min(.84,.8*amount));
+}
+fn wallJoint(v: Surface, metres: f32) -> vec3f {
+  if f.wallAO.x<1. || metres>=65. || f.wallAO.y==0. { return vec3f(1); }
   let face = sign(v.face)*step(vec3f(.99),abs(v.face));
-  let cell = floor(p+.51*face);
-  let planes = textureLoad(shelter,vec3i(cell),0).gba*255.;
-  let offset = abs((planes-128.)/16.+cell+.5-p);
-  let dist = select(offset*v.extent/size,vec3f(100),(planes<vec3f(.5)) | (abs(face)>vec3f(.5)));
-  let d = min(dist.x,min(dist.y,dist.z))/max(.05,f.wallAO.z);
+  if dot(face,face)==0. { return vec3f(1); }
+  let dist = wallDistances(v,face);
+  let horizontal = min(dist.x,dist.z);
+  let reach = max(.05,f.wallAO.z);
+  let d = min(horizontal,dist.y)/reach;
+  if d>=1. { return vec3f(1); }
   let strength = f.wallAO.y*(1.-smoothstep(18.,65.,metres));
-  var wide = 1.-smoothstep(0.,1.,sqrt(d));
-  var dye = vec3f(1.);
-  if f.wallAO.x > 1 {
-    let noise = textureSampleLevel(detail,repeatLinear,v.p/max(f.wash.x,.22),0).r-.5;
-    wide = saturate(wide+noise*wide*(1.-wide)*f.dye.w);
-    dye = f.dye.rgb;
+  if f.wallAO.x==1. {
+    let wide = 1.-smoothstep(0.,1.,sqrt(d));
+    return vec3f(1./(1.+strength*(.67*wide+.22*exp(-d/.052))));
   }
-  return 1./(1.+strength*dye*(.67*wide+.22*exp(-d/.052)));
+  let floor = abs(face.y)>.5;
+  let gaps = select(vec2f(dist.y,horizontal),select(dist.zx,dist.xz,abs(v.axis.y)>.5),floor)/reach;
+  let scale = 1./max(f.wash.x,.22);
+  let st = select(vec2f(v.p.x-v.p.z,v.p.y),v.p.xz,floor)*scale;
+  let foot = metres*scale/f.eye.w;
+  let a = wallStrokeBand(gaps.x,st,foot);
+  let b = wallStrokeBand(gaps.y,st.yx,foot);
+  let tight = exp(-d/.095);
+  let occ = .70*(a+(1.-a)*b)+.215*tight;
+  return 1./(1.+strength*mix(f.dye.rgb,vec3f(1),.45*tight)*occ);
 }
 
 // Both passes must leave the exact same holes in windows and at LOD joins.

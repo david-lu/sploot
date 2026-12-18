@@ -268,6 +268,16 @@ fn sunReflection(v: Surface, n: vec3f, eye: vec3f, sunlight: vec3f, polish: f32,
   return beam*visible*fresnel*(.026*sheen+wall*mix(.015,1.,low)*gloss*(1.+.85*stroke)*(.8*streak+8.*glint));
 }
 
+// The local volume ends below the next storey. Its floor blocks sky
+// fill, while the sun shadow map still admits light from the sides.
+fn slabShelter(v: Surface) -> f32 {
+  let gap = (v.slab.x-v.volume.y)*v.extent.y;
+  if v.slab.y<=0. || gap<0. { return 0.; }
+  let inset = (v.slab.y-abs(v.volume.xz-.5))*v.extent.xz;
+  let span = min(v.extent.x,v.extent.z);
+  let edge = min(inset.x,inset.y);
+  return smoothstep(-.045*span,.03*span,edge)*(1.-smoothstep(0.,.32*span+max(0.,edge),gap));
+}
 fn paintedSurface(v: Surface, n: vec3f, plane: vec3f, base: vec3f, d: f32, ray: vec3f,
                   occluded: f32, recess: f32, joint: vec3f, polish: f32, bare: f32, stroke: f32) -> vec3f {
   let wall = draw.uv1.w>0.;
@@ -298,7 +308,9 @@ fn paintedSurface(v: Surface, n: vec3f, plane: vec3f, base: vec3f, d: f32, ray: 
   let indirect = base*irradiance(n)*invPi;
   let depth = mix(f.windows.x,f.windows.y,away);
   let fade = smoothstep(.35,1.,d/max(1.,f.windows.z));
-  let cover = mix(depth,.46,fade)*recess;
+  var shelterAmount = recess;
+  if wall { shelterAmount = max(recess,slabShelter(v)); }
+  let cover = mix(depth,.46,fade)*shelterAmount;
   let lost = max(direct-received,vec3f(0));
   // Performance walls combine cloud cover with the cast shadow. Inferring
   // indirect light from that combined loss would darken unshadowed windows
@@ -310,7 +322,7 @@ fn paintedSurface(v: Surface, n: vec3f, plane: vec3f, base: vec3f, d: f32, ray: 
   let shaded = received+indirect-cover*fill;
   let strength = max(.5*occluded,saturate((dot(lit,luma)-dot(shaded,luma))/max(dot(lit,luma),1e-6)));
   blocked = mix(blocked,1.,occluded);
-  var c = paintShadow(lit,strength,blocked,ray,d,n.y,recess,dot(daylight,luma)*invPi,wall);
+  var c = paintShadow(lit,strength,blocked,ray,d,n.y,shelterAmount,dot(daylight,luma)*invPi,wall);
   let share = min(vec3f(1),(1.-cover)*fill/max(shaded,vec3f(1e-6)));
   c *= 1.-share*(1.-joint);
   let exposed = (1.-recess)*(1.-occluded);

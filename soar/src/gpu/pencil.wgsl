@@ -1,21 +1,22 @@
 // Building ribbons from city.ts, drawn into the resolved world before
 // applying haze. Their projected width doesn't depend on the camera angle.
 struct Pencil {
-  @builtin(position) clip: vec4f,
+  @builtin(position) @invariant clip: vec4f,
   @location(0) p: vec3f,
   @location(1) @interpolate(flat) normal: vec3f,
   @location(2) @interpolate(flat) second: vec3f,
-  @location(3) @interpolate(flat) features: vec3f, // seed, inside, second face share
+  @location(3) @interpolate(flat) features: vec3f, // seed, open side, second face share
   @location(4) @interpolate(linear) screen: vec3f,
-  @location(5) @interpolate(linear) sway: vec2f,
+  @location(5) @interpolate(linear) pencil: vec3f, // sway and projected width
   @location(6) @interpolate(flat) side: vec2f,
   @location(7) uv: vec4f,
   @location(8) colour: vec3f,
-  @location(9) stroke: vec2f, // distance along the stroke, fade
+  @location(9) fade: f32,
   @location(10) volume: vec3f,
   @location(11) @interpolate(flat) extent: vec3f,
   @location(12) @interpolate(flat) axis: vec2f,
   @location(13) paper: vec3f,
+  @location(14) @interpolate(flat) slab: vec2f,
 }
 fn projectLine(c: vec4f) -> vec2f { return c.xy/c.w*.5*f.screen.xy; }
 fn lineUV(t: vec2f) -> vec2f {
@@ -33,10 +34,10 @@ fn lineUV(t: vec2f) -> vec2f {
   let second = normalize(axes*(v.b.xyz/scales));
   let eye = f.eye.xyz-a;
   let facing = vec2f(dot(first,eye),dot(second,eye));
-  let inside = dot(cross(v.normal,v.b.xyz),normalize(v.a.xyz-v.pos))<-.00001;
+  let outside = select(select(0.,-1.,facing.y<=0.),1.,facing.x<=0.);
   let ca = f.vp*vec4f(a,1);
   let cb = f.vp*vec4f(b,1);
-  if max(ca.w,cb.w)<.05 || select(max(facing.x,facing.y),min(facing.x,facing.y),inside)<=0. { return out; }
+  if max(ca.w,cb.w)<.05 || max(facing.x,facing.y)<=0. { return out; }
   let start = select(0.,(.05-ca.w)/(cb.w-ca.w),ca.w<.05);
   let end = select(1.,(.05-ca.w)/(cb.w-ca.w),cb.w<.05);
   let t = mix(start,end,v.uv.x);
@@ -59,18 +60,20 @@ fn lineUV(t: vec2f) -> vec2f {
   }
   let width = draw.fx.x*f.quality.w;
   let wander = draw.fx.w*1.3*dot(abs(sway),vec2f(1));
-  let across = v.uv.y*(1.2*width+min(wander,3.*width+6.*f.quality.w)+1.5);
+  let taper = 15./(10.+max(5.,clip.w));
+  let across = v.uv.y*(.5*width*taper+min(wander,3.*width+6.*f.quality.w)+.25*f.quality.w+1.);
   out.clip = vec4f(clip.xy+side*across*2.*clip.w/f.screen.xy,clip.zw);
   out.p = p;
-  out.normal = select(n,first,inside);
+  out.normal = n;
   out.second = second;
-  out.features = vec3f(seed,f32(inside),share);
+  out.features = vec3f(seed,outside,share);
   out.screen = vec3f(across,v.uv.x*px,px);
-  out.sway = sway;
+  out.pencil = vec3f(sway,width*taper);
+  out.slab = vec2f(v.tint.w,-v.m3.w);
   out.side = side*vec2f(1,-1);
   out.uv = vec4f(lineUV(v.colour.xy),lineUV(v.colour.zw));
   out.colour = draw.base.rgb*select(v.tint.rgb,vec3f(1),draw.params.x>0.);
-  out.stroke = vec2f(t*distance(a,b),1.-smoothstep(.66*draw.fx.y,draw.fx.y,distance(p,f.eye.xyz)));
+  out.fade = 1.-smoothstep(.66*draw.fx.y,draw.fx.y,distance(p,f.eye.xyz));
   if draw.uv1.w>0. {
     let uv = draw.bindPose;
     out.volume = (uv*vec4f(mix(v.pos,v.a.xyz,t),1)).xyz;
@@ -82,41 +85,33 @@ fn lineUV(t: vec2f) -> vec2f {
   return out;
 }
 
-fn faceAt(v: Pencil, xy: vec2f, side: f32) -> f32 {
+// A sloping face can lie closer than its own ridge. Compare the actual
+// depth texel to both adjacent planes before rejecting the stroke.
+fn clearAt(v: Pencil, xy: vec2f, first: vec3f) -> f32 {
   let p = floor(xy)+.5;
   let depth = sceneDepth(p);
-  if depth>=1e8 { return 0.; }
+  if depth>=1./v.clip.w-.0005 { return 1.; }
   let q = (p-.5*f.screen.xy)*vec2f(1,-1)/f.eye.w;
   let delta = f.eye.xyz+(f.world*vec4f(q,-1,0)).xyz*depth-v.p;
-  let first = abs(dot(v.normal,delta));
-  let second = abs(dot(v.second,delta));
-  let gap = select(min(first,second),select(second,first,side>0.),side!=0.);
+  let gap = min(abs(dot(first,delta)),abs(dot(v.second,delta)));
   let pixel = depth/f.eye.w;
-  return 1.-smoothstep(.6*pixel+.001,1.2*pixel+.002,gap);
+  return 1.-smoothstep(.45*pixel+.0005,.85*pixel+.001,gap);
 }
-// Check the wall depth before sampling the clouds. A visible ridge or
-// an occluded recess needs just the centre tap.
-fn spineVisibility(v: Pencil, d: f32) -> f32 {
+fn spineVisibility(v: Pencil) -> f32 {
   let spine = v.clip.xy-v.side*v.screen.x;
-  if v.features.y>0. {
-    let centre = faceAt(v,spine,0.);
-    if centre<.01 { return 0.; }
-    let side = .95*v.side;
-    let sides = min(faceAt(v,spine+side,1.),faceAt(v,spine-side,-1.));
-    return min(centre,sides);
+  var visible = 1.;
+  if v.features.y!=0. {
+    let beyond = sceneDepth(spine+1.5*v.side*v.features.y);
+    let pixel = 1./(v.clip.w*f.eye.w);
+    visible = smoothstep(.2*pixel,.95*pixel,beyond-1./v.clip.w);
+    if visible<.01 { return 0.; }
   }
-  let tolerance = .15+d*.006;
-  let edge = d-.5*tolerance;
-  var far = sceneDepth(spine)*length(vec3f((spine-.5*f.screen.xy)/f.eye.w,1));
-  if far>=edge { return 1.; }
-  for (var i=-1;i<=1;i+=2) {
-    let p = spine+v.side*f32(i)*1.5*f.quality.w;
-    far = max(far,sceneDepth(p)*length(vec3f((p-.5*f.screen.xy)/f.eye.w,1)));
-  }
-  return smoothstep(d-1.5*tolerance,edge,far);
+  let first = reflect(-v.second,v.normal);
+  let clear = min(clearAt(v,spine-.5*v.side,first),clearAt(v,spine+.5*v.side,first));
+  return visible*min(clear,clearAt(v,v.clip.xy,first));
 }
 fn seen(v: Pencil, d: f32) -> f32 {
-  let visible = spineVisibility(v,d);
+  let visible = spineVisibility(v);
   if visible<.01 { return 0.; }
   let uv = v.clip.xy/f.screen.xy;
   let data = depthAt(uv);
@@ -133,32 +128,32 @@ fn pencilNoise(x: f32) -> f32 {
   return mix(pencilHash(floor(x)),pencilHash(floor(x)+1.),smoothstep(0.,1.,fract(x)));
 }
 fn wander(t: f32, seed: f32) -> f32 {
-  return 1.2*(pencilNoise(t*.3+seed*91.)-.5)+.6*(pencilNoise(t*1.1+seed*13.)-.5)+.2*(pencilNoise(t*5.+seed*7.)-.5);
+  return 1.2*(pencilNoise(t/240.+seed*91.)-.5)+.6*(pencilNoise(t/64.+seed*13.)-.5)+.2*(pencilNoise(t/14.+seed*7.)-.5);
 }
-fn lineStroke(v: Pencil, taper: f32, footprint: f32) -> f32 {
-  let width = draw.fx.x*f.quality.w*taper;
+fn lineStroke(v: Pencil) -> f32 {
+  let width = v.pencil.z;
   let end = min(v.screen.y,v.screen.z-v.screen.y);
   let breaks = min(draw.fx.z,1.)*smoothstep(.5*width,1.5*width,end);
   let extra = breaks*(.7+.15*clamp(draw.fx.z-1.,0.,2.));
-  let along = v.stroke.x;
-  let footprintPx = footprint*f32(textureDimensions(mask).x)/6.;
+  let along = v.screen.y/f.quality.w;
   var alpha = 0.;
   for (var k=0;k<3;k++) {
     let seed = v.features.x+f32(k)*.37;
-    let gone = pencilNoise(along*.18+seed*53.);
+    let gone = pencilNoise(along/400.+seed*53.);
     var off = 0.;
     if draw.fx.w>0. && draw.params.x==0. {
       let most = (3.*draw.fx.x+6.)*f.quality.w;
-      off = clamp(draw.fx.w*dot(v.sway,vec2f(wander(along,seed),wander(along,seed+.5))),-most,most);
+      off = clamp(draw.fx.w*dot(v.pencil.xy,vec2f(wander(along,seed),wander(along,seed+.5))),-most,most);
     }
     let w = max(.001,width*(1.-.15*f32(k)));
     let across = v.screen.x-off;
-    let y = .5+across/w*(9./64.);
+    // Both axes use page pixels. Only the coverage mask tapers with depth.
     let row = floor(pencilHash(seed*17.3)*4.);
-    let uv = vec2f(along/6.+pencilHash(seed*29.1),(row+y)*.25);
-    let lod = log2(max(9./w,footprintPx));
-    var ink = textureSampleLevel(mask,repeatLinear,uv,lod).a*smoothstep(.03,.08,min(y,1.-y));
-    let core = 1.-smoothstep(.5*w-.5,.5*w+.5,abs(across));
+    let uv = vec2f(along/1024.+pencilHash(seed*29.1),(row+.5+across/(64.*f.quality.w))*.25);
+    let edge = abs(across)-.5*w;
+    var ink = textureSampleLevel(mask,repeatLinear,uv,max(0.,-log2(f.quality.w))).a;
+    ink *= clamp(.5-edge+min(.25*f.quality.w,.15*w),0.,min(1.,w));
+    let core = clamp(.5-edge,0.,min(1.,w));
     ink = mix(ink,max(ink,core),max(2.*draw.base.a-1.,0.));
     alpha = max(alpha,ink*select(extra,1.,k==0)*mix(1.,smoothstep(.18,.38,gone),breaks));
     // Every later stroke is bounded by extra.
@@ -171,11 +166,6 @@ fn localFace(n: vec3f, axis: vec2f) -> vec3f {
 }
 fn pencilJoint(v: Pencil, surface: Surface, d: f32) -> vec3f {
   if fastLighting || f.wallAO.x<1. || f.wallAO.y<=0. || d>=65. { return vec3f(1); }
-  if v.features.y>0. {
-    let strength = f.wallAO.y*(1.-smoothstep(18.,65.,d));
-    let dye = select(vec3f(.67+.22),mix(f.dye.rgb,vec3f(1),.45)*(.70+.215),f.wallAO.x>1.);
-    return 1./(1.+strength*dye);
-  }
   // Recover the first face from the bevel, as in city.ts.
   var face = surface;
   face.face = localFace(reflect(-v.second,v.normal),v.axis);
@@ -227,35 +217,39 @@ fn pencilFace(surface: Surface, ink: Ink, n: vec3f, base: vec3f,
   // Carry sun exposure so a recessed line receives cloud shade only once.
   return vec4f(colour,visibility*facing);
 }
-@fragment fn pencilColour(v: Pencil) -> @location(0) vec4f {
-  let footprint = max(abs(dpdx(v.stroke.x)),abs(dpdy(v.stroke.x)));
+// Both passes use the same cutouts. Resolve crossing strokes by depth,
+// independent of the order in which the city submitted their batches.
+fn pencilSample(v: Pencil) -> vec4f {
   let dx = dpdx(v.uv);
   let dy = dpdy(v.uv);
   let metres = select(f.quality.w/(v.clip.w*f.eye.w),0.,draw.params.x>0.);
-  // This pass only alpha-blends. Return transparent to stop work on
-  // hidden fragments before the paint samples, even on GPUs where
-  // discard leaves the invocation running for derivatives.
-  if metres>=.60 || v.stroke.y<=0. { return vec4f(0); }
-  let d = distance(f.eye.xyz,v.p);
-  let visibility = seen(v,d);
+  if metres>=.60 || v.fade<=0. { return vec4f(0); }
+  let visibility = seen(v,distance(f.eye.xyz,v.p));
   if visibility<.01 { return vec4f(0); }
-  let taper = clamp(.15/max(metres,.15),.28,1.);
-  var coverage = lineStroke(v,taper,footprint)*(1.-smoothstep(.27,.60,metres))*v.stroke.y*visibility;
+  let coverage = lineStroke(v)*(1.-smoothstep(.27,.60,metres))*v.fade*visibility;
   if coverage<.01 { return vec4f(0); }
   let a = textureSampleGrad(albedo,filtering,v.uv.xy,dx.xy,dy.xy);
   let b = textureSampleGrad(albedo,filtering,v.uv.zw,dx.zw,dy.zw);
-  let inside = v.features.y>0.;
   let weights = vec2f(1.-v.features.z,v.features.z)*vec2f(a.a,b.a);
   let alpha = weights.x+weights.y;
-  coverage *= smoothstep(.25,.75,select(alpha,min(a.a,b.a),inside));
+  let texel = (a.rgb*weights.x+b.rgb*weights.y)/max(.00001,alpha);
+  return vec4f(texel,coverage*smoothstep(.25,.75,alpha));
+}
+@fragment fn pencilDepth(v: Pencil) {
+  if pencilSample(v).a<=0. { discard; }
+}
+@fragment fn pencilColour(v: Pencil) -> @location(0) vec4f {
+  let sample = pencilSample(v);
+  var coverage = sample.a;
   if coverage<=0. { return vec4f(0); }
-  let texel = select((a.rgb*weights.x+b.rgb*weights.y)/max(.00001,alpha),a.rgb,inside);
+  let d = distance(f.eye.xyz,v.p);
   let ray = normalize(v.p-f.eye.xyz);
   var surface: Surface;
   surface.p = v.p;
   surface.volume = v.volume;
   surface.extent = v.extent;
   surface.axis = v.axis;
+  surface.slab = v.slab;
   var ink: Ink;
   var cover = 1.;
   if draw.params.x==0. {
@@ -264,10 +258,7 @@ fn pencilFace(surface: Surface, ink: Ink, n: vec3f, base: vec3f,
       cover = meshSunlight(v.clip.xy,v.p,d);
     }
   }
-  var lit = pencilFace(surface,ink,v.normal,v.colour*texel,d,ray,cover);
-  if inside {
-    lit = .5*(lit+pencilFace(surface,ink,v.second,v.colour*b.rgb,d,ray,cover));
-  }
+  let lit = pencilFace(surface,ink,v.normal,v.colour*sample.rgb,d,ray,cover);
   var colour = lit.rgb;
   if !fastLighting && cover<1. {
     colour = paintShadow(colour,(1.-cover)*f.shadowStyle.w,(1.-cover)*lit.a,ray,d,v.normal.y,0.,0.,false);

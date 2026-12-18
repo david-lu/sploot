@@ -11,6 +11,7 @@ it('switches far walls without changing the placement, fade or shadow draw', asy
   const shadow = new InstancedMesh(original, paint, 1);
   const fade = new BufferAttribute(new Float32Array(4), 4);
   original.setAttribute('fade', fade);
+  original.setAttribute('slabAbove', new BufferAttribute(new Float32Array(2), 2));
   original.setAttribute('washScale', new BufferAttribute(new Float32Array(3), 3));
   const source = new Mesh(new PlaneGeometry(6, 8), new MeshStandardMaterial({ map: new Texture() }));
   source.name = 'b1';
@@ -22,6 +23,7 @@ it('switches far walls without changing the placement, fade or shadow draw', asy
     expect(loader).not.toHaveBeenCalled();
     await preview.setEnabled(true);
     expect(wall.geometry.getAttribute('fade')).toBe(fade);
+    expect(wall.geometry.getAttribute('slabAbove')).toBe(original.getAttribute('slabAbove'));
     expect(wall.geometry.getAttribute('washScale')).toBe(original.getAttribute('washScale'));
     expect(source.material.alphaMap).toBeInstanceOf(Texture);
     expect(shadow.geometry).toBe(original);

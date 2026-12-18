@@ -9,7 +9,9 @@ export type HazeProfile = Omit<Volumetric, 'keys'> & { keys: HazePoint[] };
 export type ViewHaze = CloudHaze & typeof HAZE_HEIGHT & { directionalHaze: number; hazeShadows: number; haze: number; hazeProfile: HazeProfile | null; customHaze: HazeProfile | null };
 export const HAZE_BETA = 1.5e-5;
 export const HAZE_HEIGHT = { hazeHeightDropOff: false, hazeHalfHeight: 1200 };
+export const GROUND_HAZE = { groundHaze: 0.86, groundHazeStart: 1150, groundHazeCeiling: 1150 };
 export const UPPER_RISE = 800;
+export const GROUND_HAZE_FADE = 750;
 export const MAX_HAZE_RANGE = 20000;
 
 // Leave the first few roofs clear. The metres, opacity, tint and pixel radius
@@ -55,6 +57,9 @@ export function sampleHaze(profile: HazeProfile, position: number) {
 // the short list of points in uniforms, shared by the city, clouds and wisps.
 export const MAX_HAZE_POINTS = 32;
 export class DistanceHaze {
+  private groundDepth = 0;
+  private groundStart = 0;
+  private playerAltitude = 0;
   private readonly points = Array.from({ length: 2 * MAX_HAZE_POINTS }, () => new THREE.Vector4(0, 0, 0, 0));
   private readonly colours = Array.from({ length: 2 * MAX_HAZE_POINTS }, () => new THREE.Color());
   readonly uniforms = {
@@ -62,6 +67,7 @@ export class DistanceHaze {
     hazeCount: new THREE.Uniform(0), hazeBlend: new THREE.Uniform(0),
     hazeExposure: new THREE.Uniform(1), hazeHasBlur: new THREE.Uniform(false),
     hazeHeightRate: new THREE.Uniform(0), awayHeightRate: new THREE.Uniform(0),
+    groundHaze: new THREE.Uniform(new THREE.Vector2()),
     upperHaze: new THREE.Uniform(new THREE.Vector2()),
     hazeAwayCount: new THREE.Uniform(-1), hazeAwayBlend: new THREE.Uniform(0), hazeAwayBeta: new THREE.Uniform(0),
   };
@@ -70,6 +76,22 @@ export class DistanceHaze {
     const rate = (v: typeof HAZE_HEIGHT) => v.hazeHeightDropOff && v.hazeHalfHeight > 0 ? Math.LN2 / v.hazeHalfHeight : 0;
     this.uniforms.hazeHeightRate.value = rate(toward);
     this.uniforms.awayHeightRate.value = rate(away);
+  }
+
+  // Strength is the opacity of the full drop from the ceiling to world zero.
+  setGroundHaze(strength: number, ceiling: number, start: number) {
+    this.uniforms.groundHaze.value.x = ceiling;
+    this.groundDepth = -Math.log(Math.max(1 - strength, 1e-5));
+    this.groundStart = start;
+    this.setPlayerAltitude(this.playerAltitude);
+  }
+
+  // Fade once per frame from Fey's altitude. Orbiting or zooming the
+  // camera across the threshold must leave the layer's strength alone.
+  setPlayerAltitude(y: number) {
+    this.playerAltitude = y;
+    const fade = THREE.MathUtils.smoothstep(y, this.groundStart, this.groundStart + GROUND_HAZE_FADE);
+    this.uniforms.groundHaze.value.y = fade * this.groundDepth;
   }
 
   // Strength is the opacity of 2 km through the fully developed layer.
@@ -120,6 +142,7 @@ export const HAZE_GLSL = /* glsl */ `
   }
   uniform float hazeExposure, hazeHeightRate, awayHeightRate;
   uniform vec2 upperHaze; // start altitude and extinction per metre
+  uniform vec2 groundHaze; // ceiling and full vertical optical depth
   uniform bool hazeHasBlur;
   const vec3 hazeLuma = vec3(0.2126, 0.7152, 0.0722);
   // Find the bracketing points and blend weight once for all channels.
@@ -159,6 +182,20 @@ export const HAZE_GLSL = /* glsl */ `
     mean *= exp(-max(low, 0.0) * rate);
     return mix(mean, 1.0, below / max(height, 1e-5));
   }
+  // Downward views cross little bank mist. Build depth with vertical
+  // separation below the ceiling, leaving level flight to the distance
+  // curve. A linear ramp from entry has quadratic mass and its centre
+  // lies two thirds of the way down. Stop at zero even for sky rays.
+  vec2 groundHazePath(float eyeY, float rayY, float metres) {
+    if (groundHaze.y <= 0.0 || groundHaze.x <= 0.0 || rayY >= 0.0) return vec2(0.0);
+    float entry = max(eyeY - groundHaze.x, 0.0);
+    float drop = min(-rayY * metres, eyeY) - entry;
+    if (drop <= 0.0) return vec2(0.0);
+    float fraction = drop / groundHaze.x;
+    float centre = (entry + (2.0 / 3.0) * drop) / -rayY;
+    return groundHaze.y * fraction * fraction * vec2(1.0, centre);
+  }
+
   // Optical depth and its first moment. Clip the ray to the linear rise
   // and the constant density above it, in either direction of travel.
   vec2 upperHazePath(float eyeY, float rayY, float metres) {

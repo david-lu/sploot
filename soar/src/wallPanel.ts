@@ -26,7 +26,7 @@ export function wallPanel(panel: Panel, options: Look & { cloudPalette: string }
   const size = slider('wallBrushSize', 22, 280, 'Size of the marks along the joint. The width of the wash stays fixed.');
   const dye = panel.choice(section, {
     label: WALL_KNOBS.wallPigment, value: options.wallPigment, choices: Object.keys(PIGMENTS), none: false,
-    tip: 'Colour of the wash as it thins out toward the open wall.',
+    tip: 'Neutral darkens the reflected light already on the surface. Choose a pigment to tint the wash.',
     set: v => { options.wallPigment = v; apply(); },
   });
   function resetDebug() {
