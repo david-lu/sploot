@@ -5,7 +5,7 @@ import type { GpuRenderer } from '../engine/device';
 import { GameRenderer } from '../engine/gameRenderer';
 import { presetHaze } from './haze';
 import { CLEAR, presetViews } from './looks';
-import { configurePicture, updateCloudPaint } from './pictureStyle';
+import { configurePicture, luminousLighting, updateCloudPaint } from './pictureStyle';
 import { QUALITY_PRESETS } from './quality';
 import { random, type Cloud } from './world';
 
@@ -31,6 +31,7 @@ function parkClouds() {
 export function coursePicture(renderer: GpuRenderer | T.WebGLRenderer, scene: T.Scene, camera: T.PerspectiveCamera) {
   if (renderer instanceof T.WebGLRenderer) return webGLPark(renderer, scene, camera);
   const picture = new GameRenderer(renderer, scene, camera, new T.Vector3(), import.meta.env.BASE_URL, parkClouds());
+  picture.luminous = luminousLighting();
   const ready = Promise.all([picture.atmosphere, picture.clouds.brushes, loadCharcoal(), picture.finish.ready]);
   const sky = new T.LightProbe();
   const sun = new T.DirectionalLight(), near = new T.DirectionalLight();

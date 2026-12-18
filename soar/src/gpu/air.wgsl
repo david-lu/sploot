@@ -333,7 +333,17 @@ fn hazeLight(ray: vec3f, metres: f32, centre: f32, share: f32, phase: f32) -> ve
   }
   let fill = mix(f.hazeFill.rgb,f.hazeBelow.rgb,.5*share);
   let incident = max(vec3f(0),fill+f.hazeBeam.rgb*(sun*phase));
-  return .5+incident/(1.+incident);
+  var light = .5+incident/(1.+incident);
+  if f.luminous>0. {
+    // Keep skylight in shadow and concentrate the warm scattering lobe
+    // in the sunlit part of the column, including the cloud-top mist.
+    let forward = saturate((phase-.9)/1.3);
+    let warm = f.hazeBeam.rgb/max(.001,dot(f.hazeBeam.rgb,luma));
+    let daylight = smoothstep(-.04,.15,f.sun.y);
+    let tint = mix(vec3f(.66,.74,.98),vec3f(.94,.93,1.),sun);
+    light = light*tint+warm*(.62*forward*sun*daylight);
+  }
+  return light;
 }
 
 // Clip to the actual entry and exit of the bank. The sample distances
@@ -456,6 +466,32 @@ fn airLighting(ray: vec3f, metres: f32, v: HazeView, world: bool, fade: f32) -> 
   if share>0. { source = mix(source,hazeTint(other,sky,light,v.bearing,strength),share); }
   if high.x>0. { source = mix(source,v.upper*light,high.x/(air+high.x)); }
   source = mix(source,v.bank*light,mist.x/depth);
+  if f.luminous>0. && v.phase>.925 {
+    // Integrate the shafts between towers in the same view volume as haze.
+    // Limit the path to the visible segment. Diffuse sky remains in umbra.
+    let reach = min(1100.,end);
+    let low = smoothstep(-.045,.12,f.sun.y)*(1.-smoothstep(.3,.66,f.sun.y));
+    let beam = smoothstep(.925,1.75,v.phase)*low;
+    if beam>0. {
+      // The unshadowed column receives the full beam. Reducing shadow
+      // strength should lift blocked air without dimming open sky.
+      var direct = 1.;
+      if f.sun.w>0. && f.atmosphere.y>0. {
+        var exposed = 0.;
+        let count = select(6,16,fastLighting);
+        for (var i=0; i<count; i++) {
+          let t = (f32(i)+.5)/f32(count);
+          exposed += bakedLight(f.eye.xyz+ray*(t*reach));
+        }
+        let cloud = sunlight(f.eye.xyz+ray*(.5*reach),6);
+        direct = mix(1.,exposed/f32(count)*cloud,f.atmosphere.y*f.sun.w);
+      }
+      let colour = f.hazeBeam.rgb/max(.001,dot(f.hazeBeam.rgb,luma));
+      let shaft = beam*min(1.,reach/420.)*(1.-smoothstep(1050.,2400.,end));
+      let radiance = colour*(.85*direct/max(.001,f.hazeBeam.w));
+      source = source*(1.-.65*shaft*(1.-direct))+radiance*shaft;
+    }
+  }
   return vec4f(source,depth);
 }
 fn applyAir(colour: vec3f, light: vec4f, v: HazeView, shade: f32, world: bool, fade: f32) -> vec3f {

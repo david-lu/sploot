@@ -75,7 +75,7 @@ export class Clouds {
     this.airPipeline = device.createComputePipeline({
       label: 'Atmospheric lighting',
       layout: device.createPipelineLayout({ bindGroupLayouts: [frame, output, lighting] }),
-      compute: { module, entryPoint: 'lightAir' },
+      compute: { module, entryPoint: 'lightAir', constants: { fastLighting: 1 } },
     });
     this.airVolume = device
       .createTexture({

@@ -146,7 +146,7 @@ fn updateProbes(@builtin(global_invocation_id) id: vec3u) {
   var square = 0.;
   let count = u32(f.transport.y);
   for (var j=0u; j<count; j++) {
-    let s = u32(f.sampleIndex.x)*count+j;
+    let s = u32(f.sampleIndex)*count+j;
     let phase = f32(index * 2246822519u)*2.3283064365386963e-10;
     let phi = 6.2831853*fract(phase+f32(s)*.61803399);
     let h = f32(reverseBits(s)^(index*2654435769u))*4.656612873077393e-10-1.;

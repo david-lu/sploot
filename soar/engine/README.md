@@ -31,6 +31,14 @@ Run `npm run test:webgpu -- --throughput` in `soar/`. To measure the previous ga
 
 Each figure uses the median of seven batches of 24 game ticks after 30 warm-up ticks. Times include simulation and GPU queue completion. They exclude loading and display presentation. Differences use unrounded timings. These views do not capture streaming hitches during sustained flight or performance on other GPUs.
 
+### Luminous lighting
+
+[Compare the original and Luminous frames](http://localhost:5181/compare/). The city’s **Luminous lighting** checkbox in Pause → Settings is available on WebGPU. Both maps accept `?lighting=luminous` and `?lighting=classic`. Classic keeps the new renderer and its local ray tracing with the previous colour treatment.
+
+The new option uses the cloud transmission march and the angle between the eye and sun to light thin crests. It limits their radiance in exposure space at midday. The air pass samples the city shadow map along the visible path so lit gaps between towers can scatter sunlight. Cloth, hair, leaves and steel get separate responses before the pencil pass. The last step adjusts contrast and saturation according to sun elevation. All gallery frames come directly from gameplay with the HUD hidden.
+
+Run `npm run test:webgpu -- --throughput --luminous` to time this option. In the same setup as above, one run measured 7.82, 7.22 and 8.16 ms per frame at spawn, above and within the clouds. The matching standard run measured 7.68, 7.05 and 8.13 ms. Small differences can be within run-to-run variation. The `--compare` test also checks the finished grayscale image at low sun. With the camera fixed, removing shadow occlusion must not darken the mist between towers.
+
 ## Light studies
 
 The development server also provides two static scenes with a per-vertex solver. Only the game entry points ship in the game and site builds.

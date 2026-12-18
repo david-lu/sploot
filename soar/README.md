@@ -8,6 +8,12 @@ npm install
 npm run dev          # http://localhost:5181
 ```
 
+### Compare the lighting
+
+[Compare eight views](http://localhost:5181/compare/) side by side, or drag the divider in Split mode. Original uses the previous WebGPU renderer at `363b829`. Luminous uses the new renderer with its optional lighting treatment enabled. Each pair uses the same camera, sun and exposure on High at 1600 × 900. The gallery loads separately from gameplay.
+
+[Fly with Luminous lighting](http://localhost:5181/?lighting=luminous) or [try the park](http://localhost:5181/course/?lighting=luminous). To save the choice for both maps, open **Pause → Settings → Luminous lighting** in the city. The query string previews the mode for that visit. The standard look remains the default.
+
 ### WebGPU on this branch
 
 The city and movement park try WebGPU first. When the main checkout is using port 5181, run `npm run dev -- --port 5182` here. Compare [the WebGPU city](http://localhost:5182/) with [the WebGL city](http://localhost:5182/?renderer=webgl). Use `?debug=1` for the sidebar and `?renderer=webgl&debug=1` to open it in WebGL.

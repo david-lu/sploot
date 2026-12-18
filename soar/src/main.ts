@@ -47,7 +47,7 @@ import { sharePanel } from './sharePanel';
 import { GROUND_HAZE_FADE, UPPER_RISE, validHazeProfile, type HazeProfile } from './haze';
 import { readAwayGradients, validCloudGradient, type CloudColourKey, type CloudGradient, type GradientSettings } from './cloudGradient';
 import { CLOUD_HAZE_KNOBS, hazePanel } from './hazePanel';
-import { configurePicture, updateCloudPaint } from './pictureStyle';
+import { configurePicture, luminousLighting, updateCloudPaint } from './pictureStyle';
 import { applyLook, CLEAR, copyViewHaze, currentLook, validViewHaze, type Look, PALETTE_REV, presetViews, setSunHeight, SKIES, skyLook, upgradeLighting } from './looks';
 import { SKY_COLOURS, type SkyPalette } from './paintsky';
 import { SKY_SIDES, validSkyStops, type SkyStop } from './skyGradient';
@@ -276,6 +276,14 @@ const glare = new SunGlare(document.getElementById('app')!, world);
 const picture = renderer instanceof GpuRenderer
   ? new GameRenderer(renderer, scene, camera, skySun, import.meta.env.BASE_URL, world.clouds)
   : new Picture(renderer, scene, camera, skySun, import.meta.env.BASE_URL, world.clouds);
+const luminous = document.querySelector<HTMLInputElement>('#setting-luminous')!;
+if (picture instanceof GameRenderer) {
+  luminous.checked = picture.luminous = luminousLighting();
+  luminous.onchange = () => {
+    picture.luminous = luminous.checked;
+    try { localStorage.setItem('soar.luminous', String(luminous.checked)); } catch { /* Session only. */ }
+  };
+} else luminous.closest('label')!.remove();
 const mapClouds = picture.clouds;
 const rain = makeRain(world.blocks, picture.wisps.uniforms, picture.cloudShadows.u('shadowSky'));
 rain.mesh.layers.set(SEE_THROUGH_LAYER);

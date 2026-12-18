@@ -127,6 +127,7 @@ export class GameRenderer extends Lighting {
   readonly finish: Finish;
   private readonly frameBuffer: GPUBuffer;
   readonly transport: LightField;
+  luminous = false;
   private frameGroup: GPUBindGroup;
   private readonly cloudBuffer: GPUBuffer;
   private cloudGroup: GPUBindGroup;
@@ -495,7 +496,7 @@ export class GameRenderer extends Lighting {
     vec(ground.x, ground.y, u('colourWidth'), u('colourStrokeOpacity'));
     const school = this.sceneDraw.schools?.light;
     vec(school?.width ?? 1, school?.sampleCount ?? 0, 1 - Math.exp(-dt / 0.18), +q.fishLight);
-    vec(meshFocal, meshHeight, this.transport.sampleIndex, 0);
+    vec(meshFocal, meshHeight, this.transport.sampleIndex, +this.luminous);
     vec(...this.transport.parameters(q.perPixelAir ? 12 : q.richPaint ? 8 : q.fullShading ? 4 : 2));
     this.device.queue.writeBuffer(this.frameBuffer, 0, d, 0, at);
     // The puff and resolve passes measure footprints and brush radii in
