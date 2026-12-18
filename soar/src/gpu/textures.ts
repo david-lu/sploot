@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { bind } from './device';
+import { bind } from '../../engine/device';
 import code from './mipmap.wgsl?raw';
 
 const srgb = 'rgba8unorm-srgb';

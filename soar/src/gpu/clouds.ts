@@ -1,6 +1,6 @@
 import type { CloudsEffect } from '../cloudvol';
 import { Textures, volume } from './textures';
-import { bind, buffer, upload } from './device';
+import { bind, buffer, upload } from '../../engine/device';
 
 interface Lod {
   vertices: GPUBuffer[];

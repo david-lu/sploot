@@ -1,6 +1,6 @@
 import { SMAAImageLoader } from 'postprocessing';
 import { paintKernel } from '../takram';
-import { bind } from './device';
+import { bind } from '../../engine/device';
 import frame from './frame.wgsl?raw';
 import code from './grade.wgsl?raw';
 

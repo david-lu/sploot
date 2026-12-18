@@ -16,21 +16,12 @@ struct Frame {
   cloudHalfTone: vec3f,
   cloudLight: vec3f,
 }
-struct Vertex {
-  p: vec3f, roughness: f32,
-  n: vec3f, metallic: f32,
-  albedo: vec3f, scale: f32,
-}
-struct Node {
-  lo: vec3f, skip: u32,
-  hi: vec3f, leaf: u32,
-}
 struct Lighting {
   sky: vec4f,
   bounce: vec4f,
 }
 @group(0) @binding(0) var<uniform> f: Frame;
-@group(0) @binding(1) var<storage, read> vertices: array<Vertex>;
+@group(0) @binding(1) var<storage, read> vertices: array<RayVertex>;
 @group(0) @binding(2) var<storage, read> triangles: array<u32>;
 @group(0) @binding(3) var<storage, read> tree: array<Node>;
 @group(0) @binding(4) var<storage, read> irradiance: array<Lighting>;
@@ -48,17 +39,7 @@ struct Lighting {
 
 fn luminance(c: vec3f) -> f32 { return dot(c,vec3f(0.2126,0.7152,0.0722)); }
 
-fn interval(p: vec3f, inv: vec3f, low: vec3f, high: vec3f) -> vec2f {
-  let a = (low - p) * inv;
-  let b = (high - p) * inv;
-  let near = min(a,b);
-  let far = max(a,b);
-  return vec2f(max(max(near.x,near.y),max(near.z,0.0)), min(min(far.x,far.y),far.z));
-}
-
-fn reciprocal(v: vec3f) -> vec3f {
-  return 1.0 / select(v, vec3f(1e-12), abs(v) < vec3f(1e-12));
-}
+fn trace(p: vec3f, d: vec3f) -> Hit { return traceMesh(p,d,0u,FAR); }
 
 fn diffuseAt(i: u32, bounce: f32) -> vec3f {
   return irradiance[i].sky.rgb + bounce*irradiance[i].bounce.rgb;

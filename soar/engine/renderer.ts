@@ -1,6 +1,9 @@
+import { GpuRenderer, upload } from './device';
 import { Matrix4, Vector3, WebGPUCoordinateSystem } from 'three';
 import { buildTree } from './bvh';
 import { pack, STRIDE, type World, type Camera, type Light, type Style } from './scene';
+import medium from './medium.wgsl?raw';
+import trace from './trace.wgsl?raw';
 import common from './common.wgsl?raw';
 import transport from './transport.wgsl?raw';
 import surface from './surface.wgsl?raw';
@@ -13,7 +16,7 @@ const RAYS = 4; // specialised into the gather pipeline
 async function pipelines(device: GPUDevice, format: GPUTextureFormat) {
   const module = device.createShaderModule({
     label: 'Light transport',
-    code: [common, transport, surface, volume].join('\n'),
+    code: [common, trace, medium, transport, surface, volume].join('\n'),
   });
   const info = await module.getCompilationInfo();
   const errors = info.messages.filter((m) => m.type === 'error').map((m) => m.lineNum + ' ' + m.message);
@@ -81,18 +84,6 @@ function attachment(device: GPUDevice, label: string, width: number, height: num
     usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
   });
 }
-function upload(
-  device: GPUDevice,
-  label: string,
-  array: Float32Array | Uint32Array,
-  usage: number = GPUBufferUsage.STORAGE,
-) {
-  const buffer = device.createBuffer({ label, size: array.byteLength, usage, mappedAtCreation: true });
-  new Uint8Array(buffer.getMappedRange()).set(new Uint8Array(array.buffer, array.byteOffset, array.byteLength));
-  buffer.unmap();
-  return buffer;
-}
-
 type Pipelines = Awaited<ReturnType<typeof pipelines>>;
 
 /** A static scene's GPU allocation. Changing the camera, exposure or pigment
@@ -103,15 +94,9 @@ export class Renderer {
     world: World,
     brush: { size: number; data: Uint8Array<ArrayBuffer> },
   ) {
-    const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
-    if (!adapter) throw new Error('This study requires a WebGPU browser on localhost or HTTPS.');
-    const device = await adapter.requestDevice();
+    const { device, context, format } = await GpuRenderer.attach(canvas);
     try {
-      const context = canvas.getContext('webgpu');
-      if (!(context instanceof GPUCanvasContext)) throw new Error('WebGPU canvas unavailable.');
-      const format = navigator.gpu.getPreferredCanvasFormat();
       const pipeline = await pipelines(device, format);
-      context.configure({ device, format, alphaMode: 'opaque' });
       device.pushErrorScope('validation');
       const renderer = new Renderer(device, context, pipeline, world, brush);
       const error = await device.popErrorScope();
@@ -172,7 +157,7 @@ export class Renderer {
       size: this.frame.byteLength,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
-    this.index = upload(device, 'Triangles', triangles, GPUBufferUsage.STORAGE | GPUBufferUsage.INDEX);
+    this.index = upload(device, triangles, GPUBufferUsage.STORAGE | GPUBufferUsage.INDEX, 'Triangles');
     this.light = [0, 1].map((i) =>
       device.createBuffer({
         label: 'Irradiance ' + i,
@@ -192,9 +177,9 @@ export class Renderer {
     const filter = { minFilter: 'linear', magFilter: 'linear' } as const;
     this.bindings = [
       { buffer: this.globals },
-      { buffer: upload(device, 'Vertices', vertices) },
+      { buffer: upload(device, vertices, GPUBufferUsage.STORAGE, 'Vertices') },
       { buffer: this.index },
-      { buffer: upload(device, 'Tree', nodes) },
+      { buffer: upload(device, nodes, GPUBufferUsage.STORAGE, 'Tree') },
       { buffer: this.light[0] },
       { buffer: this.light[1] },
       this.shadow.createView(),

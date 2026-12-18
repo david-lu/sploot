@@ -3,7 +3,7 @@ import type { Quality } from '../quality';
 import { EDGE_LAYER, SEE_THROUGH_LAYER } from '../takram';
 import { SOLDIER_LAYER } from '../actorShadows';
 import { EDGE_UNIFORMS, wallSurfaces } from '../city';
-import { bind, buffer } from './device';
+import { bind, buffer } from '../../engine/device';
 import type { SchoolLight } from '../fishLight';
 import { type Drawable, Geometry, Kind, kindOf, layouts } from './geometry';
 import { Textures, volume } from './textures';
@@ -423,6 +423,9 @@ export class SceneDraw {
     d[at + 38] = cascade;
     d[at + 39] = +(kind >= Kind.Particle || material instanceof THREE.MeshBasicMaterial || material instanceof THREE.LineBasicMaterial);
     const u = material.uniforms;
+    // The first two material parameters are free on ordinary opaque meshes.
+    d[at + 44] = material instanceof THREE.MeshStandardMaterial ? material.roughness : 1;
+    d[at + 45] = material instanceof THREE.MeshStandardMaterial ? material.metalness : 0;
     d[at + 46] = +!!mesh.geometry.attributes.fishPaint;
     const school = mesh.geometry.attributes.school;
     if (school && this.schools) {

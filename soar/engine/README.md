@@ -1,12 +1,45 @@
-# Soar light studies
+# Soar rendering engine
 
-A standalone WebGPU renderer for testing how a shared lighting model can support Soar's art direction. This is a static-scene prototype. The game keeps its existing WebGPU and WebGL renderers. The new entry is available through the development server and stays out of the game and site builds.
+Start `npm run dev` from `soar/` and open the [city](http://localhost:5181/) or [movement park](http://localhost:5181/course/). Both run [GameRenderer](gameRenderer.ts) by default on WebGPU. Append `?renderer=webgl` to compare the fallback. The [light studies](#light-studies) use the same GPU device code, geometry packing, triangle traversal and optical integration to test lighting in controlled scenes.
+
+| Rooftop at spawn | Pencil strokes and plaster |
+| --- | --- |
+| ![Fey overlooking the city at sunset](soar-game-city.jpg) | ![Pencil strokes around a painted roof and exposed slabs](soar-game-pencil.jpg) |
+| **Cloud silhouettes in flight** | **Movement park** |
+| ![Flying above the cloud bank at golden hour](soar-game-clouds.jpg) | ![Fey in the park plaza](soar-game-park.jpg) |
+
+## Gameplay
+
+1. **Prepare geometry.** [instances.ts](instances.ts) builds one local triangle tree per model and a second tree over placements. Buildings use the middle level of detail even when off camera. A change to streamed rooftop props rebuilds the placement tree without uploading the triangles again. The park supplies its static scenery at load time. Secondary hits sample base colour at vertices. The visible surfaces retain their full materials.
+2. **Trace local light.** After the shadow passes, [field.wgsl](field.wgsl) traces from 1,152 world-space probes around the camera at 3 m spacing. Each ray travels up to 36 m. Hits return reflected sun, sky and the previous frame’s indirect light. The pass traces 2, 4, 8 or 12 rays per probe depending on shading, paint and atmosphere settings. Probe work stays independent of screen resolution.
+3. **Reuse results.** Each cell stores directional colour and distance statistics. World coordinates reject stale cells after movement or teleportation. A changing sun shortens the history. A surface interpolates nearby probes, giving less weight to those behind a wall. Indirect light fades into the existing palette fill at the edge of the grid. Nearby smooth standard materials can also trace one reflection ray per fragment.
+4. **Preserve the paint.** [Surface shading](../src/gpu/materials.wgsl) limits the added light in painted shadows so recesses stay legible. The game draws the original pencil geometry, charcoal, plaster and foliage. [Cloud shading](../src/gpu/air.wgsl) integrates seven density samples through the nearby bank and evaluates light at their optical centre. The original puff silhouettes, painted folds, cloud layers and post-processing remain in place.
+
+Skinned actors receive bounced light and cast mapped shadows. The ray trees omit skinned geometry, moving prop parts and thin rebar. The grid can miss details smaller than its spacing, and history takes time to adapt when a prop changes. Distant clouds retain their layered rendering. The WebGL recovery path does not run the ray passes.
+
+Run `npm run test:webgpu -- --compare` with Chrome installed. It reads back probe data on both maps, exercises recovery and compares Medium and High views against WebGL. The checks include pencil strokes, roof colour, cloud folds and flight. See [the rendering guide](../RENDERING.md) for the art controls.
+
+### Gameplay timings
+
+Run `npm run test:webgpu -- --throughput` in `soar/`. To measure the previous game, copy this branch's `scripts/test-webgpu.mjs` into that checkout and run the same command. Here is one paired run on Apple M5 Pro in headless Chrome at 1280 × 720, Medium, with adaptive resolution off.
+
+| City view | Previous WebGPU (363b829) | Engine | Extra time per frame |
+| --- | ---: | ---: | ---: |
+| Spawn | 6.99 ms | 7.65 ms | 0.67 ms |
+| Above the clouds | 6.54 ms | 6.98 ms | 0.44 ms |
+| Within the clouds | 7.70 ms | 8.03 ms | 0.33 ms |
+
+Each figure uses the median of seven batches of 24 game ticks after 30 warm-up ticks. Times include simulation and GPU queue completion. They exclude loading and display presentation. Differences use unrounded timings. These views do not capture streaming hitches during sustained flight or performance on other GPUs.
+
+## Light studies
+
+The development server also provides two static scenes with a per-vertex solver. Only the game entry points ship in the game and site builds.
 
 | Colour transfer and reflections | Rooftop props and cloud volume |
 | --- | --- |
 | ![Painted room with colour reflected onto the white sphere](room.jpg) | ![Soar buildings seen across a rooftop and cloud bank](terrace.jpg) |
 
-## Try it
+### Try it
 
 From `soar/`, run `npm run dev` and open [the colour room](http://localhost:5181/engine/?room) or [the terrace](http://localhost:5181/engine/) in a WebGPU browser. Drag to orbit, right-drag to pan and scroll to zoom.
 
@@ -15,13 +48,9 @@ From `soar/`, run `npm run dev` and open [the colour room](http://localhost:5181
 3. Select **Above the clouds**. Compare **Final colour** with **Transmittance** as you vary **Paint**. Black in the latter means the view is completely obscured. **Surface bounce** isolates diffuse colour transferred by geometry. **Direct light** shows the cosine-weighted sun visibility at opaque surfaces.
 4. **Open GLB** loads a local self-contained model onto a neutral floor. It uses the same materials, ray queries and paint as the built-in scenes. The adapter supports static opaque geometry and samples base-colour maps at vertices. Skinning, animation, cutouts and full texture detail need more work.
 
-## Why give the renderer its own scene?
+The studies accept a [World, Camera, Light and Style](scene.ts). Three supplies asset loading, camera controls and maths. [studies.ts](studies.ts) reuses Soar's brush and puff generators as inputs.
 
-The game's [WebGPU materials](../src/gpu/materials.wgsl) and [WebGL shadow colours](../src/shadowColour.ts) estimate building fill from local shading and available light. The [WebGPU atmosphere](../src/gpu/air.wgsl) already shares lighting across the view. The question here is how to recover light reflected by particular surfaces, including ones outside the camera view.
-
-Here the renderer owns geometry, material data, visibility and the medium. The game or a loader supplies a [World, Camera, Light and Style](scene.ts). Only scene construction knows which mesh is a building, generator or teapot. Three supplies asset loading, camera controls and maths. [studies.ts](studies.ts) reuses Soar's brush and puff generators as inputs. No game material hook runs in a draw pass.
-
-## What a frame computes
+### What a study frame computes
 
 - **Geometry.** [adapter.ts](adapter.ts) flattens transforms and instances into a static snapshot. [bvh.ts](bvh.ts) builds a bounding volume hierarchy on the CPU. Indexed rasterisation and software ray traversal share the same triangles. A missed node points straight to the next subtree to visit.
 - **Sun and volume.** [renderer.ts](renderer.ts) draws a 2048² shadow map. [volume.wgsl](volume.wgsl) integrates density towards the sun and zenith in a 3D grid. Opaque objects shadow the medium and cloud optical depth attenuates direct light on objects. Lighting and haze changes rebuild these resources.
@@ -29,7 +58,7 @@ Here the renderer owns geometry, material data, visibility and the medium. The g
 - **Visible surfaces.** [surface.wgsl](surface.wgsl) rasterises depth and HDR colour, shades direct highlights with GGX and traces one specular reflection ray on smooth surfaces. As roughness increases, the reflection blends into an irradiance approximation. It does not sample a full glossy lobe or trace recursive mirrors. World-space brush marks affect the outgoing diffuse colour and never accumulate in the light cache.
 - **Clouds and display.** Camera rays integrate density front to back until opaque depth or the edge of the volume. The compositor combines transmitted surface radiance with light scattered towards the eye, then applies exposure, tone mapping and sRGB conversion. Cloud brushwork is gated by changes in lighting at palette boundaries. It leaves optical depth alone. Higher-order cloud scattering, the sky and distance haze use approximations. The study has one sun, one volume and one haze law.
 
-## Measurements
+### Study measurements
 
 Headless Chrome, Apple M5 Pro, 1280 × 720, rotated camera, fixed geometry. Sample run on the PR branch in milliseconds per frame.
 
@@ -55,15 +84,6 @@ Run from `soar/` after `npm ci` with Chrome installed or `CHROME_PATH` set to a 
 
 ```sh
 node_modules/.bin/tsc -p engine
-node_modules/.bin/vitest run engine/scene.test.ts
+node_modules/.bin/vitest run engine
 node engine/check.mjs ../.dbg/soar-webgpu-light-studies
 ```
-
-## Next test for the game
-
-Use one repeatable chase-camera flight from above a cloud bank, past a sunlit wall and into a shaded opening with a moving character. Keep the existing renderer available as an art and performance reference. Compare identical camera paths and resolution, including loading hitches, frame-time percentiles and peak memory. For selected stills, compare the unpainted lighting with a high-sample reference before judging the painted result.
-
-1. **Scale the geometry.** Keep a local hierarchy per mesh and a second hierarchy over instances. Update transforms and refit bounds when objects move. Stream nearby blocks and keep coarse distant occluders so offscreen objects still cast shadows. The current single flattened tree requires rebuilding for geometry changes.
-2. **Separate lighting resolution from triangle density.** Large plain walls interpolate too few samples, while dense props spend rays on tiny details. Cache irradiance at roughly uniform surface spacing using an atlas or [surface elements](https://www.ea.com/seed/amp/news/siggraph21-global-illumination-surfels). Give moving characters [visibility-aware probes](https://research.nvidia.com/publication/2019-05_dynamic-diffuse-global-illumination-ray-traced-irradiance-fields) and refresh cells near changed geometry first. Sample textures per pixel and anchor brushwork in object space for moving props.
-3. **Budget changes to the sky.** Update sun visibility separately from diffuse history. Refresh nearby volume tiles first, reuse valid history and reject it where occluders moved. Replace the single shadow map with camera-centred cascades. Measure continuously changing light and a moving blocker before enabling a day cycle.
-4. **Check Soar's look in motion.** The prototype has softer cloud forms, visible edge aliasing and dense interiors that can hide the flight path. Test temporal stability and preserve the independent altitude, distance and haze controls in [Soar's rendering guide](../RENDERING.md). Compare the same material with and without direct light after bounce, haze and grading in grayscale. Review the player silhouette at cloud level and above, towards and away from the sun in daylight, low sun and dusk.

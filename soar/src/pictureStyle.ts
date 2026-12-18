@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { BRUSHWORK } from './brushstroke';
 import type { DirectionalGradients } from './cloudGradient';
-import type { GpuPicture } from './gpu/picture';
+import type { GameRenderer } from '../engine/gameRenderer';
 import { HAZE_BETA, type ViewHaze } from './haze';
 import { matchingAir, type Look } from './looks';
 import { LOCAL_SHADOW_FADE, LOCAL_SHADOW_OPACITY } from './shadowColour';
@@ -11,7 +11,7 @@ import type { Lighting, Picture } from './takram';
 type Style = Look & DirectionalGradients & SkyGradients & { awayHaze: ViewHaze };
 
 /** Apply the same sky, surface lighting and post-processing on both maps. */
-export function configurePicture(picture: Picture | GpuPicture, options: Style,
+export function configurePicture(picture: Picture | GameRenderer, options: Style,
     sun: THREE.DirectionalLight, sunNear: THREE.DirectionalLight) {
   // The exposure (metered off the light where the camera is, or fixed) and bloom (the sun's, mostly).
   Object.assign(picture.exposureSettings, { auto: options.autoExposure, compensation: options.exposureComp, manual: options.manualExposure });

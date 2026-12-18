@@ -305,6 +305,7 @@ fn paintedSurface(v: Surface, n: vec3f, plane: vec3f, base: vec3f, d: f32, ray: 
     let toward = max(0.,dot(ray,f.sun.xyz));
     received *= 1.+vec3f(.68,.43,.06)*thin*(.45+.55*abs(v.uv.y))*toward*toward;
   }
+  let bounce = base*indirectAt(v.p,n);
   let indirect = base*irradiance(n)*invPi;
   let depth = mix(f.windows.x,f.windows.y,away);
   let fade = smoothstep(.35,1.,d/max(1.,f.windows.z));
@@ -324,6 +325,10 @@ fn paintedSurface(v: Surface, n: vec3f, plane: vec3f, base: vec3f, d: f32, ray: 
   blocked = mix(blocked,1.,occluded);
   var c = paintShadow(lit,strength,blocked,ray,d,n.y,shelterAmount,dot(daylight,luma)*invPi,wall);
   let share = min(vec3f(1),(1.-cover)*fill/max(shaded,vec3f(1e-6)));
+  // A local return may spend part of the remaining gap to daylight.
+  // Apply the painter's bounce control and the same recessed-wall mask.
+  let gainGI = select(.45,f.surface.x,wall)*(1.-cover);
+  c += min(max(lit-c,vec3f(0))*.55,bounce*gainGI);
   c *= 1.-share*(1.-joint);
   let exposed = (1.-recess)*(1.-occluded);
   let gain = f.surface.y*smoothstep(60.,.55*f.air.y,d);
@@ -466,7 +471,7 @@ fn charcoal(v: Surface, n: vec3f, eye: vec3f, albedo: vec3f, occluded: f32) -> v
   let grain = mix(.61*tooth+.31*smudge+.52*stroke,.21*tooth+.15*smudge+.89*stroke,hair);
   let light = dot(n,f.sun.xyz)*(1.-occluded);
   let direct = base*f.beam.rgb*(max(light,0.)*invPi);
-  let indirect = base*irradiance(n)*invPi;
+  let indirect = base*(irradiance(n)*invPi+.30*indirectAt(v.p,n));
   let viewDot = dot(n,eye);
   let facing = abs(viewDot);
   let face = smoothstep(.83,1.,skin);

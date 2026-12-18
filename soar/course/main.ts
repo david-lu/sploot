@@ -9,7 +9,8 @@ import { Character } from '../src/character';
 import { areas, courseGeometry, courseWorld } from '../src/course';
 import { coursePicture } from '../src/coursePicture';
 import { courseView } from '../src/courseView';
-import { fallback, GpuRenderer, takeGpuFailure } from '../src/gpu/device';
+import { staticModels } from '../engine/instances';
+import { fallback, GpuRenderer, takeGpuFailure } from '../engine/device';
 import { Flyer, PHYSICS_STEP as STEP } from '../src/flight';
 import { controlHints, movementHints, movementState, playerHud, setReadout } from '../src/hud';
 import { connectedPads, Gamepads, heldControls } from '../src/input';
@@ -67,9 +68,10 @@ async function start() {
       }
     });
   }
-  scene.add(...actors);
   const parts = courseGeometry();
   courseView(scene, parts, !gpu);
+  park.picture?.setRayScene(staticModels(scene));
+  scene.add(...actors);
   park.picture?.playerShadow(actors);
   park.picture?.prepareShaders([scene]);
   const world = courseWorld(parts);
