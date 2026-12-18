@@ -1357,7 +1357,8 @@ const BALL_VERT = /* glsl */ `
     float rim = 1.0 - smoothstep(0.04 * band, band, 0.5 * radius * view * view);
     // Small suspended lobes already have an extra curved mesh.
     rim *= 1.0 - iSuspended * (1.0 - smoothstep(90.0, 240.0, radius));
-    vec2 gain = mix(vec2(1.0), vec2(0.26, 0.04), rim);
+    // Keep half the broad rolls at the outline, with very little fine noise.
+    vec2 gain = mix(vec2(1.0), vec2(0.51, 0.04), rim);
     float roll = dot(scale.yz * gain, noisePair - 0.55);
     w = iAt + dir * iRad * (scale.x + roll);
     ns = normalize(dir / iRad);

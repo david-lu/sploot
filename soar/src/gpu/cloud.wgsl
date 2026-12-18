@@ -275,7 +275,7 @@ fn surface(b: Ball, dir: vec3f, scale: vec3f, r: f32) -> vec3f {
   let band = clamp(.06*f.screen.y,.16*radius,.28*radius);
   let rim = 1.-smoothstep(.04*band,band,.5*radius*view*view);
   let roundness = rim*(1.-b.radii.w*(1.-smoothstep(90.,240.,radius)));
-  let gain = mix(vec2f(1),vec2f(.26,.04),roundness);
+  let gain = mix(vec2f(1),vec2f(.51,.04),roundness);
   let roll = gain.x*scale.y*(textureSampleLevel(detail,repeatLinear,uv,0).r-.55)
            + gain.y*scale.z*(textureSampleLevel(detail,repeatLinear,fine,0).r-.55);
   return b.centre.xyz + offset * (scale.x+roll);
