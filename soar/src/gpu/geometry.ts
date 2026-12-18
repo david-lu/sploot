@@ -210,7 +210,8 @@ export class Geometry {
         case Kind.Particle:
           read(data, j, a.aOffset, i);
           read(data, j + 4, a.aStretch, i);
-          read(data, j + 7, a.aSeed, i);
+          // Seed in m1.w, age and shape in m2.xy.
+          read(data, j + 7, a.aProfile, i);
           break;
         case Kind.Wisp:
           read(data, j + 20, a.aRadius, i);

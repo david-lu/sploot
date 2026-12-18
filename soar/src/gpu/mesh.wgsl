@@ -183,12 +183,19 @@ fn dissolvePixel(centre: vec3f) -> vec2f {
         let s = length(side);
         let across = select(f.world[0].xyz,side/max(.0001,s),s>.0001);
         let reach = sl*.5*s+size;
-        p = origin-stretch*.5+axis*v.pos.y*reach+across*v.pos.x*size;
+        if v.m2.y==1. {
+          let along = cross(normalize(f.eye.xyz-origin),across);
+          p = origin+.5*(v.pos.y-1.)*stretch+size*(across*v.pos.x+along*v.pos.y);
+        } else {
+          p = origin-stretch*.5+axis*v.pos.y*reach+across*v.pos.x*size;
+        }
         rootInfo.x = reach/max(size,1e-6);
       }
-      let angle = v.m1.w*6.2832;
+      rootInfo = vec3f(rootInfo.x,v.m2.xy);
+      var angle = v.m1.w*6.2832;
+      if v.m2.y>=3. { angle += (v.m1.w-.5)*v.m2.x*2.4; }
       let spin = mat2x2f(cos(angle),-sin(angle),sin(angle),cos(angle));
-      paper = vec3f(spin*v.pos.xy*.1+v.m1.w*vec2f(2.31,3.73),0);
+      paper = vec3f(spin*v.pos.xy*.1+v.m1.w*vec2f(2.31,3.73),size);
       tex = v.pos.xy;
       colour = v.tint;
     }
@@ -513,17 +520,15 @@ struct Bolt {
   @location(0) at: vec2f,
   @location(1) @interpolate(flat) invDepth: vec2f,
   @location(2) @interpolate(flat) halfSpan: f32,
-  @location(3) @interpolate(flat) core: f32,
+  @location(3) @interpolate(flat) pixel: f32,
 }
 @vertex fn boltVertex(v: Vertex) -> Bolt {
   let view = transpose(mat3x3f(f.world[0].xyz,f.world[1].xyz,f.world[2].xyz));
-  let centre = view*((draw.model*v.m3).xyz-f.eye.xyz);
-  var halfBolt = view*(draw.model*v.m2).xyz*4.5;
-  if halfBolt.z<0. { halfBolt = -halfBolt; }
-  let a = centre-halfBolt;
-  var b = centre+halfBolt;
+  var b = view*((draw.model*v.m3).xyz-f.eye.xyz);
+  var a = b-view*(draw.model*v.m2).xyz;
   let nearZ = -f.screen.z;
-  if a.z>=nearZ { return Bolt(vec4f(2,2,2,1),vec2f(0),vec2f(1),0.,0.); }
+  if min(a.z,b.z)>=nearZ { return Bolt(vec4f(2,2,2,1),vec2f(0),vec2f(1),0.,0.); }
+  if a.z>nearZ { a = mix(b,a,(nearZ-b.z)/(a.z-b.z)); }
   if b.z>nearZ { b = mix(a,b,(nearZ-a.z)/(b.z-a.z)); }
   let invDepth = -1./vec2f(a.z,b.z);
   let start = a.xy*invDepth.x;
@@ -531,14 +536,14 @@ struct Bolt {
   let span = length(end-start);
   let along = select(vec2f(0,1),(end-start)/max(span,1e-6),span>1e-6);
   let across = vec2f(along.y,-along.x);
-  let depth = max(-centre.z,2.);
+  let depth = max(-b.z,3.5);
   let pixel = depth/f.eye.w;
-  let width = max(1.,7.*pixel)/depth;
+  let width = max(1.,9.*pixel)/depth;
   let halfSpan = .5*span/width;
   let at = v.pos.xy*vec2f(1,halfSpan+1.);
   let ray = .5*(start+end)+width*(across*at.x+along*at.y);
   let clip = vec4f(ray*(2.*f.eye.w)/f.screen.xy,1,1);
-  return Bolt(clip,at,invDepth,halfSpan,1.-smoothstep(.03,.13,pixel));
+  return Bolt(clip,at,invDepth,halfSpan,pixel/(width*depth));
 }
 struct BoltPixel {
   @location(0) colour: vec4f,
@@ -549,13 +554,23 @@ struct BoltPixel {
   if d>=1. { discard; }
   // Restore reversed depth along the segment for the world's MSAA test.
   let t = saturate(.5+.5*v.at.y/max(v.halfSpan,.0001));
-  let invZ = mix(v.invDepth.x,v.invDepth.y,mix(1.,t,smoothstep(0.,.18,v.halfSpan)));
+  let invZ = mix(v.invDepth.x,v.invDepth.y,mix(step(v.invDepth.x,v.invDepth.y),t,smoothstep(0.,.18,v.halfSpan)));
   let here = length(vec3f((v.clip.xy-.5*f.screen.xy)/f.eye.w,1))/invZ;
   let seen = throughCloud(v.clip.xy/f.screen.xy,here,10.);
-  let body = 1.-smoothstep(.11,.26,d);
-  let core = v.core*(1.-smoothstep(.015,.06,d));
-  let glow = exp(-6.*d*d)*(1.-smoothstep(.65,1.,d));
-  let light = vec3f(.8*body+.36*glow,0,0)+vec3f(2.5,1.3,1.1)*core;
+  let wake = max(v.halfSpan-v.at.y,0.)*smoothstep(0.,.18,v.halfSpan);
+  let heat = 1.-smoothstep(0.,max(.48,2.*v.halfSpan),wake);
+  let tip = length(vec2f(v.at.x,v.at.y-v.halfSpan));
+  let head = exp(-10.*tip*tip);
+  let radius = .023+heat*.087+head*.055;
+  let x = d/radius;
+  let body = (1.-smoothstep(.55,1.35,x))*smoothstep(0.,.38,heat);
+  let filament = .18*radius;
+  let variance = filament*filament+.26*v.pixel*v.pixel;
+  let core = exp(-d*d/variance)*heat*filament*inverseSqrt(variance);
+  let glow = (.38*exp(-13.*d*d)*heat+.78*exp(-4.*tip*tip))*(1.-smoothstep(.68,1.,d));
+  let flare = exp(-36.*abs(v.at.y-v.halfSpan)-7.*abs(v.at.x))*(1.-smoothstep(.03,.104,v.pixel));
+  let light = vec3f(.95,.003,.014)*(body+glow)+vec3f(2.8,.92,.48)*core
+    +vec3f(3.4,.48,.16)*flare*(1.-smoothstep(.07,.1,d)*body);
   return BoltPixel(vec4f(light*draw.fx.x,body)*seen,f.screen.z*invZ);
 }
 
@@ -571,12 +586,52 @@ struct BoltPixel {
   if r>1. { discard; }
   var n = .5;
   if stretch<=1. { n = textureSampleGrad(mask,repeatLinear,v.paper.xy,dx,dy).r; }
-  r += (n-.5)*.55;
+  let age = v.root.y;
+  let shape = round(v.root.z);
+  if shape==0. { r += (n-.5)*.55; }
   if r>=1. { discard; }
   let uv = v.clip.xy/f.screen.xy;
   let d = distance(v.p,f.eye.xyz);
   let scene = sceneDepth(v.clip.xy)*length(vec3f((v.clip.xy-.5*f.screen.xy)/f.eye.w,1));
-  let seen = smoothstep(0.,.5,scene-d)*throughCloud(uv,d,10.);
+  let seen = smoothstep(0.,select(.5,.09,shape==2.),scene-d)*throughCloud(uv,d,10.);
+  if shape==1. {
+    let tip = saturate(.5+.5*v.uv.y);
+    let width = .07+.84*min(tip,(1.-tip)*3.2);
+    let edge = 1.-smoothstep(width*.58,width+.16,abs(v.uv.x));
+    let cover = edge*smoothstep(0.,.4,tip)*(1.-smoothstep(.86,1.,tip));
+    return vec4f(v.colour.rgb*draw.fx.x*(.25+1.35*tip),cover*v.colour.a*seen);
+  }
+  if shape==2. {
+    let ray = abs(v.uv);
+    let glint = exp(-32.*ray.y-3.8*ray.x)+.6*exp(-45.*ray.x-6.*ray.y);
+    let hot = exp(-80.*r*r);
+    let depth = (scene-d)/v.paper.z;
+    let spill = exp(-5.*(r*r+depth*depth));
+    let falloff = (hot+glint+(.22+.64*spill)*exp(-6.*r*r))*(1.-smoothstep(.65,1.,r));
+    return vec4f((v.colour.rgb*falloff+vec3f(1,.89,.62)*hot)*draw.fx.x*v.colour.a*seen,1);
+  }
+  if shape>=3. {
+    let rolls = textureSampleGrad(mask,repeatLinear,v.paper.xy*.54+vec2f(0,.075*age),dx*.54,dy*.54).r;
+    let curl = textureSampleGrad(mask,repeatLinear,v.paper.xy*2.35+vec2f(rolls,n)*.17-vec2f(0,.24*age),dx*2.35,dy*2.35).r;
+    let fold = .68*(n-.5)+.52*(rolls-.5)+.28*(curl-.5);
+    let shell = .735-r+fold*.82;
+    let erosion = smoothstep(.28,1.,age);
+    let cover = smoothstep(-.045,.035+.3*erosion,shell-.29*erosion);
+    let top = dot(v.uv,vec2f(-.35,.8))+.82*fold;
+    let shade = .68+.7*smoothstep(-.06,.05,top)+.68*smoothstep(.37,.48,top);
+    var paint = v.colour.rgb*shade;
+    let rim = smoothstep(.08,.48,top)*(1.-smoothstep(0.,.18,shell));
+    paint += vec3f(.13,.079,.04)*rim;
+    if shape==3. {
+      let heat = .60+.48*shell+.92*fold-.21*v.uv.y-2.6*age;
+      paint += vec3f(.096,.014,.002)*smoothstep(-.4,.02,heat);
+      paint = mix(paint,vec3f(.38,.033,.008),smoothstep(.02,.14,heat));
+      paint = mix(paint,vec3f(1.4,.116,.003),smoothstep(.16,.27,heat));
+      paint = mix(paint,vec3f(2.7,.61,.026),smoothstep(.34,.49,heat));
+      paint = mix(paint,vec3f(5.8,2.8,.6),smoothstep(.56,.74,heat));
+    }
+    return vec4f(paint*draw.fx.x,cover*v.colour.a*seen);
+  }
   if draw.fx.y>0. {
     let k = (exp(-r*r*3.)+.5*(1.-smoothstep(0.,.35,r)))*(1.-smoothstep(.7,1.,r));
     return vec4f(v.colour.rgb*draw.fx.x*k*v.colour.a*(.75+.5*n)*seen,1);

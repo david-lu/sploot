@@ -147,7 +147,8 @@ async function movementPark() {
 // Check the final pixels on both backends. A missing native shader used
 // to draw the whole white quad, most obvious on a shallow diagonal.
 async function checkLasers(page, backend) {
-  const results = await page.evaluate(() => {
+  const results = await page.evaluate(async () => {
+    const { BOLT_LIFE, BOLT_SPEED } = await import('/src/npcs.ts');
     const { camera, gunners, renderer } = soar;
     const canvas = renderer.domElement;
     const sample = document.createElement('canvas');
@@ -158,32 +159,45 @@ async function checkLasers(page, backend) {
     const scale = camera.projectionMatrix.elements[5] * canvas.height / (2 * 8);
     const speed = soar.timeScale;
     soar.timeScale = 0;
+    const tip = centre.clone().project(camera);
+    const x = (1 + tip.x) * canvas.width / 2, y = (1 - tip.y) * canvas.height / 2;
+    function red(dx, dy) {
+      const px = Math.floor(x + dx * scale);
+      const py = Math.floor(y - dy * scale);
+      ctx.drawImage(canvas, px, py, 1, 1, 0, 0, 1, 1);
+      const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+      return r > 200 && r - Math.max(g, b) > 110;
+    }
+    function draw(axis, age) {
+      const vel = axis.normalize().applyQuaternion(camera.quaternion).multiplyScalar(BOLT_SPEED);
+      gunners.bolts.push({ pos: centre.toArray(), vel: vel.toArray(), life: BOLT_LIFE - age });
+      advance(1);
+      gunners.bolts.pop();
+    }
     const checks = [0, 0.04].map(tilt => {
       const axis = ray.clone().negate();
       axis.x += tilt;
       axis.y += tilt;
-      axis.normalize().applyQuaternion(camera.quaternion);
-      gunners.bolts.push({ pos: centre.toArray(), vel: axis.toArray(), life: 1 });
-      advance(1);
-      gunners.bolts.pop();
+      draw(axis, 1);
       // Sample the red rim and the sky just outside the leading cap.
-      const tip = centre.clone().addScaledVector(axis, 4.5).project(camera);
-      const x = (1 + tip.x) * canvas.width / 2, y = (1 - tip.y) * canvas.height / 2;
-      function red(radius, angle) {
-        const px = Math.floor(x + Math.cos(angle) * scale * radius);
-        const py = Math.floor(y - Math.sin(angle) * scale * radius);
-        ctx.drawImage(canvas, px, py, 1, 1, 0, 0, 1, 1);
-        const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
-        return r > 200 && r - Math.max(g, b) > 110;
-      }
       const angles = tilt ? [-1, 0, 1, 2, 3] : [0, 1, 2, 3, 4, 5, 6, 7];
-      return angles.every(i => red(0.105, i * Math.PI / 4) && !red(0.35, i * Math.PI / 4));
+      return angles.every(i => {
+        const dx = Math.cos(i * Math.PI / 4), dy = Math.sin(i * Math.PI / 4);
+        return red(0.105 * dx, 0.105 * dy) && !red(0.35 * dx, 0.35 * dy);
+      });
     });
+    // A side-on shot grows its wake behind the tip as it leaves the muzzle.
+    draw(ray.clone().set(1, 0, 0), 1 / BOLT_SPEED);
+    checks.push(red(-0.25, 0.055) && !red(-3, 0.055) && !red(1, 0.055));
+    draw(ray.clone().set(1, 0, 0), 1);
+    checks.push(red(-3, 0.055) && !red(1, 0.055));
     soar.timeScale = speed;
     return checks;
   });
   assert.ok(results[0], backend + ' head-on laser should have a round red rim');
   assert.ok(results[1], backend + ' diagonal laser should have a rounded red tip');
+  assert.ok(results[2], backend + ' new laser should start at the muzzle');
+  assert.ok(results[3], backend + ' laser wake should trail the projectile');
 }
 
 async function city(query, expected, hideGPU = false) {

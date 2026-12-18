@@ -16,6 +16,36 @@ it('shares the seamless billow texture across smoke, flame and resets', () => {
   expect(textures()[1]).toBe(smoke);
 });
 
+it('flashes at the barrel for a few frames without leaving smoke', () => {
+  const effects = new Effects(), eye = new THREE.Vector3();
+  effects.muzzle([4, 3, 2]);
+  effects.update(1 / 60, eye);
+  const [glow, smoke] = effects.group.children;
+  expect(glow.visible).toBe(true);
+  expect(smoke.visible).toBe(false);
+  const position = (glow as THREE.Mesh).geometry.getAttribute('aOffset');
+  expect(new THREE.Vector3().fromBufferAttribute(position, 0).toArray()).toEqual([4, 3, 2]);
+  effects.update(0.1, eye);
+  expect(glow.visible).toBe(false);
+});
+
+it('sheds debris trails while the blast expands, then leaves only smoke before clearing', () => {
+  const effects = new Effects(), eye = new THREE.Vector3();
+  const [glow, smoke] = effects.group.children.map(mesh => (mesh as THREE.Mesh<THREE.InstancedBufferGeometry>).geometry);
+  effects.explosion([0, 0, -10]);
+  effects.update(0, eye);
+  const initial = smoke.instanceCount;
+  expect(initial).toBeGreaterThan(0);
+  for (let i = 0; i < 6; i++) effects.update(1 / 60, eye);
+  expect(glow.instanceCount).toBeGreaterThan(0);
+  expect(smoke.instanceCount).toBeGreaterThan(initial);
+  effects.update(1.2, eye);
+  expect(glow.instanceCount).toBe(0);
+  expect(smoke.instanceCount).toBeGreaterThan(0);
+  effects.update(1.2, eye);
+  expect(smoke.instanceCount).toBe(0);
+});
+
 it('throws laser sparks and smoke out from the struck face, then clears both batches', () => {
   const effects = new Effects(), eye = new THREE.Vector3();
   effects.boltImpact([5, 3, 0], [-1, 0, 0]);

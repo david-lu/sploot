@@ -12,7 +12,7 @@ import { jetpackGeometry } from './jetpackView';
 import { GUNNER_BASE_HEIGHT, GUNNER_HEIGHT, GUNNER_SCALE } from './figureSize';
 import { SOLDIER_LAYER } from './actorShadows';
 import { uploadPrefix } from './uploads';
-import { GUNNER_HP, MUZZLE, REEL, blocked, facingYaw, type Gunner, type Gunners } from './npcs';
+import { BOLT_LIFE, BOLT_SPEED, GUNNER_HP, MUZZLE, REEL, blocked, facingYaw, type Gunner, type Gunners } from './npcs';
 import type { World } from './world';
 
 const MAX_BOLTS = 96, MAX_MISSILES = 64;
@@ -100,6 +100,7 @@ export class GunnersView {
     this.boltMat.needsUpdate = true;
     this.bolts.layers.set(layer);
   }
+  private readonly trail = new THREE.Vector3(1, 1, 1);
   private tmp = { m: new THREE.Matrix4(), q: new THREE.Quaternion(), p: new THREE.Vector3(), Y: new THREE.Vector3(0, 1, 0), flat: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2) };
 
   constructor(readonly npcs: Gunners) {
@@ -134,15 +135,14 @@ export class GunnersView {
       vertexShader: /* glsl */ `
         uniform vec2 uRes;
         varying vec2 vAt, vRay, vInvDepth;
-        varying float vHalf, vCore;
+        varying float vHalf, vPixel;
         void main() {
           mat4 m = modelViewMatrix * instanceMatrix;
-          vec3 centre = m[3].xyz, halfBolt = m[2].xyz * 4.5;
-          // Clip the nearer end before projecting a shot passing the eye.
+          vec3 b = m[3].xyz, a = b - m[2].xyz;
+          // Keep tail and tip in flight order, even when the shot passes us.
           const float nearZ = -0.1;
-          if (halfBolt.z < 0.0) halfBolt = -halfBolt;
-          vec3 a = centre - halfBolt, b = centre + halfBolt;
-          if (a.z >= nearZ) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+          if (min(a.z, b.z) >= nearZ) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+          if (a.z > nearZ) a = mix(b, a, (nearZ - b.z) / (a.z - b.z));
           if (b.z > nearZ) b = mix(a, b, (nearZ - a.z) / (b.z - a.z));
           vInvDepth = -1.0 / vec2(a.z, b.z);
           vec2 start = a.xy * vInvDepth.x, end = b.xy * vInvDepth.y;
@@ -151,10 +151,10 @@ export class GunnersView {
           vec2 across = vec2(along.y, -along.x);
           // Keep a red line at range, fading the pale centre as it gets
           // narrower than a pixel. Limit the size of a very close flyby.
-          float depth = max(-centre.z, 2.0);
+          float depth = max(-b.z, 3.5);
           float pixel = uRes.y > 1.0 ? 2.0 * depth / (uRes.y * projectionMatrix[1][1]) : 0.0;
-          float width = max(1.0, 7.0 * pixel) / depth;
-          vCore = 1.0 - smoothstep(0.03, 0.13, pixel);
+          float width = max(1.0, 9.0 * pixel) / depth;
+          vPixel = pixel / (width * depth);
           vHalf = 0.5 * span / width;
           vAt = position.xy * vec2(1.0, vHalf + 1.0);
           vRay = 0.5 * (start + end) + width * (across * vAt.x + along * vAt.y);
@@ -168,7 +168,7 @@ export class GunnersView {
           uniform vec2 uRes;
         #endif
         varying vec2 vAt, vRay, vInvDepth;
-        varying float vHalf, vCore;
+        varying float vHalf, vPixel;
         void main() {
           float d = length(vec2(vAt.x, max(abs(vAt.y) - vHalf, 0.0)));
           if (d >= 1.0) discard;
@@ -177,17 +177,30 @@ export class GunnersView {
             // Interpolate reciprocal depth along the original 3D segment.
             float t = clamp(0.5 + 0.5 * vAt.y / max(vHalf, 0.0001), 0.0, 1.0);
             // Where the caps coincide, the nearer one covers the farther one.
-            t = mix(1.0, t, smoothstep(0.0, 0.18, vHalf));
+            t = mix(step(vInvDepth.x, vInvDepth.y), t, smoothstep(0.0, 0.18, vHalf));
             float here = length(vec3(vRay, 1.0)) / mix(vInvDepth.x, vInvDepth.y, t);
             vec2 suv = gl_FragCoord.xy / uRes;
             if (here > sceneDistance(suv)) discard;
             seen = throughCloud(suv, here, 10.0);
           #endif
-          // The red body covers bright sky. The outer glow adds light.
-          float body = 1.0 - smoothstep(0.11, 0.26, d);
-          float core = vCore * (1.0 - smoothstep(0.015, 0.06, d));
-          float glow = exp(-6.0 * d * d) * (1.0 - smoothstep(0.65, 1.0, d));
-          vec3 light = vec3(0.8 * body + 0.36 * glow, 0.0, 0.0) + vec3(2.5, 1.3, 1.1) * core;
+          // A hot point drawing out a thin crimson wake. Foreshortening
+          // collapses the taper before the shaft gets narrower than the tip.
+          float wake = max(vHalf - vAt.y, 0.0) * smoothstep(0.0, 0.18, vHalf);
+          float heat = 1.0 - smoothstep(0.0, max(0.48, 2.0 * vHalf), wake);
+          float tip = length(vec2(vAt.x, vAt.y - vHalf));
+          float head = exp(-10.0 * tip * tip);
+          float radius = 0.023 + heat * 0.087 + head * 0.055;
+          float x = d / radius;
+          float body = (1.0 - smoothstep(0.55, 1.35, x)) * smoothstep(0.0, 0.38, heat);
+          // Filter the luminous filament to a pixel while conserving its energy.
+          float filament = 0.18 * radius;
+          float variance = filament * filament + 0.26 * vPixel * vPixel;
+          float core = exp(-d * d / variance) * heat * filament * inversesqrt(variance);
+          float glow = (0.38 * exp(-13.0 * d * d) * heat + 0.78 * exp(-4.0 * tip * tip)) * (1.0 - smoothstep(0.68, 1.0, d));
+          float flare = exp(-36.0 * abs(vAt.y - vHalf) - 7.0 * abs(vAt.x)) * (1.0 - smoothstep(0.03, 0.104, vPixel));
+          vec3 light = vec3(0.95, 0.003, 0.014) * (body + glow)
+                     + vec3(2.8, 0.92, 0.48) * core
+                     + vec3(3.4, 0.48, 0.16) * flare * (1.0 - smoothstep(0.07, 0.1, d) * body);
           gl_FragColor = vec4(light * uUnit, body) * seen;
         }`,
     });
@@ -261,7 +274,9 @@ export class GunnersView {
     publish(this.lamps);
     for (let i = 0; i < n; i++) {
       const b = this.npcs.bolts[i];
-      this.bolts.setMatrixAt(i, m.compose(p.set(b.pos[0], b.pos[1], b.pos[2]), q.setFromUnitVectors(Z, d.set(b.vel[0], b.vel[1], b.vel[2]).normalize()), one));
+      // The tip follows the collision point. Grow the wake out of the barrel.
+      this.trail.z = THREE.MathUtils.clamp((BOLT_LIFE - b.life) * BOLT_SPEED, 0, 8);
+      this.bolts.setMatrixAt(i, m.compose(p.fromArray(b.pos), q.setFromUnitVectors(Z, d.fromArray(b.vel).normalize()), this.trail));
     }
     this.boltMat.uniforms.uUnit.value = unit;
     this.bolts.count = n;

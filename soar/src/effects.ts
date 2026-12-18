@@ -4,10 +4,8 @@
  * going off (a flash, a fireball, sparks thrown out and falling, and smoke
  * that hangs and drifts up).
  *
- * As games draw them: camera-facing quads, many to a draw. Two lots: what
- * glows (added to the picture, bright enough to bloom: flame, flash,
- * sparks), and smoke (laid over it, soft). A spark is a quad stretched
- * along the way it's going, so it reads as a streak.
+ * Two instanced draws. Paint fire, smoke and debris back to front, then
+ * add light from flashes and sparks. A spark stretches along its velocity.
  */
 import * as THREE from 'three';
 import { uploadPrefix } from './uploads';
@@ -15,7 +13,10 @@ import { CLOUD_VISIBILITY_GLSL } from './cloudDepth';
 import { random, type Vec3 } from './world';
 
 type RGB = [number, number, number];
+// Stored with the age and noise seed in aProfile. The same codes drive mesh.wgsl.
+const enum Shape { Soft, Spark, Flash, Fire, Smoke }
 interface Particle {
+  shape?: Shape;
   p: Vec3; v: Vec3; age: number; life: number;
   /** Size (m, radius) at birth and at death; colour at birth and death; opacity at birth and death. */
   s0: number; s1: number; c0: RGB; c1: RGB; a0: number; a1: number;
@@ -25,6 +26,8 @@ interface Particle {
   streak: number;
   /** (Its own random number: which part of the noise its edge is broken by, and how that's turned.) */
   seed?: number;
+  /** Distance travelled since shedding smoke from a burning fragment. */
+  since?: number;
 }
 
 const MAX = 2400;
@@ -64,7 +67,7 @@ class Batch {
   private offset: THREE.InstancedBufferAttribute;
   private colour: THREE.InstancedBufferAttribute;
   private stretch: THREE.InstancedBufferAttribute;
-  private seeds: THREE.InstancedBufferAttribute;
+  private profiles: THREE.InstancedBufferAttribute;
   private geo: THREE.InstancedBufferGeometry;
 
   constructor(private readonly additive: boolean) {
@@ -74,9 +77,9 @@ class Batch {
     this.offset = new THREE.InstancedBufferAttribute(new Float32Array(MAX * 4), 4); // xyz, size
     this.colour = new THREE.InstancedBufferAttribute(new Float32Array(MAX * 4), 4); // rgb, opacity
     this.stretch = new THREE.InstancedBufferAttribute(new Float32Array(MAX * 3), 3);
-    this.seeds = new THREE.InstancedBufferAttribute(new Float32Array(MAX), 1);
-    for (const a of [this.offset, this.colour, this.stretch, this.seeds]) a.setUsage(THREE.DynamicDrawUsage);
-    geo.setAttribute('aSeed', this.seeds);
+    this.profiles = new THREE.InstancedBufferAttribute(new Float32Array(MAX * 3), 3);
+    for (const a of [this.offset, this.colour, this.stretch, this.profiles]) a.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('aProfile', this.profiles);
     geo.setAttribute('aOffset', this.offset);
     geo.setAttribute('aColour', this.colour);
     geo.setAttribute('aStretch', this.stretch);
@@ -90,11 +93,12 @@ class Batch {
         attribute vec4 aOffset;
         attribute vec4 aColour;
         attribute vec3 aStretch;
-        attribute float aSeed;
+        attribute vec3 aProfile;
         varying vec2 vBillows;
         varying vec2 vAt;
         varying vec4 vColour;
         varying float vLong;
+        varying vec3 vProfile;
         varying vec3 vWorld;
         void main() {
           vec3 centre = aOffset.xyz;
@@ -112,15 +116,23 @@ class Batch {
             float s2 = length(side);
             side = s2 > 1e-4 ? side / s2 : right;
             float reach = sl * 0.5 * s2 + size;
-            w = centre - aStretch * 0.5 + axis * position.y * reach + side * position.x * size;
+            if (aProfile.z == 1.0) {
+              // Both tips stay on the projected flight path at grazing angles.
+              w = centre + 0.5 * (position.y - 1.0) * aStretch
+                + size * (side * position.x + cross(toCam, side) * position.y);
+            } else {
+              w = centre - aStretch * 0.5 + axis * position.y * reach + side * position.x * size;
+            }
             vLong = reach / size;
           } else {
             w = centre + (right * position.x + up * position.y) * size;
           }
           vAt = position.xy;
           vColour = aColour;
-          float a = aSeed * 6.2832;
-          vBillows = mat2(cos(a), -sin(a), sin(a), cos(a)) * position.xy * 0.1 + aSeed * vec2(2.31, 3.73);
+          vProfile = vec3(aProfile.yz, size);
+          float a = aProfile.x * 6.2832;
+          if (aProfile.z >= 3.0) a += (aProfile.x - 0.5) * aProfile.y * 2.4;
+          vBillows = mat2(cos(a), -sin(a), sin(a), cos(a)) * position.xy * 0.1 + aProfile.x * vec2(2.31, 3.73);
           vWorld = w;
           gl_Position = projectionMatrix * viewMatrix * vec4(w, 1.0);
         }`,
@@ -128,6 +140,7 @@ class Batch {
         varying vec2 vAt;
         varying vec4 vColour;
         varying float vLong;
+        varying vec3 vProfile;
         varying vec2 vBillows;
         uniform sampler2D tBillows;
         varying vec3 vWorld;
@@ -144,24 +157,75 @@ class Batch {
           float r = length(q);
           float n = vLong > 1.0 ? 0.5 : texture2D(tBillows, vBillows).r;
           if (r > 1.0) discard;
-          r += (n - 0.5) * 0.55;
+          float age = vProfile.x, shape = floor(vProfile.y + 0.5);
+          if (shape == 0.0) r += (n - 0.5) * 0.55;
           if (r >= 1.0) discard;
           // (Drawn after the clouds, as the bolts are: behind the world, nothing; behind a cloud, what it lets through.)
-          float seen = 1.0;
+          float seen = 1.0, spill = 0.0;
           #ifdef AFTER_CLOUDS
             vec2 suv = gl_FragCoord.xy / uRes;
             float here = length(vWorld - cameraPosition);
             // Fade across the last half metre in front of a surface.
-            seen = smoothstep(0.0, 0.5, sceneDistance(suv) - here);
+            float gap = sceneDistance(suv) - here;
+            seen = smoothstep(0.0, 0.5, gap);
+            if (shape == 2.0) {
+              // Restrict the light reflected off a wall to the flash radius.
+              float depth = gap / vProfile.z;
+              spill = exp(-5.0 * (r * r + depth * depth));
+              seen = smoothstep(0.0, 0.09, gap);
+            }
             if (seen <= 0.0) discard;
             seen *= throughCloud(suv, here, 10.0);
           #endif
+          if (shape == 1.0) {
+            // A shard pulls a fine streak behind its incandescent tip.
+            float tip = clamp(0.5 + 0.5 * vAt.y, 0.0, 1.0);
+            float width = 0.07 + 0.84 * min(tip, (1.0 - tip) * 3.2);
+            float edge = 1.0 - smoothstep(width * 0.58, width + 0.16, abs(vAt.x));
+            float cover = edge * smoothstep(0.0, 0.4, tip) * (1.0 - smoothstep(0.86, 1.0, tip));
+            gl_FragColor = vec4(vColour.rgb * uUnit * (0.25 + 1.35 * tip), cover * vColour.a * seen);
+            return;
+          }
           #ifdef GLOW
-            float k = (exp(-r * r * 3.0) + 0.5 * smoothstep(0.35, 0.0, r)) * smoothstep(1.0, 0.7, r);
+            if (shape == 2.0) {
+              vec2 ray = abs(vAt);
+              float glint = exp(-32.0 * ray.y - 3.8 * ray.x) + 0.6 * exp(-45.0 * ray.x - 6.0 * ray.y);
+              float hot = exp(-80.0 * r * r);
+              float falloff = (hot + glint + (0.22 + 0.64 * spill) * exp(-6.0 * r * r)) * (1.0 - smoothstep(0.65, 1.0, r));
+              gl_FragColor = vec4((vColour.rgb * falloff + vec3(1.0, 0.89, 0.62) * hot) * uUnit * vColour.a * seen, 1.0);
+              return;
+            }
+            float k = (exp(-r * r * 3.0) + 0.5 * (1.0 - smoothstep(0.0, 0.35, r))) * (1.0 - smoothstep(0.7, 1.0, r));
             gl_FragColor = vec4(vColour.rgb * uUnit * k * vColour.a * (0.75 + 0.5 * n) * seen, 1.0);
           #else
+            if (shape >= 3.0) {
+              // Large rolling folds and smaller breaks along the flame edge.
+              float rolls = texture2D(tBillows, vBillows * 0.54 + vec2(0.0, 0.075 * age)).r;
+              float curl = texture2D(tBillows, vBillows * 2.35 + vec2(rolls, n) * 0.17 - vec2(0.0, 0.24 * age)).r;
+              float fold = 0.68 * (n - 0.5) + 0.52 * (rolls - 0.5) + 0.28 * (curl - 0.5);
+              float shell = 0.735 - r + fold * 0.82;
+              float erosion = smoothstep(0.28, 1.0, age);
+              float cover = smoothstep(-0.045, 0.035 + 0.3 * erosion, shell - 0.29 * erosion);
+              float top = dot(vAt, vec2(-0.35, 0.8)) + 0.82 * fold;
+              float shade = 0.68 + 0.7 * smoothstep(-0.06, 0.05, top) + 0.68 * smoothstep(0.37, 0.48, top);
+              vec3 paint = vColour.rgb * shade;
+              // A warm rim on the lit side as the soot breaks apart.
+              float rim = smoothstep(0.08, 0.48, top) * (1.0 - smoothstep(0.0, 0.18, shell));
+              paint += vec3(0.13, 0.079, 0.04) * rim;
+              if (shape == 3.0) {
+                // The outer skin cools first, leaving pockets of fire below it.
+                float heat = 0.60 + 0.48 * shell + 0.92 * fold - 0.21 * vAt.y - 2.6 * age;
+                paint += vec3(0.096, 0.014, 0.002) * smoothstep(-0.4, 0.02, heat);
+                paint = mix(paint, vec3(0.38, 0.033, 0.008), smoothstep(0.02, 0.14, heat));
+                paint = mix(paint, vec3(1.4, 0.116, 0.003), smoothstep(0.16, 0.27, heat));
+                paint = mix(paint, vec3(2.7, 0.61, 0.026), smoothstep(0.34, 0.49, heat));
+                paint = mix(paint, vec3(5.8, 2.8, 0.6), smoothstep(0.56, 0.74, heat));
+              }
+              gl_FragColor = vec4(paint * uUnit, cover * vColour.a * seen);
+              return;
+            }
             // (Soft all round, denser in the middle; lit from above, a little: its top lighter, its underside darker.)
-            float k = smoothstep(1.0, 0.2, r);
+            float k = 1.0 - smoothstep(0.2, 1.0, r);
             vec3 c = vColour.rgb * uUnit * (0.82 + 0.3 * vAt.y + 0.25 * (n - 0.5));
             gl_FragColor = vec4(c, k * vColour.a * seen);
           #endif
@@ -170,13 +234,13 @@ class Batch {
     this.mesh = new THREE.Mesh(geo, mat);
     this.mesh.visible = false;
     this.mesh.frustumCulled = false;
-    // (Smoke after the glow: over the bright core of a fireball, not under it.)
-    this.mesh.renderOrder = additive ? 10 : 11;
+    // Light the painted smoke with the initial flash and hot fragments.
+    this.mesh.renderOrder = additive ? 11 : 10;
   }
 
   add(p: Particle) { if (this.parts.length < MAX) { p.seed ??= Math.random(); this.parts.push(p); } }
 
-  step(dt: number, eye: THREE.Vector3) {
+  step(dt: number, eye: THREE.Vector3, smoke?: Batch) {
     const P = this.parts;
     for (let i = P.length - 1; i >= 0; i--) {
       const q = P[i];
@@ -184,25 +248,48 @@ class Batch {
       if (q.age >= q.life) { P[i] = P[P.length - 1]; P.pop(); continue; }
       const k = Math.exp(-q.drag * dt);
       q.v[0] *= k; q.v[1] = q.v[1] * k + q.lift * dt; q.v[2] *= k;
+      if (smoke && q.since !== undefined && q.age < 0.42) {
+        // Sample by distance, even when a frame covers several puffs.
+        const speed = Math.hypot(...q.v), gap = 2.25 * q.s0;
+        q.since += speed * dt;
+        while (speed > 0 && q.since >= gap && smoke.parts.length < MAX) {
+          q.since -= gap;
+          const t = dt - q.since / speed;
+          const p: Vec3 = [q.p[0] + q.v[0] * t, q.p[1] + q.v[1] * t, q.p[2] + q.v[2] * t];
+          const radius = q.s0 * rnd(1.4, 2.1);
+          smoke.add({ shape: Shape.Smoke, p, v: scaled(q.v, 0.09), age: 0, life: rnd(0.38, 0.69),
+            s0: radius, s1: radius * 2.7, c0: [0.21, 0.048, 0.008], c1: [0.063, 0.055, 0.076],
+            a0: 0.88, a1: 0, drag: 3.2, lift: 1.2, streak: 0 });
+        }
+        // When the batch fills, skip missed puffs instead of emitting them behind a later frame.
+        if (q.since >= gap) q.since %= gap;
+      }
       q.p[0] += q.v[0] * dt; q.p[1] += q.v[1] * dt; q.p[2] += q.v[2] * dt;
     }
     // (Back to front, so smoke over smoke lies right; the glow's added, so its order doesn't matter.)
     if (!this.additive && P.length > 1) {
       P.sort((a, b) => dist2(b.p, eye) - dist2(a.p, eye));
     }
-    const o = this.offset.array as Float32Array, c = this.colour.array as Float32Array, s = this.stretch.array as Float32Array, sd = this.seeds.array as Float32Array;
+    const o = this.offset.array, c = this.colour.array, s = this.stretch.array, profile = this.profiles.array;
     for (let i = 0; i < P.length; i++) {
-      const q = P[i], t = q.age / q.life, e = 1 - (1 - t) * (1 - t);
-      o[i * 4] = q.p[0]; o[i * 4 + 1] = q.p[1]; o[i * 4 + 2] = q.p[2]; o[i * 4 + 3] = q.s0 + (q.s1 - q.s0) * e;
+      const q = P[i], t = q.age / q.life;
+      const fire = q.shape === Shape.Fire, spark = q.shape === Shape.Spark;
+      const expansion = fire ? 1 - Math.exp(-8 * t) : 1 - (1 - t) * (1 - t);
+      o[i * 4] = q.p[0]; o[i * 4 + 1] = q.p[1]; o[i * 4 + 2] = q.p[2];
+      o[i * 4 + 3] = q.s0 + (q.s1 - q.s0) * expansion;
       for (let j = 0; j < 3; j++) c[i * 4 + j] = q.c0[j] + (q.c1[j] - q.c0[j]) * t;
-      // (Fading in over its first tenth, so nothing pops.)
-      c[i * 4 + 3] = (q.a0 + (q.a1 - q.a0) * t) * Math.min(1, t * 10 + (q.life < 0.2 ? 1 : 0));
-      for (let j = 0; j < 3; j++) s[i * 3 + j] = q.v[j] * q.streak;
-      sd[i] = q.seed ?? 0;
+      // Fire ignites in a frame, then loses opacity as the smoke disperses.
+      const rise = fire || spark || q.life < 0.2 ? 1 : Math.min(1, t * 10);
+      c[i * 4 + 3] = (q.a0 + (q.a1 - q.a0) * (fire ? t * t : t)) * rise;
+      const streak = spark ? Math.min(q.age, q.streak) : q.streak;
+      for (let j = 0; j < 3; j++) s[i * 3 + j] = q.v[j] * streak;
+      profile[i * 3] = q.seed ?? 0;
+      profile[i * 3 + 1] = t;
+      profile[i * 3 + 2] = q.shape ?? Shape.Soft;
     }
     this.geo.instanceCount = P.length;
     this.mesh.visible = P.length > 0;
-    if (P.length) for (const a of [this.offset, this.colour, this.stretch, this.seeds]) uploadPrefix(a, P.length * a.itemSize);
+    if (P.length) for (const a of [this.offset, this.colour, this.stretch, this.profiles]) uploadPrefix(a, P.length * a.itemSize);
   }
 }
 
@@ -269,30 +356,42 @@ export class Effects {
     }
   }
 
-  /** The bolt's white core flares red, throwing sparks off the struck face. */
+  private flash(at: Vec3, radius: number, life: number, colour: RGB) {
+    this.glow.add({ shape: Shape.Flash, p: [...at], v: [0, 0, 0], age: 0, life, s0: radius, s1: radius * 0.48,
+      c0: colour, c1: [colour[0], 0.08, 0.01], a0: 1, a1: 0, drag: 0, lift: 0, streak: 0 });
+  }
+
+  /** A single pulse at the barrel, including shots that hit in their first step. */
+  muzzle(at: Vec3) {
+    this.flash(at, 1.45, 0.078, [4.2, 0.34, 0.06]);
+  }
+
+  /** A hot point at contact followed by a fan of splinters and ejected dust. */
   boltImpact(at: Vec3, normal: Vec3) {
-    // Lift the flare just clear of the surface where soft particles fade out.
     const p: Vec3 = [at[0] + normal[0] * 0.14, at[1] + normal[1] * 0.14, at[2] + normal[2] * 0.14];
-    this.glow.add({ p: [...p], v: [0, 0, 0], age: 0, life: 0.09, s0: 0.3, s1: 0.16,
-      c0: [16, 13, 11], c1: [5, 2, 0.5], a0: 1, a1: 0, drag: 0, lift: 0, streak: 0 });
-    this.glow.add({ p, v: [0, 0, 0], age: 0, life: 0.14, s0: 0.48, s1: 0.85,
-      c0: [7, 0.65, 0.21], c1: [2, 0.12, 0.03], a0: 1, a1: 0, drag: 0, lift: 0, streak: 0 });
-    for (let i = 0; i < 12; i++) {
-      const v = scaled(around(normal, 0.49), rnd(7, 16));
-      this.glow.add({ p: [...at], v, age: 0, life: rnd(0.16, 0.34), s0: rnd(0.03, 0.05), s1: 0.008,
-        c0: [5, 2.4, 1.1], c1: [2, 0.16, 0.03], a0: 1, a1: 0, drag: 4, lift: -9.8, streak: 0.035 });
+    this.flash(p, 1.85, 0.11, [5.5, 0.46, 0.05]);
+    for (let i = 0; i < 17; i++) {
+      const shard = i < 5;
+      const v = scaled(around(normal, 0.49), shard ? rnd(12, 23) : rnd(5, 18));
+      (shard ? this.smoke : this.glow).add({ shape: Shape.Spark, p: [...p], v, age: 0,
+        life: shard ? rnd(0.11, 0.19) : rnd(0.16, 0.4), s0: shard ? rnd(0.058, 0.096) : rnd(0.021, 0.044), s1: 0.008,
+        c0: shard ? [3.2, 0.45, 0.03] : [5, 2.3, 0.73], c1: [1.7, 0.029, 0.002],
+        a0: 1, a1: 0, drag: 3.4, lift: -9.8, streak: shard ? 0.083 : 0.031 });
     }
-    this.smoke.add({ p: [...at], v: scaled(normal, 2.4), age: 0, life: 0.5, s0: 0.12, s1: 0.55,
-      c0: [0.26, 0.2, 0.18], c1: [0.52, 0.5, 0.48], a0: 0.42, a1: 0, drag: 4, lift: 0.8, streak: 0 });
+    for (let i = 0; i < 4; i++) {
+      this.smoke.add({ shape: Shape.Smoke, p: [...p], v: scaled(around(normal, 0.45), rnd(1.6, 4.6)),
+        age: 0, life: rnd(0.27, 0.51), s0: 0.07, s1: rnd(0.23, 0.48),
+        c0: [0.34, 0.091, 0.04], c1: [0.19, 0.165, 0.2], a0: 0.73, a1: 0, drag: 5, lift: 1, streak: 0 });
+    }
   }
 
   /** A bolt finding her: a hot flash at the spot, sparks thrown back off her and some on through, a wisp of smoke. */
   hit(at: Vec3, dir: Vec3, hard = 1) {
-    this.glow.add({ p: [...at], v: [0, 0, 0], age: 0, life: 0.1, s0: 0.3 * hard, s1: 0.45 * hard, c0: [3, 1.4, 0.5], c1: [1.2, 0.2, 0.05], a0: 1, a1: 0, drag: 0, lift: 0, streak: 0 });
+    this.flash(at, 1.18 * hard, 0.098, [3.2, 0.88, 0.13]);
     const back: Vec3 = [-dir[0], -dir[1], -dir[2]];
     for (let i = 0; i < 16 * hard; i++) {
       const d = around(i % 3 === 0 ? dir : back, 0.45), sp = rnd(5, 14);
-      this.glow.add({ p: [...at], v: scaled(d, sp), age: 0, life: rnd(0.15, 0.4), s0: 0.025, s1: 0.015, c0: [3, 1.5, 0.5], c1: [1.4, 0.25, 0.05], a0: 1, a1: 0, drag: 2, lift: -9.8, streak: 0.035 });
+      this.glow.add({ shape: Shape.Spark, p: [...at], v: scaled(d, sp), age: 0, life: rnd(0.15, 0.4), s0: 0.025, s1: 0.015, c0: [3, 1.5, 0.5], c1: [1.4, 0.25, 0.05], a0: 1, a1: 0, drag: 2, lift: -9.8, streak: 0.035 });
     }
     for (let i = 0; i < 3; i++) {
       this.smoke.add({ p: [...at], v: scaled(around(back, 0.6), rnd(0.5, 1.5)), age: 0, life: rnd(0.6, 1.1), s0: 0.15, s1: 0.6, c0: [0.35, 0.33, 0.32], c1: [0.5, 0.5, 0.5], a0: 0.45, a1: 0, drag: 2.5, lift: 0.6, streak: 0 });
@@ -313,24 +412,44 @@ export class Effects {
     }
   }
 
-  /** A missile going off (`size` 1: the usual blast, out to about eight metres). */
+  /** A pressure flash, rolling pockets of flame, then falling embers. */
   explosion(at: Vec3, size = 1) {
-    const s = size;
-    this.glow.add({ p: [...at], v: [0, 0, 0], age: 0, life: 0.12, s0: 2.5 * s, s1: 4 * s, c0: [3.5, 3, 2.2], c1: [1.5, 0.6, 0.15], a0: 1, a1: 0, drag: 0, lift: 0, streak: 0 });
-    // The fireball: a cluster of hot blobs thrown out and slowing, swelling as they cool from yellow to dull red.
-    for (let i = 0; i < 14; i++) {
-      const d = around([0, 1, 0], 0.9), sp = rnd(3, 8) * s;
-      this.glow.add({ p: [...at], v: scaled(d, sp), age: 0, life: rnd(0.4, 0.75), s0: rnd(0.5, 0.9) * s, s1: rnd(1.4, 2.2) * s, c0: [2.6, 1.1, 0.25], c1: [0.6, 0.08, 0.01], a0: 1, a1: 0, drag: 5, lift: 2, streak: 0 });
+    if (!(size > 0)) return;
+    this.flash(at, 7 * size, 0.15, [6.4, 2.1, 0.39]);
+    // Scattered light hangs around the hot gas after the pressure flash.
+    this.glow.add({ p: [...at], v: [0, size, 0], age: 0, life: 0.49, s0: 2.2 * size, s1: 6.2 * size,
+      c0: [1.25, 0.28, 0.024], c1: [0.23, 0.014, 0.001], a0: 0.86, a1: 0, drag: 0, lift: 0, streak: 0 });
+    // A hot centre surrounded by faster, smaller lobes that cool first.
+    // Each lobe becomes its own smoke so the silhouette survives ignition.
+    for (let i = 0; i < 17; i++) {
+      const inner = i < 5;
+      const d = around([0, 0.5, 0], 1);
+      const v = scaled(d, (inner ? rnd(3, 7) : rnd(9, 19)) * size);
+      const radius = (inner ? rnd(2.9, 3.7) : rnd(1.38, 2.32)) * size;
+      this.smoke.add({ shape: Shape.Fire, p: [...at], v, age: 0, life: inner ? rnd(1.8, 2.35) : rnd(1.06, 1.85),
+        s0: 0.18 * radius, s1: radius, c0: [0.024, 0.016, 0.028], c1: [0.144, 0.12, 0.164],
+        a0: 1, a1: 0, drag: 4.65, lift: 7.4 * size, streak: 0 });
     }
-    // Sparks and burning bits: thrown hard, falling, streaked.
-    for (let i = 0; i < 36; i++) {
-      const d = around([0, 1, 0], 0.95), sp = rnd(10, 28) * s;
-      this.glow.add({ p: [...at], v: scaled(d, sp), age: 0, life: rnd(0.5, 1.1), s0: 0.04, s1: 0.025, c0: [3, 1.6, 0.6], c1: [1.2, 0.3, 0.05], a0: 1, a1: 0, drag: 1.2, lift: -9.8, streak: 0.03 });
+    // A few heavier pieces draw tapered plumes across the edge of the fireball.
+    const phase = rnd(0, 2 * Math.PI);
+    for (let i = 0; i < 6; i++) {
+      // Spread the fragments around the sphere without a regular starburst.
+      const angle = phase + i * 2.4 + rnd(-0.33, 0.33);
+      const y = (i + rnd(0.3, 0.95)) / 3 - 1, r = Math.sqrt(1 - y * y);
+      const d: Vec3 = [Math.cos(angle) * r, y, Math.sin(angle) * r];
+      const speed = rnd(23, 36) * size;
+      this.glow.add({ shape: Shape.Spark, p: [...at], v: scaled(d, speed), age: 0, life: 0.65, since: 0,
+        s0: 0.089 * size, s1: 0.019 * size, c0: [6, 2.1, 0.32], c1: [1, 0.08, 0.01],
+        a0: 1, a1: 0, drag: 2.85, lift: -9.8, streak: 0.067 });
     }
-    // The smoke: dark where it starts, greying as it spreads and drifts up, a few seconds hanging there.
-    for (let i = 0; i < 12; i++) {
-      const d = around([0, 1, 0], 0.8), sp = rnd(1.5, 4.5) * s;
-      this.smoke.add({ p: [at[0] + d[0] * 0.5, at[1] + d[1] * 0.5, at[2] + d[2] * 0.5], v: scaled(d, sp), age: 0, life: rnd(2.2, 3.5), s0: rnd(0.7, 1.1) * s, s1: rnd(2.4, 3.6) * s, c0: [0.07, 0.065, 0.06], c1: [0.38, 0.37, 0.36], a0: 0.7, a1: 0, drag: 1.8, lift: 1.0, streak: 0 });
+    for (let i = 0; i < 46; i++) {
+      const d = around([0, 0.35, 0], 1);
+      const shard = i < 10;
+      (shard ? this.smoke : this.glow).add({ shape: Shape.Spark, p: [...at], v: scaled(d, rnd(12, 39) * size),
+        age: 0, life: shard ? rnd(0.2, 0.42) : rnd(0.39, 1.16),
+        s0: (shard ? rnd(0.1, 0.21) : rnd(0.035, 0.073)) * size, s1: 0.016 * size,
+        c0: shard ? [2.4, 0.29, 0.006] : [5.6, 2.5, 0.52], c1: [1, 0.084, 0.004],
+        a0: 1, a1: 0, drag: 2.25, lift: -9.8, streak: shard ? 0.094 : rnd(0.014, 0.046) });
     }
   }
 
@@ -352,7 +471,9 @@ export class Effects {
   missile(m: { pos: Vec3; vel: Vec3 }, dt: number) {
     const v = m.vel, sp = Math.hypot(v[0], v[1], v[2]) || 1, back: Vec3 = [-v[0] / sp, -v[1] / sp, -v[2] / sp];
     const tail: Vec3 = [m.pos[0] + back[0] * 0.35, m.pos[1] + back[1] * 0.35, m.pos[2] + back[2] * 0.35];
-    this.glow.add({ p: tail, v: scaled(back, 6), age: 0, life: Math.max(dt * 1.5, 0.03), s0: 0.32, s1: 0.18, c0: [4, 2.4, 0.9], c1: [2, 0.6, 0.1], a0: 1, a1: 0.6, drag: 0, lift: 0, streak: 0.02 });
+    const nozzle: Vec3 = [tail[0] - back[0] * 9 * dt, tail[1] - back[1] * 9 * dt, tail[2] - back[2] * 9 * dt];
+    this.glow.add({ shape: Shape.Spark, p: nozzle, v: scaled(back, 9), age: 0, life: dt * 1.5,
+      s0: 0.24, s1: 0.12, c0: [6, 4, 1.7], c1: [4, 0.66, 0.024], a0: 1, a1: 0.7, drag: 0, lift: 0, streak: -0.13 });
     let t = this.trails.get(m);
     if (!t) { t = { since: 0, last: [...tail] }; this.trails.set(m, t); }
     const step = Math.hypot(tail[0] - t.last[0], tail[1] - t.last[1], tail[2] - t.last[2]);
@@ -363,13 +484,15 @@ export class Effects {
       t.since -= GAP;
       const k = step > 1e-6 ? 1 - t.since / step : 1, at: Vec3 = [t.last[0] + (tail[0] - t.last[0]) * k, t.last[1] + (tail[1] - t.last[1]) * k, t.last[2] + (tail[2] - t.last[2]) * k];
       // (Dark, so it shows against the sky and the clouds alike: greying and thinning as it spreads.)
-      this.smoke.add({ p: at, v: scaled(around([0, 1, 0], 1), 0.4), age: 0, life: rnd(2.6, 3.4), s0: 0.28, s1: rnd(1.6, 2.3), c0: [0.13, 0.125, 0.12], c1: [0.32, 0.31, 0.3], a0: 0.8, a1: 0, drag: 1, lift: 0.3, streak: 0 });
+      this.smoke.add({ shape: Shape.Smoke, p: at, v: scaled(around([0, 1, 0], 1), 0.48),
+        age: 0, life: rnd(2.6, 3.4), s0: 0.47, s1: rnd(1.34, 2.03),
+        c0: [0.126, 0.105, 0.107], c1: [0.31, 0.3, 0.34], a0: 0.69, a1: 0, drag: 1, lift: 0.4, streak: 0 });
     }
     t.last = tail;
   }
 
   update(dt: number, eye: THREE.Vector3) {
-    this.glow.step(dt, eye);
+    this.glow.step(dt, eye, this.smoke);
     this.smoke.step(dt, eye);
   }
 }

@@ -2287,6 +2287,7 @@ function frame(now: number) {
     }
     // (A bolt fired: heard by how near it is.)
     if (gunners.shots.length) {
+      for (const at of gunners.shots) effects.muzzle(at);
       const far = nearestSound(gunners.shots);
       if (far < 500) sound.play('shot', Math.min(1, 60 / Math.max(1, far)), { far: far / 400 });
     }
