@@ -597,7 +597,7 @@ fn brushColour(uv: vec2f, colour: vec3f, base: Paint, depths: texture_2d<f32>) -
     let shaded = viewHaze(scene,ray,here,v,0.,true,0.);
     var blur = 0.;
     if f.blur.y>0. { blur = hazeBlurAt(here,ray,v.away); }
-    return vec4f(mix(shaded,v.fog,nearFog(ray,here)),1.-blur);
+    return vec4f(throughAir(shaded,nearBank(ray,here,v.fog)),1.-blur);
   }
   let cloud = textureSampleLevel(cloudRGB,clampLinear,uv,0);
   let raw = Paint(cloud.rgb,depthAt(uv));
@@ -674,7 +674,7 @@ fn brushColour(uv: vec2f, colour: vec3f, base: Paint, depths: texture_2d<f32>) -
       scene = mix(scene,distant.rgb,distant.a*fade);
     }
     if cover.a>0. { scene = resolveEdge(scene,cover.rgb/cover.a,cover.a); }
-    scene = mix(scene,v.fog,nearFog(ray,here));
+    scene = throughAir(scene,nearBank(ray,here,v.fog));
   }
   if surface.a<1. {
     var bg = layer.rgb;
@@ -682,7 +682,7 @@ fn brushColour(uv: vec2f, colour: vec3f, base: Paint, depths: texture_2d<f32>) -
       let sky = mix(background(ray),mist.rgb,mist.a);
       bg += mix(sky,distant.rgb,distant.a)*(1.-layer.a);
     }
-    scene = resolveEdge(mix(bg,v.fog,nearFog(ray,6e4)),scene,surface.a);
+    scene = resolveEdge(throughAir(bg,nearBank(ray,6e4,v.fog)),scene,surface.a);
   }
   var blur = 0.;
   if f.blur.y>0. {

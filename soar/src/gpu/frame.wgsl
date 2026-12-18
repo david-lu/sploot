@@ -95,6 +95,9 @@ struct Frame {
   colourStroke: vec2f, // preset transition width and optional stroke opacity
   school: vec4f,    // grid width, active samples, response, individual fish lighting
   puffMesh: vec2f,  // focal length and height at the chosen resolution
+  sampleIndex: f32,
+  luminous: f32,
+  transport: vec4f, // enabled, directions per probe, grid spacing and trace radius
 }
 @group(0) @binding(0) var<uniform> f: Frame;
 const luma = vec3f(.2126, .7152, .0722);

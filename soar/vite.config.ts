@@ -16,6 +16,12 @@ export default defineConfig(({ mode }) => ({
   build: {
     ...(mode === 'site' ? { outDir: '../demo-dist/soar', emptyOutDir: true } : { outDir: 'dist' }),
     chunkSizeWarningLimit: 1000,
-    rollupOptions: { input: { main: resolve(__dirname, 'index.html'), course: resolve(__dirname, 'course/index.html') } },
+    rollupOptions: {
+      input: {
+        main: resolve(__dirname, 'index.html'),
+        course: resolve(__dirname, 'course/index.html'),
+        compare: resolve(__dirname, 'compare/index.html'),
+      },
+    },
   },
 }));

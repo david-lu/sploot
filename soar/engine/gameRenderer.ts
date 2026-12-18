@@ -1,32 +1,37 @@
 import * as THREE from 'three';
-import { BRUSHWORK } from '../brushstroke';
-import { actorTile, positionSoldierCamera, soldierCamera } from '../actorShadows';
-import { CityShadowScene } from '../cityShadow';
-import { SATURATION } from '../city';
-import type { BuildingPaint } from '../plaster';
-import { SHADOW_UNIFORMS as shade } from '../shadowColour';
-import { Lighting } from '../takram';
-import { SEA_BASE, SEA_SIZE, type Cloud } from '../world';
-import { SEA_RELIEF } from '../puffs';
-import { QUALITY_PRESETS, type Quality } from '../quality';
-import { shadowSize } from '../mobile';
-import { GpuRenderer, bind, buffer } from './device';
-import { Horizon } from './horizon';
-import ridge from './horizon.wgsl?raw';
-import { Clouds } from './clouds';
-import { SceneDraw } from './scene';
-import frame from './frame.wgsl?raw';
-import air from './air.wgsl?raw';
-import composite from './composite.wgsl?raw';
-import cloud from './cloud.wgsl?raw';
-import materials from './materials.wgsl?raw';
-import mesh from './mesh.wgsl?raw';
-import { DECK_CURVE_SCALE } from '../cloudvol';
-import pencil from './pencil.wgsl?raw';
-import schools from './schools.wgsl?raw';
-import type { SchoolLight } from '../fishLight';
-import { Finish } from './finish';
-import { VOLUMETRIC_MAX_BLUR } from '../../../src/volumetric';
+import { BRUSHWORK } from '../src/brushstroke';
+import { actorTile, positionSoldierCamera, soldierCamera } from '../src/actorShadows';
+import { CityShadowScene } from '../src/cityShadow';
+import { SATURATION } from '../src/city';
+import type { BuildingPaint } from '../src/plaster';
+import { SHADOW_UNIFORMS as shade } from '../src/shadowColour';
+import { Lighting } from '../src/takram';
+import { SEA_BASE, SEA_SIZE, type Cloud } from '../src/world';
+import { SEA_RELIEF } from '../src/puffs';
+import { QUALITY_PRESETS, type Quality } from '../src/quality';
+import { shadowSize } from '../src/mobile';
+import { LightField } from './field';
+import type { Model } from './instances';
+import medium from './medium.wgsl?raw';
+import field from './field.wgsl?raw';
+import trace from './trace.wgsl?raw';
+import { GpuRenderer, buffer } from './device';
+import { Horizon } from '../src/gpu/horizon';
+import ridge from '../src/gpu/horizon.wgsl?raw';
+import { Clouds } from '../src/gpu/clouds';
+import { SceneDraw } from '../src/gpu/scene';
+import frame from '../src/gpu/frame.wgsl?raw';
+import air from '../src/gpu/air.wgsl?raw';
+import composite from '../src/gpu/composite.wgsl?raw';
+import cloud from '../src/gpu/cloud.wgsl?raw';
+import materials from '../src/gpu/materials.wgsl?raw';
+import mesh from '../src/gpu/mesh.wgsl?raw';
+import { DECK_CURVE_SCALE } from '../src/cloudvol';
+import pencil from '../src/gpu/pencil.wgsl?raw';
+import schools from '../src/gpu/schools.wgsl?raw';
+import type { SchoolLight } from '../src/fishLight';
+import { Finish } from '../src/gpu/finish';
+import { VOLUMETRIC_MAX_BLUR } from '../../src/volumetric';
 
 function targets(
   device: GPUDevice,
@@ -104,7 +109,7 @@ function shadowTexture(device: GPUDevice, size: number, layers: number) {
   });
 }
 
-export class GpuPicture extends Lighting {
+export class GameRenderer extends Lighting {
   readonly wisps = {
     uniforms: {
       tSceneDepth: { value: null as THREE.Texture | null },
@@ -121,9 +126,11 @@ export class GpuPicture extends Lighting {
   private readonly cloudDraw: Clouds;
   readonly finish: Finish;
   private readonly frameBuffer: GPUBuffer;
-  private readonly frameGroup: GPUBindGroup;
+  readonly transport: LightField;
+  luminous = false;
+  private frameGroup: GPUBindGroup;
   private readonly cloudBuffer: GPUBuffer;
-  private readonly cloudGroup: GPUBindGroup;
+  private cloudGroup: GPUBindGroup;
   private readonly input: GPUBindGroupLayout;
   private readonly shadows: GPUTextureView[];
   readonly cityShadow = new CityShadowScene();
@@ -159,11 +166,12 @@ export class GpuPicture extends Lighting {
     const fragment = GPUShaderStage.FRAGMENT;
     const all = fragment | GPUShaderStage.VERTEX | GPUShaderStage.COMPUTE;
     const layout = (entries: GPUBindGroupLayoutEntry[]) => device.createBindGroupLayout({ entries });
-    const uniform = layout([{ binding: 0, visibility: all, buffer: {} }]);
+    this.transport = new LightField(device);
+    const uniform = this.transport.layout;
     this.frameBuffer = buffer(device, 'Lighting and view', this.data.byteLength, GPUBufferUsage.UNIFORM);
-    this.frameGroup = bind(device, uniform, { buffer: this.frameBuffer });
+    this.frameGroup = this.transport.group(this.frameBuffer, true);
     this.cloudBuffer = buffer(device, 'Cloud view', this.data.byteLength, GPUBufferUsage.UNIFORM);
-    this.cloudGroup = bind(device, uniform, { buffer: this.cloudBuffer });
+    this.cloudGroup = this.transport.group(this.cloudBuffer);
     const lighting = layout([
       { binding: 0, visibility: all, sampler: {} },
       { binding: 1, visibility: all, sampler: {} },
@@ -179,7 +187,7 @@ export class GpuPicture extends Lighting {
       { binding: 3, visibility: fragment, texture: {} },
       { binding: 4, visibility: fragment, texture: { viewDimension: '3d' } },
     ]);
-    this.horizon = new Horizon(device, frame + air + ridge, uniform, lighting);
+    this.horizon = new Horizon(device, frame + medium + air + ridge, uniform, lighting);
     const city = shadowTexture(device, shadowSize, 3),
       actor = shadowTexture(device, actorTile, 4);
     this.shadows = [0, 1].map((baseArrayLayer) =>
@@ -190,8 +198,9 @@ export class GpuPicture extends Lighting {
     this.shadows.push(city.createView({ baseArrayLayer: 2, arrayLayerCount: 1, dimension: '2d' }));
     const module = device.createShaderModule({
       label: 'Sky, air and surfaces',
-      code: frame + air + cloud + composite + materials + mesh + pencil + schools,
+      code: frame + medium + air + trace + field + cloud + composite + materials + mesh + pencil + schools,
     });
+    this.transport.prepare(module, lighting);
     this.sceneDraw = new SceneDraw(device, module, uniform, lighting, this.input);
     this.cloudDraw = new Clouds(
       device,
@@ -204,6 +213,12 @@ export class GpuPicture extends Lighting {
       actor.createView()
     );
     this.finish = new Finish(device, uniform, renderer.format);
+  }
+
+  setRayScene(models: Model[], streams?: readonly THREE.InstancedMesh[]) {
+    this.transport.setScene(models, streams);
+    this.frameGroup = this.transport.group(this.frameBuffer, true);
+    this.cloudGroup = this.transport.group(this.cloudBuffer);
   }
 
   set schoolLight(light: SchoolLight) {
@@ -481,7 +496,8 @@ export class GpuPicture extends Lighting {
     vec(ground.x, ground.y, u('colourWidth'), u('colourStrokeOpacity'));
     const school = this.sceneDraw.schools?.light;
     vec(school?.width ?? 1, school?.sampleCount ?? 0, 1 - Math.exp(-dt / 0.18), +q.fishLight);
-    vec(meshFocal, meshHeight, 0, 0);
+    vec(meshFocal, meshHeight, this.transport.sampleIndex, +this.luminous);
+    vec(...this.transport.parameters(q.perPixelAir ? 12 : q.richPaint ? 8 : q.fullShading ? 4 : 2));
     this.device.queue.writeBuffer(this.frameBuffer, 0, d, 0, at);
     // The puff and resolve passes measure footprints and brush radii in
     // cloud pixels. The world and final composite stay at canvas resolution.
@@ -515,6 +531,7 @@ export class GpuPicture extends Lighting {
     this.wisps.uniforms.uRes.value.set(width, height);
     this.wisps.uniforms.uProjInv.value.copy(this.camera.projectionMatrixInverse);
     this.scene.updateMatrixWorld();
+    this.transport.updateInstances();
     this.camera.updateMatrixWorld();
     sceneDraw.mask = !!this.buildings?.occlusion.wallMask.value;
     sceneDraw.begin();
@@ -522,6 +539,7 @@ export class GpuPicture extends Lighting {
     this.shadowPasses(encoder);
     const { meshFocal, frame: cloudFrame } = this.writeFrame(size, dt);
     const lighting = this.cloudDraw.prepare();
+    this.transport.gather(encoder, lighting);
     if (fast && !sceneDraw.mask) this.cloudDraw.lightAir(encoder, this.frameGroup, lighting);
     sceneDraw.lightSchools(encoder, this.frameGroup, lighting);
     if (this.clouds.skyline && !sceneDraw.mask) {

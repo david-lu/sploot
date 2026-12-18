@@ -1,12 +1,18 @@
 # soar
 
-A wingsuit game, to be built on sploot. For now it runs on a plain three.js stand-in, with a city rising through painted clouds and wisps tracing the updrafts. That way the flying can be worked out before it moves to the new engine.
+A wingsuit game set in a city rising through painted clouds. Three.js manages the world, rigs and animation. The [Soar renderer](engine/README.md) draws the city and movement park with WebGPU, with WebGL available as a fallback.
 
 ```bash
 cd soar
 npm install
 npm run dev          # http://localhost:5181
 ```
+
+### Compare the lighting
+
+[Compare eight views](http://localhost:5181/compare/) side by side, or drag the divider in Split mode. Original uses the previous WebGPU renderer at `363b829`. Luminous uses the new renderer with its optional lighting treatment enabled. Each pair uses the same camera, sun and exposure on High at 1600 × 900. The gallery loads separately from gameplay.
+
+[Fly with Luminous lighting](http://localhost:5181/?lighting=luminous) or [try the park](http://localhost:5181/course/?lighting=luminous). To save the choice for both maps, open **Pause → Settings → Luminous lighting** in the city. The query string previews the mode for that visit. The standard look remains the default.
 
 ### WebGPU on this branch
 
@@ -25,7 +31,9 @@ To match the previous High, start with High and choose Per pixel. Under Building
 
 In the city, open **Pause → Settings** to see the active renderer beside **Show FPS**. Enable the counter to see the renderer, frame rate and actual pixel ratio during play. On either map you can also check `soar.renderer.domElement.dataset.renderer` in the console. Without a WebGPU adapter the game starts in WebGL. If GPU validation fails or the device is lost, the current map restarts in WebGL and logs the reason. Inspect `soar.gpuFailure` after the restart. A refresh retries WebGPU. When session storage is disabled, the recovery URL includes `?renderer=webgl` to avoid a reload loop. Removing that parameter retries WebGPU.
 
-The city keeps Three.js for scene management, rigging, animation, culling and asset loading. The native passes in `src/gpu/` share lighting, palette, cloud placement, shadow cameras and fish sampling with WebGL. They draw the skyline, cloud layers, shadows, opaque surfaces, pencil lines and effects, then apply haze blur, bloom, tone mapping, paint and SMAA. The [movement park](http://localhost:5182/course/) uses the same native `GpuPicture` renderer on High with Clear day lighting, shorter haze distances and its own cloud banks. Its scenery casts static shadows while Fey’s shadow follows her. The [WebGL park](http://localhost:5182/course/?renderer=webgl) keeps the simpler materials, lighting and mesh clouds.
+Both maps use [GameRenderer](engine/gameRenderer.ts). It traces local bounced light against building storeys, nearby rooftop props and park scenery. Moving characters receive this light and cast shadows. The painterly material, pencil, cloud and finishing passes in `src/gpu/` keep the same palette and controls. See the [engine guide](engine/README.md) for the ray budget, limitations and example views.
+
+The [movement park](http://localhost:5182/course/) uses High with Clear day lighting, shorter haze distances and its own cloud banks. Its scenery casts static shadows while Fey’s shadow follows her. The [WebGL park](http://localhost:5182/course/?renderer=webgl) keeps the simpler materials, lighting and mesh clouds.
 
 Visual parity is still in progress. The native renderer uses a painted sky where WebGL can blend in atmospheric scattering at night. Some outpost materials, shadow edges and brushwork can differ. **Effect smoothing** selects one or four samples for WebGPU effects. World and cloud geometry keep four samples at both settings.
 

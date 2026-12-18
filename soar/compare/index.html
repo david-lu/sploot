@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#14141e">
+  <title>Soar · Light studies</title>
+  <link rel="stylesheet" href="./gallery.css">
+</head>
+<body>
+  <header>
+    <svg viewBox="0 0 48 32" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.7" aria-hidden="true">
+      <path d="M2 9Q15 10 22 23Q29 7 46 3Q35 9 29 19M9 16Q16 18 22 29Q32 17 40 15"/>
+    </svg>
+    <strong>SOAR</strong><span>Light studies</span>
+    <a href="../?lighting=luminous">Fly in Luminous <span aria-hidden="true">↗</span></a>
+  </header>
+  <main>
+    <section aria-label="Compare lighting">
+      <div class="controls">
+        <div class="title" aria-live="polite"><small id="count"></small><h1></h1></div>
+        <div class="tools">
+          <div role="group" aria-label="Comparison mode">
+            <button id="pair" aria-pressed="true">Side by side</button>
+            <button id="split" aria-pressed="false">Split</button>
+          </div>
+          <button id="gray" aria-pressed="false">Grayscale</button>
+        </div>
+      </div>
+      <div class="stage">
+        <figure><img id="before" alt=""><figcaption>Original</figcaption></figure>
+        <figure><img id="after" alt=""><figcaption>Luminous</figcaption></figure>
+        <input aria-label="Original image width" type="range" min="0" max="100" value="50">
+        <div class="divider" aria-hidden="true"><span>‹ &nbsp; ›</span></div>
+      </div>
+      <div class="details">
+        <span id="description"></span>
+        <span>High &nbsp;·&nbsp; 1600 × 900 &nbsp;·&nbsp; WebGPU</span>
+      </div>
+    </section>
+    <nav aria-label="Choose a view"></nav>
+    <footer>Same camera, sun and exposure in both frames. Original uses Soar at 363b829. Luminous uses the new engine with Luminous lighting on.</footer>
+  </main>
+  <script type="module" src="./gallery.js"></script>
+</body>
+</html>

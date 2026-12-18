@@ -529,7 +529,14 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
     } else if draw.uv1.w>0. || kind==2 {
       colour = paintedSurface(v,normal,plane,base.rgb,d,ray,occluded,recess,joint,polish,bare,stroke);
     } else {
-      colour = base.rgb*(irradiance(normal)+f.beam.rgb*saturate(dot(normal,f.sun.xyz))*(1.-occluded))*invPi;
+      let direct = f.beam.rgb*saturate(dot(normal,f.sun.xyz))*(1.-occluded);
+      colour = base.rgb*((irradiance(normal)+direct)*invPi + .65*indirectAt(v.p,normal));
+      if f.transport.x>0. && kind==0 && draw.params.z==0. && draw.params.x<.35 && d<f.transport.w {
+        let weight = (1.-smoothstep(.12,.35,draw.params.x))*(1.-smoothstep(.65,1.,d/f.transport.w));
+        let reflectance = mix(vec3f(.04),base.rgb,draw.params.y);
+        let fresnel = reflectance+(1.-reflectance)*pow(1.-saturate(dot(normal,-ray)),5.);
+        colour = mix(colour,reflectionAt(v.p,normal,-ray),weight*fresnel);
+      }
     }
     if d<f.cloudRay.w && f.shadowStyle.w>0. && f.air.w>0. {
       var cloud = 1.-sharedShadow.g;
@@ -726,7 +733,7 @@ fn boltSample(v: Bolt) -> BoltPixel {
     var air = profile(d,0,i32(f.profile.x),i32(f.profile.y),f.air.x).depth;
     if f.profile.z>=0. && away>0. { air = mix(air,profile(d,32,i32(f.profile.z),i32(f.profile.w),f.haze.w).depth,away); }
     let mist = cloudHazePath(ray,d,away).x+upperHazePath(ray.y,d).x;
-    let visibility = exp(-air*scale-mist)*(1.-smoothstep(.55,.9,d/f.air.y))*(1.-nearFog(ray,d));
+    let visibility = exp(-air*scale-mist)*(1.-smoothstep(.55,.9,d/f.air.y))*nearBank(ray,d,vec3f(0)).transmission;
     return vec4f(c.rgb,c.a*visibility*transmission);
   }
   if kind==5 {
@@ -745,5 +752,5 @@ fn boltSample(v: Bolt) -> BoltPixel {
   let ray = normalize(v.p-f.eye.xyz);
   let view = hazeView(ray);
   let colour = litHaze(base.rgb,ray,d,view,0.,true,smoothstep(.55,.9,d/f.air.y));
-  return vec4f(mix(colour,view.fog,nearFog(ray,d)),base.a*throughCloud(uv,d,10.));
+  return vec4f(throughAir(colour,nearBank(ray,d,view.fog)),base.a*throughCloud(uv,d,10.));
 }

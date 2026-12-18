@@ -1,0 +1,84 @@
+* { box-sizing: border-box; }
+:root { color-scheme: dark; --gold: #ffdaab; --muted: #b7b6ca; --line: #ffffff20; }
+body {
+  background: radial-gradient(ellipse at 28% 0, #292438, transparent 58%), #14141e;
+  color: #fff5e9; min-height: 100svh; margin: 0; padding: 0 clamp(16px, 4vw, 90px) 18px;
+  font: 14px/1.45 system-ui, sans-serif;
+}
+header, main { max-width: 1880px; margin: auto; }
+header, .controls, .title, .tools, .details { display: flex; align-items: center; gap: 16px; }
+header { border-bottom: 1px solid var(--line); height: clamp(62px, 9vh, 96px); color: var(--muted); }
+header svg { width: 40px; color: var(--gold); }
+strong { letter-spacing: .26em; font-size: 15px; color: #fff5e9; }
+header a { margin-left: auto; text-decoration: none; font-weight: 550; color: var(--gold); }
+a span { padding-left: 6px; }
+a:hover { text-decoration: underline; }
+.controls, .details { justify-content: space-between; }
+.controls { margin: clamp(16px, 3vh, 40px) 0 18px; flex-wrap: wrap; }
+.title { align-items: baseline; }
+h1 { margin: 0; font: 400 clamp(28px, 3vw, 50px)/1.1 Georgia, serif; letter-spacing: -.035em; }
+small { font: 12px ui-monospace, monospace; color: var(--gold); }
+button {
+  cursor: pointer; border: 0; background: transparent; color: var(--muted);
+  font: 550 13px/1.5 system-ui, sans-serif; padding: 0;
+}
+button:hover { color: white; }
+button:focus-visible, a:focus-visible, .stage:has(input:focus-visible) { outline: 2px solid var(--gold); outline-offset: 3px; }
+.tools { gap: 10px; }
+.tools div, #gray { border: 1px solid var(--line); border-radius: 30px; }
+.tools div { display: flex; padding: 3px; }
+.tools button { padding: 6px 16px; border-radius: 30px; }
+#gray { padding-block: 9px; }
+.tools [aria-pressed=true] { color: #251f2c; background: var(--gold); }
+.stage {
+  position: relative; display: flex; gap: 10px; --cut: 50%; margin: auto;
+  max-width: max(1050px, 192svh);
+}
+figure { min-width: 0; flex: 1; margin: 0; position: relative; overflow: hidden; border-radius: 10px; }
+img { display: block; width: 100%; aspect-ratio: 16/9; }
+.gray img { filter: grayscale(1); }
+figcaption {
+  position: absolute; top: 14px; left: 14px; padding: 5px 12px;
+  font-size: 12px; font-weight: 600; background: #151322bf; color: white;
+  border: 1px solid #fff3; border-radius: 30px; backdrop-filter: blur(12px);
+}
+figure + figure figcaption { color: var(--gold); }
+input, .divider { display: none; }
+.split { max-width: min(100%, max(720px, 110svh)); }
+.split figure:first-child { position: absolute; inset: 0; z-index: 1; clip-path: inset(0 calc(100% - var(--cut)) 0 0); }
+.split figure + figure figcaption { left: auto; right: 14px; }
+.split input { display: block; position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; cursor: ew-resize; opacity: 0; z-index: 3; }
+.split .divider {
+  display: grid; place-items: center; position: absolute; inset: 0 auto 0 var(--cut); width: 2px;
+  background: white; z-index: 2; pointer-events: none; box-shadow: 0 0 6px #0004;
+}
+.divider span {
+  background: #231e2dcf; border: 2px solid white; border-radius: 50%; width: 42px;
+  text-align: center; margin-inline: -20px; font: 22px/38px Georgia, serif;
+}
+.details { margin: 14px 0 24px; color: #e6dcea; }
+.details span + span, footer { font-size: 12px; color: var(--muted); }
+nav { display: grid; grid-template-columns: repeat(8, 1fr); gap: clamp(8px, 1vw, 16px); }
+nav img { border-radius: 6px; margin-bottom: 8px; opacity: .63; transition: opacity .2s; }
+nav button:hover img, nav [aria-pressed=true] img { opacity: 1; }
+nav [aria-pressed=true] { color: var(--gold); }
+nav [aria-pressed=true] img { outline: 2px solid var(--gold); outline-offset: 3px; }
+footer { text-align: center; border-top: 1px solid var(--line); padding-top: 16px; margin-top: 24px; }
+@media(max-width: 930px) {
+  nav { grid-template-columns: repeat(4, 1fr); gap: 14px; }
+  .details { display: block; }
+  .details span { display: block; }
+}
+@media(max-width: 680px) {
+  .stage:not(.split) { display: block; }
+  figure + figure { margin-top: 8px; }
+  .split figure { margin: 0; }
+  header > span { display: none; }
+  .tools button { padding-inline: 12px; }
+  .tools { width: 100%; justify-content: space-between; }
+  figcaption { top: 8px; left: 8px; font-size: 11px; }
+  nav { gap: 12px 9px; }
+  nav button { font-size: 11px; }
+  header svg { width: 30px; }
+  header { gap: 10px; }
+}

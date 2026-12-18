@@ -26,10 +26,6 @@ fn lightVolume(@builtin(global_invocation_id) id: vec3u) {
   textureStore(lightOut,vec3i(id),vec4f(sun,skyOpen,beam,rho));
 }
 
-struct Air {
-  light: vec3f,
-  transmission: f32,
-}
 fn scatter(cosine: f32) -> f32 {
   let g = 0.56;
   return (1.0-g*g)/(4.0*PI*pow(1.0+g*g-2.0*g*cosine,1.5));
@@ -88,25 +84,23 @@ fn airAlong(origin: vec3f, d: vec3f, distance: f32, maxSteps: f32, paint: bool) 
   let start = (origin + d*path.x - f.origin)/f.extent;
   let skyFill = mix(f.zenith,f.horizon,0.16);
   let beam = f.sun * (0.75*scatter(dot(d,f.sunDir)) + 0.13);
-  var t = 1.0;
-  var light = vec3f(0);
+  var column = Air(vec3f(0),1.);
   var depthSum = 0.0;
   for (var j=0; j<i32(steps); j++) {
     let at = (f32(j)+0.5)*ds;
     let data = textureSampleLevel(medium, linear, start+at*direction, 0);
     if (data.a <= 0.0) { continue; }
-    let densityStep = exp(-data.a*ds*f.extinction);
-    let weight = t*(1.0-densityStep);
+    let before = column.transmission;
     // A diffuse approximation of higher-order cloud scattering.
     let fill = mix(f.ground,skyFill,0.08+0.92*data.g);
-    light += weight * (fill + data.b*beam);
-    depthSum += weight * (path.x+at);
-    t *= densityStep;
-    if (t<0.004) { break; }
+    column = integrateAir(column,fill+data.b*beam,data.a*ds*f.extinction);
+    depthSum += (before-column.transmission) * (path.x+at);
+    if (column.transmission<0.004) { break; }
   }
+  let t = column.transmission;
   let coverage = 1.0-t;
   let mean = depthSum/max(coverage,1e-6);
-  var colour = light/max(coverage,1e-6);
+  var colour = column.light/max(coverage,1e-6);
   if (paint && coverage>0.0) { colour = paintedCloud(colour,origin+d*mean); }
   let airToCloud = exp(-mean*f.haze);
   let through = t*exp(-distance*f.haze);
@@ -137,5 +131,5 @@ fn display(hdr: vec3f) -> vec3f {
   let air = airAlong(f.eye,d,length(ray),224.0,true);
   if (f.mode==3.0) { return vec4f(vec3f(air.transmission),1.0); }
   let colour = select(surface,sky(d),background);
-  return vec4f(display(colour*air.transmission + air.light),1.0);
+  return vec4f(display(throughAir(colour,air)),1.0);
 }

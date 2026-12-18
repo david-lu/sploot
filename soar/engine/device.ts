@@ -6,22 +6,32 @@ export class GpuRenderer {
   private width = 1;
   private height = 1;
 
+  static async attach(canvas: HTMLCanvasElement) {
+    const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
+    if (!adapter) throw new Error('WebGPU requires a compatible browser on localhost or HTTPS.');
+    const context = canvas.getContext('webgpu');
+    if (!context) throw new Error('WebGPU canvas unavailable.');
+    const device = await adapter.requestDevice();
+    const format = navigator.gpu.getPreferredCanvasFormat();
+    try {
+      context.configure({ device, format, alphaMode: 'opaque' });
+      return new GpuRenderer(device, canvas, context, format);
+    } catch (error) {
+      device.destroy();
+      throw error;
+    }
+  }
+
   static async create() {
     if (!navigator.gpu) return null;
     try {
-      const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
-      if (!adapter) return null;
-      const canvas = document.createElement('canvas');
-      const context = canvas.getContext('webgpu');
-      if (!context) return null;
-      const device = await adapter.requestDevice();
-      const format = navigator.gpu.getPreferredCanvasFormat();
-      context.configure({ device, format, alphaMode: 'opaque' });
+      const surface = await GpuRenderer.attach(document.createElement('canvas'));
+      const { device } = surface;
       device.lost.then((info) => {
         if (info.reason !== 'destroyed') fallback('Device lost. ' + info.message);
       });
       device.addEventListener('uncapturederror', (e) => fallback(e.error.constructor.name + ' • ' + e.error.message));
-      return new GpuRenderer(device, canvas, context, format);
+      return surface;
     } catch (error) {
       console.warn('WebGPU unavailable, using WebGL', error);
       return null;

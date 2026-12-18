@@ -5,14 +5,32 @@ import { STRIDE } from './scene';
  * per-ray stack. The same reordered indices drive indexed rasterization. */
 export function buildTree(vertices: Float32Array, indices: Uint32Array) {
   const n = indices.length / 3;
-  const order = Uint32Array.from({ length: n }, (_, i) => i);
-  const centres = new Float32Array(3 * n);
+  const bounds = new Float32Array(6 * n);
   const coords = (t: number, v: number) => STRIDE * indices[3 * t + v];
   for (let t = 0; t < n; ++t) {
     for (let a = 0; a < 3; ++a) {
-      centres[3 * t + a] =
-        (vertices[coords(t, 0) + a] + vertices[coords(t, 1) + a] + vertices[coords(t, 2) + a]) / 3;
+      const x = vertices[coords(t, 0) + a], y = vertices[coords(t, 1) + a], z = vertices[coords(t, 2) + a];
+      bounds[6 * t + a] = Math.min(x, y, z);
+      bounds[6 * t + 3 + a] = Math.max(x, y, z);
     }
+  }
+  const { nodes, order } = hierarchy(bounds);
+  const triangles = new Uint32Array(indices.length);
+  for (let j = 0; j < n; ++j) {
+    for (let a = 0; a < 3; ++a) triangles[j * 3 + a] = indices[order[j] * 3 + a];
+  }
+  return { nodes, triangles };
+}
+
+/** Each leaf indexes a consecutive run in order. This layout is shared
+ * by object-space triangles and world-space instance boxes. */
+export function hierarchy(bounds: Float32Array, leafSize: 1 | 4 = 4) {
+  const n = bounds.length / 6;
+  if (!n || !Number.isInteger(n)) throw new Error('Expected at least one bounding box.');
+  const order = Uint32Array.from({ length: n }, (_, i) => i);
+  const centres = new Float32Array(3 * n);
+  for (let i = 0; i < n; i++) {
+    for (let a = 0; a < 3; a++) centres[3 * i + a] = (bounds[6 * i + a] + bounds[6 * i + 3 + a]) / 2;
   }
   // [min.xyz, skip, max.xyz, count << 28 | first triangle]
   const data = new Float32Array(8 * 2 * n);
@@ -31,14 +49,11 @@ export function buildTree(vertices: Float32Array, indices: Uint32Array) {
       for (let a = 0; a < 3; ++a) {
         low[a] = Math.min(low[a], centres[3 * t + a]);
         high[a] = Math.max(high[a], centres[3 * t + a]);
-        const x = vertices[coords(t, 0) + a],
-          y = vertices[coords(t, 1) + a],
-          z = vertices[coords(t, 2) + a];
-        data[at + a] = Math.min(data[at + a], x, y, z);
-        data[at + 4 + a] = Math.max(data[at + 4 + a], x, y, z);
+        data[at + a] = Math.min(data[at + a], bounds[6 * t + a]);
+        data[at + 4 + a] = Math.max(data[at + 4 + a], bounds[6 * t + 3 + a]);
       }
     }
-    if (end - start <= 4) {
+    if (end - start <= leafSize) {
       words[at + 7] = ((end - start) << 28) | start;
     } else {
       let axis = 0;
@@ -63,9 +78,5 @@ export function buildTree(vertices: Float32Array, indices: Uint32Array) {
     words[at + 3] = nodes;
   }
   split(0, n);
-  const triangles = new Uint32Array(indices.length);
-  for (let j = 0; j < n; ++j) {
-    for (let a = 0; a < 3; ++a) triangles[j * 3 + a] = indices[order[j] * 3 + a];
-  }
-  return { nodes: data.slice(0, nodes * 8), triangles };
+  return { nodes: data.slice(0, nodes * 8), order };
 }
