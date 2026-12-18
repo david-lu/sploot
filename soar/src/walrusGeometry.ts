@@ -18,10 +18,10 @@ export const span = (hind: boolean) => hind ? 1 : 1.37;
 // seat and tail contacts use these sections, including during the stroke.
 const profile = [
   [-1.54,0.001,-1.27,-1.272], [-1.44,0.238,-1.084,-1.46], [-1.25,0.354,-0.991,-1.565],
-  [-1.0,0.48,-0.82,-1.704], [-0.765,0.63,-0.59,-1.87], [-0.45,0.805,-0.345,-2.005],
+  [-1.0,0.48,-0.82,-1.704], [-0.765,0.635,-0.595,-1.85], [-0.45,0.79,-0.36,-1.994],
   [-0.08,0.88,-0.247,-2.068], [0.19,0.878,-0.21,-2.073], [0.47,0.85,-0.214,-2.04],
-  [0.64,0.825,-0.17,-1.98], [0.8,0.79,-0.14,-1.875], [0.94,0.738,-0.133,-1.797],
-  [1.12,0.655,-0.154,-1.705], [1.31,0.533,-0.208,-1.545], [1.45,0.477,-0.286,-1.385],
+  [0.64,0.821,-0.17,-1.969], [0.8,0.79,-0.14,-1.875], [0.94,0.738,-0.133,-1.789],
+  [1.12,0.65,-0.154,-1.668], [1.31,0.548,-0.218,-1.545], [1.45,0.48,-0.315,-1.385],
   [1.55,0.45,-0.413,-1.215], [1.656,0.451,-0.504,-1.098], [1.764,0.411,-0.557,-1.018],
   [1.85,0.322,-0.615,-0.969], [1.899,0.218,-0.684,-0.938], [1.925,0.002,-0.81,-0.815],
 ];
@@ -31,8 +31,8 @@ const jaw = new THREE.CatmullRomCurve3(profile.map(([,,,y]) => new THREE.Vector3
 
 // The original 184 by 80 loft, split at the centre line. Each opening
 // is specified in ring and half-ring coordinates on that surface.
-const heel = { i: 10, j: 21, w: 8, h: 7, blend: 10 };
-const shoulder = { i: 84, j: 21, w: 15, h: 5, blend: 10 };
+const heel = { i: 10, j: 21, w: 8, h: 7, blend: 14 };
+const shoulder = { i: 84, j: 21, w: 15, h: 5, blend: 14 };
 const eye = { i: 129, j: 14, w: 10, h: 4, blend: 6 };
 const canine = { i: 161, j: 30, w: 13, h: 7, blend: 6 };
 const nostril = { i: 166, j: 4, w: 9, h: 3, blend: 3 };
@@ -75,8 +75,10 @@ function trunk(i: number, j: number, side: number) {
   const { x: width, y: top, z } = ridge.getPoint(t), bottom = jaw.getPoint(t).y;
   const c = cos(a), s = sin(a), neck = smoothstep(z, .58, 1.33), lip = smoothstep(z, 1.51, 1.85);
   const edge = z - .105 * c + .025 * sin(5 * a * side + z * 3);
-  const crease = (bell(edge - .58, .045) + bell(edge - .81, .04) + bell(edge - 1.02, .032)
-    + .48 * bell(edge + .86, .046) + .56 * bell(edge + 1.03, .034)) * (1 - smoothstep(c, .4, .96));
+  // Taper the folds out across the lower flanks so the belly stays round.
+  const crease = .75 * (bell(edge - .58, .066) + bell(edge - .81, .058) + bell(edge - 1.02, .05)
+    + .48 * bell(edge + .86, .067) + .56 * bell(edge + 1.03, .054))
+    * smoothstep(c, -.6, .12) * (1 - smoothstep(c, .4, .96));
   const flank = c - .12 * sin(4 * z + side * s) + .19 * z * z;
   const light = -c + .38 * smoothstep(z, .2, 1.45) + .03 * sin(9 * z + 3 * c);
   const coat = hide.clone().lerp(russet, .34 * c * c + .55 * crease)
@@ -102,9 +104,9 @@ function trunk(i: number, j: number, side: number) {
     coat.lerp(lipColour, blend * lower * smoothstep(i, 144, 160))
       .lerp(ink, smoothstep(i, 162, 165) * (1 - smoothstep(i, 171, 174)) * smoothstep(j, 25, 33));
   }
-  const cheek = smoothstep(p.z, 1.24, 1.68) * (1 - smoothstep(p.y, -.84, -.52));
+  const cheek = smoothstep(p.z, 1.12, 1.76) * (1 - smoothstep(p.y, -.89, -.47));
   if (cheek) {
-    p.x *= 1 + .3 * cheek * (1 - .6 * smoothstep(p.y, -.93, -.58));
+    p.x *= 1 + .275 * cheek * (1 - .6 * smoothstep(p.y, -.93, -.58));
     p.z += .05 * cheek;
     p.y += .2 * Math.max(-.62, p.y + .58) * cheek;
     roundLip(p, cheek);
@@ -172,11 +174,12 @@ export function walrusGeometry() {
           if (key >= 0) seam.set(key, row[j]);
           for (const hole of holes) {
             const gap = Math.max(Math.abs(hole.i - i) - hole.w, Math.abs(hole.j - j) - hole.h);
-            if (gap < 5) soften.set(row[j], 1 - smoothstep(gap, 0, 5));
+            const band = hole === shoulder || hole === heel ? 8 : 5;
+            if (gap < band) soften.set(row[j], 1 - smoothstep(gap, 0, band));
           }
           // Blend the pads into the nose and cheeks, preserving the lower lip.
-          if (i > 142) {
-            const pad = smoothstep(i, 142, 155) * (1 - smoothstep(j, 28, 39) * (1 - smoothstep(i, 171, 178)));
+          if (i > 115) {
+            const pad = smoothstep(i, 115, 155) * (1 - smoothstep(j, 28, 39) * (1 - smoothstep(i, 171, 178)));
             soften.set(row[j], Math.max(soften.get(row[j]) ?? 0, pad));
           }
         }
@@ -337,8 +340,8 @@ export function walrusGeometry() {
         if (k === 28 && edge.has(key)) return edge.get(key)!;
         const digits = .5 - .5 * cos(across * 5 * PI);
         const width = (hind ? .38 : .46) * Math.sqrt(length) * (.82 + .18 * sin(length * PI));
-        const thick = 2 * Math.sqrt(length * (1 - length)) * (.215 - .154 * length - .032 * digits * end);
-        const cut = (digits * .064 + across ** 2 * .12) * length;
+        const thick = 2 * Math.sqrt(length * (1 - length)) * (.215 - .154 * length - .024 * digits * end);
+        const cut = (digits * .052 + across ** 2 * .12) * length;
         const p = new THREE.Vector3(side * width * across, .095 * length ** 2 - thick * sin(a),
           -span(hind) * length + cut).applyAxisAngle(THREE.Object3D.DEFAULT_UP, yaw);
         p.x += side * hinge.x;

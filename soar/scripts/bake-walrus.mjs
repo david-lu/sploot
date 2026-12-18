@@ -15,7 +15,9 @@ try {
   // joint in different slots at the shoulder, heel and neck.
   let bones = 0;
   for (const joint of skinIndex.array) bones = Math.max(bones, joint + 1);
-  const weights = [0.02, 0.02, 0.02, 0.1, 0.1, 0.1, ...Array(bones).fill(0.1)];
+  // Give changes in the surface normal enough weight to retain the
+  // curve of the tusks even where the ivory is nearly uniform.
+  const weights = [0.08, 0.08, 0.08, 0.1, 0.1, 0.1, ...Array(bones).fill(0.1)];
   const attributes = new Float32Array(position.count * weights.length);
   for (let i = 0; i < position.count; i++) {
     const start = i * weights.length;
