@@ -207,7 +207,9 @@ const gpuFailure = takeGpuFailure();
 const gpu = gpuFailure || query.get('renderer') === 'webgl' ? null : await GpuRenderer.create();
 const renderer = gpu ?? createRenderer();
 if (renderer instanceof THREE.WebGLRenderer) renderer.shadowMap.enabled = true;
-renderer.domElement.dataset.renderer = gpu ? 'webgpu' : 'webgl';
+const rendererName = gpu ? 'WebGPU' : 'WebGL';
+renderer.domElement.dataset.renderer = rendererName.toLowerCase();
+document.getElementById('renderer-name')!.textContent = rendererName;
 gpu?.device.pushErrorScope('validation');
 /** The sharpest it's drawn (device pixels to a page pixel): the display's own, up to 2, or less if the options say. */
 let requestedRatio = CLEAR.sharp;
@@ -1097,7 +1099,7 @@ function applyOptions() {
   flyer.diveStrength = options.diveStrength;
   flyer.flareStrength = options.flareStrength;
   for (const id of ['help', 'anim', 'hud', 'fps', 'where'] as const) {
-    const visible = debug || (nativeRun && id === 'fps') ? options[id] : id === 'hud';
+    const visible = debug || id === 'fps' ? options[id] : id === 'hud';
     document.getElementById(id)!.classList.toggle('hidden', !visible);
   }
   // Draw distance: nothing's drawn past it (the haze has nearly all of it by then).
@@ -1264,7 +1266,7 @@ let mouseLook: HTMLInputElement;
     panel.toggle(readouts, { label, tip, value: options[key], set: (on) => { options[key] = on; hudClock = 1; applyOptions(); } });
   overlay('help', 'Instructions', 'Show controls for the current movement mode.');
   overlay('hud', 'HUD', 'Show health and stamina in the top left.');
-  overlay('fps', 'Frame rate', 'Show frame rate, frame times and pixel ratio.');
+  overlay('fps', 'Frame rate', 'Show the renderer, frame rate, frame times and pixel ratio.');
   overlay('anim', 'Animation state', 'Show the current animation blend.');
   overlay('where', 'Position readout', 'Show flight data and movement state alongside player and camera coordinates.');
   panel.button(readouts, { label: 'Copy position', tip: 'Copy player and camera state as JSON for soar.goTo().', click: () => void copyWhere() });
@@ -2190,7 +2192,10 @@ function showPace(now: number, took: number) {
   const span = now - rate.since;
   if (span < 500) return;
   const ms = span / rate.frames;
-  if (options.fps) fpsEl.textContent = `${(1000 / ms).toFixed(0)} fps · ${ms.toFixed(1)} ms (${rate.worst.toFixed(0)}) · ${renderer.getPixelRatio().toFixed(2)}×`;
+  if (options.fps) {
+    const timing = viewport.width >= 600 ? ` · ${ms.toFixed(1)} ms (${rate.worst.toFixed(0)})` : '';
+    fpsEl.textContent = `${rendererName} · ${(1000 / ms).toFixed(0)} fps${timing} · ${renderer.getPixelRatio().toFixed(2)}×`;
+  }
   rate.since = now; rate.frames = 0; rate.worst = 0;
 }
 function frame(now: number) {
@@ -2211,7 +2216,7 @@ function frame(now: number) {
     rate.since = now; rate.frames = 0; rate.worst = 0;
     last = now;
   }
-  if (debug || nativeRun) showPace(now, now - last);
+  showPace(now, now - last);
   // (soar.timeScale slows everything down, to watch an animation: soar.timeScale = 0.1 in the console.)
   if (!paused) keepPace((now - last) / 1000);
   // Hold a hit briefly, then ease back up to speed. Counted in real time.

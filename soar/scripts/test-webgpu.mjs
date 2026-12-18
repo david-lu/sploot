@@ -205,6 +205,8 @@ async function city(query, expected, hideGPU = false) {
   await page.evaluate(() => advance(4));
   const size = () => page.evaluate(() => [soar.renderer.domElement.width, soar.renderer.domElement.height]);
   assert.deepEqual(await size(), [width, height]);
+  const label = expected === 'webgpu' ? 'WebGPU' : 'WebGL';
+  assert.equal(await page.locator('#renderer-name').textContent(), label);
   await checkLasers(page, expected);
 
   async function measure(view) {
@@ -323,8 +325,19 @@ async function city(query, expected, hideGPU = false) {
     }
   }
 
+  // The pause menu and the debug panel share the same saved toggle.
+  await page.evaluate(() => {
+    document.querySelector('#setting-fps').click();
+    advance(34);
+  });
+  assert.equal(await page.locator('#fps').isVisible(), true);
+  assert.ok((await page.locator('#fps').textContent()).startsWith(label + ' · '));
+  await page.evaluate(() => document.querySelector('#setting-fps').click());
+  assert.equal(await page.locator('#fps').isVisible(), false);
+
   if (expected === 'webgpu') {
     await page.setViewportSize({ width: 1580, height: 720 });
+    await page.waitForFunction(() => soar.renderer.domElement.width === 1280 && soar.renderer.domElement.height === 720);
     await page.evaluate(async () => {
       select('Style preset', 'Rain');
       for (const quality of ['Low', 'Medium', 'High', 'Ultra']) {
@@ -343,6 +356,25 @@ async function city(query, expected, hideGPU = false) {
           if (!full.some(Boolean) || full.some((n, i) => n !== reduced[i])) {
             throw Error(quality + ' changed puff selection during adaptive resolution');
           }
+          // On a 2x display only the native-cloud option should enlarge
+          // the cloud pass. Changing it must not resize the world.
+          const clouds = picture.clouds;
+          const { sharp, meshPixelRatio } = clouds;
+          clouds.meshPixelRatio = 2;
+          renderer.setPixelRatio(2);
+          for (const native of [false, true]) {
+            clouds.sharp = native;
+            picture.render(0);
+            const { width, height, cloud } = picture.sized;
+            const scale = native ? 2 : 1;
+            if (width !== 2560 || height !== 1440 || cloud.width !== 1280 * scale || cloud.height !== 720 * scale) {
+              throw Error(`${quality} with native clouds ${native} drew ${width}×${height} and clouds ${cloud.width}×${cloud.height}`);
+            }
+            if (!native && full.some((n, i) => n !== clouds.ballCounts[i])) {
+              throw Error(quality + ' used native puff detail for page-resolution clouds');
+            }
+          }
+          Object.assign(clouds, { sharp, meshPixelRatio });
           renderer.setPixelRatio(ratio);
           picture.render(0);
         }

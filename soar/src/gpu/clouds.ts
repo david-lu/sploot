@@ -186,8 +186,7 @@ export class Clouds {
   targets(
     width: number,
     height: number,
-    colour: GPUTextureView,
-    data: GPUTextureView,
+    shared: { colour: GPUTextureView; data: GPUTextureView } | undefined,
     opaque: GPUTextureView,
     depth: GPUTextureView,
     fast: boolean
@@ -204,8 +203,9 @@ export class Clouds {
       owned.push(t);
       return t.createView();
     };
-    // These two multisample attachments are also used by the skyline and
-    // opaque world in separate passes. Only their resolves survive.
+    // Reuse skyline and world MSAA storage whenever the sizes match.
+    const colour = shared?.colour ?? make('rgba16float', 4);
+    const data = shared?.data ?? make('rgba16float', 4);
     const unpainted = make('rgba16float'),
       rawDist = make('rgba16float');
     const drag = make('rgba8unorm'),
@@ -244,6 +244,8 @@ export class Clouds {
       this.dabs
     );
     return {
+      width,
+      height,
       fast,
       dabs: this.dabs,
       dist,

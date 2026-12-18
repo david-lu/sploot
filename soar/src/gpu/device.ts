@@ -34,6 +34,9 @@ export class GpuRenderer {
     readonly format: GPUTextureFormat
   ) {}
 
+  get pageWidth() {
+    return this.width;
+  }
   get pageHeight() {
     return this.height;
   }

@@ -551,7 +551,7 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
   // The world prepass already wrote depth. Skip wall paint well behind
   // a solid bank, retaining the contact band, split layers and horizon.
   if cachedSun && draw.uv1.w>0. && f.wallAO.w==0. {
-    let bank = textureLoad(cloudDist,vec2i(v.clip.xy),0);
+    let bank = textureSampleLevel(cloudDist,clampLinear,v.clip.xy/f.screen.xy,0);
     if bank.a==1. && bank.x>160. && bank.x+2.*bank.y<d && bank.x<.5*f.air.y { discard; }
   }
   var cover = 1.;

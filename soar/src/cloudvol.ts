@@ -816,6 +816,11 @@ export class CloudsEffect extends Effect {
   /** Keep mesh detail at the chosen resolution while adaptive rendering resizes the buffers. */
   meshPixelRatio?: number;
 
+  meshRatio(pixelRatio: number) {
+    const requested = this.meshPixelRatio ?? pixelRatio;
+    return this.sharp ? requested : Math.min(1, requested);
+  }
+
   // Change mesh selection and the subdivision blend together. Colour,
   // depth, brush widths and all render targets stay at their normal size.
   private readonly detailScale = new THREE.Uniform(1);
@@ -1173,8 +1178,7 @@ export class CloudsEffect extends Effect {
     // A resolution step must not resize every puff, change its subdivision
     // and cull a different set of small folds in one frame. Only the brush
     // quads are measured in the current render target's pixels.
-    const ratio = this.meshPixelRatio ?? r.getPixelRatio();
-    const meshHeight = Math.max(1, Math.round(pageHeight * (this.sharp ? ratio : Math.min(1, ratio))));
+    const meshHeight = Math.max(1, Math.round(pageHeight * this.meshRatio(r.getPixelRatio())));
     const projection = 0.5 * cam.projectionMatrix.elements[5];
     const focal = meshHeight * projection;
     this.ballMat.uniforms.meshHeight.value = meshHeight;
