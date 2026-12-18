@@ -20,7 +20,7 @@ import { LIGHT_BLENDS, LIGHT_BLEND_NAMES, type LightBlend } from './sidelight';
 import { dynamicsKnobs } from './dynamics';
 import { defaultSplatStyle, splatStyle, type FillSplats, type OutlineSplats, type PseudoSplatStyle, type SplatKnobs } from './splats';
 import { USER, presetLook } from '../../demo/presets';
-import { decodeLook, encodeLook } from '../../demo/share';
+import { decodeLook, readLook, writeLook } from '../../demo/share';
 import { applyViewParam, buildCameraUI, viewParam } from '../../demo/camera-ui';
 import { linked, openLink, shareState as monetShareState } from './share';
 
@@ -36,13 +36,14 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 // so read in a moment), as everything below starts from them; its view once
 // the scene's loaded. They're yours from then on (saved as you change them),
 // so they leave the address bar: a reload keeps your changes.
-const lookParam = params.get('look');
+const lookParam = readLook(new URL(location.href));
 const shared = lookParam ? await decodeLook(lookParam) : null;
 if (lookParam && !shared) console.warn('monet: couldn\'t read the settings in this link');
 openLink(shared);
 let camParam = params.get('cam');
 {
   const u = new URL(location.href);
+  if (u.hash.startsWith('#look=')) u.hash = '';
   for (const k of ['look', 'cam', 'mode', 'model']) u.searchParams.delete(k);
   history.replaceState(null, '', u);
 }
@@ -102,7 +103,7 @@ const panel = buildVisualPanel({
       if (JSON.stringify(mine) === JSON.stringify(monetShareState())) return;
       void (async () => {
         const u = new URL(await shareLink());
-        u.searchParams.set('look', await encodeLook({ ...panel.shareState(), monet: mine as Record<string, never> }));
+        await writeLook(u, { ...panel.shareState(), monet: mine as Record<string, never> });
         location.assign(u.href);
       })();
     },
@@ -913,8 +914,10 @@ stage.addEventListener('dragleave', () => stage.classList.remove('drop'));
 stage.addEventListener('drop', (e) => {
   e.preventDefault();
   stage.classList.remove('drop');
-  const f = e.dataTransfer?.files[0];
-  if (f && isSkyFile(f)) panel.setSkyFrom(f);
+  const files = [...e.dataTransfer?.files ?? []];
+  const f = files[0];
+  if (f && /\.abr$/i.test(f.name)) panel.importAbr(files.filter(file => /\.abr$/i.test(file.name)));
+  else if (f && isSkyFile(f)) panel.setSkyFrom(f);
   else if (f) { setSceneParam('url', null); void openOwn(f); }
 });
 
@@ -1000,7 +1003,7 @@ async function shareLink() {
   if (viewer.view === 'first') q.set('view', 'first');
   if (viewer.mode === 'splat') q.set('mode', 'splat');
   q.set('cam', viewParam(viewer));
-  q.set('look', await encodeLook({ ...panel.shareState(), monet: monetShareState() }));
+  await writeLook(u, { ...panel.shareState(), monet: monetShareState() });
   return u.href;
 }
 $('share').onclick = async () => {

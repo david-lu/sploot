@@ -935,7 +935,7 @@ export class SplootViewer {
    * and the brush scans have loaded.
    */
   async snapshot(type = 'image/png'): Promise<string> {
-    await this.renderer.brushesReady;
+    await this.renderer.prepareBrush(this.brush);
     for (let n = 0; n < 300 && (this.sorting || (this.data && !this.lastSortView)); n++) {
       await new Promise((r) => requestAnimationFrame(r));
     }

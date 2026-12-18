@@ -55,6 +55,20 @@ export async function encodeLook(state: Record<string, Json | undefined>): Promi
   return 'z' + toBase64Url(await pipe(json, new CompressionStream('deflate-raw')));
 }
 
+// A sampled tip can make a look much larger than a web server accepts in
+// the request URL. Keep those settings in the client-only URL fragment.
+export async function writeLook(url: URL, state: Record<string, Json | undefined>) {
+  const encoded = await encodeLook(state);
+  url.searchParams.delete('look');
+  if (url.hash.startsWith('#look=')) url.hash = '';
+  if (encoded.length > 4096) url.hash = 'look=' + encoded;
+  else url.searchParams.set('look', encoded);
+}
+
+export function readLook(url: URL) {
+  return url.hash.startsWith('#look=') ? url.hash.slice(6) : url.searchParams.get('look');
+}
+
 /** A `look` parameter back to settings; null if it doesn't read. */
 export async function decodeLook(param: string): Promise<Record<string, unknown> | null> {
   try {

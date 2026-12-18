@@ -1,46 +1,46 @@
+import { brushHeads, defaultTip, maskModes, textureModes, textures, type BrushMask, type BrushShape, type BrushTip } from '../src';
+import { validMask } from '../src/brushes/masks';
 import { drawTextureSwatch } from './texture-swatches';
-import { defaultTip, type BrushTip } from '../src';
-import { percent, scrubNumber, type ScrubNumber } from './scrub-number';
-import { withHelpButton as help } from './popup';
+import { library } from './brush-library';
+import { el, button } from './brush-controls';
+import { percent, scrubNumber } from './scrub-number';
 
 type Tip = Required<BrushTip>;
-type NumKey = { [K in keyof Tip]: Tip[K] extends number ? K : never }[keyof Tip];
+type Keys<T> = { [K in keyof Tip]: Tip[K] extends T ? K : never }[keyof Tip];
+const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
+const round = (v: number, step: number) => Math.round(v / step) * step;
+const degrees = { format: (v: number) => v + '°' };
+const titleCase = (v: string) => v === 'and' ? 'AND' : v.replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 
-/**
- * One brush's own settings, laid out like Photoshop's brush panel:
- * - Shape (Brush Tip Shape): a dial with the tip's ellipse (drag it to turn
- *   the tip, drag the dot on its side to change the width), the angle and
- *   how far it's locked to the screen, width, length and bend;
- * - Jitter (Shape and Color Dynamics): size, angle and colour;
- * - Colour: how much comes from the Gaussian render, a tint, opacity;
- * - Paint: texture inside strokes, bristles, roughness, dryness, relief,
- *   softness, and watercolour wash and rim;
- * - Texture: a texture over the stroke and how it combines (halftone, AND,
- *   subtract, multiply), like Photoshop's brush Texture.
- * Changes go to `onChange` as they happen, with only what differs from
- * `defaultTip`.
- */
-// Folded sections of the brush settings, the same for every brush (and kept between visits).
-const GROUPS_KEY = 'sploot.tipGroups';
-const closedGroups = new Set<string>((() => {
-  try { return JSON.parse(localStorage.getItem(GROUPS_KEY) ?? '[]'); } catch { return []; }
-})());
+export const sections = [
+  ['Brush Tip Shape'], ['Shape Dynamics', 'shapeDynamics'], ['Scattering', 'scattering'],
+  ['Texture', 'textureEnabled'], ['Dual Brush', 'dualBrush'], ['Color Dynamics', 'colorDynamics'],
+  ['Transfer', 'transfer'], ['Brush Pose', 'brushPose'], ['Paint'],
+] as const;
 
-export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip | undefined) => void, opts: { open: boolean; onToggle: (open: boolean) => void }) {
-  let t: Tip = { ...defaultTip, ...start };
+interface EditorOptions {
+  shape: BrushShape;
+  tip: Tip;
+  section: number;
+  edit: (p: BrushTip, rebuild?: boolean) => void;
+  choose: (dual: boolean) => void;
+  importTexture: () => void;
+  remove: (m: BrushMask) => void;
+}
+
+export function tipEditor(opts: EditorOptions) {
+  const { tip: t, edit, shape } = opts;
+  const changes: (() => void)[] = [];
+  const set = (change: BrushTip) => {
+    edit(change);
+    changes.forEach(f => f());
+  };
   const NS = 'http://www.w3.org/2000/svg';
   const svgEl = (tag: string, attrs: Record<string, string | number>) => {
     const e = document.createElementNS(NS, tag);
     for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, String(v));
     return e;
   };
-  const el = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, unknown> = {}, ...kids: (Node | string)[]) => {
-    const e = document.createElement(tag);
-    Object.assign(e, props);
-    e.append(...kids);
-    return e;
-  };
-
   // --- The dial: 80 x 80, the tip's ellipse at 15 px per 1x.
   const C = 40, R = 36;
   const svg = svgEl('svg', { viewBox: '0 0 80 80', class: 'tip-dial' }) as SVGSVGElement;
@@ -58,7 +58,7 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
   const scale = () => 15 * Math.min(1, 2.2 / Math.max(t.width, t.length));
   const drawDial = () => {
     const s = scale();
-    const rx = t.length * s, ry = t.width * s;
+    const rx = t.length * s, ry = t.width * t.roundness * s;
     ellipse.setAttribute('rx', String(rx));
     ellipse.setAttribute('ry', String(ry));
     arrow.setAttribute('d', `M${C} ${C}H${C + R - 2}m-6 -4l6 4l-6 4`);
@@ -79,7 +79,7 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
       // Distance across the tip, measured perpendicular to its angle.
       const a = (t.angle * Math.PI) / 180;
       const across = Math.abs(-x * Math.sin(a) - y * Math.cos(a));
-      set({ width: round(clamp(across / scale(), 0.1, 4), 0.05) });
+      set({ width: round(clamp(across / (scale() * t.roundness), 0.1, 4), 0.05) });
     } else {
       set({ angle: Math.round((Math.atan2(-y, x) * 180) / Math.PI) });
     }
@@ -94,172 +94,159 @@ export function tipEditor(start: BrushTip | undefined, onChange: (tip: BrushTip 
   svg.addEventListener('pointerup', () => (drag = null));
   svg.addEventListener('pointercancel', () => (drag = null));
 
-  // --- Fields.
-  const degrees = { format: (v: number) => `${v}°` };
-  const angle = scrubNumber({
-    value: t.angle, min: -180, max: 180, reset: defaultTip.angle, label: 'Angle', ...degrees,
-    onChange: (v) => set({ angle: v }),
-  });
 
-  const pct = (v: number) => `${Math.round(v * 100)}%`;
-  const sliders: { key: NumKey; scrub: ScrubNumber }[] = [];
-  type Show = { format: (v: number) => string; parse?: (t: string) => number | undefined };
-  const slider = (key: NumKey, label: string, min: number, max: number, step: number, show: Show, title = '') => {
-    const scrub = scrubNumber({ value: t[key], min, max, step, reset: defaultTip[key], label, ...show, onChange: (v) => set({ [key]: v }) });
-    sliders.push({ key, scrub });
-    return el('div', { className: 'row tip-row', title }, el('label', { textContent: label }), scrub.el);
+  changes.push(drawDial);
+  const row = (label: string, control: HTMLElement, title = '') =>
+    el('div', { className: 'brush-row', title }, el('span', { textContent: label }), control);
+  const number = (key: Keys<number>, label: string, min = 0, max = 1, step = 0.01,
+    show: { format?: (v: number) => string; parse?: (s: string) => number | undefined } = percent, title = '') => {
+    const n = scrubNumber({ label, min, max, step, value: t[key], reset: defaultTip[key], slider: true, ...show,
+      onChange: v => set({ [key]: v }) });
+    changes.push(() => n.set(t[key]));
+    return row(label, n.el, title);
   };
-  const fixed2 = { format: (v: number) => v.toFixed(2) };
-
-  const tint = el('input', { type: 'color', title: 'Tint colour: its hue and saturation, the splat\'s lightness (Photoshop\'s Color blend)' });
-  tint.oninput = () => set({ tint: tint.value, tintAmount: t.tintAmount || 1 });
-  const amount = scrubNumber({ value: t.tintAmount, min: 0, max: 1, step: 0.01, reset: 0, label: 'Tint amount', ...percent, onChange: (v) => set({ tintAmount: v }) });
-  const reset = el('button', { type: 'button', className: 'small-button', textContent: 'Reset', title: 'Back to the defaults' });
-  reset.onclick = () => set({ ...defaultTip });
-
-  const detailBox = el('input', { type: 'checkbox' });
-  detailBox.onchange = () => set({ detail: detailBox.checked });
-  // Rows that do nothing without detail.
-  const needsDetail: HTMLElement[] = [];
-  const det = (row: HTMLElement) => (needsDetail.push(row), row);
-
-  // A choice of a few, as a row of buttons.
-  const choices: (() => void)[] = [];
-  // Rows that do nothing without a texture, or in halftone mode.
-  const needsTexture: HTMLElement[] = [];
-  const tx = (row: HTMLElement) => (needsTexture.push(row), row);
-  let depthRow: HTMLElement;
-  const choice = <K extends 'texture' | 'textureMode' | 'textureFrom'>(key: K, label: string, opts: [Tip[K], string][], title: string) => {
-    const bs = opts.map(([v, text]) => {
-      const b = el('button', { type: 'button', textContent: text });
-      b.onclick = () => set({ [key]: v } as Partial<Tip>);
-      return b;
-    });
-    choices.push(() => bs.forEach((b, i) => b.classList.toggle('on', opts[i][0] === t[key])));
-    return el('div', { className: 'row tip-row tip-choice', title }, el('label', { textContent: label }), el('div', { className: 'seg' }, ...bs));
+  const check = (key: Keys<boolean>, label: string, rebuild = false) => {
+    const input = el('input', { type: 'checkbox', checked: t[key] });
+    input.onchange = () => edit({ [key]: input.checked }, rebuild);
+    return el('label', { className: 'check' }, input, label);
   };
-
-  // The texture, picked from swatches of what each looks like.
-  const KINDS: [Tip['texture'], string][] = [['none', 'None'], ['dots', 'Dots'], ['squares', 'Squares'], ['lines', 'Lines'], ['charcoal', 'Charcoal'], ['noise', 'Noise']];
-  let swatchAngle = NaN;
-  const swatches = KINDS.map(([kind, text]) => {
-    const canvas = el('canvas', { width: 88, height: 44 });
-    const b = el('button', { type: 'button', className: 'swatch', title: text }, canvas, el('span', { textContent: text }));
-    b.onclick = () => set({ texture: kind });
-    return { kind, b, canvas };
-  });
-  choices.push(() => {
-    for (const w of swatches) w.b.classList.toggle('on', w.kind === t.texture);
-    // The swatches turn with the texture's angle.
-    if (t.textureAngle !== swatchAngle) {
-      swatchAngle = t.textureAngle;
-      for (const w of swatches) drawTextureSwatch(w.canvas, w.kind, swatchAngle);
+  const select = <K extends Keys<string>>(key: K, label: string, options: readonly Tip[K][], rebuild = false) => {
+    const input = el('select', { ariaLabel: label }, ...options.map(v =>
+      el('option', { value: v, textContent: v === 'pressure' ? 'Pen pressure' : v === 'tilt' ? 'Pen tilt' : v === 'wheel' ? 'Stylus wheel' : titleCase(v) })));
+    input.value = t[key];
+    input.onchange = () => edit({ [key]: input.value }, rebuild);
+    return row(label, input);
+  };
+  const pair = (...kids: HTMLElement[]) => el('div', { className: 'brush-pair' }, ...kids);
+  const hint = (text: string) => el('p', { className: 'brush-note', textContent: text });
+  const body = el('div', { className: 'brush-fields' });
+  const textureTile = (kind: Tip['texture'], map?: BrushMask) => {
+    const label = map?.name ?? titleCase(kind);
+    const selected = kind === t.texture && (!map || map.png === t.textureMap?.png);
+    const b = button('', () => opts.edit({ texture: kind, textureMap: map ?? null,
+      textureEnabled: true, ...(map && t.texture !== 'custom' ? { textureMode: 'multiply', textureDepth: 1, textureScale: 1, textureAngle: 0 } : {}) }, true), 'swatch');
+    b.title = label;
+    b.ariaPressed = String(selected);
+    b.classList.toggle('on', selected);
+    if (map) {
+      if (validMask(map)) b.append(el('img', { src: map.png, alt: '' }));
+    } else {
+      const canvas = el('canvas', { width: 88, height: 44 });
+      drawTextureSwatch(canvas, kind, t.textureAngle);
+      let angle = t.textureAngle;
+      changes.push(() => {
+        if (angle === t.textureAngle) return;
+        angle = t.textureAngle;
+        drawTextureSwatch(canvas, kind, angle);
+      });
+      b.append(canvas);
     }
-  });
-  const textureRow = el('div', { className: 'row tip-row tip-choice', title: 'A texture over the stroke, like Photoshop\'s brush Texture. Each swatch shows it from faint (left) to solid (right)' },
-    el('div', { className: 'swatches' }, ...swatches.map((w) => w.b)));
-
-  const head = (text: string) => el('div', { className: 'tip-head', textContent: text });
-  const hint = el('span', { className: 'hint' });
-  const summary = el('summary', {}, 'Brush settings', hint);
-  const d = el('details', { className: 'brush-tip', open: opts.open }, summary,
-    head('Shape'),
-    el('div', { className: 'tip-top' }, svg,
-      el('div', { className: 'tip-fields' },
-        el('div', { className: 'tip-field' }, el('label', { textContent: 'Angle' }), angle.el),
-        reset)),
-    help(slider('angleLock', 'Lock angle', 0, 1, 0.01, percent, 'How far strokes are locked to the angle on screen. 0%: the angle turns each stroke from its splat\'s own direction (Photoshop\'s angle control set to Direction). 100%: every stroke lies at the angle on screen, like hatching. In between, each turns that share of the way')),
-    slider('width', 'Width', 0.1, 4, 0.05, percent, 'Of the width the splat projects to'),
-    slider('length', 'Length', 0.1, 4, 0.05, percent, 'Of the length the splat projects to'),
-    slider('bend', 'Bend', 0, 1, 0.01, percent, 'How much strokes curve'),
-    head('Jitter'),
-    slider('sizeJitter', 'Size', 0, 2, 0.05, percent, 'Random size per stroke'),
-    slider('angleJitter', 'Angle', 0, 180, 1, { format: (v) => `±${v}°` }, 'Random rotation per stroke'),
-    help(slider('colorJitter', 'Colour', 0, 1, 0.01, percent, 'Random hue, saturation and brightness per stroke, and unmixed streaks within one')),
-    head('Colour'),
-    help(slider('sampleColor', 'From Gaussians', 0, 1, 0.01, percent, 'How much each stroke takes the colour the Gaussian render has there, instead of its splat\'s own: evens out blotches')),
-    el('div', { className: 'row tip-row' }, el('label', { textContent: 'Tint' }), el('div', { className: 'tip-tint' }, tint, amount.el)),
-    help(slider('opacity', 'Opacity', 0, 5, 0.01, percent, 'Multiplies each splat\'s opacity, up to fully solid: above 100% makes see-through splats paint more solidly, and splats already solid stay as they are')),
-    help(slider('opacityGamma', 'Opacity curve', 0.2, 2, 0.01, fixed2, 'A curve on each splat\'s opacity before the multiplier: below 1 makes faint splats more solid (a gamma, so solid ones stay solid), above 1 fades them further')),
-    head('Paint'),
-    help(el('label', { className: 'check tip-check', title: 'Bristles, dry brush and relief inside oil strokes, blooms and rims in watercolour, paper tooth in pencil. Off paints solid strokes, which stay steady while the camera moves; the dimmed sliders need it.' },
-      detailBox, 'Detail inside strokes')),
-    det(slider('bristles', 'Bristles', 0, 1, 0.01, percent, 'Visibility of bristle streaks')),
-    det(slider('bristleDensity', 'Bristle density', 0.05, 1.5, 0.01, fixed2, 'Bristles per px of stroke width')),
-    slider('roughness', 'Roughness', 0, 1, 0.01, percent, 'Ragged edges and ends'),
-    det(slider('dryness', 'Dryness', 0, 1, 0.01, percent, 'Paint running out toward the end of the stroke')),
-    det(slider('impasto', 'Impasto', 0, 1, 0.01, percent, 'Paint relief: streak and ridge shading')),
-    slider('softness', 'Softness', 0, 1, 0.01, percent, 'Edge feather'),
-    det(slider('wash', 'Wash', 0, 1, 0.01, percent, 'Watercolour wash opacity')),
-    det(slider('rim', 'Rim', 0, 1, 0.01, percent, 'Darkness of the pigment pooled at a watercolour splotch\'s edge')),
-    head('Texture'),
-    textureRow,
-    tx(help(choice('textureMode', 'Mode', [['halftone', 'Halftone'], ['and', 'AND'], ['subtract', 'Subtract'], ['multiply', 'Multiply']],
-      'Halftone: solid wherever the stroke\'s opacity beats the texture, so its marks grow with opacity. AND: only on the texture\'s marks. Subtract: everywhere but on them. Multiply: the texture fades the stroke'))),
-    tx(help(slider('textureScale', 'Scale', 0.05, 0.5, 0.01, percent, 'The texture\'s pitch, of the stroke\'s width: bigger strokes get bigger marks. Strokes too small for a few cells use its average (in halftone, show whole or not at all)'))),
-    tx(slider('textureAngle', 'Angle', 0, 90, 1, degrees, 'The texture\'s angle, counter-clockwise')),
-    tx(help(choice('textureFrom', 'Angle from', [['stroke', 'Stroke'], ['screen', 'Screen']],
-      'Stroke: the texture turns with each stroke. Screen: it runs the same way across the whole picture, like a print (it still moves with its stroke)'))),
-    tx(help(depthRow = slider('textureDepth', 'Depth', 0, 1, 0.01, percent, 'AND and Subtract: how much of each cell the marks cover. Multiply: how strong'))));
-  d.addEventListener('toggle', (e) => { if (e.target === d) opts.onToggle(d.open); });
-  // Each heading and the rows under it fold into a section of its own.
-  for (const h of [...d.querySelectorAll<HTMLElement>(':scope > .tip-head')]) {
-    const name = h.textContent ?? '';
-    const g = el('details', { className: 'tip-group', open: !closedGroups.has(name) }, el('summary', { className: 'tip-head', textContent: name }));
-    h.replaceWith(g);
-    while (g.nextSibling && !(g.nextSibling as HTMLElement).classList?.contains('tip-head')) g.append(g.nextSibling);
-    g.addEventListener('toggle', () => {
-      if (g.open) closedGroups.delete(name);
-      else closedGroups.add(name);
-      try {
-        if (closedGroups.size) localStorage.setItem(GROUPS_KEY, JSON.stringify([...closedGroups]));
-        else localStorage.removeItem(GROUPS_KEY);  // all open, the default
-      } catch { /* private mode */ }
-    });
+    b.append(el('span', { textContent: label }));
+    return b;
+  };
+  const control = (name: 'size' | 'angle' | 'roundness' | 'opacity' | 'flow' | 'depth' | 'scatter' | 'count', label: string) => {
+    const key = `${name}Control` as const;
+    const input = select(key, label, ['off', 'pressure', 'tilt', 'wheel', 'rotation', 'fade'], true);
+    return t[key] === 'fade' ? el('div', {}, input, number(`${name}Steps`, 'Fade steps', 1, 1000, 1, {})) : input;
+  };
+  const spacing = (dual = false) => number(dual ? 'dualSpacing' : 'spacing', 'Spacing', 0, 10, 0.01);
+  const angle = (key: 'angle' | 'dualAngle' | 'textureAngle') => number(key, 'Angle', -180, 180, 1, degrees);
+  const tipName = (id: BrushShape, mask: BrushMask | null, hardness: number) =>
+    mask?.name || (id === 'stamp' && hardness === 0 ? 'Soft round' : brushHeads[id]?.name) || 'Choose tip';
+  switch (sections[opts.section][0]) {
+    case 'Brush Tip Shape': {
+      const change = button(tipName(shape, t.head, t.hardness), () => opts.choose(false), 'brush-change');
+      change.title = 'Choose brush tip';
+      body.append(el('div', { className: 'tip-top' }, svg, el('div', { className: 'tip-fields' }, change,
+        angle('angle'), pair(check('flipX', 'Flip X'), check('flipY', 'Flip Y')))),
+        number('size', 'Size', 0.01, 5), number('roundness', 'Roundness', 0.01));
+      if (shape === 'stamp' && !t.head) body.append(number('hardness', 'Hardness'));
+      body.append(spacing(), hint('Size follows the splat. At 0% spacing, one mark stretches along it. Higher values place separate dabs.'),
+        number('width', 'Width', 0.1, 4), number('length', 'Length', 0.1, 4),
+        number('angleLock', 'Lock to screen', 0, 1, 0.01, percent, 'At 0% the tip follows each splat. At 100% it holds the same angle on screen.'));
+      if (['flat', 'round', 'comet', 'oil', 'sweep', 'dry', 'pencil', 'scratch', 'stamp'].includes(shape)) {
+        body.append(number('bend', 'Bend'));
+      }
+      break;
+    }
+    case 'Shape Dynamics':
+      body.append(number('sizeJitter', 'Size jitter', 0, 2),
+        control('size', 'Size control'));
+      if (t.sizeControl !== 'off') body.append(number('minimumDiameter', 'Min. diameter'));
+      body.append(number('angleJitter', 'Angle jitter', 0, 180, 1, degrees), control('angle', 'Angle control'),
+        number('roundnessJitter', 'Roundness jitter'), control('roundness', 'Control'), number('minimumRoundness', 'Min. roundness'),
+        pair(check('flipXJitter', 'Flip X jitter'), check('flipYJitter', 'Flip Y jitter')),
+        hint('Jitter varies the mark on each splat and stays steady as the camera moves.'));
+      break;
+    case 'Scattering':
+      body.append(number('scatter', 'Scatter', 0, 10), check('bothAxes', 'Both axes'), control('scatter', 'Scatter control'),
+        number('count', 'Count', 1, 16, 1, {}), number('countJitter', 'Count jitter'), control('count', 'Count control'),
+        hint('Scatter spreads marks across the stroke. Both axes also moves them along it. Each splat can draw up to 16 dabs.'));
+      break;
+    case 'Texture': {
+      const maps = library.flatMap(e => 'texture' in e ? [e.texture] : []);
+      const current = maps.find(m => m.png === t.textureMap?.png);
+      if (t.textureMap && !current) maps.unshift(t.textureMap);
+      const tiles = el('div', { className: 'swatches' },
+        ...textures.filter(k => k !== 'custom').map(k => textureTile(k)), ...maps.map(m => textureTile('custom', m)));
+      const actions = pair(button('+ Texture', opts.importTexture), check('textureInvert', 'Invert'));
+      if (current) actions.append(button('Remove', () => opts.remove(current)));
+      body.append(tiles, actions, select('textureMode', 'Mode', textureModes, true),
+        number('textureScale', 'Scale', 0.01, 10), angle('textureAngle'),
+        select('textureFrom', 'Angle from', ['stroke', 'screen']),
+        number('textureBrightness', 'Brightness', -1), number('textureContrast', 'Contrast', -1));
+      if (t.textureMode !== 'halftone') {
+        body.append(number('textureDepth', 'Depth'), check('textureEachTip', 'Texture each tip', true));
+        if (t.textureEachTip) body.append(number('textureMinDepth', 'Minimum depth'), number('textureDepthJitter', 'Depth jitter'), control('depth', 'Depth control'));
+      } else body.append(check('textureEachTip', 'Texture each tip'), hint('Halftone uses the opacity of each mark as its depth.'));
+      body.append(check('protectTexture', 'Protect texture when switching brushes'));
+      break;
+    }
+    case 'Dual Brush':
+      body.append(button(tipName(t.dualShape, t.dualHead, t.dualHardness), () => opts.choose(true), 'brush-change'),
+        select('dualMode', 'Mode', maskModes), number('dualSize', 'Size', 0.01, 5),
+        spacing(true), number('dualScatter', 'Scatter', 0, 10), number('dualCount', 'Count', 1, 16, 1, {}),
+        pair(check('dualBothAxes', 'Both axes'), check('dualFlip', 'Flip X')),
+        angle('dualAngle'), number('dualRoundness', 'Roundness', 0.01));
+      if (t.dualShape === 'stamp' && !t.dualHead) body.append(number('dualHardness', 'Hardness'));
+      body.append(hint('Paint appears where the two tips overlap. Choose a smaller second tip and increase spacing to break up the mark.'));
+      break;
+    case 'Color Dynamics':
+      body.append(check('colorPerTip', 'Apply per tip'), number('colorJitter', 'Paint jitter'), number('hueJitter', 'Hue jitter'), number('saturationJitter', 'Saturation jitter'),
+        number('brightnessJitter', 'Brightness jitter'), number('purity', 'Purity', -1), number('tintJitter', 'Tint jitter'),
+        hint('Paint jitter varies all three channels together and adds streaks to detailed paint. Set the tint in Paint.'));
+      break;
+    case 'Transfer':
+      body.append(number('opacityJitter', 'Opacity jitter'), control('opacity', 'Opacity control'));
+      if (t.opacityControl !== 'off') body.append(number('minimumOpacity', 'Min. opacity'));
+      body.append(number('flowJitter', 'Flow jitter'), control('flow', 'Flow control'));
+      if (t.flowControl !== 'off') body.append(number('minimumFlow', 'Minimum flow'));
+      body.append(hint('Pen pressure follows splat opacity unless you override it in Brush Pose. Fade counts dabs along each splat. Set base opacity and flow in Paint.'));
+      break;
+    case 'Brush Pose':
+      body.append(number('poseTiltX', 'Tilt X', -89, 89, 1, degrees), number('poseTiltY', 'Tilt Y', -89, 89, 1, degrees),
+        number('poseRotation', 'Rotation', -180, 180, 1, degrees), number('poseWheel', 'Stylus wheel'), check('overridePressure', 'Override pressure', true));
+      if (t.overridePressure) body.append(number('posePressure', 'Pressure'));
+      body.append(hint('Tilt foreshortens the tip. Rotation turns it from its current angle. Use these values as pen inputs in dynamics and texture controls.'));
+      break;
+    case 'Paint': {
+      const tint = el('input', { type: 'color', value: t.tint, ariaLabel: 'Tint' });
+      tint.oninput = () => set({ tint: tint.value, tintAmount: t.tintAmount || 1 });
+      body.append(number('opacity', 'Opacity', 0, 5), number('flow', 'Flow'),
+        number('opacityGamma', 'Opacity curve', 0.2, 2, 0.01, { format: v => v.toFixed(2) }),
+        number('sampleColor', 'From Gaussians'), row('Tint', tint), number('tintAmount', 'Tint amount'),
+        pair(check('noise', 'Noise'), check('wetEdges', 'Wet edges'), check('buildUp', 'Build-up')));
+      if (['watercolor', 'flat', 'round', 'comet'].includes(shape)) {
+        body.append(number('roughness', 'Roughness'), number('softness', 'Softness'), check('detail', 'Detail inside strokes', true));
+        if (t.detail) {
+          if (shape === 'watercolor') body.append(number('wash', 'Wash'), number('rim', 'Rim'));
+          else body.append(number('bristles', 'Bristles'), number('bristleDensity', 'Bristle density', 0.05, 1.5),
+            number('dryness', 'Dryness'), number('impasto', 'Impasto'));
+        }
+      }
+      break;
+    }
   }
-
-  function refresh() {
-    drawDial();
-    angle.set(t.angle);
-    for (const s of sliders) s.scrub.set(t[s.key]);
-    tint.value = t.tint;
-    detailBox.checked = t.detail;
-    for (const c of choices) c();
-    for (const r of needsDetail) r.classList.toggle('inactive', !t.detail);
-    for (const r of needsTexture) r.classList.toggle('inactive', t.texture === 'none');
-    if (t.texture !== 'none' && t.textureMode === 'halftone') depthRow.classList.add('inactive');
-    amount.set(t.tintAmount);
-    // What differs from the defaults, for the folded summary.
-    const bits = [];
-    if (t.width !== 1 || t.length !== 1) bits.push(`${pct(t.width)} × ${pct(t.length)}`);
-    if (t.angle || t.angleLock) bits.push(`${t.angle}°${t.angleLock ? ` ${pct(t.angleLock)} locked` : ''}`);
-    if (t.tintAmount > 0) bits.push('tinted');
-    if (t.detail) bits.push('detailed');
-    if (t.texture !== 'none') bits.push(`${t.texture} ${t.textureMode}`);
-    const shown = new Set<keyof Tip>(['width', 'length', 'angle', 'angleLock', 'tint', 'tintAmount', 'detail', 'texture', 'textureMode']);
-    const other = (Object.keys(defaultTip) as (keyof Tip)[]).filter((k) => !shown.has(k) && t[k] !== defaultTip[k]).length;
-    if (other) bits.push(`${other} more`);
-    hint.textContent = bits.join(' · ');
-  }
-  function set(p: Partial<Tip>) {
-    t = { ...t, ...p };
-    refresh();
-    onChange(compact(t));
-  }
-  refresh();
-  return d;
+  drawDial();
+  return body;
 }
-
-/** Only what differs from `defaultTip` (undefined if nothing does). */
-function compact(t: Tip): BrushTip | undefined {
-  const out: Record<string, unknown> = {};
-  for (const k of Object.keys(defaultTip) as (keyof Tip)[]) {
-    if (k === 'tint') continue;
-    if (t[k] !== defaultTip[k]) out[k] = t[k];
-  }
-  if (t.tintAmount > 0) out.tint = t.tint;
-  return Object.keys(out).length ? (out as BrushTip) : undefined;
-}
-
-const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
-const round = (v: number, step: number) => Math.round(v / step) * step;

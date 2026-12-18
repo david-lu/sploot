@@ -1,11 +1,14 @@
 import { COV_SCALE, type PackedSplats } from './pack';
 import {
   aoBlurFrag, aoFrag, countFrag, countVert, gapCompositeFrag, gapFarFrag, gapMaskFrag, gapNearFrag, gapReachFrag, gapReachInitFrag, gapSeedFrag, gradeFrag, jumpFloodFrag, markOpaqueFrag, occludeFrag, occludeVert,
-  layerSplitFrag, paperFrag, paperVert, projectFrag, projectVert, strokeFragWith, strokeVert, strokeVertWith,
+  layerSplitFrag, paperFrag, paperVert, projectFrag, projectVert, strokeFragWith, strokeVertWith,
 } from './shaders';
 import { MAX_LAYER_PARTS, RANK_TABLE, type Layer, type LayerDrawContext, type LayerSplats } from './layers';
-import { defaultBrush, defaultTip, type BrushSettings, type FillOptions } from './types';
-import { MAX_RULES, ruleBoxes } from './rules';
+import { defaultBrush, type BrushSettings, type FillOptions } from './types';
+import { textures, textureModes } from './brushes/catalog';
+import { MaskAtlas } from './brushes/masks';
+import { brushTips, SHAPES, type BrushTips } from './brushes/packing';
+import { ruleBoxes } from './rules';
 import { GpuSorter } from './gpusort';
 import { GpuTimer } from './gputimer';
 import type { SkyImage } from './sky';
@@ -65,80 +68,31 @@ const GAUSSIAN_SPLITS = [0.25, 0.5, 0.75, 1];
 /** Alpha from which a pixel counts as opaque: what's behind it would change it by at most 1/255. */
 const OPAQUE_ALPHA = 254 / 255;
 
-/** The rules the shaders get: known brushes, at most 8. */
-function activeRules(b: BrushSettings) {
-  return (b.rules ?? []).filter((r) => r.brush in SHAPES).slice(0, MAX_RULES);
-}
-
-/** Pack the brush once for the Gaussian, projection and stroke passes of this frame. */
-function brushTips(b: BrushSettings, sampleColour = true) {
-  const rules = activeRules(b);
-  const list = [b.tip, ...rules.map(r => r.tip)].map(t => ({ ...defaultTip, ...t }));
-  const tip = new Float32Array(36);
-  const tint = new Float32Array(36);
-  const jitter = new Float32Array(36);
-  const paint = new Float32Array(36);
-  const paintA = new Float32Array(36);
-  const paintB = new Float32Array(36);
-  const detail = new Float32Array(9);
-  const textureA = new Float32Array(36);
-  const textureB = new Float32Array(36);
-  const shapes = [b.shape, ...rules.map(r => r.brush)];
-  const rad = Math.PI / 180;
-  const clamp01 = (v: number) => Math.min(Math.max(v, 0), 1);
-  list.forEach((t, k) => {
-    // 1.1: a stroke runs a little past its splat at length 1.
-    tip.set([Math.max(t.width, 0.01), Math.max(t.length, 0.01) * 1.1, t.angle * rad, clamp01(t.angleLock)], k * 4);
-    const hex = /^#?([0-9a-f]{6})$/i.exec(t.tint)?.[1];
-    const n = hex ? parseInt(hex, 16) : 0;
-    tint.set([(n >> 16) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255, hex ? clamp01(t.tintAmount) : 0], k * 4);
-    jitter.set([Math.max(t.sizeJitter, 0), Math.max(t.angleJitter, 0) * rad, Math.max(t.colorJitter, 0), Math.max(t.bend, 0)], k * 4);
-    paint.set([Math.max(t.opacity, 0), Math.max(t.opacityGamma, 0.01), sampleColour ? clamp01(t.sampleColor) : 0, 0], k * 4);
-    paintA.set([clamp01(t.bristles), Math.max(t.bristleDensity, 0.01), clamp01(t.roughness), clamp01(t.dryness)], k * 4);
-    paintB.set([clamp01(t.impasto), clamp01(t.softness), clamp01(t.wash), clamp01(t.rim)], k * 4);
-    detail[k] = t.detail ? 1 : 0;
-    const cutout = CUTOUTS[shapes[k]] ?? 0;
-    textureA.set([Math.max(TEXTURES.indexOf(t.texture), 0), Math.max(TEXTURE_MODES.indexOf(t.textureMode), 0),
-      Math.min(Math.max(t.textureScale, 0.02), 1), t.textureAngle * rad], k * 4);
-    textureB.set([clamp01(t.textureDepth), t.textureFrom === 'screen' ? 1 : 0, cutout, 0], k * 4);
-  });
-  const sample = sampleColour && list.some(t => t.sampleColor > 0);
-  return { rules, shapes, list, sample, tip, tint, jitter, paint, paintA, paintB, detail, textureA, textureB };
-}
-type BrushTips = ReturnType<typeof brushTips>;
-const SHAPES: Record<string, number> = {
-  flat: 0, round: 1, comet: 2, splat: 3, watercolor: 4, pencil: 5,
-  oil: 6, sweep: 7, dry: 8, dab: 9, splatter: 10, crosshatch: 11, scratch: 12,
-  circle: 13, square: 13, cluster: 13, blob: 13,
-  none: 14,
-};
-/** The cut-out brushes share a style; which shape each brush slot cuts. */
-const CUTOUTS: Record<string, number> = { circle: 1, square: 2, cluster: 3, blob: 4 };
-const TEXTURES = ['none', 'dots', 'squares', 'lines', 'charcoal', 'noise'];
-const TEXTURE_MODES = ['halftone', 'and', 'subtract', 'multiply'];
-
 /**
  * What the stroke shader needs compiled in for this brush (see strokeFragWith):
  * each brush style any of its tips paints with, and each texture and texture
  * mode they use. Everything else is left out of the shader.
  */
-const STROKE_FEATURES = ['S_PROCEDURAL', 'S_GAUSS', 'S_WATERCOLOR', 'S_CUTOUT', 'S_PENCIL', 'S_SCANNED',
+const STROKE_FEATURES = ['S_PROCEDURAL', 'S_GAUSS', 'S_WATERCOLOR', 'S_CUTOUT', 'S_PENCIL', 'S_SCANNED', 'S_STAMP', 'S_DABS', 'S_DUAL', 'S_FINISH', 'T_CUSTOM', 'M_BLEND',
   'T_ANY', 'T_DOTS', 'T_SQUARES', 'T_LINES', 'T_CHARCOAL', 'T_NOISE', 'M_HALFTONE', 'M_MULTIPLY', 'M_MARKS'];
-function strokeFeatures({ shapes, list }: BrushTips): string[] {
+function strokeFeatures({ shapes, list, dabs, finish }: BrushTips): string[] {
   const f = new Set<string>();
+  if (dabs) f.add('S_DABS');
+  if (finish) f.add('S_FINISH');
+  if (list.some(t => t.dualBrush)) f.add('S_DUAL');
   for (const shape of shapes) {
     const s = SHAPES[shape];
     if (s === undefined || s === 14) continue;
     f.add(s <= 2 ? 'S_PROCEDURAL' : s === 3 ? 'S_GAUSS' : s === 4 ? 'S_WATERCOLOR' : s === 13 ? 'S_CUTOUT'
-      : s === 5 || s === 11 || s === 12 ? 'S_PENCIL' : 'S_SCANNED');
+      : s === 15 ? 'S_STAMP' : s === 5 || s === 11 || s === 12 ? 'S_PENCIL' : 'S_SCANNED');
   }
   for (const t of list) {
-    const kind = Math.max(TEXTURES.indexOf(t.texture), 0);
+    const kind = Math.max(textures.indexOf(t.texture), 0);
     if (!kind) continue;
     f.add('T_ANY');
-    f.add(['', 'T_DOTS', 'T_SQUARES', 'T_LINES', 'T_CHARCOAL', 'T_NOISE'][kind]);
-    const mode = Math.max(TEXTURE_MODES.indexOf(t.textureMode), 0);
-    f.add(mode === 0 ? 'M_HALFTONE' : mode === 3 ? 'M_MULTIPLY' : 'M_MARKS');
+    f.add(['', 'T_DOTS', 'T_SQUARES', 'T_LINES', 'T_CHARCOAL', 'T_NOISE', 'T_CUSTOM'][kind]);
+    const mode = Math.max(textureModes.indexOf(t.textureMode), 0);
+    f.add(mode === 0 ? 'M_HALFTONE' : mode === 3 ? 'M_MULTIPLY' : mode > 3 ? 'M_BLEND' : 'M_MARKS');
   }
   return [...f].sort();
 }
@@ -413,6 +367,7 @@ export class StrokeRenderer {
   jitterByColour = false;
   private brushTex: [WebGLTexture, WebGLTexture, WebGLTexture];
   /** Scanned texture maps: charcoal, noise. */
+  private masks: MaskAtlas;
   private mapTex: [WebGLTexture, WebGLTexture];
   /** Called when something loaded later (the brush scans) needs a redraw. */
   onChange?: () => void;
@@ -552,7 +507,7 @@ export class StrokeRenderer {
     this.timer = new GpuTimer(gl, ['gaussians', 'ao', 'stroke setup', 'layer split', 'layer splats', 'paper', 'strokes', 'layers', 'gaps', 'grade', 'to canvas', 'sort', 'order upload']);
     this.project = link(gl, projectVert, projectFrag);
     this.parallelCompile = gl.getExtension('KHR_parallel_shader_compile');
-    this.strokeAll = link(gl, strokeVert, strokeFragWith(STROKE_FEATURES));
+    this.strokeAll = link(gl, strokeVertWith(STROKE_FEATURES), strokeFragWith(STROKE_FEATURES));
     this.strokeProgram(brushTips(defaultBrush));
     this.paper = link(gl, paperVert, paperFrag);
     this.post = link(gl, paperVert, gradeFrag);
@@ -633,7 +588,13 @@ export class StrokeRenderer {
       loads.push(this.loadMap(t, url));
       return t;
     }) as [WebGLTexture, WebGLTexture];
+    this.masks = new MaskAtlas(gl, () => this.onChange?.());
     this.brushesReady = Promise.all(loads).then(() => {});
+  }
+
+  /** Snapshots can be requested before the first frame after a brush switch. */
+  async prepareBrush(brush: BrushSettings) {
+    await Promise.all([this.brushesReady, this.masks.use(brushTips(brush).urls)]);
   }
 
   private async loadMap(t: WebGLTexture, url: string) {
@@ -1195,7 +1156,7 @@ export class StrokeRenderer {
    */
   private strokeProgram(tips: BrushTips) {
     const defines = strokeFeatures(tips);
-    if (this.slimVaryings) defines.push('V_SLIM');
+    if (this.slimVaryings && !tips.dabs) defines.push('V_SLIM');
     if (this.textureDerivatives && defines.includes('T_ANY')) defines.push('T_DERIV');
     const key = defines.join(' ');
     const p = this.strokePrograms.get(key);
@@ -1255,6 +1216,7 @@ export class StrokeRenderer {
     gl.enable(gl.BLEND);
     if (ftb) gl.blendFuncSeparate(gl.ONE_MINUS_DST_ALPHA, gl.ONE, gl.ONE_MINUS_DST_ALPHA, gl.ONE);
     else gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    this.masks.use(tips.urls);
     const { u, program } = this.strokeProgram(tips);
     // A layer may use any texture unit. Our own opacity marks touch only
     // unit 9 and layer splats replace only the two stroke textures and order.
@@ -1276,6 +1238,7 @@ export class StrokeRenderer {
         gl.activeTexture(gl.TEXTURE4 + i);
         gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.brushTex[i]);
       }
+      this.masks.bind();
       for (let i = 0; i < this.mapTex.length; i++) {
         gl.activeTexture(gl.TEXTURE7 + i);
         gl.bindTexture(gl.TEXTURE_2D, this.mapTex[i]);
@@ -1293,6 +1256,7 @@ export class StrokeRenderer {
       gl.uniform1i(u.uPencilBrush, 6);
       gl.uniform1i(u.uCharcoal, 7);
       gl.uniform1i(u.uGrain, 8);
+      gl.uniform1i(u.uMasks, 10);
       gl.uniform2iv(u.uPencilSet, [layout.pencil.families.line, layout.pencil.families.scratch].flat());
       const sets = { ...layout.long.families, ...layout.round.families };
       gl.uniform2iv(u.uBrushSet, [sets.oil, sets.sweep, sets.dry, sets.dab, sets.splatter].flat());
@@ -1300,11 +1264,10 @@ export class StrokeRenderer {
     }
     gl.uniform1i(u.uDrawCount, this.drawCount);
     // Each brush's paint (the strokes carry their brush's slot).
-    gl.uniform4fv(u.uPaintA, tips.paintA);
-    gl.uniform4fv(u.uPaintB, tips.paintB);
+    for (const [name, values] of Object.entries(tips.stroke)) if (u[name]) gl.uniform4fv(u[name], values);
     gl.uniform1fv(u.uDetail, tips.detail);
-    gl.uniform4fv(u.uTextureA, tips.textureA);
-    gl.uniform4fv(u.uTextureB, tips.textureB);
+    gl.uniform1i(u.uCopies, tips.copies);
+    gl.uniform1i(u.uUseDabs, +tips.dabs);
     gl.uniform2f(u.uViewport, f.width / 2, f.height / 2);
 
     gl.uniform1i(u.uReverse, ftb ? 1 : 0);
@@ -1365,7 +1328,7 @@ export class StrokeRenderer {
       gl.uniform1i(u.uDrawCount, set.count);
       gl.uniform1i(u.uFirst, 0);
       gl.uniform1i(u.uLast, set.count);
-      gl.drawElementsInstanced(gl.TRIANGLES, QUADS_PER_INSTANCE * 6, gl.UNSIGNED_SHORT, 0, Math.ceil(set.count / QUADS_PER_INSTANCE));
+      gl.drawElementsInstanced(gl.TRIANGLES, QUADS_PER_INSTANCE * 6, gl.UNSIGNED_SHORT, 0, Math.ceil(set.count * tips.copies / QUADS_PER_INSTANCE));
       gl.uniform1i(u.uDrawCount, this.drawCount);
       bindSet();
       this.timer.begin('strokes');
@@ -1401,7 +1364,7 @@ export class StrokeRenderer {
         gl.uniform1i(u.uFirst, first);
         gl.uniform1i(u.uLast, last);
         gl.drawElementsInstanced(gl.TRIANGLES, QUADS_PER_INSTANCE * 6, gl.UNSIGNED_SHORT, 0,
-          Math.ceil((last - first) / QUADS_PER_INSTANCE));
+          Math.ceil((last - first) * tips.copies / QUADS_PER_INSTANCE));
       }
       first = Math.max(first, last);
     };
@@ -2113,6 +2076,7 @@ export class StrokeRenderer {
     gl.uniform4fv(u.uTip, tips.tip);
     gl.uniform4fv(u.uTint, tips.tint);
     gl.uniform4fv(u.uJitter, tips.jitter);
+    gl.uniform1fv(u.uScatterExtent, tips.list.map(t => t.scatter));
     // A layer can keep its own colour without changing the other sets' brush.
     const paint = st.ownColour && tips.sample ? tips.paint.slice() : tips.paint;
     if (paint !== tips.paint) for (let k = 2; k < paint.length; k += 4) paint[k] = 0;
@@ -2160,6 +2124,7 @@ export class StrokeRenderer {
     this.seenTex.forEach((t) => gl.deleteTexture(t));
     gl.deleteTexture(this.noise);
     this.brushTex.forEach((t) => gl.deleteTexture(t));
+    this.masks.dispose();
     this.mapTex.forEach((t) => gl.deleteTexture(t));
     gl.deleteFramebuffer(this.fbo);
     for (const t of [this.low, ...this.present]) {

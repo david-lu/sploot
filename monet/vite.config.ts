@@ -9,6 +9,8 @@ import { resolve } from 'node:path';
 // it (into ../demo-dist/monet: see the root's build:demo), leaving out what
 // isn't in the repository (see leaveOutIgnored).
 export default defineConfig(({ mode }) => ({
+  // The worker starts on the first ABR import. Discover its dependency now to avoid a page reload.
+  optimizeDeps: { include: ['ag-psd'] },
   resolve: { alias: { sploot: resolve(__dirname, '../src/index.ts') } },
   server: {
     port: 5180,

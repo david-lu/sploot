@@ -22,7 +22,6 @@ import {
   type SortMode,
   type SplootViewer,
 } from '../src';
-import { renderPreviews } from './brush-picker';
 import { percent, scrubNumber, type ScrubNumber } from './scrub-number';
 import { ruleEditor } from './rule-editor';
 import { buildEffectsUI } from './effects-ui';
@@ -720,7 +719,6 @@ export function buildVisualPanel(o: VisualPanelOptions) {
     if (s && (s.kind === 'colour' || s.kind === 'scene' || (s.kind === 'hdri' && typeof s.id === 'string'))) background.share(s);
   }
 
-  renderPreviews();
   sync();
 
   // The render mode: the plain splats, or brush strokes (the sections
@@ -748,6 +746,7 @@ export function buildVisualPanel(o: VisualPanelOptions) {
     applyShareState,
     /** Applies a settings file (see Export settings), one dropped on the picture, say: false if it isn't one. */
     importSettings: importFile,
+    importAbr: rules.importAbr,
     /** Gives a newly loaded scene (by a key of its own) the background it had, or its default. */
     applySceneSky: background.applySceneSky,
     /** Call as another scene starts loading (before applySceneSky once it's in): a background picked meanwhile is kept for it. */

@@ -2,7 +2,7 @@ import { SplootViewer, type Vec3 } from '../src';
 import { scenePicker, type SceneInfo } from './scene-picker';
 import { sampleScenes } from './scenes';
 import { applyViewParam, buildCameraUI, viewParam } from './camera-ui';
-import { decodeLook, encodeLook } from './share';
+import { decodeLook, readLook, writeLook } from './share';
 import { USER, presetLook } from './presets';
 import { cleanupSettings } from './cleanup-ui';
 import { fullscreenButton, screenshotButton, statusLine } from './stage-buttons';
@@ -297,8 +297,10 @@ stage.addEventListener('dragleave', () => stage.classList.remove('drop'));
 stage.addEventListener('drop', (e) => {
   e.preventDefault();
   stage.classList.remove('drop');
-  const f = e.dataTransfer?.files[0];
-  if (f && /\.json$/i.test(f.name)) void panel.importSettings(f);  // a settings file (Export settings)
+  const files = [...e.dataTransfer?.files ?? []];
+  const f = files[0];
+  if (f && /\.abr$/i.test(f.name)) panel.importAbr(files.filter(file => /\.abr$/i.test(file.name)));
+  else if (f && /\.json$/i.test(f.name)) void panel.importSettings(f);  // a settings file (Export settings)
   else if (f && isSkyFile(f)) panel.setSkyFrom(f);
   else if (f) openOwn(f);
 });
@@ -321,7 +323,7 @@ async function shareLink(): Promise<{ url: string; withScene: boolean }> {
   if (sceneLod !== null) q.set('lod', String(sceneLod));
   if (viewer.mode === 'splat') q.set('mode', 'splat');
   q.set('cam', viewParam(viewer));
-  q.set('look', await encodeLook(panel.shareState()));
+  await writeLook(u, panel.shareState());
   return { url: u.href, withScene: !!sceneSrc };
 }
 
@@ -348,7 +350,7 @@ async function shareLink(): Promise<{ url: string; withScene: boolean }> {
 // The first scene: a share link's settings first (they're compressed, so
 // read in a moment), then the scene.
 (async () => {
-  const look = params.get('look');
+  const look = readLook(new URL(location.href));
   const st = look ? await decodeLook(look) : null;
   if (st) panel.applyShareState(st);
   else if (look) console.warn('sploot: couldn\'t read the look in this link');

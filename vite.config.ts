@@ -8,6 +8,8 @@ export default defineConfig(({ mode, command }) => {
   }
   return {
     // public/ holds the demo page's favicon: served in dev, left out of the library.
+    // The worker starts on the first ABR import. Discover its dependency now to avoid a page reload.
+    optimizeDeps: { include: ['ag-psd'] },
     publicDir: command === 'build' ? false : 'public',
     build: {
       lib: {

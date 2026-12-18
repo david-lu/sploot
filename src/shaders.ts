@@ -1,5 +1,5 @@
 /**
- * Each splat is drawn as one instanced quad. The vertex shader projects the
+ * A splat is drawn as one instanced quad or a short run of dabs. The vertex shader projects the
  * splat's 3D covariance to screen space exactly as a Gaussian splatting
  * renderer would, then, instead of an ellipse, lays a brush stroke along it:
  * the stroke's width comes from the splat's extent across the stroke and its
@@ -12,8 +12,19 @@
  *
  * Style ids: 0 flat, 1 round, 2 comet, 3 plain Gaussian, 4 watercolour, 5 pencil
  * line, 6-10 scanned (oil, sweep, dry, dab, splatter), 11 crosshatch, 12 scratch
- * (5, 11 and 12 paint scanned pencil marks).
+ * (5, 11 and 12 paint scanned pencil marks), 13 cut-out, 14 hidden, 15 stamp.
  */
+
+const varyGlsl = /* glsl */ `vec3 vary(vec3 rgb, vec3 hsv) {
+  float y = dot(rgb, vec3(0.299, 0.587, 0.114));
+  vec2 iq = vec2(dot(rgb, vec3(0.596, -0.274, -0.322)), dot(rgb, vec3(0.211, -0.523, 0.312)));
+  float c = cos(hsv.x), s = sin(hsv.x);
+  iq = mat2(c, s, -s, c) * iq * (1.0 + hsv.y);
+  y *= 1.0 + hsv.z;
+  return clamp(vec3(y + 0.956 * iq.x + 0.621 * iq.y,
+                    y - 0.272 * iq.x - 0.647 * iq.y,
+                    y - 1.106 * iq.x + 1.703 * iq.y), 0.0, 1.0);
+}`;
 
 /**
  * Cast shadow (see FrameParams.castShadow), in both passes that read the
@@ -179,6 +190,7 @@ uniform float uBoilPx;  // move by this many pixels (instead of uBoil.y × width
 // Width and length multipliers, angle (radians), 1 = angle on screen /
 // 0 = from the splat's direction.
 uniform vec4 uTip[9];
+uniform float uScatterExtent[9];
 uniform vec4 uTint[9];    // tint colour (rgb) and amount, Photoshop's Color blend
 uniform vec4 uJitter[9];  // size, angle (radians), colour; bend
 uniform vec4 uPaint[9];   // opacity, opacity curve, colour from the Gaussians
@@ -365,7 +377,7 @@ void emit(vec4 clip, vec2 alongPx, vec2 acrossPx, vec4 color, vec3 tint, int sty
     size *= grow;
     // Curve: bend is the bow at the middle in half-widths, so × 2 for widths.
     // (Only brushes that bend: the procedural ones and the long scans.)
-    if (style != 4 && (style <= 8 || style == 12)) bend = clamp(bend + (rnd(h, 24u) * 2.0 - 1.0) * 2.0 * uBoil.w, -2.5, 2.5);
+    if (style != 4 && (style <= 8 || style == 12 || style == 15)) bend = clamp(bend + (rnd(h, 24u) * 2.0 - 1.0) * 2.0 * uBoil.w, -2.5, 2.5);
     // Colour: hue turned, saturation and brightness scaled, the same for the
     // stroke's second tint so the two keep their difference.
     if (any(greaterThan(uBoilColour, vec3(0.0)))) {
@@ -387,7 +399,7 @@ void emit(vec4 clip, vec2 alongPx, vec2 acrossPx, vec4 color, vec3 tint, int sty
   }
   // Off screen only if the whole quad is (with room for padding, bend and
   // ragged edges), so big strokes don't pop in at the edges while panning.
-  vec2 ext = (abs(alongPx) * 1.6 + abs(acrossPx) * 3.5 + 4.0 + gBlur) * k;
+  vec2 ext = (size.y * abs(uScatterExtent[slot]) + abs(alongPx) * 1.6 + abs(acrossPx) * 3.5 + 4.0 + gBlur) * k;
   if (any(greaterThan(abs(centre) - ext, vec2(1.0)))) { cull(); return; }
   o0 = uvec4(floatBitsToUint(centre.x), floatBitsToUint(centre.y),
              packHalf2x16(alongPx * k), packHalf2x16(acrossPx * k));
@@ -396,16 +408,7 @@ void emit(vec4 clip, vec2 alongPx, vec2 acrossPx, vec4 color, vec3 tint, int sty
 }
 
 // Shift hue (radians), saturation and value (both relative) in YIQ space.
-vec3 vary(vec3 rgb, vec3 hsv) {
-  float y = dot(rgb, vec3(0.299, 0.587, 0.114));
-  vec2 iq = vec2(dot(rgb, vec3(0.596, -0.274, -0.322)), dot(rgb, vec3(0.211, -0.523, 0.312)));
-  float c = cos(hsv.x), s = sin(hsv.x);
-  iq = mat2(c, s, -s, c) * iq * (1.0 + hsv.y);
-  y *= 1.0 + hsv.z;
-  return clamp(vec3(y + 0.956 * iq.x + 0.621 * iq.y,
-                    y - 0.272 * iq.x - 0.647 * iq.y,
-                    y - 1.106 * iq.x + 1.703 * iq.y), 0.0, 1.0);
-}
+${varyGlsl}
 
 void main() {
   o2 = uvec4(packHalf2x16(vec2(-1.0, 0.0)), 0u, 0u, 0u);  // no occlusion this frame
@@ -562,7 +565,8 @@ void main() {
   }
 
   // The brush tip's tint.
-  col.rgb = mix(col.rgb, colorBlend(uTint[slot].rgb, col.rgb), uTint[slot].a);
+  float tintAmount = mix(uTint[slot].a, rnd(i, 42u), paint.w);
+  col.rgb = mix(col.rgb, colorBlend(uTint[slot].rgb, col.rgb), tintAmount);
 
   // Per-stroke colour variation (hue, saturation, value), plus a second,
   // slightly different tint that the fragment shader streaks through the
@@ -590,10 +594,10 @@ void main() {
   if (style == 4) {
     // Watercolour splotch: the splat's own ellipse, spread a little wider.
     float spread = uTip[slot].x * 1.15 * exp2(jit.x * (rnd(i, 4u) * 2.0 - 1.0) * 0.5);
-    float wa = (rnd(i, 3u) * 2.0 - 1.0) * jit.y;
+    float wa = uTip[slot].z + (rnd(i, 3u) * 2.0 - 1.0) * jit.y;
     major = vec2(cos(wa) * major.x - sin(wa) * major.y, sin(wa) * major.x + cos(wa) * major.y);
     minor = vec2(-major.y, major.x);
-    float r1 = 2.0 * sqrt(l1) * spread;
+    float r1 = 2.0 * sqrt(l1) * spread * (uTip[slot].y / 1.1);
     float r2 = 2.0 * sqrt(l2) * spread;
     float over = 2.0 * r1 / uMaxWidth;
     if (over > 1.0) { alpha /= over * over; r1 /= over; r2 /= over; }
@@ -649,9 +653,12 @@ void main() {
   bool onScreen = lock > 0.999;
   vec2 fixedDir = vec2(cos(tip.z), sin(tip.z));
   dir = vec2(cos(tip.z) * dir.x - sin(tip.z) * dir.y, sin(tip.z) * dir.x + cos(tip.z) * dir.y);
-  if (lock > 0.0) {
+  if (style == 15 && onScreen) dir = fixedDir;
+  else if (lock > 0.0) {
     float turn = atan(dir.x * fixedDir.y - dir.y * fixedDir.x, dot(dir, fixedDir));
-    turn -= 3.14159265 * round(turn / 3.14159265);
+    // A sampled tip has a definite top and bottom. Lock over the full
+    // circle so the same asymmetric mark never lands upside down.
+    if (style != 15) turn -= 3.14159265 * round(turn / 3.14159265);
     turn *= lock;
     dir = vec2(cos(turn) * dir.x - sin(turn) * dir.y, sin(turn) * dir.x + cos(turn) * dir.y);
   }
@@ -698,7 +705,7 @@ void main() {
     hl = max(hl, 0.5 * uMinWidth);
     alpha *= thinFade(i, natural / (hw * hl));
     if (alpha < 1.0 / 255.0) { cull(); return; }
-    float bend = style <= 8 || style == 12 ? clamp(jit.w * (rnd(i, 5u) * 2.0 - 1.0) * 0.25 * hl / hw, -1.0, 1.0) : 0.0;
+    float bend = style <= 8 || style == 12 || style == 15 ? clamp(jit.w * (rnd(i, 5u) * 2.0 - 1.0) * 0.25 * hl / hw, -1.0, 1.0) : 0.0;
     color.a = alpha;
     emit(clip, hl * sd, hw * vec2(-sd.y, sd.x), color, tint, style, vec2(2.0 * hl, 2.0 * hw), bend);
     return;
@@ -753,7 +760,7 @@ void main() {
 `;
 
 /**
- * Pass 2: one quad per splat, in back-to-front order, 128 quads per instance
+ * Pass 2 draws each splat's quads together in sorted order, 128 quads per instance
  * (tiny 4-vertex instances run poorly on many GPUs). Each corner reads its
  * splat's index from the sorted order, then the stroke packed by pass 1.
  */
@@ -770,6 +777,16 @@ precision highp usampler2D;
 uniform usampler2D uStroke0;
 uniform usampler2D uStroke1;
 uniform usampler2D uOrder;
+#ifdef S_DABS
+uniform int uCopies;
+uniform vec4 uControl[9], uDabControl[9], uPose[9], uDepthRange[9];
+uniform bool uUseDabs;
+uniform vec4 uDab[9], uShapeDynamics[9], uFlip[9], uHead[9], uTransfer[9], uColorDynamics[9], uFinish[9];
+#ifdef T_ANY
+flat out vec4 vDabOffset;
+flat out vec2 vStrokePattern;
+#endif
+#endif
 uniform int uDrawCount;
 // This draw's share of the strokes, [uFirst, uLast) in drawing order; with
 // uReverse that order is front to back (the sorted order backwards).
@@ -837,8 +854,27 @@ vec4 unpack8(uint u) {
   return vec4(float(u & 0xffu), float((u >> 8) & 0xffu), float((u >> 16) & 0xffu), float(u >> 24)) / 255.0;
 }
 
+#ifdef S_DABS
+float response(float control, float pressure, vec3 pose, int index) {
+  if (control < 0.0) return max(0.0, 1.0 + float(index) / control);
+  if (control == 1.0) return pressure;
+  if (control == 2.0) return pose.x;
+  if (control == 3.0) return pose.y;
+  if (control == 4.0) return pose.z;
+  return 1.0;
+}
+float random01(uint h, uint k) {
+  return float(hash(h ^ (k * 0x9e3779b9u)) & 65535u) / 65536.0;
+}
+${varyGlsl}
+#endif
 void main() {
-  int k = uFirst + gl_InstanceID * 128 + (gl_VertexID >> 2);
+  int quad = gl_InstanceID * 128 + (gl_VertexID >> 2);
+#ifdef S_DABS
+  int copyIndex = quad % uCopies;
+  quad /= uCopies;
+#endif
+  int k = uFirst + quad;
   if (k >= uLast) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }
   int slot = uReverse ? uDrawCount - 1 - k : k;
   vec2 aCorner = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1)) * 2.0 - 1.0;
@@ -856,6 +892,98 @@ void main() {
   vec2 bendBlur = unpackHalf2x16(b.w);
   float bend = bendBlur.x;
   float blur = style == 3 ? 0.0 : bendBlur.y;
+  vec2 centre = uintBitsToFloat(a.xy);
+  vec2 axisX = unpackHalf2x16(a.z), axisY = unpackHalf2x16(a.w);
+  float seed = float(hash(aIndex ^ hash(10u * 0x9e3779b9u + 0x85ebca6bu)) & 0xffffffu) / 16777216.0;
+  uint h = uint(seed * 16777216.0);
+#ifdef S_DABS
+  vec4 dab = uDab[brushSlot], head = uHead[brushSlot];
+  vec4 colour = unpack8(b.x);
+  vec3 tint = unpack8(b.y).rgb;
+  vec2 offset = vec2(0.0);
+  vec2 originalSize = size;
+  float strokeSeed = seed;
+  uint strokeHash = h;
+  float depthFactor = 1.0;
+  vec2 signs = vec2(1.0);
+  if (uUseDabs && style != 3) {
+    // Lay dabs along the projected major axis. At zero spacing one tip
+    // covers the entire ellipse, exactly as in pre-library presets.
+    vec4 controls = uControl[brushSlot], pose = uPose[brushSlot], inputs = uDabControl[brushSlot];
+    float pressure = pose.x >= 0.0 ? pose.x : colour.a;
+    vec3 sensors = vec3(pose.yz, inputs.w);
+    int count = int(dab.y);
+    float diameter = min(size.x, size.y * head.z);
+    float run = max(size.x - diameter, 0.0);
+    int steps = dab.x > 0.0 ? min(int(head.w) / count, 1 + int(floor(run / max(diameter * dab.x, 0.01)))) : 1;
+    if (copyIndex >= count * steps) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }
+    int stepIndex = copyIndex / count;
+    if (count > 1) {
+      float amount = response(inputs.z, pressure, sensors, stepIndex);
+      amount *= 1.0 - dab.w * random01(h, uint(stepIndex) + 1u);
+      if (copyIndex % count >= max(1, int(round(dab.y * amount)))) {
+        gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return;
+      }
+    }
+    if (copyIndex != 0) {
+      h = hash(h ^ (uint(copyIndex) * 0x9e3779b9u)) & 0xffffffu;
+      seed = float(h) / 16777216.0;
+    }
+    if (dab.x > 0.0) {
+      float gap = steps > 1 ? max(diameter * dab.x, run / float(steps)) : 0.0;
+      offset.x = (float(stepIndex) - 0.5 * float(steps - 1)) * gap;
+      // Extend dense runs if the real-time dab budget was reached.
+      size.x = max(diameter, size.x - gap * float(steps - 1));
+      if (steps == 1 && run > 0.0 && diameter * dab.x > run) size.x = diameter;
+      offset.y += 0.5 * size.y * bend * (pow(abs(2.0 * offset.x / originalSize.x), 2.0) - 0.3333);
+      bend = 0.0;
+    }
+    if (dab.z != 0.0) {
+      vec2 delta = vec2(random01(h, 2u), random01(h, 3u)) * 2.0 - 1.0;
+      if (dab.z > 0.0) delta.x = 0.0;
+      offset += delta * abs(dab.z) * size.y * response(inputs.y, pressure, sensors, stepIndex);
+    }
+    centre += 2.0 * (axisX * offset.x / originalSize.x + axisY * offset.y / originalSize.y);
+    // Rotate the individual tip in pixels, keeping the path of the stroke.
+    if (inputs.x != 0.0) {
+      float turn = 6.2831853 * (1.0 - response(inputs.x, pressure, sensors, stepIndex));
+      float c = cos(turn), s = sin(turn);
+      mat2 rotate = mat2(c, s, -s, c);
+      axisX = rotate * (axisX * uViewport) / uViewport;
+      axisY = rotate * (axisY * uViewport) / uViewport;
+    }
+    vec4 dynamics = uShapeDynamics[brushSlot];
+    float diameterControl = response(controls.x, pressure, sensors, stepIndex);
+    size *= max(0.01, mix(dynamics.w, 1.0, diameterControl));
+    float roundness = dynamics.x * mix(dynamics.z, 1.0, response(controls.y, pressure, sensors, stepIndex));
+    depthFactor = response(uDepthRange[brushSlot].w, pressure, sensors, stepIndex);
+    if (dynamics.y > 0.0) roundness *= max(dynamics.z, 1.0 - dynamics.y * random01(h, 4u));
+    size.y *= max(roundness, 0.01);
+    vec4 flip = uFlip[brushSlot];
+    signs = (1.0 - 2.0 * flip.xy) * (1.0 - 2.0 * flip.zw * step(vec2(0.5), vec2(random01(h, 5u), random01(h, 6u))));
+    axisX *= signs.x * size.x / originalSize.x;
+    axisY *= signs.y * size.y / originalSize.y;
+    vec4 transfer = uTransfer[brushSlot];
+    float flow = transfer.x * (1.0 - transfer.y * random01(h, 7u));
+    flow *= mix(uFinish[brushSlot].w, 1.0, response(controls.w, pressure, sensors, stepIndex));
+    float opacity = 1.0 - transfer.z * random01(h, 8u);
+    opacity *= mix(transfer.w, 1.0, response(controls.z, pressure, sensors, stepIndex));
+    if (uFinish[brushSlot].z > 0.5) flow = 1.0 - pow(1.0 - flow * colour.a, 2.0);
+    colour.a *= flow * opacity;
+    vec4 cd = uColorDynamics[brushSlot];
+    if (any(notEqual(cd, vec4(0.0)))) {
+      uint colourSeed = pose.w > 0.5 ? h : strokeHash;
+      vec3 variation = cd.xyz * (vec3(random01(colourSeed, 9u), random01(colourSeed, 10u), random01(colourSeed, 11u)) * 2.0 - 1.0);
+      variation.y += cd.w;
+      colour.rgb = vary(colour.rgb, variation);
+      tint = vary(tint, variation);
+    }
+  } else if (copyIndex > 0) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }
+#ifdef T_ANY
+  vDabOffset = vec4(offset, signs);
+  vStrokePattern = vec2(strokeSeed, depthFactor);
+#endif
+#endif
   // Quad padding (room for bends, ragged edges and anti-aliasing, and the
   // blur all round), as in pass 1's units.
   vec2 pad;
@@ -864,19 +992,20 @@ void main() {
   else if (style >= 5) pad = vec2(1.0, 1.0 + abs(bend) * 0.7);
   else pad = vec2(1.0 + 1.5 / size.x, 1.0 + abs(bend) * 0.7 + uRoughness * 0.45 + 1.5 / size.y);
   pad += 2.0 * blur / size;
-  vec2 centre = uintBitsToFloat(a.xy);
-  vec2 axisX = unpackHalf2x16(a.z), axisY = unpackHalf2x16(a.w);
   gl_Position = vec4(centre + aCorner.x * pad.x * axisX + aCorner.y * pad.y * axisY, 0.0, 1.0);
   vUV = style == 3 ? aCorner * 3.0 : aCorner * pad;
-  float seed = float(hash(aIndex ^ hash(10u * 0x9e3779b9u + 0x85ebca6bu)) & 0xffffffu) / 16777216.0;
-  uint h = uint(seed * 16777216.0);
 #ifdef V_SLIM
   vIdx = aIndex;
 #else
   vBlur = blur;
   vGain = 1.0 / blurKeep(size, blur);
+#ifdef S_DABS
+  vColor = colour;
+  vTint = tint;
+#else
   vColor = unpack8(b.x);
   vTint = unpack8(b.y).rgb;
+#endif
   vSize = size;
   vSeed = seed;
   vBend = bend;
@@ -885,7 +1014,7 @@ void main() {
   // Halftone, small: the whole stroke or nothing, by its opacity against a
   // number of its own, faded over a range of opacity so it never blinks.
   float hu = float(hash(h ^ 0x68e31da4u) & 0xffffu) / 65536.0;
-  vWhole = smoothstep(hu - 0.12, hu + 0.12, float(b.x >> 24) / 255.0);
+  vWhole = smoothstep(hu - 0.12, hu + 0.12, vColor.a);
 #endif
 #if !defined(V_SLIM) || defined(S_SCANNED) || defined(S_PENCIL)
   ivec2 set = style >= 6 && style <= 10 ? uBrushSet[style - 6] : uPencilSet[style == 5 ? 0 : 1];
@@ -902,7 +1031,7 @@ void main() {
   if (uTextureB[brushSlot].y > 0.5) angle -= atan(-ay.x * sign(det), ay.y * sign(det));
   float pitch = max(ta.z * size.y, 3.0);
   // Strokes too small for the texture (under ~2.5 cells across) take it as a whole.
-  float sizeFade = smoothstep(2.0 * pitch, 3.0 * pitch, size.y);
+  float sizeFade = ta.x == 6.0 || ta.z > 0.4 ? smoothstep(1.0, 3.0, size.y) : smoothstep(2.0 * pitch, 3.0 * pitch, size.y);
   float co = cos(angle), si = sin(angle);
 #if defined(T_DERIV) && defined(T_ANY)
   // What textured() would take from dFdx and dFdy of its texture coordinates
@@ -961,6 +1090,15 @@ uniform mediump sampler2DArray uRoundBrush;
 uniform mediump sampler2DArray uPencilBrush;
 uniform mediump sampler2D uCharcoal;  // scanned threshold maps for the textures
 uniform mediump sampler2D uGrain;
+uniform mediump sampler2DArray uMasks;
+uniform vec4 uHead[9]; // sampled mask layer (-1 for computed), hardness, aspect, max dabs
+uniform vec4 uFinish[9];
+uniform vec4 uPattern[9]; // invert, brightness, contrast, texture each tip
+uniform vec4 uDepthRange[9];
+#if defined(S_DABS) && defined(T_ANY)
+flat in vec4 vDabOffset;
+flat in vec2 vStrokePattern;
+#endif
 
 in vec2 vUV;
 #ifdef V_SLIM
@@ -1155,6 +1293,18 @@ vec4 pencil() {
   return vec4(rgb * a, a);
 }
 
+float clusterDistance(vec2 uv, uint h) {
+    // A few ellipses: one big, the rest smaller, all inside the quad.
+    float f = 1e9;
+    for (int k = 0; k < 6; k++) {
+      uint hk = hash(h + uint(k) * 0x9e3779b9u);
+      float r = k == 0 ? 0.42 + 0.12 * float(hk & 255u) / 255.0 : 0.08 + 0.26 * float(hk & 255u) / 255.0;
+      vec2 c = (vec2(float((hk >> 8) & 255u), float((hk >> 16) & 255u)) / 127.5 - 1.0) * (0.96 - r);
+      f = min(f, length(uv - c) - r);
+    }
+    return f;
+}
+
 // Cut-outs: a flat circle, square, cluster or soft blob (its texture stage
 // makes it solid: a halftone by default).
 vec4 cutout() {
@@ -1166,14 +1316,7 @@ vec4 cutout() {
   if (cut == 2) {
     f = max(abs(uv.x), abs(uv.y)) - 0.94;
   } else if (cut == 3) {
-    // A few ellipses: one big, the rest smaller, all inside the quad.
-    f = 1e9;
-    for (int k = 0; k < 6; k++) {
-      uint hk = hash(h + uint(k) * 0x9e3779b9u);
-      float r = k == 0 ? 0.42 + 0.12 * float(hk & 255u) / 255.0 : 0.08 + 0.26 * float(hk & 255u) / 255.0;
-      vec2 c = (vec2(float((hk >> 8) & 255u), float((hk >> 16) & 255u)) / 127.5 - 1.0) * (0.96 - r);
-      f = min(f, length(uv - c) - r);
-    }
+    f = clusterDistance(uv, h);
   } else {
     f = length(uv) - (cut == 4 ? 1.0 : 0.96);
   }
@@ -1189,6 +1332,88 @@ vec4 cutout() {
   if (alpha < 1.0 / 255.0) discard;
   return vec4(vColor.rgb * alpha, alpha);
 }
+
+// For heads the white channel means paint. For patterns it means a high
+// point on the paper. Stored PNG rows run down, stroke coordinates run up.
+float stampMask(vec2 uv, float layer, float hardness) {
+  if (layer < 0.0) {
+    float r = length(uv);
+    float aa = 0.5 * fwidth(r) + vBlur * 2.0 / min(vSize.x, vSize.y);
+    return 1.0 - smoothstep(hardness - max(aa, 0.001), 1.0 + aa, r);
+  }
+  vec2 st = uv * vec2(0.5, -0.5) + 0.5;
+  vec2 border = min(vec2(0.49), max(fwidth(st) * (1.0 + vBlur), vec2(0.5 / 512.0)));
+  float mask = texture(uMasks, vec3(clamp(st, border, 1.0 - border), layer), log2(1.0 + vBlur)).r;
+  return mask * outsideFade(uv);
+}
+
+// Work in coverage, never adding paint outside the primary mark.
+float maskBlend(float a, float b, int mode) {
+  if (mode == 4) return min(a, b);
+  if (mode == 5) return min(a, a < 0.5 ? 2.0 * a * b : 1.0 - 2.0 * (1.0 - a) * (1.0 - b));
+  if (mode == 6) return max(0.0, 1.0 - (1.0 - a) / max(b, 0.0001));
+  if (mode == 7) return max(0.0, a + b - 1.0);
+  if (mode == 8) return a * step(1.0, a + b);
+  if (mode == 9) return a * smoothstep(0.0, 1.0, a + b - 0.5);
+  if (mode == 10) return a * clamp(a + b - 0.5, 0.0, 1.0);
+  return a * b;
+}
+
+#ifdef S_DUAL
+uniform vec4 uDual[9];      // style, mask layer, blend, relative size
+uniform vec4 uDualDab[9];   // spacing, count, scatter (negative for both axes), flip
+uniform vec4 uDualTip[9];   // angle, roundness, hardness, cut-out id
+uniform ivec2 uBrushSet[5];
+uniform ivec2 uPencilSet[2];
+
+float secondMask(vec2 p, vec4 d, vec4 tip, uint h) {
+  int style = int(d.x);
+  if (style == 15) return stampMask(p, d.y, tip.z);
+  if (style >= 5 && style <= 12) {
+    bool pencil = style == 5 || style >= 11;
+    ivec2 layers = pencil ? uPencilSet[style == 5 ? 0 : 1] : uBrushSet[style - 6];
+    vec3 uv = vec3(p * 0.5 + 0.5, float(layers.x + int(h % uint(layers.y))));
+    float ink = pencil ? texture(uPencilBrush, uv).r :
+      style >= 9 ? texture(uRoundBrush, uv).r : texture(uLongBrush, uv).r;
+    return ink * outsideFade(p);
+  }
+  if (style == 13 && tip.w == 4.0) return 1.0 - smoothstep(0.15, 1.0, length(p));
+  if (style == 13 && tip.w == 3.0) return 1.0 - smoothstep(-0.02, 0.02, clusterDistance(p, h));
+  if (style == 4) return 1.0 - smoothstep(0.55, 1.0, length(p));
+  if (style == 2) p.y /= max(0.06, 0.55 - p.x * 0.45);
+  float r = style == 0 || (style == 13 && tip.w == 2.0) ? max(abs(p.x), abs(p.y)) : length(p);
+  float aa = max(fwidth(r), 0.01);
+  return 1.0 - smoothstep(0.96 - aa, 0.96 + aa, r);
+}
+
+vec4 dualBrush(vec4 col) {
+  vec4 d = uDual[vSlot];
+  if (d.w == 0.0) return col;
+  vec4 dab = uDualDab[vSlot], tip = uDualTip[vSlot];
+  float c = cos(tip.x), s = sin(tip.x);
+  vec2 p = mat2(c, -s, s, c) * vUV / d.w;
+  if (dab.w > 0.5) p.x = -p.x;
+  p.y /= tip.y;
+  float ink = 0.0;
+  // Repeat at each spacing interval. Sample the nearest mark and its
+  // neighbours for overlapping tips instead of looping over the whole line.
+  float centre = dab.x > 0.0 ? round(p.x / (2.0 * dab.x)) : 0.0;
+  int reach = dab.x > 0.0 && dab.x < 1.0 ? 1 : 0;
+  for (int k = -reach; k <= reach; k++) {
+    float cell = centre + float(k);
+    for (int j = 0; j < int(dab.y); j++) {
+      uint h = hash(uint(vSeed * 16777216.0) ^ uint(int(cell) * 37 + j));
+      vec2 q = p - vec2(cell * 2.0 * dab.x, 0.0);
+      vec2 scatter = vec2(float(h & 255u), float((h >> 8) & 255u)) / 127.5 - 1.0;
+      if (dab.z >= 0.0) scatter.x = 0.0;
+      float m = secondMask(q - scatter * abs(dab.z) * 2.0, d, tip, h);
+      ink += (1.0 - ink) * m;
+    }
+  }
+  float a = maskBlend(col.a, ink, int(d.z));
+  return col * (a / max(col.a, 1e-6));
+}
+#endif
 
 // Each brush's texture, like Photoshop's brush Texture: a threshold map laid
 // in the stroke's own coordinates (so it moves with it), its pitch a share of
@@ -1214,6 +1439,12 @@ float textureAt(vec2 q, vec2 qx, vec2 qy, int kind) {
 #ifdef T_NOISE
   if (kind == 5) return textureGrad(uGrain, q / 40.0, qx / 40.0, qy / 40.0).r;
 #endif
+#ifdef T_CUSTOM
+  if (kind == 6) {
+    vec2 scale = vec2(1.0, -uDepthRange[vSlot].z);
+    return 1.0 - textureGrad(uMasks, vec3(q * scale, uTextureB[vSlot].w), qx * scale, qy * scale).r;
+  }
+#endif
   vec2 c = fract(q) - 0.5;
 #ifdef T_SQUARES
   if (kind == 2) return (2.0 * max(abs(c.x), abs(c.y))) * (2.0 * max(abs(c.x), abs(c.y)));  // squares
@@ -1232,13 +1463,29 @@ vec4 textured(vec4 col) {
   if (kind == 0 || col.a <= 0.0) return col;
   int mode = int(pa.y + 0.5);
   float depth = pb.x;
+  vec4 pattern = uPattern[vSlot];
+  if (pattern.w > 0.5) {
+    vec2 range = uDepthRange[vSlot].xy;
+    float factor = 1.0 - range.y * fract(vSeed * 23.13);
+#if defined(S_DABS) && defined(T_ANY)
+    factor *= vStrokePattern.y;
+#endif
+    depth = mix(min(depth, range.x), depth, factor);
+  }
   // Pixels in the stroke's own frame, turned to the texture's angle (worked
   // out once a stroke, see strokeVert).
   vec2 p = vUV * vSize * (vStyle == 3 ? 1.0 / 6.0 : 0.5);
   float a = col.a;
   vec3 rgb = col.rgb / a;
   // Scanned maps start at a place of the stroke's own, so neighbours differ.
-  vec2 start = kind >= 4 ? vec2(fract(vSeed * 7.31), fract(vSeed * 3.17)) * 128.0 : vec2(0.0);
+  float patternSeed = vSeed;
+#if defined(S_DABS) && defined(T_ANY)
+  if (pattern.w < 0.5) {
+    p = p * vDabOffset.zw + vDabOffset.xy;
+    patternSeed = vStrokePattern.x;
+  }
+#endif
+  vec2 start = kind >= 4 ? vec2(fract(patternSeed * 7.31), fract(patternSeed * 3.17)) * 128.0 : vec2(0.0);
 #ifdef T_DERIV
   // Worked out once for the stroke (see vTexGrad in strokeVert).
   float c = vTexture.x, s = vTexture.y;  // over the pitch
@@ -1252,6 +1499,8 @@ vec4 textured(vec4 col) {
   vec2 qx = dFdx(q), qy = dFdy(q);
 #endif
   float t = textureAt(q, qx, qy, kind);
+  if (pattern.x > 0.5) t = 1.0 - t;
+  if (pattern.y != 0.0 || pattern.z != 0.0) t = clamp((t - 0.5) * exp2(3.0 * pattern.z) + 0.5 - pattern.y, 0.0, 1.0);
   // Everything here changes gradually with the stroke's size and opacity,
   // which shift as the camera moves: a hard switch would make strokes or
   // whole patches of them pop in and out.
@@ -1280,7 +1529,10 @@ vec4 textured(vec4 col) {
   }
 #endif
 #ifdef M_MULTIPLY
-  if (mode == 3) alpha = a * (1.0 - depth * mix(0.5, mix(t, 0.5, 2.0 * soft), big));
+  if (mode == 3) alpha = a * (1.0 - depth * (kind == 6 ? t : mix(0.5, mix(t, 0.5, 2.0 * soft), big)));
+#endif
+#ifdef M_BLEND
+  if (mode > 3) alpha = mix(a, maskBlend(a, 1.0 - t, mode), depth);
 #endif
 #ifdef M_MARKS
   if (mode == 1 || mode == 2) {
@@ -1295,6 +1547,15 @@ vec4 textured(vec4 col) {
 
 // The brush itself: its colour, premultiplied by its coverage.
 vec4 paint() {
+#ifdef S_STAMP
+  if (vStyle == 15) {
+    vec2 uv = vUV;
+    uv.y -= vBend * (uv.x * uv.x - 0.3333);
+    float a = vColor.a * stampMask(uv, uHead[vSlot].x, uHead[vSlot].y);
+    if (a < 1.0 / 255.0) discard;
+    return vec4(vColor.rgb * a, a);
+  }
+#endif
 #ifdef S_GAUSS
   if (vStyle == 3) {
     float g = vColor.a * exp(-0.5 * dot(vUV, vUV));
@@ -1414,6 +1675,17 @@ void main() {
     float a = min(c.a * vGain, 1.0);
     c = vec4(c.rgb / max(c.a, 1e-6) * a, a);
   }
+#ifdef S_DUAL
+  c = dualBrush(c);
+#endif
+#ifdef S_FINISH
+  if (uFinish[vSlot].x > 0.5) c *= 0.45 + 0.55 * n2(vUV * vSize * 0.45 + vSeed * 91.0);
+  if (uFinish[vSlot].y > 0.5) {
+    float rim = smoothstep(0.6, 1.0, length(vUV));
+    c *= mix(0.6, 1.0, rim);
+    c.rgb *= 1.0 - 0.3 * rim;
+  }
+#endif
   fragColor = textured(c);
 }
 `;

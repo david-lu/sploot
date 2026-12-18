@@ -1,11 +1,11 @@
 import {
-  COLOR_CHANNELS, MAX_RULE_GROUPS, MAX_RULES, conditionGroups, defaultTip,
-  type BrushCondition, type BrushRule, type BrushShape, type BrushTip, type ChannelRange, type ColorChannel, type ColorCondition, type SplootViewer,
+  COLOR_CHANNELS, MAX_RULE_GROUPS, MAX_RULES, conditionGroups,
+  type BrushCondition, type BrushRule, type ChannelRange, type ColorChannel, type ColorCondition, type SplootViewer,
 } from '../src';
-import { CUT_OUTS, brushPicker } from './brush-picker';
+import { brushPicker, unobserve } from './brush-picker';
 import { sortable } from './sortable';
 import { plainFormat, plainParse, scrubNumber } from './scrub-number';
-import { tipEditor } from './tip-editor';
+import { openBrushStudio } from './brush-studio';
 
 export const CONDITION_HELP =
   'ratio: 3D elongation, longest / middle axis (10 = a 10:1 needle). opacity: 0-1. ' +
@@ -43,19 +43,6 @@ function parseValue(text: string): number | undefined {
   const v = Number(m[1]) / Number(m[2]);
   return Number.isFinite(v) ? v : undefined;
 }
-
-type Tip = Required<BrushTip>;
-
-/** A tip with a change, keeping only what differs from the defaults (as the tip editor does). */
-function withTip(tip: BrushTip | undefined, p: Partial<BrushTip>): BrushTip | undefined {
-  const out: Record<string, unknown> = { ...tip, ...p };
-  for (const k of Object.keys(p) as (keyof Tip)[]) if (out[k] === defaultTip[k]) delete out[k];
-  return Object.keys(out).length ? (out as BrushTip) : undefined;
-}
-
-/** Picking a cut-out brush gives it its dot halftone, if it has no texture yet. */
-const forBrush = (brush: BrushShape, tip: BrushTip | undefined) =>
-  CUT_OUTS.has(brush) && (tip?.texture ?? 'none') === 'none' ? withTip(tip, { texture: 'dots' }) : tip;
 
 const pct = (v: number) => (v > 0 && v < 0.005 ? '<1%' : `${Math.round(v * 100)}%`);
 
@@ -112,41 +99,44 @@ function hueStrip({ min, max }: ChannelRange) {
  * default brush for the rest.
  */
 export function ruleEditor(viewer: SplootViewer) {
-  // Which brush settings are open: rules by index, and the default brush.
-  let openTips = new Set<number | 'otherwise'>();
-  const tipOpts = (key: number | 'otherwise') => ({
-    open: openTips.has(key),
-    onToggle: (open: boolean) => (open ? openTips.add(key) : openTips.delete(key)),
-  });
-
   const list = el('div', { className: 'rules' });
   const add = el('button', { type: 'button', className: 'small-button', textContent: '+ Add rule' });
   add.onclick = () => set([...viewer.brush.rules, { brush: 'pencil', when: [{ ...DEFAULT_CONDITION }] }]);
   const limit = el('span', { className: 'rules-limit' });
 
-  const otherwisePicker = brushPicker(viewer.brush.shape, (shape) => {
-    viewer.setBrush({ shape, tip: forBrush(shape, viewer.brush.tip) });
-    render();
-  });
+  function pickerFor(k?: number) {
+    const rule = k === undefined ? undefined : viewer.brush.rules[k];
+    function open(settings: boolean, target?: 'head' | 'texture' | 'abr' | File[]) {
+      const current = k === undefined ? undefined : viewer.brush.rules[k];
+      const dialog = openBrushStudio(current?.brush ?? viewer.brush.shape, current ? current.tip : viewer.brush.tip, settings, (shape, tip) => {
+        if (k === undefined) viewer.setBrush({ shape, tip });
+        else viewer.setBrush({ rules: viewer.brush.rules.map((x, j) => j === k ? { ...x, brush: shape, tip } : x) });
+      }, k === undefined ? 'Otherwise' : 'Rule ' + (k + 1), target);
+      // Only the dialog needs a live preview during a slider drag.
+      dialog.addEventListener('close', () => {
+        const chosen = k === undefined ? undefined : viewer.brush.rules[k];
+        picker.set(chosen?.brush ?? viewer.brush.shape, chosen ? chosen.tip : viewer.brush.tip);
+      }, { once: true });
+    }
+    const picker = brushPicker(rule?.brush ?? viewer.brush.shape, rule ? rule.tip : viewer.brush.tip, open);
+    return { ...picker, open };
+  }
+  const otherwisePicker = pickerFor();
   const otherwiseShare = el('span', { className: 'rule-share', title: 'Share of splats no rule takes' });
-  const otherwiseTip = el('div');
   const otherwise = el('div', { className: 'rule otherwise' },
     el('div', { className: 'rule-head' }, el('span', { className: 'rule-label', textContent: 'Otherwise' }), otherwisePicker.el, otherwiseShare),
-    otherwiseTip);
+    otherwisePicker.settings);
 
   const root = el('div', { className: 'rule-editor' },
     el('div', { className: 'rules-head', title: CONDITION_HELP }, 'Rules, top first: the first that matches picks the brush'),
     list,
     el('div', { className: 'inline spread' }, add, limit),
-    otherwise);
+    otherwise,
+    el('div', { className: 'brush-imports' },
+      ...([['head', '+ Tip'], ['texture', '+ Texture'], ['abr', 'Import ABR']] as const).map(([target, label]) =>
+        el('button', { className: 'small-button', type: 'button', textContent: label, onclick: () => otherwisePicker.open(false, target) }))));
 
-  /** Replace the rules; `order` says where each old index went (for open tips). */
-  function set(next: BrushRule[], order?: (number | null)[]) {
-    if (order) {
-      const moved = new Set<number | 'otherwise'>(openTips.has('otherwise') ? ['otherwise'] : []);
-      order.forEach((old, k) => old !== null && openTips.has(old) && moved.add(k));
-      openTips = moved;
-    }
+  function set(next: BrushRule[]) {
     viewer.setBrush({ rules: next });
     render();
   }
@@ -158,11 +148,11 @@ export function ruleEditor(viewer: SplootViewer) {
     const setRule = (k: number, f: (r: BrushRule) => BrushRule) => set(viewer.brush.rules.map((x, j) => (j === k ? f(x) : x)));
     const groups = rules.reduce((n, r) => n + (r.off ? 0 : conditionGroups(r).length), 0);
     const full = groups >= MAX_RULE_GROUPS;
+    unobserve(list);
     list.replaceChildren(...rules.map((r, k) => card(r, k)));
     add.disabled = rules.length >= MAX_RULES || full;
     limit.textContent = rules.length >= MAX_RULES ? `${MAX_RULES} rules at most` : full ? `${MAX_RULE_GROUPS} "or" sets at most` : '';
-    otherwisePicker.set(viewer.brush.shape);
-    otherwiseTip.replaceChildren(tipEditor(viewer.brush.tip, (tip) => viewer.setBrush({ tip }), tipOpts('otherwise')));
+    otherwisePicker.set(viewer.brush.shape, viewer.brush.tip);
     refreshShares();
 
     function card(r: BrushRule, k: number) {
@@ -172,13 +162,13 @@ export function ruleEditor(viewer: SplootViewer) {
         title: 'Drag to reorder (or focus and use ↑ ↓)', ariaLabel: `Rule ${k + 1}: drag or use the arrow keys to move it`,
       });
       handle.append(el('span', { className: 'n', textContent: String(k + 1) }), el('span', { className: 'grip', textContent: '⠿' }));
-      const picker = brushPicker(r.brush, (brush) => setRule(k, (r) => ({ ...r, brush, tip: forBrush(brush, r.tip) })));
+      const picker = pickerFor(k);
       const share = el('span', { className: 'rule-share', title: 'Share of splats this rule paints (rules above it take theirs first)' });
       share.dataset.rule = String(k);
       const onOff = el('input', { type: 'checkbox', className: 'rule-on', checked: !r.off, title: 'On: this rule paints its splats. Off: it\'s kept but paints nothing' });
       onOff.onchange = () => setRule(k, (r) => ({ ...r, off: onOff.checked ? undefined : true }));
       const del = el('button', { type: 'button', className: 'icon-button', textContent: '×', title: 'Remove this rule' });
-      del.onclick = () => set(viewer.brush.rules.filter((_, j) => j !== k), rules.map((_, j) => j).filter((j) => j !== k));
+      del.onclick = () => set(viewer.brush.rules.filter((_, j) => j !== k));
 
       const conds = when.map((c, ci) => {
         const change = (next: BrushCondition | null) => {
@@ -230,13 +220,13 @@ export function ruleEditor(viewer: SplootViewer) {
         el('div', { className: 'conds' },
           ...(when.length ? conds : [el('div', { className: 'cond-none', textContent: 'every splat' })]),
           el('div', { className: 'inline cond-add' }, addAnd)),
-        tipEditor(r.tip, (tip) => viewer.setBrush({ rules: viewer.brush.rules.map((x, j) => (j === k ? { ...x, tip } : x)) }), tipOpts(k)));
+        picker.settings);
       node.dataset.k = String(k);
       sortable(list, node, handle, k, (from, to) => {
         const rules = viewer.brush.rules;
         const order = rules.map((_, j) => j);
         order.splice(to, 0, order.splice(from, 1)[0]);
-        set(order.map((j) => rules[j]), order);
+        set(order.map((j) => rules[j]));
       });
       return node;
     }
@@ -255,5 +245,5 @@ export function ruleEditor(viewer: SplootViewer) {
   }
 
   render();
-  return { el: root, render, refreshShares };
+  return { el: root, render, refreshShares, importAbr: (files: File[]) => otherwisePicker.open(false, files) };
 }

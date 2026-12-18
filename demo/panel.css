@@ -249,7 +249,6 @@ button.cond-join.or { background: #8a5a2b; color: #fff; }
 .rule.otherwise .cond-none { color: #6b6156; font-size: 12px; }
 .cond-add { margin-top: 2px; }
 .rules-limit { font-size: 11px; color: #6b6156; }
-.rule .brush-tip { margin: 6px 0 0 26px; }
 .small-button:disabled { opacity: 0.35; cursor: default; }
 input.bad { border-color: #c0392b; background: #fff3f1; }
 
@@ -262,8 +261,6 @@ input.bad { border-color: #c0392b; background: #fff3f1; }
 .brush-tile:hover { border-color: #0003; }
 .brush-tile.on { border-color: #8a5a2b; box-shadow: 0 0 0 1px #8a5a2b; }
 .brush-tile img { width: 100%; aspect-ratio: 240 / 56; border-radius: 4px; background: #fffdf9; border: 1px solid #0000000f; }
-.brush-tip > summary { cursor: pointer; color: #6b6156; font-size: 12px; }
-.brush-tip > summary .hint { margin-left: 6px; color: #9a8f82; }
 .tip-top { display: grid; grid-template-columns: 80px 1fr; gap: 8px; align-items: center; margin: 4px 0; }
 .tip-dial { width: 80px; height: 80px; cursor: grab; touch-action: none; user-select: none; }
 .tip-dial:active { cursor: grabbing; }
@@ -273,30 +270,20 @@ input.bad { border-color: #c0392b; background: #fff3f1; }
 .tip-arrow { fill: none; stroke: #b4552d; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .tip-dot { fill: #fff; stroke: #b4552d; stroke-width: 1.5; cursor: ns-resize; }
 .tip-fields { display: grid; gap: 6px; justify-items: start; }
-.tip-field { display: flex; gap: 4px; align-items: center; color: var(--ink-2); }
-.tip-field label { margin-right: 4px; }
-.tip-angle { width: 56px; }
 .seg { display: inline-flex; border: 1px solid #0002; border-radius: 6px; overflow: hidden; }
 .seg button { border: 0; border-radius: 0; padding: 3px 8px; background: transparent; font: inherit; font-size: 12px; cursor: pointer; }
 .seg button.on { background: #2b2620; color: #fff; }
-.tip-row { grid-template-columns: 104px 1fr 40px; }
-.tip-choice { grid-template-columns: 1fr; gap: 3px; }
-.tip-choice .seg { display: flex; }
-.tip-choice .seg button { flex: 1; padding: 3px 4px; }
 .swatches { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
 .swatch { display: flex; flex-direction: column; align-items: stretch; gap: 2px; padding: 3px; border: 1px solid #0002; border-radius: 6px; background: transparent; font: inherit; font-size: 12px; cursor: pointer; }
 .swatch canvas { width: 100%; aspect-ratio: 2; border-radius: 3px; display: block; }
 .swatch:hover { border-color: #0005; }
 .swatch.on { background: #2b2620; color: #fff; border-color: #2b2620; }
 .tip-head { margin: 10px 0 2px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: #9a8f82; }
-.brush-tip > .tip-group:first-of-type > .tip-head { margin-top: 6px; }
 summary.tip-head { cursor: pointer; list-style: none; user-select: none; }
 summary.tip-head::-webkit-details-marker { display: none; }
 summary.tip-head::before { content: '▸'; display: inline-block; width: 1em; transition: transform 0.15s; }
 .tip-group[open] > summary.tip-head::before { transform: rotate(90deg); }
 summary.tip-head:hover { color: #6b6156; }
-.tip-tint { display: grid; grid-template-columns: 28px 1fr; gap: 6px; align-items: center; }
-.tip-tint input[type=color] { width: 28px; height: 22px; padding: 0; border: 1px solid #0002; border-radius: 4px; }
 
 /* Effects: a stack of cards, like After Effects' Effect Controls */
 .effects-bar { margin-bottom: 6px; }
@@ -370,8 +357,6 @@ summary.tip-head:hover { color: #6b6156; }
 /* A checkbox greyed out like a row (its ? beside it too). */
 .check.inactive, .check-help:has(> .check.inactive) > .help { opacity: 0.4; }
 
-.brush-tip .row.inactive { opacity: 0.4; }
-.tip-check { margin: 4px 0 2px; font-size: 12.5px; }
 
 /* Sky */
 .row.sky-pick { grid-template-columns: 100px minmax(0, 1fr) auto; }
@@ -425,7 +410,6 @@ summary.tip-head:hover { color: #6b6156; }
 .sub-head:first-child { margin-top: 2px; }
 .row:has(> .label-help) { grid-template-columns: 128px 1fr 38px; }
 .row.wide:has(> .label-help) { grid-template-columns: 128px 1fr; }
-.tip-choice:has(> .label-help) { grid-template-columns: 1fr; }
 .row.volume-slider:has(> .label-help) { grid-template-columns: 128px 1fr 46px; }
 
 .hint-line { margin: -2px 0 6px; color: var(--muted); font-size: 11px; text-align: right; font-variant-numeric: tabular-nums; }

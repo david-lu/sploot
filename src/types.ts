@@ -1,3 +1,4 @@
+import type { BrushMask, MaskMode, textureModes, textures } from './brushes/catalog';
 import { effect, type ColorEffect } from './grade';
 import type { Volumetric } from './volumetric';
 
@@ -49,12 +50,13 @@ export interface SplatData {
  * halftone texture (`texture: 'dots'`, dots growing with opacity): `circle`,
  * `square`, `cluster` (a few circles) and `blob` (soft and grainy, fading
  * out, so all halftone toward its edge).
+ * `stamp` uses a sampled PNG mask or a computed hard or soft round tip.
  * `splat`: the plain Gaussians, for comparing against the painted look.
  */
 export type BrushShape =
   | 'oil' | 'sweep' | 'dry' | 'dab' | 'splatter'
   | 'flat' | 'round' | 'comet' | 'watercolor' | 'pencil' | 'crosshatch' | 'scratch'
-  | 'circle' | 'square' | 'cluster' | 'blob' | 'splat'
+  | 'circle' | 'square' | 'cluster' | 'blob' | 'splat' | 'stamp'
   /** No brush: the splats it is for aren't painted at all. */
   | 'none';
 
@@ -77,6 +79,8 @@ export interface BrushRule {
   off?: boolean;
 }
 
+export type BrushControl = 'off' | 'pressure' | 'tilt' | 'rotation' | 'wheel' | 'fade';
+
 /**
  * One brush's own settings, like Photoshop's brush panel: the shape of its
  * strokes (Brush Tip Shape), how much they vary (Shape and Color Dynamics)
@@ -84,6 +88,90 @@ export interface BrushRule {
  * have one; anything left out takes its value from `defaultTip`.
  */
 export interface BrushTip {
+  /** For stamp brushes, null gives a computed round tip. */
+  head?: BrushMask | null;
+  /** Name of the selected library preset, when different from the head. */
+  brushName?: string;
+  /** Relative to the projected splat. Zero spacing stretches one mark across the stroke. */
+  size?: number;
+  spacing?: number;
+  roundness?: number;
+  hardness?: number;
+  flipX?: boolean;
+  flipY?: boolean;
+  shapeDynamics?: boolean;
+  /** Pressure defaults to the projected splat opacity. Pose can supply a constant input. */
+  sizeControl?: BrushControl;
+  sizeSteps?: number;
+  angleControl?: BrushControl;
+  angleSteps?: number;
+  roundnessControl?: BrushControl;
+  roundnessSteps?: number;
+  minimumDiameter?: number;
+  roundnessJitter?: number;
+  minimumRoundness?: number;
+  flipXJitter?: boolean;
+  flipYJitter?: boolean;
+  scattering?: boolean;
+  scatter?: number;
+  bothAxes?: boolean;
+  count?: number;
+  countJitter?: number;
+  scatterControl?: BrushControl;
+  scatterSteps?: number;
+  countControl?: BrushControl;
+  countSteps?: number;
+  colorDynamics?: boolean;
+  hueJitter?: number;
+  saturationJitter?: number;
+  brightnessJitter?: number;
+  purity?: number;
+  tintJitter?: number;
+  transfer?: boolean;
+  opacityControl?: BrushControl;
+  opacitySteps?: number;
+  minimumOpacity?: number;
+  flowControl?: BrushControl;
+  flowSteps?: number;
+  minimumFlow?: number;
+  colorPerTip?: boolean;
+  brushPose?: boolean;
+  overridePressure?: boolean;
+  posePressure?: number;
+  poseTiltX?: number;
+  poseTiltY?: number;
+  poseRotation?: number;
+  poseWheel?: number;
+  opacityJitter?: number;
+  flow?: number;
+  flowJitter?: number;
+  noise?: boolean;
+  wetEdges?: boolean;
+  buildUp?: boolean;
+  textureEnabled?: boolean;
+  textureMap?: BrushMask | null;
+  textureInvert?: boolean;
+  textureBrightness?: number;
+  textureContrast?: number;
+  textureEachTip?: boolean;
+  textureDepthJitter?: number;
+  textureMinDepth?: number;
+  depthControl?: BrushControl;
+  depthSteps?: number;
+  protectTexture?: boolean;
+  dualBrush?: boolean;
+  dualShape?: BrushShape;
+  dualHead?: BrushMask | null;
+  dualMode?: MaskMode;
+  dualSize?: number;
+  dualSpacing?: number;
+  dualScatter?: number;
+  dualCount?: number;
+  dualBothAxes?: boolean;
+  dualFlip?: boolean;
+  dualAngle?: number;
+  dualRoundness?: number;
+  dualHardness?: number;
   /** Stroke width × this, of the width the splat projects to. Default 1. */
   width?: number;
   /** Stroke length × this, of the splat's projected length. Default 1. */
@@ -152,10 +240,11 @@ export interface BrushTip {
    * Texture, like Photoshop's brush Texture, laid over the stroke and
    * combined with it by `textureMode`: `'none'` (default), `'dots'`,
    * `'squares'`, `'lines'`, `'charcoal'` (a scan of charcoal hatching on laid
-   * paper) or `'noise'` (blue noise: fine, even grain). The cut-out brushes
+   * paper), `'noise'` (fine, even grain) or `'custom'` with a `textureMap`.
+   * The cut-out brushes
    * are made for a dot halftone.
    */
-  texture?: 'none' | 'dots' | 'squares' | 'lines' | 'charcoal' | 'noise';
+  texture?: typeof textures[number];
   /**
    * How the texture combines with the stroke:
    * - `'halftone'` (default): solid wherever the stroke's opacity beats the
@@ -164,8 +253,8 @@ export interface BrushTip {
    * - `'subtract'`: everywhere but on them.
    * - `'multiply'`: the texture fades the stroke by `textureDepth`.
    */
-  textureMode?: 'halftone' | 'and' | 'subtract' | 'multiply';
-  /** The texture's pitch, of the stroke's width (0.05-0.5): bigger strokes get bigger marks. Default 0.2. */
+  textureMode?: typeof textureModes[number];
+  /** The texture's pitch, of the stroke's width (0.01-10). Bigger strokes get bigger marks. Default 0.2. */
   textureScale?: number;
   /** The texture's angle, in degrees, counter-clockwise from the stroke (or the screen: `textureFrom`). Default 45. */
   textureAngle?: number;
@@ -181,6 +270,24 @@ export interface BrushTip {
 
 /** A brush tip's settings when left out. */
 export const defaultTip: Required<BrushTip> = {
+  head: null, brushName: '',
+  size: 1, spacing: 0, roundness: 1, hardness: 1, flipX: false, flipY: false,
+  shapeDynamics: true, sizeControl: 'off', minimumDiameter: 0,
+  sizeSteps: 5, angleControl: 'off', angleSteps: 5, roundnessSteps: 5, roundnessControl: 'off',
+  opacitySteps: 5, flowSteps: 5, minimumFlow: 0, minimumOpacity: 0, depthControl: 'off', depthSteps: 5,
+  brushPose: false, overridePressure: false, posePressure: 1, poseTiltX: 0, poseTiltY: 0, poseRotation: 0, poseWheel: 1,
+  colorPerTip: true,
+  roundnessJitter: 0, minimumRoundness: 0.25, flipXJitter: false, flipYJitter: false,
+  scattering: true, scatter: 0, bothAxes: false, count: 1, countJitter: 0,
+  scatterControl: 'off', scatterSteps: 5, countControl: 'off', countSteps: 5,
+  colorDynamics: true, hueJitter: 0, saturationJitter: 0, brightnessJitter: 0, purity: 0, tintJitter: 0,
+  transfer: true, opacityControl: 'off', flowControl: 'off', opacityJitter: 0, flow: 1, flowJitter: 0,
+  noise: false, wetEdges: false, buildUp: false,
+  textureEnabled: true, textureMap: null, textureInvert: false, textureBrightness: 0, textureContrast: 0,
+  textureEachTip: true, textureDepthJitter: 0, textureMinDepth: 0, protectTexture: false,
+  dualBrush: false, dualShape: 'splatter', dualHead: null, dualMode: 'multiply',
+  dualSize: 1, dualSpacing: 0, dualScatter: 0, dualCount: 1, dualBothAxes: false, dualFlip: false,
+  dualAngle: 0, dualRoundness: 1, dualHardness: 1,
   width: 1,
   length: 1,
   angle: 0,

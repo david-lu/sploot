@@ -1,3 +1,4 @@
+export { builtInBrushes, brushHeads, maskModes, textureModes, textures, type BrushPreset, type BrushMask, type MaskMode } from './brushes/catalog';
 export {
   effectTypes,
   effectPresets,
@@ -72,6 +73,7 @@ export {
   type ChannelRange,
   type BrushRule,
   type BrushTip,
+  type BrushControl,
   type BrushShape,
   type SplatData,
 } from './types';

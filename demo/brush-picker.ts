@@ -1,32 +1,7 @@
-import { SplootViewer, type BrushShape, type SplatData } from '../src';
-import { searchMenu } from './popup';
+import { SplootViewer, brushHeads, builtInBrushes, type BrushPreset, type BrushShape, type BrushTip, type SplatData } from '../src';
 
-/** The cut-out brushes: made to be solid, with a dot halftone texture. */
-export const CUT_OUTS = new Set<BrushShape>(['circle', 'square', 'cluster', 'blob']);
-
-export const BRUSHES: { shape: BrushShape; label: string }[] = [
-  { shape: 'oil', label: 'oil' },
-  { shape: 'sweep', label: 'sweep' },
-  { shape: 'dry', label: 'dry' },
-  { shape: 'dab', label: 'dab' },
-  { shape: 'splatter', label: 'splatter' },
-  { shape: 'flat', label: 'flat' },
-  { shape: 'round', label: 'round' },
-  { shape: 'comet', label: 'comet' },
-  { shape: 'watercolor', label: 'watercolor' },
-  { shape: 'pencil', label: 'pencil line' },
-  { shape: 'crosshatch', label: 'crosshatch' },
-  { shape: 'scratch', label: 'scratch' },
-  { shape: 'circle', label: 'circle' },
-  { shape: 'square', label: 'square' },
-  { shape: 'cluster', label: 'cluster' },
-  { shape: 'blob', label: 'blob' },
-  { shape: 'splat', label: 'splat' },
-  { shape: 'none', label: 'none (hidden)' },
-];
-
-// Preview images, rendered by the real renderer (see renderPreviews).
-const previews = new Map<BrushShape, string>();
+// Preview images, rendered by the real renderer.
+const previews = new WeakMap<BrushPreset, string>();
 const PREVIEW_W = 240, PREVIEW_H = 56;
 
 /**
@@ -88,76 +63,119 @@ function nonePreview() {
   return c.toDataURL();
 }
 
-/** Renders every brush once in a hidden viewer and fills in the pickers' images. */
-export async function renderPreviews() {
-  const none = nonePreview();
-  previews.set('none', none);
-  for (const img of document.querySelectorAll<HTMLImageElement>('img[data-brush="none"]')) img.src = none;
+// One off-screen viewer serves all the tiles and the live preview. Serialise
+// renders because snapshot waits for masks, sorting and shader compilation.
+let renderer: Promise<SplootViewer> | undefined;
+let queue = Promise.resolve();
+async function previewViewer() {
   const host = document.createElement('div');
   Object.assign(host.style, { position: 'fixed', left: '-10000px', top: '0', width: `${PREVIEW_W}px`, height: `${PREVIEW_H}px` });
   document.body.append(host);
   const viewer = new SplootViewer({ container: host, pixelRatio: 2, grain: 0.15, up: [0, 1, 0] });
   viewer.setBackground('#fffdf9', 0.15);
-  try {
-    await viewer.setSplats(previewSplats(), { fit: false });
-    viewer.controls.set({ target: [0, 0, 0], distance: 1.25, yaw: 0, pitch: 0 });
-    for (const b of BRUSHES) {
-      if (b.shape === 'none') continue;
-      viewer.setBrush({
-        shape: b.shape, rules: [], thinning: 0, brushSizes: [],
-        // Paint detail on, like Photoshop's previews: bristles, dry brush, tooth.
-        tip: { sampleColor: 0, colorJitter: 0, sizeJitter: 0, angleJitter: 0, detail: true, texture: CUT_OUTS.has(b.shape) ? 'dots' : 'none' },
-      });
-      const url = await viewer.snapshot();
-      previews.set(b.shape, url);
-      for (const img of document.querySelectorAll<HTMLImageElement>(`img[data-brush="${b.shape}"]`)) img.src = url;
-    }
-  } finally {
-    viewer.dispose();
-    host.remove();
-  }
+  await viewer.setSplats(previewSplats(), { fit: false });
+  viewer.controls.set({ target: [0, 0, 0], distance: 1.25, yaw: 0, pitch: 0 });
+  return viewer;
 }
 
-function preview(shape: BrushShape) {
+let latest = 0;
+let idleTimer = 0;
+function releaseLater(viewer: SplootViewer) {
+  idleTimer = window.setTimeout(() => {
+    viewer.canvas.parentElement?.remove();
+    viewer.dispose();
+    renderer = undefined;
+  }, 60000);
+}
+function draw(img: HTMLImageElement, shape: BrushShape, tip?: BrushTip, preset?: BrushPreset) {
+  const id = preset ? 0 : ++latest;
+  queue = queue.then(async () => {
+    const stale = () => !img.isConnected || (id !== 0 && id !== latest);
+    if (stale()) return;
+    let url = preset && previews.get(preset);
+    if (!url) {
+      if (shape === 'none') url = nonePreview();
+      else {
+        clearTimeout(idleTimer);
+        const viewer = await (renderer ??= previewViewer());
+        try {
+          if (stale()) return;
+          viewer.setBrush({ shape, rules: [], thinning: 0, brushSizes: [], tip: { ...tip, sampleColor: 0 } });
+          url = await viewer.snapshot();
+        } finally { releaseLater(viewer); }
+      }
+      if (preset) previews.set(preset, url);
+    }
+    if (!stale()) img.src = url;
+  }).catch(e => console.error('Brush preview failed', e));
+}
+
+export function livePreview(img: HTMLImageElement, shape: BrushShape, tip: BrushTip) {
+  draw(img, shape, tip);
+}
+
+const visible = new IntersectionObserver(entries => {
+  for (const e of entries) if (e.isIntersecting) {
+    const img = e.target as HTMLImageElement;
+    const preset = waiting.get(img);
+    visible.unobserve(img);
+    if (preset) draw(img, preset.shape, preset.tip, preset);
+  }
+});
+const waiting = new WeakMap<HTMLImageElement, BrushPreset>();
+
+export function preview(preset: BrushPreset) {
   const img = document.createElement('img');
-  img.dataset.brush = shape;
   img.alt = '';
-  const url = previews.get(shape);
-  if (url) img.src = url;
+  const src = previews.get(preset);
+  if (src) img.src = src;
+  else {
+    waiting.set(img, preset);
+    visible.observe(img);
+  }
   return img;
 }
 
-/**
- * A brush menu that shows each brush, like Photoshop's brush picker: a
- * button with the current brush's head and stroke, which opens a popup of
- * all of them that you can search.
- */
-export function brushPicker(value: BrushShape, onChange: (shape: BrushShape) => void) {
+export function unobserve(root: HTMLElement) {
+  for (const img of root.querySelectorAll('img')) visible.unobserve(img);
+}
+
+export function brushName(shape: BrushShape, tip?: BrushTip) {
+  return tip?.brushName || tip?.head?.name || brushHeads[shape]?.name || shape;
+}
+
+/** A compact swatch on each rule. Both buttons edit that same brush. */
+export function brushPicker(shape: BrushShape, tip: BrushTip | undefined, open: (settings: boolean) => void) {
   const button = document.createElement('button');
   button.type = 'button';
   button.className = 'brush-pick';
-  button.ariaHasPopup = 'listbox';
-  button.title = 'Choose a brush';
+  button.ariaHasPopup = 'dialog';
+  button.title = 'Choose a brush or import tips, textures and ABR libraries';
   const wrap = document.createElement('div');
   wrap.className = 'brush-picker';
   wrap.append(button);
-
-  const show = (v: BrushShape) => {
-    value = v;
-    const label = document.createElement('span');
-    label.textContent = BRUSHES.find((b) => b.shape === v)?.label ?? v;
-    const chevron = document.createElement('span');
-    chevron.className = 'scene-chevron';
-    chevron.ariaHidden = 'true';
-    button.replaceChildren(preview(v), label, chevron);
+  const label = document.createElement('span');
+  const chevron = document.createElement('span');
+  chevron.className = 'scene-chevron';
+  chevron.ariaHidden = 'true';
+  const settings = document.createElement('button');
+  settings.type = 'button';
+  settings.className = 'brush-settings';
+  settings.ariaHasPopup = 'dialog';
+  const show = (shape: BrushShape, tip?: BrushTip) => {
+    label.textContent = brushName(shape, tip);
+    const base = tip ? undefined : builtInBrushes.find(b => b.shape === shape && b.name === label.textContent);
+    unobserve(button);
+    button.replaceChildren(preview(base ?? { shape, name: label.textContent, tip, group: '' }), label, chevron);
+    settings.textContent = 'Brush settings';
+    const hint = document.createElement('span');
+    const texture = tip?.texture === 'custom' ? tip.textureMap?.name : tip?.texture;
+    hint.textContent = [tip?.textureEnabled !== false && texture && texture !== 'none' ? texture : '',
+      tip?.dualBrush ? 'dual' : '', tip?.scattering !== false && tip?.scatter ? 'scatter' : ''].filter(Boolean).join(' · ');
+    settings.append(hint);
   };
-  button.onclick = () => searchMenu(button,
-    BRUSHES.map((b) => ({ value: b.shape, label: b.label, image: () => preview(b.shape) })),
-    (v) => {
-      show(v as BrushShape);
-      onChange(v as BrushShape);
-    },
-    { placeholder: 'Search brushes…', current: value, grid: true, width: 340, className: 'brush-pop' });
-  show(value);
-  return { el: wrap, set: show };
+  button.onclick = () => open(false);
+  settings.onclick = () => open(true);
+  show(shape, tip);
+  return { el: wrap, settings, set: show, button };
 }

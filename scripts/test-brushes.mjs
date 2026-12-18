@@ -1,0 +1,233 @@
+// npm run test:brushes after npx playwright install chromium.
+// Uses an ephemeral local server and generated masks/ABRs, no remote scene.
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright';
+import { createServer } from 'vite';
+
+const u16 = n => [n >> 8, n & 255];
+const u32 = n => [...u16(n >>> 16), ...u16(n & 65535)];
+const square = [...u32(0), ...u32(0), ...u32(4), ...u32(4), ...u16(8)];
+const alpha = [255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255];
+function legacy() {
+  const block = (type, data) => [...u16(type), ...u32(data.length), ...data];
+  const name = [...'L tip\0'].flatMap(c => u16(c.charCodeAt(0)));
+  const sampled = [...u32(0), ...u16(25), ...u32(name.length / 2), ...name, ...Array(9).fill(0), ...square, 0, ...alpha];
+  const computed = [...u32(0), ...[40, 50, 75, 30, 60].flatMap(u16)];
+  return Buffer.from([...u16(2), ...u16(2), ...block(2, sampled), ...block(1, computed)]);
+}
+function modern() {
+  const data = [1, 65, ...Array(264).fill(0), ...square, 1, ...Array(4).fill(u16(5)).flat(),
+    ...Array.from({ length: 4 }, (_, i) => [3, ...alpha.slice(i * 4, i * 4 + 4)]).flat()];
+  const block = [...u32(data.length), ...data];
+  while (block.length % 4) block.push(0);
+  return Buffer.from([...u16(10), ...u16(2), ...Buffer.from('8BIMsamp'), ...u32(block.length), ...block]);
+}
+const server = await createServer({ server: { host: '127.0.0.1', port: 0, hmr: false, watch: null }, optimizeDeps: { entries: ['index.html'] } });
+await server.listen();
+const browser = await chromium.launch({ args: ['--enable-unsafe-swiftshader'] });
+try {
+  const page = await browser.newPage({ viewport: { width: 900, height: 700 } });
+  const errors = [];
+  page.setDefaultTimeout(25000);
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('console', msg => {
+    if (msg.type() === 'error' || /INVALID_|GL_INVALID|shader compile/.test(msg.text())) errors.push(msg.text());
+  });
+  const splat = Buffer.alloc(32);
+  [0.18, 0.06, 0.01].forEach((v, i) => splat.writeFloatLE(v, 12 + 4 * i));
+  splat.set([20, 40, 80, 255, 255, 128, 128, 128], 24);
+  await page.route('**/sample.splat', route => route.fulfill({ contentType: 'application/octet-stream', body: splat }));
+  const url = 'http://127.0.0.1:' + server.httpServer.address().port + '/?url=/sample.splat&up=y';
+  await page.goto(url);
+  await page.addStyleTag({ content: '#stage { width:220px; height:160px }' });
+  const dialog = page.locator('.brush-studio');
+  const choose = async (name, buffer) => {
+    await dialog.locator('input[type=file]').setInputFiles({ name, mimeType: 'application/octet-stream', buffer });
+    await page.waitForFunction(() => document.querySelector('dialog.brush-studio').ariaBusy === 'false');
+    const result = await dialog.getByRole('status').innerText();
+    console.log(name, result);
+    return result;
+  };
+  const state = () => page.evaluate(() => window.viewer.brush);
+  await page.locator('.otherwise .brush-pick').click();
+  assert.equal(await dialog.locator('.brush-tile').count(), 20);
+  await dialog.getByText('Import ABR', { exact: true }).click();
+  assert.match(await choose('library.abr', legacy()), /Imported 2/);
+  const first = await state();
+  assert.equal(first.tip.head.width, 4);
+  assert.equal(first.tip.brushName, 'L tip');
+  assert.equal(first.tip.spacing, 0.25);
+  await dialog.getByText('library 2', { exact: true }).click();
+  assert.equal((await state()).tip.hardness, 0.6);
+  assert.match(await choose('pack.abr', modern()), /Imported 1/);
+  assert.equal((await state()).tip.head.png, first.tip.head.png);
+  assert.match(await choose('bad.abr', Buffer.from('no')), /ABR/);
+  assert.equal((await state()).tip.head.png, first.tip.head.png);
+  const png = async transparent => Buffer.from(await page.evaluate(transparent => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 80; canvas.height = 80;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = 'white';
+    if (!transparent) ctx.fillRect(0, 0, 80, 80);
+    ctx.fillStyle = transparent ? 'white' : 'black';
+    ctx.fillRect(0, 0, 40, 80);
+    return canvas.toDataURL().split(',')[1];
+  }, transparent), 'base64');
+  await dialog.getByText('+ Tip', { exact: true }).click();
+  assert.match(await choose('Half.png', await png(true)), /Imported 1/);
+  const half = (await state()).tip.head;
+  assert.equal(half.width, 80);
+  assert.match(await choose('Half.png', await png(true)), /Imported 1/);
+  assert.equal((await state()).tip.brushName, 'Half (2)');
+  assert.equal(await dialog.locator('.brush-tile[aria-pressed=true]').count(), 1);
+  assert.match(await choose('Scan.png', await png(false)), /Imported 1/);
+  assert.equal((await state()).tip.head.png, half.png);
+  await dialog.getByText('+ Texture', { exact: true }).click();
+  assert.match(await choose('Stripes.png', await png(false)), /Imported 1/);
+  const textured = await state();
+  assert.equal(textured.tip.texture, 'custom');
+  assert.equal(textured.tip.textureMap.name, 'Stripes');
+  await dialog.getByLabel('Invert', { exact: true }).check();
+  await dialog.getByRole('button', { name: 'Scattering', exact: true }).click();
+  await dialog.getByLabel('Count', { exact: true }).press('ArrowUp');
+  assert.equal((await state()).tip.count, 2);
+  await dialog.getByRole('button', { name: 'Dual Brush', exact: true }).click();
+  await dialog.locator('.brush-change').click();
+  await dialog.getByText('L tip', { exact: true }).first().click();
+  assert.equal((await state()).tip.dualHead.width, 4);
+  await dialog.getByText('Save as brush…').click();
+  await dialog.getByLabel('Brush name').fill('Test brush');
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await dialog.locator('.brush-tile[title="Test brush"]').waitFor();
+  await page.keyboard.press('Escape');
+  console.log('Brush saved');
+  const download = page.waitForEvent('download');
+  await page.getByText('Export settings', { exact: true }).click();
+  const path = await (await download).path();
+  const saved = await state();
+  await page.reload();
+  await page.addStyleTag({ content: '#stage { width:220px; height:160px }' });
+  await page.getByText('+ Add rule', { exact: true }).click();
+  await page.locator('.rules .brush-pick').first().click();
+  await dialog.locator('.brush-tile[title="Test brush"]').click();
+  console.log('Reopened brush on rule');
+  const rule = (await state()).rules[0];
+  assert.deepEqual(rule.tip, saved.tip);
+  assert.equal((await state()).shape, 'splatter');
+  await page.setViewportSize({ width: 360, height: 650 });
+  await dialog.getByText('Brush Settings', { exact: true }).click();
+  for (const section of await dialog.locator('.studio-section').allTextContents()) {
+    await dialog.getByRole('button', { name: section, exact: true }).click();
+    assert.ok(await dialog.evaluate(d => d.scrollWidth <= d.clientWidth && d.querySelector('.brush-fields').scrollWidth <= d.querySelector('.brush-fields').clientWidth), section);
+  }
+  await dialog.locator('.studio-close').click();
+  await page.locator('.settings-file input[type=file]').first().setInputFiles(path);
+  await page.waitForFunction(() => window.viewer.brush.tip?.brushName === 'Test brush');
+  assert.deepEqual(await state(), saved);
+
+  const shared = await page.evaluate(async () => {
+    const { writeLook, readLook, decodeLook } = await import('/demo/share.ts');
+    const url = new URL(location.href);
+    const value = { brush: window.viewer.brush, pixels: Array.from(crypto.getRandomValues(new Uint8Array(8000))) };
+    await writeLook(url, value);
+    const large = url.hash.startsWith('#look=') && !url.searchParams.has('look');
+    const recovered = await decodeLook(readLook(url));
+    await writeLook(url, { brush: { shape: 'oil' } });
+    return [large, JSON.stringify(recovered.brush) === JSON.stringify(value.brush), !url.hash && url.searchParams.has('look')];
+  });
+  assert.deepEqual(shared, [true, true, true]);
+
+  // The original brush ids and named looks use the single-quad renderer.
+  // Read persisted legacy keys through the same migration as the preset menu.
+  const legacySettings = await page.evaluate(async () => {
+    const { resolvePreset, saveUserPreset } = await import('/demo/presets.ts');
+    const { defaultBrush, builtInBrushes, brushPresets } = await import('/src/index.ts');
+    const { brushTips } = await import('/src/brushes/packing.ts');
+    localStorage.setItem('sploot.presets', JSON.stringify({ Old: {
+      shape: 'oil', tip: { texture: true, pattern: 'lines', patternMode: 'and' },
+      rules: [{ brush: 'pencil', tip: { texture: false, pattern: 'noise' } }],
+    } }));
+    const old = resolvePreset('user:Old');
+    const stored = saveUserPreset('Custom', window.viewer.brush);
+    const variants = [...builtInBrushes.filter(b => b.shape !== 'stamp'), ...Object.values(brushPresets)];
+    const compatible = variants.filter(p => {
+      const { copies, dabs, urls } = brushTips({ ...defaultBrush, ...p });
+      return copies === 1 && !dabs && !urls.length;
+    });
+    const off = brushTips({ ...defaultBrush, rules: [{ off: true, brush: 'stamp', tip: window.viewer.brush.tip }] });
+    return { count: compatible.length, main: old.tip, rule: old.rules[0].tip, custom: stored && resolvePreset('user:Custom').tip,
+      disabled: [off.copies, off.urls.length] };
+  });
+  assert.deepEqual(legacySettings, { count: 26, main: { detail: true, texture: 'lines', textureMode: 'and' },
+    rule: { detail: false, texture: 'noise' }, custom: saved.tip, disabled: [1, 0] });
+
+  // Exercise the descriptor path separately from the raw and compressed sample sections.
+  const descriptor = await page.evaluate(async () => {
+    const { convertAbr } = await import('/demo/brush-import.ts');
+    const bounds = { w: 2, h: 1 };
+    const shape = { type: 'computed', hardness: 0.45, roundness: 0.8, size: 120, angle: 45 };
+    const result = await convertAbr({
+      patterns: [{ id: 'paper', name: 'Paper', bounds, data: new Uint8Array([0, 0, 0, 255, 255, 255, 255, 255]) }],
+      samples: [{ id: 'nib', bounds, alpha: new Uint8Array([0, 255]) }],
+      brushes: [{ name: 'Charcoal', group: ['Dry'], shape,
+        texture: { id: 'paper', blendMode: 'color burn', depthDynamics: { control: 'pen pressure', jitter: 0.1, steps: 4 },
+          scale: 0.8, depth: 0.4, brightness: 20, contrast: 5 },
+        dualBrush: { shape: { ...shape, type: 'sampled', sampledData: 'nib', size: 60 }, blendMode: 'multiply', count: 2 },
+      }],
+    }, 'Sketch');
+    const { group, tip } = result.brushes[0];
+    return [result.brushes.length, group, tip.hardness, tip.dualSize, tip.dualHead.width, tip.textureMap.name,
+      tip.textureMode, tip.depthControl, tip.textureBrightness, tip.textureScale];
+  });
+  assert.deepEqual(descriptor, [1, 'Sketch / Dry', 0.45, 0.5, 2, 'Paper', 'color-burn', 'pressure', 0.2, 0.8]);
+
+  // Measure coverage on a white background. Catch a missed GPU upload,
+  // wrong mask polarity, stale texture slots and snapshot races.
+  console.log('Round-tripped settings');
+  const coverage = await page.evaluate(async () => {
+    const v = window.viewer;
+    const { head, textureMap } = v.brush.tip;
+    v.setEffects([]);
+    v.setBackground('#ffffff', 0);
+    v.controls.set({ target: [0, 0, 0], distance: 1.2, yaw: 0, pitch: 0 });
+    async function ink(extra) {
+      v.setBrush({ shape: 'stamp', rules: [], thinning: 0, tip: { head, sizeJitter: 0, angleJitter: 0, colorJitter: 0,
+        angleLock: 1, sampleColor: 0, bend: 0, ...extra } });
+      const image = new Image();
+      image.src = await v.snapshot();
+      await image.decode();
+      const c = document.createElement('canvas');
+      c.width = image.width; c.height = image.height;
+      const g = c.getContext('2d');
+      g.drawImage(image, 0, 0);
+      const pixels = g.getImageData(0, 0, c.width, c.height).data;
+      const halves = [0, 0];
+      for (let i = 0; i < pixels.length; i += 4) halves[Number((i / 4) % c.width > c.width / 2)] += 255 - pixels[i];
+      return halves;
+    }
+    const result = [];
+    for (const extra of [{}, { flipX: true }, { texture: 'custom', textureMap, textureDepth: 1, textureMode: 'multiply' },
+      { texture: 'custom', textureMap, textureDepth: 1, textureMode: 'multiply', textureInvert: true },
+      { dualBrush: true, dualShape: 'stamp', dualHead: head, dualFlip: true },
+      { spacing: 0.3, count: 2, scatter: 0.3, noise: true, wetEdges: true, hueJitter: 0.2, flowJitter: 0.3 },
+      { flowControl: 'pressure', brushPose: true, overridePressure: true, posePressure: 0 },
+      { flowControl: 'pressure', brushPose: true, overridePressure: true, posePressure: 0, transfer: false },
+      { sizeControl: 'tilt' },
+      { count: 8, scatter: 3, countControl: 'pressure', scatterControl: 'pressure', brushPose: true, overridePressure: true, posePressure: 0 },
+      { angleControl: 'wheel', brushPose: true, poseWheel: 0.5 }]) result.push(await ink(extra));
+    return result;
+  });
+  console.log('Brush ink by half', coverage);
+  const [left, right, pattern, inverted, dual, scatter, zeroFlow, restored, tilt, noScatter, turned] = coverage;
+  assert.ok(left[0] > left[1] * 5 && right[1] > right[0] * 5);
+  assert.ok(Math.abs((pattern[0] + inverted[0]) / left[0] - 1) < 0.1);
+  assert.ok(dual[0] < left[0] * 0.1 && scatter[0] + scatter[1] > 0);
+  assert.ok(zeroFlow[0] < left[0] * 0.01 && Math.abs(restored[0] / left[0] - 1) < 0.01);
+  assert.ok(Math.abs(tilt[0] / left[0] - 1) < 0.01 && Math.abs(noScatter[0] / left[0] - 1) < 0.01);
+  assert.ok(turned[1] > turned[0] * 5);
+  assert.deepEqual(errors, []);
+  console.log('Brush import, rule editing, persistence, export, narrow layout and WebGL checks passed.');
+} finally {
+  await browser.close();
+  await server.close();
+}

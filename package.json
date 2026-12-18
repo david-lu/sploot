@@ -20,7 +20,8 @@
     "dev": "vite",
     "build": "vite build && tsc -p tsconfig.build.json",
     "build:demo": "vite build --mode demo && vite build monet --mode site && npm ci --prefix soar && npm run build --prefix soar -- --mode site",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:brushes": "node scripts/test-brushes.mjs"
   },
   "keywords": [
     "gaussian-splatting",
@@ -31,6 +32,8 @@
     "brush"
   ],
   "devDependencies": {
+    "ag-psd": "^34.2.8",
+    "playwright": "^1.64.1",
     "three": "^0.187.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.0"
