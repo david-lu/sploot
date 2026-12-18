@@ -55,6 +55,9 @@ async function startCity(query, expected, hideGPU, quality, w, h) {
       control.dispatchEvent(new Event('change', { bubbles: true }));
       if (control.value !== value) throw new Error('Could not select ' + value);
     };
+    if (element('Quality preset').value !== 'Medium' || element('WebGPU atmosphere').value !== 'Cached') {
+      throw Error('Fresh city should default to Medium with cached atmosphere');
+    }
     if (element('Quality preset').value !== quality) select('Quality preset', quality);
     if (element('Adaptive resolution').checked) element('Adaptive resolution').click();
     let time = performance.now();
@@ -387,7 +390,8 @@ async function city(query, expected, hideGPU = false) {
         advance(3);
         const smooth = quality === 'High' || quality === 'Ultra';
         if (soar.picture.sceneDraw.effectAA !== smooth) throw Error(quality + ' ignored effect smoothing');
-        if (quality === 'Medium' || quality === 'High') {
+        if (soar.picture.sized.fast !== (quality !== 'Ultra')) throw Error(quality + ' used the wrong atmosphere');
+        if (quality !== 'Low') {
           // Hold the camera still and change only the raster scale. Both
           // lighting paths must keep the same puffs at every mesh level.
           const { renderer, picture } = soar;
@@ -435,7 +439,24 @@ async function city(query, expected, hideGPU = false) {
     assert.ok(await page.evaluate(() => soar.picture.clouds.ballCounts.some((n) => n > 0)));
     assert.equal(await page.evaluate(() => soar.renderer.domElement.dataset.renderer), 'webgpu');
 
-    await checkRecovery(page, () => page.waitForFunction(() => window.tick && window.soar && !document.querySelector('#loading')));
+    const ready = () => page.waitForFunction(() => window.tick && window.soar && !document.querySelector('#loading'));
+    // An old Medium save upgrades once. The same combination chosen by
+    // the player after migration must survive both recovery and reload.
+    await page.evaluate(() => {
+      select('Quality preset', 'Medium');
+      const saved = JSON.parse(localStorage.getItem('soar.options'));
+      delete saved.qualityRev;
+      saved.quality.perPixelAir = true;
+      localStorage.setItem('soar.options', JSON.stringify(saved));
+    });
+    await page.reload();
+    await ready();
+    const atmosphere = page.locator('[aria-label="WebGPU atmosphere"]');
+    assert.equal(await atmosphere.inputValue(), 'Cached');
+    // The Image controls start in a collapsed section.
+    await atmosphere.selectOption('Per pixel', { force: true });
+    await checkRecovery(page, ready);
+    assert.equal(await atmosphere.inputValue(), 'Per pixel');
   }
   await page.close();
 }

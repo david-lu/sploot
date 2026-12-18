@@ -3,7 +3,7 @@
  * chase camera and the HUD.
  */
 
-import { applyQuality, QUALITY_LABELS, QUALITY_PRESETS, readQuality, validNearCloudRange } from './quality';
+import { applyQuality, currentQuality, QUALITY_LABELS, QUALITY_PRESETS, readQuality, validNearCloudRange } from './quality';
 import { buildingLabels, qualityPanel } from './qualityPanel';
 import * as THREE from 'three';
 import { uploadPrefix } from './uploads';
@@ -941,7 +941,7 @@ const KEPT_ACROSS = new Set(['sick', 'steerWithCamera', 'help', 'anim', 'hud', '
 const DEFAULT_LOOK = 'Apricot sky';
 const options = (() => {
   const o = {
-    ...structuredClone(SKIES[DEFAULT_LOOK]), cloudPalette: DEFAULT_LOOK, cloudRev: PALETTE_REV, shadowRev: 1, edgeRev: 2, skyRev: 2, buildingRev: 5, air: 12,
+    ...structuredClone(SKIES[DEFAULT_LOOK]), cloudPalette: DEFAULT_LOOK, cloudRev: PALETTE_REV, shadowRev: 1, edgeRev: 2, skyRev: 2, buildingRev: 5, qualityRev: 1, air: 12,
     customHaze: null as HazeProfile | null, awayHaze: copyViewHaze(SKIES[DEFAULT_LOOK]),
     skyToward: null as SkyStop[] | null, skyAway: null as SkyStop[] | null, skyFlat: null as string | null,
     awayGradients: {} as GradientSettings,
@@ -987,6 +987,12 @@ const options = (() => {
       if (typeof saved.sunHeight === 'number') Object.assign(o, skyLook(saved.sunHeight, ''));
     }
     Object.assign(o, saved);
+    // Upgrade the previous Medium preset once. A later explicit choice
+    // of Per pixel can have exactly the same values as the old default.
+    if (saved.qualityRev === undefined && quality?.perPixelAir) {
+      const cached = { ...quality, perPixelAir: false };
+      if (currentQuality({ ...o, quality: cached }) === 'Medium') o.quality = cached;
+    }
     if (!validHazeProfile(o.hazeProfile)) o.hazeProfile = null;
     if (!validHazeProfile(o.customHaze)) o.customHaze = null;
     if (!saved.awayHaze || !validViewHaze(o.awayHaze)) o.awayHaze = copyViewHaze(o);
