@@ -96,7 +96,11 @@ struct Resolved {
       c.rgb = mix(c.rgb,outer.rgb,blend);
       c.data.z = mix(c.data.z,next.z,blend);
     }
-    let weight = smoothstep(0.,.02,next.a-outer.a);
+    // Smooth depth and coverage breaks without switching the entire
+    // filter on for one partial sample. Keep the fly-through dissolve.
+    let edge = abs(next.x-c.data.x)/max(next.y,1.);
+    let dissolve = smoothstep(0.,.02,min(nearSum.y,next.a-outer.a));
+    let weight = max(.88*smoothstep(0.,.45,edge),dissolve);
     c.rgb = mix(c.rgb,outer.rgb,weight);
     c.data = mix(c.data,next,weight);
     near = mix(near,nearSum,weight);
@@ -176,33 +180,6 @@ fn rimPaint(ink: f32, width: f32, dist: f32, layered: bool) -> f32 {
   return load*(1.-smoothstep(0.,width*mix(.35,1.,ink),dist));
 }
 struct Fringe { paint: Paint, wash: f32, overlap: vec3f }
-// Cached lighting resolves brush weights alongside colour. Reconstruct
-// the visible surface in world space so paint stays anchored to the bank.
-fn cloudInkAt(uv: vec2f, data: vec4f) -> vec4f {
-  let dist = frontOf(data);
-  let p = f.eye.xyz+rayAt(uv*f.screen.xy)*dist;
-  let foot = dist/f.eye.w;
-  let signal = textureSampleLevel(cloudDrag,clampLinear,uv,0)/max(data.a,.001);
-  let moisture = wetness(p,f.edgeWash.w);
-  let breadth = bleedScale(p);
-  let unit = .009*(1.+(signal.g-.5)*1.25*f.edgeBrush.z)/(f.pigment.y*f.edgeBrush.x);
-  let soft = f.edgeWash.w*(1.-smoothstep(.51,.76,moisture));
-  var pigment = dapple(p,unit,foot,soft);
-  if dist<655. {
-    let close = 1.-smoothstep(215.,655.,dist);
-    let fine = unit*4.5;
-    let tip = log2(max(1.,foot*fine*f32(textureDimensions(dabs).x))+edgeBlur(p));
-    let sweep = textureSampleLevel(dabs,repeatLinear,edgePoint(p,fine),tip).r;
-    pigment = saturate(mix(pigment,.5+2.4*(sweep-.5),.76*close));
-  }
-  let drops = 2.*smoothstep(.27,.73,pigment)-1.;
-  let stain = mix(.48,1.,smoothstep(.29,.55,moisture));
-  let broad = textureSampleLevel(detail,repeatLinear,p/(265.*f.pigment.y),0);
-  let band = (signal.x*255.-128.)/127.;
-  let drag = (broad.r-.5)*signal.z*4.+drops*stain*signal.w+band;
-  let pressure = clamp(drag*1.65*f.pigment.x*smoothstep(48.,112.,dist),-1.,1.);
-  return vec4f(pressure,pigment,moisture,breadth);
-}
 // Reuse the same four neighbours for the colour folds, silhouettes and
 // overlapping banks. All deltas are premultiplied by both coverages.
 fn paintedEdges(uv: vec2f, c: Paint, alpha: f32, wash: f32, sky: bool) -> Fringe {
@@ -246,7 +223,7 @@ fn paintedEdges(uv: vec2f, c: Paint, alpha: f32, wash: f32, sky: bool) -> Fringe
   let layered = contour<.25;
   let stroke = select(inward,nearer,layered);
   let span = length(stroke);
-  result.wash *= select(smoothstep(.25,.55,contour),smoothstep(.99,1.,c.data.a)*(1.-smoothstep(0.,.25,contour)),layered);
+  result.wash *= select(smoothstep(.25,.55,contour),smoothstep(.75,1.,c.data.a)*(1.-smoothstep(0.,.25,contour)),layered);
   let rim = result.wash>0. && span>.1 && (sky || !layered);
   let scale = max(dot(c.rgb,luma),1e-5);
   let contrast = max(dot(light.rgb,luma),-dot(dark.rgb,luma))/scale;
@@ -277,10 +254,11 @@ fn paintedEdges(uv: vec2f, c: Paint, alpha: f32, wash: f32, sky: bool) -> Fringe
   let quality = max(f.cloud.z,nearby(frontOf(d)));
   result.wash *= quality;
   if d.a<=.001 || quality==0. { return result; }
-  let marks = cloudInkAt(root,d);
+  let marks = textureSampleLevel(cloudDrag,clampLinear,root,0)/d.a;
   if edge>0. && c.data.a>=.5 {
-    let pull = select(dark,light,marks.r>0.);
-    let strength = edge*quality*abs(marks.r)*min(1.,.38*scale/max(abs(dot(pull.rgb,luma)),1e-5));
+    let drag = (marks.r*255.-128.)/127.;
+    let pull = select(dark,light,drag>0.);
+    let strength = edge*quality*abs(drag)*min(1.,.38*scale/max(abs(dot(pull.rgb,luma)),1e-5));
     let delta = pull*(strength*mix(.25,1.,marks.a));
     let feather = 1.-smoothstep(0.,.55,abs(result.paint.data.a-c.data.a));
     let coverage = min(1.,result.paint.data.a/c.data.a)*feather;
@@ -288,8 +266,7 @@ fn paintedEdges(uv: vec2f, c: Paint, alpha: f32, wash: f32, sky: bool) -> Fringe
     result.paint.data.z += delta.a*coverage;
   }
   if rim {
-    let soft = f.edgeWash.w*(1.-smoothstep(.51,.76,marks.b));
-    let ink = rimInk(root,frontOf(d),dist,marks.g,soft);
+    let ink = rimInk(marks.g);
     let reach = mix(select(.03,.5,layered),1.,marks.a);
     result.wash *= smoothstep(.29,.55,marks.b);
     let pressure = result.wash*smoothstep(.1,1.25,span)*smoothstep(0.,.7,d.a);
@@ -323,8 +300,8 @@ fn paintFringe(uv: vec2f, c: Paint, wash: f32, sky: bool) -> Fringe {
   let contour = length(inward);
   let layered = contour<.25;
   if layered {
-    if !sky || c.data.a<.99 || dot(nearer,nearer)<.001 { return result; }
-    result.wash *= smoothstep(.99,1.,c.data.a)*(1.-smoothstep(0.,.25,contour));
+    if !sky || c.data.a<=.75 || dot(nearer,nearer)<.001 { return result; }
+    result.wash *= smoothstep(.75,1.,c.data.a)*(1.-smoothstep(0.,.25,contour));
     inward = nearer;
   } else {
     result.wash *= smoothstep(.25,.55,contour);
@@ -367,8 +344,7 @@ fn paintFringe(uv: vec2f, c: Paint, wash: f32, sky: bool) -> Fringe {
   let weight = .45*fringeCoverage(other,back)/max(other.a,.001);
   let pigment = (textureSampleLevel(cloudDrag,clampLinear,root,0).g
                 +weight*textureSampleLevel(cloudDrag,clampLinear,pool,0).g)/max(tap.a+weight*other.a,.001);
-  let soft = f.edgeWash.w*(1.-smoothstep(.51,.76,wet));
-  let ink = rimInk(root,frontOf(tap),dist,pigment,soft);
+  let ink = rimInk(pigment);
   let pressure = result.wash*smoothstep(.1,3.2,span)*tap.a;
   let add = rimPaint(ink,width,dist,layered);
   let lift = (1.-ink)*(1.-smoothstep(0.,.74*width,-dist));
@@ -466,13 +442,8 @@ fn contourPaint(p: vec3f, across: f32, lod: f32) -> f32 {
   return clamp(2.94*(sweep-.5)+2.03*(tip-.5),-1.,1.);
 }
 
-fn rimInk(root: vec2f, metres: f32, dist: f32, pigment: f32, soft: f32) -> f32 {
-  let world = f.eye.xyz+rayAt(root*f.screen.xy)*metres;
-  let scale = f.pigment.y*f.edgeBrush.x;
-  let foot = metres/(f.eye.w*scale);
-  let lod = log2(max(1.,foot*f32(textureDimensions(dabs).x)/120.)+edgeBlur(world)+1.85*soft);
-  let bristles = contourPaint(world/scale,dist*min(1.,f.edgeWash.y/16.)/scale,lod);
-  return saturate(.66+.52*bristles+.76*(pigment-.5));
+fn rimInk(pigment: f32) -> f32 {
+  return saturate(.66+.52*pigmentPressure(pigment));
 }
 
 // Trace the depth step across two opaque banks. The sampled colour stays
@@ -486,11 +457,13 @@ fn brushJoin(uv: vec2f, data: vec4f, previous: vec3f) -> vec3f {
   var inward = vec2f(0);
   var nearest = centre;
   var farthest = centre;
+  var coverage = data.a;
   for (var i=0; i<8; i++) {
     let angle = f32(i)*.7853982;
     let dir = vec2f(cos(angle),sin(angle));
     let tap = depthAt(uv+dir*radius/f.screen.xy);
-    if tap.a<.99 { return previous; }
+    coverage = min(coverage,tap.a);
+    if coverage<=.75 { return previous; }
     let d = frontOf(tap);
     nearest = min(nearest,d);
     farthest = max(farthest,d);
@@ -498,7 +471,9 @@ fn brushJoin(uv: vec2f, data: vec4f, previous: vec3f) -> vec3f {
   }
   let gap = farthest-nearest;
   let span = max(2.5,.025*min(nearest,300.));
-  if nearest>=980. || gap<=span || length(inward)<.4*gap { return previous; }
+  if nearest>=980. || gap<=span { return previous; }
+  strength *= smoothstep(.4,1.,length(inward)/gap);
+  if strength<=0. { return previous; }
   let stepUV = normalize(inward)*radius/f.screen.xy;
   var across = 0.;
   for (var i=0; i<6; i++) {
@@ -519,21 +494,19 @@ fn brushJoin(uv: vec2f, data: vec4f, previous: vec3f) -> vec3f {
   let jump = frontOf(back)-metres;
   strength *= smoothstep(28.,74.,metres)*(1.-smoothstep(320.,980.,metres))*max(f.cloud.z,nearby(metres));
   strength *= smoothstep(.30,.60,jump/gap)*smoothstep(span,2.2*span,jump);
-  if strength<=0. || min(front.a,back.a)<.99 { return previous; }
+  strength *= smoothstep(.75,1.,min(coverage,min(front.a,back.a)));
+  if strength<=0. { return previous; }
   let other = vec3f(previous.xy,previous.z*(1.-smoothstep(0.,.5,strength)));
   let shade = smoothstep(.65,.98,min(front.z,back.z));
-  let world = f.eye.xyz+rayAt(frontUV*f.screen.xy)*metres;
-  let wet = wetness(world,f.edgeWash.w);
+  let marks = textureSampleLevel(cloudDrag,clampLinear,frontUV,0).gba/front.a;
+  let wet = marks.y;
   let load = mix(1.,smoothstep(.29,.55,wet),f.edgeWash.w);
-  var width = mix(min(.5,3./radius),1.,bleedScale(world));
+  var width = mix(min(.5,3./radius),1.,saturate(marks.z));
   width = mix(.58,1.15,shade)*mix(.66*shade,1.,width);
   across /= width*mix(.68,1.,load);
   strength *= mix(.85*shade,1.,smoothstep(0.,.19,load))*(1.-smoothstep(.5,.94,abs(across)));
   if strength<=other.z { return other; }
-  let scale = f.pigment.y*f.edgeBrush.x;
-  let foot = metres/(f.eye.w*scale);
-  let lod = log2(max(1.,foot*f32(textureDimensions(dabs).x)/100.)+.6*edgeBlur(world));
-  let bristles = contourPaint(world/scale,across*.42/scale,lod);
+  let bristles = pigmentPressure(marks.x);
   let soft = mix(.46,.94,shade);
   let ink = smoothstep(-soft,soft,across+.12*(1.-shade)+mix(.50,.23,shade)*bristles);
   let cover = saturate((frontOf(back)-centre)/jump);
@@ -625,9 +598,9 @@ fn brushColour(uv: vec2f, colour: vec3f, base: Paint, depths: texture_2d<f32>) -
   var fringe = Fringe(c,0.,vec3f(0));
   let wash = min(1.,f.edgeWash.x*f.pigment.x);
   if (wash>0. || (fastLighting && f.pigment.x>0.)) && (f.cloud.z>0. || f.transition.y>0.) {
-    if fastLighting { fringe = paintedEdges(uv,c,cloud.a,wash,surface.a==0.); }
-    else { fringe = paintFringe(uv,c,wash,surface.a==0.); }
-    if surface.a==0. && raw.data.a>=.999 && wash>0. {
+    if fastLighting { fringe = paintedEdges(uv,c,cloud.a,wash,surface.a<1.); }
+    else { fringe = paintFringe(uv,c,wash,surface.a<1.); }
+    if surface.a<1. && raw.data.a>.75 && wash>0. {
       fringe.overlap = brushJoin(uv,raw.data,fringe.overlap);
     }
     c = fringe.paint;

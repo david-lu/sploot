@@ -841,6 +841,14 @@
     }
     return changes;
   }
+  function puffLevels() {
+    const clouds = picture.clouds;
+    const levels = new Uint8Array(clouds.field.balls.radius.length);
+    clouds.ballLods.forEach(({ ids, geo }, level) => {
+      for (let i = 0; i < geo.instanceCount; i++) levels[ids.array[i]] = level + 1;
+    });
+    return levels;
+  }
   // Align the small puff with the bank behind it so one view includes
   // both an upgraded silhouette and a distant cloud that stays coarse.
   {
@@ -850,11 +858,7 @@
     const sample = (q, range) => {
       picture.setQuality(q, range);
       const pixels = bankFrame();
-      const levels = new Uint8Array(clouds.field.balls.radius.length);
-      clouds.ballLods.forEach(({ ids, geo }, level) => {
-        for (let i = 0; i < geo.instanceCount; i++) levels[ids.array[i]] = level + 1;
-      });
-      return { pixels, levels };
+      return { pixels, levels: puffLevels() };
     };
     const low = QUALITY_PRESETS.Low;
     const plain = sample(low, 0);
@@ -913,6 +917,30 @@
     camera.position.copy(eye);
     camera.zoom = zoom;
     camera.updateProjectionMatrix();
+  }
+  // Adaptive resolution changes the raster size during flight. Neither the
+  // selected puffs nor their subdivision blend should change with it.
+  {
+    const clouds = picture.clouds;
+    const { meshPixelRatio, sharp } = clouds;
+    const originalRatio = renderer.getPixelRatio();
+    function atRatio(ratio) {
+      renderer.setPixelRatio(ratio);
+      picture.render(0);
+      return { levels: puffLevels(), focal: clouds.ballMat.uniforms.focal.value, height: clouds.out.height };
+    }
+    for (const limit of [1, 1.5]) {
+      clouds.sharp = limit > 1;
+      clouds.meshPixelRatio = limit;
+      const full = atRatio(limit), reduced = atRatio(0.75);
+      const changed = reduced.levels.filter((level, i) => level !== full.levels[i]).length;
+      const ok = full.height > reduced.height && full.focal === reduced.focal
+        && full.levels.some(Boolean) && !changed && gl.getError() === gl.NO_ERROR;
+      output.textContent += `cloud detail at ${limit}× → 0.75×  ${ok ? 'PASS' : 'FAIL'}  ${changed} puffs switched or culled\n`;
+    }
+    clouds.meshPixelRatio = meshPixelRatio;
+    clouds.sharp = sharp;
+    renderer.setPixelRatio(originalRatio);
   }
   const bank = bankFrame();
   const step = new THREE.Vector3(0.001, 0.002, -0.003);
@@ -1555,6 +1583,33 @@
       output.textContent += `${name} overlap strokes  ${stable ? 'PASS' : 'FAIL'}  ${strong}/${marks} strong marks, ${drift} changed after pan\n`;
       const controls = thinner > 50 && gaps > 50 && jitter > 50;
       output.textContent += `${name} overlap controls  ${controls ? 'PASS' : 'FAIL'}  width, dry gaps and jitter ${thinner}/${gaps}/${jitter}\n`;
+
+      // Look across the small puff toward the bank 2.4 km behind it. The
+      // resolved depth crosses that gap as samples change hands. A whole
+      // pixel pan skips the intermediate frames where a stroke can flash.
+      const puff = new THREE.Vector3(2420, 0, 0);
+      const toward = new THREE.Vector3(0, 400, 0).sub(puff).normalize();
+      camera.position.copy(puff).addScaledVector(toward, -610);
+      camera.lookAt(puff);
+      picture.playerAt(...camera.position.toArray(), false);
+      let previous = bankPaint(1), before, flashes = 0, moving = 0;
+      for (let k = 1; k <= 8; k++) {
+        camera.setViewOffset(w, h, k / 8, 0, w, h);
+        const next = bankPaint(1);
+        for (let y = 16; y < h - 16; y++) for (let x = 16; x < w - 16; x++) {
+          const i = 4 * (y * w + x);
+          const change = luma(next, i) - luma(previous, i);
+          if (Math.abs(change) > 1) moving++;
+          if (!before || Math.abs(change) <= 4) continue;
+          const last = luma(previous, i) - luma(before, i);
+          if (Math.abs(last) > 4 && last * change < 0) flashes++;
+        }
+        before = previous;
+        previous = next;
+      }
+      camera.clearViewOffset();
+      const steady = moving > 100 && flashes < 200 && gl.getError() === gl.NO_ERROR;
+      output.textContent += `${name} subpixel cloud pan  ${steady ? 'PASS' : 'FAIL'}  ${flashes} brightness reversals\n`;
       camera.position.set(2420, 0, 260);
       camera.quaternion.identity();
       picture.playerAt(...camera.position.toArray(), false);

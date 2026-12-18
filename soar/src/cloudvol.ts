@@ -664,7 +664,7 @@ export class CloudsEffect extends Effect {
         viewProj: { value: new THREE.Matrix4() }, focal: { value: 1000 }, detailScale: this.detailScale, nearDetailRange: this.nearDetailRange,
         shadowFar: { value: 1000 }, tDetail: uniforms.tDetail, tPuff: uniforms.tPuff, puffMin: uniforms.puffMin, puffMax: uniforms.puffMax,
         camPos: uniforms.camPos, sunDir: uniforms.sunDir, cloudSize: cardUniforms.cloudSize,
-        rimGain: { value: DEFAULT_RIM.clone() },
+        meshHeight: { value: 1 }, rimGain: { value: DEFAULT_RIM.clone() },
         daylight: cardUniforms.daylight, cardShade: cardUniforms.cardShade,
         shadowBias: { value: -0.0008 }, shadowStrength: { value: 1 }, lightSoftness: { value: 0 }, dryLight: { value: 0 },
         cloudSpecular: this.u('cloudSpecular'), textureStrength: this.u('textureStrength'), textureScale: this.u('textureScale'),
@@ -721,7 +721,7 @@ export class CloudsEffect extends Effect {
       transparent: true, depthTest: false, depthWrite: false, blending: THREE.CustomBlending, blendEquation: THREE.AddEquation,
       blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneFactor,
       uniforms: {
-        viewProj: this.ballMat.uniforms.viewProj, focal: this.ballMat.uniforms.focal, camPos: uniforms.camPos, sunDir: uniforms.sunDir,
+        viewProj: this.ballMat.uniforms.viewProj, focal: { value: 1000 }, camPos: uniforms.camPos, sunDir: uniforms.sunDir,
         camRight: { value: new THREE.Vector3(1, 0, 0) }, camUp: { value: new THREE.Vector3(0, 1, 0) }, cloudSize: cardUniforms.cloudSize,
         tRef: { value: null }, tRefDist: { value: null }, tStroke: { value: tStroke },
         brush: { value: 8 }, norm: { value: 1 },
@@ -813,6 +813,8 @@ export class CloudsEffect extends Effect {
    * no blocky edges against the sky, at the cost of up to four times the clouds' work).
    */
   sharp = false;
+  /** Keep mesh detail at the chosen resolution while adaptive rendering resizes the buffers. */
+  meshPixelRatio?: number;
 
   // Change mesh selection and the subdivision blend together. Colour,
   // depth, brush widths and all render targets stay at their normal size.
@@ -946,6 +948,7 @@ export class CloudsEffect extends Effect {
     }
     seen.subarray(0, m).sort();
     const strokePx = brush > 0 ? PUFF_LODS.map(() => 0) : null;
+    const strokeFocal = this.strokeMat.uniforms.focal.value as number;
     const lods = this.ballLods, counts = this.ballCounts.fill(0), data = B.data, radius = B.radius;
     const detailFocal = focal * this.detailScale.value;
     const range = this.nearDetailRange.value;
@@ -1014,7 +1017,7 @@ export class CloudsEffect extends Effect {
           if (curvePx >= PUFF_LODS[curve].px && counts[curve] < PUFF_LODS[curve].cap) l = curve;
         }
         // Keep a conservative upper bound even when a full LOD spills into another.
-        if (strokePx) strokePx[l] = Math.max(strokePx[l], r * focal / Math.max(dist, 1));
+        if (strokePx) strokePx[l] = Math.max(strokePx[l], r * strokeFocal / Math.max(dist, 1));
         const ids = lods[l].ids.array, slot = counts[l]++;
         if (ids[slot] !== j) {
           ids[slot] = j;
@@ -1123,7 +1126,8 @@ export class CloudsEffect extends Effect {
     // drawing buffer shrinks below page size, never supersample the clouds.
     const cam = this.cam, k = this.sharp ? 1 : 1 / Math.max(1, r.getPixelRatio());
     const cw = Math.max(1, Math.round(this.size.x * k)), ch = Math.max(1, Math.round(this.size.y * k));
-    this.setPaintSize(this.size.y / r.getPixelRatio(), ch);
+    const pageHeight = Math.max(1, r.getSize(PAGE_SIZE).y);
+    this.setPaintSize(pageHeight, ch);
     if (this.out.width !== cw || this.out.height !== ch) this.out.setSize(cw, ch);
     cam.updateMatrixWorld();
     const u = this.shared;
@@ -1166,8 +1170,16 @@ export class CloudsEffect extends Effect {
       this.ballFixMat.uniforms.tNear.value = near;
     }
     if (this.ballRT.width !== cw || this.ballRT.height !== ch) this.ballRT.setSize(cw, ch);
-    const focal = (ch / 2) / Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2);
+    // A resolution step must not resize every puff, change its subdivision
+    // and cull a different set of small folds in one frame. Only the brush
+    // quads are measured in the current render target's pixels.
+    const ratio = this.meshPixelRatio ?? r.getPixelRatio();
+    const meshHeight = Math.max(1, Math.round(pageHeight * (this.sharp ? ratio : Math.min(1, ratio))));
+    const projection = 0.5 * cam.projectionMatrix.elements[5];
+    const focal = meshHeight * projection;
+    this.ballMat.uniforms.meshHeight.value = meshHeight;
     this.ballMat.uniforms.focal.value = focal;
+    this.strokeMat.uniforms.focal.value = ch * projection;
     if (shadow) {
       this.ballMat.uniforms.shadowFar.value = (shadow.camera as THREE.OrthographicCamera).right;
       this.ballMat.uniforms.shadowStrength.value = shadow.intensity;
@@ -1285,7 +1297,7 @@ export class CloudsEffect extends Effect {
       // Bound the shift even at the closest possible cloud and the corner
       // of the view. Compare with the last draw so slow pans never drift.
       const size = uniforms.cloudSize.value as THREE.Vector2;
-      const focal = uniforms.focal.value as number;
+      const focal = this.strokeMat.uniforms.focal.value as number;
       const pixelsPerRadian = focal + size.lengthSq() / (4 * focal);
       const turn = this.orientation.angleTo(this.paintedOrientation);
       // Puffs are transparent up to the start of the fly-through fade.
@@ -1317,6 +1329,7 @@ export class CloudsEffect extends Effect {
 }
 
 const FRUSTUM = new THREE.Frustum(), VP = new THREE.Matrix4(), PLANES = new Float32Array(24);
+const PAGE_SIZE = new THREE.Vector2();
 const CLEAR = new THREE.Color();
 
 const BALL_INPUTS = /* glsl */ `
@@ -1355,8 +1368,8 @@ const BALL_VERT = /* glsl */ `
   uniform mat4 viewProj;
   uniform sampler3D tDetail;
   uniform vec3 camPos;
-  uniform float focal, detailScale;
-  uniform vec2 cloudSize, rimGain;
+  uniform float focal, detailScale, meshHeight;
+  uniform vec2 rimGain;
   out vec3 vWorld;
   out vec3 vNs;
   out float vFacing;
@@ -1384,7 +1397,7 @@ const BALL_VERT = /* glsl */ `
     float invRange = inversesqrt(max(dot(eye, eye), 1e-6));
     float view = max(0.0, dot(dir, eye) * invRange);
     float radius = focal * invRange;
-    float band = clamp(0.06 * cloudSize.y, 0.16 * radius, 0.28 * radius);
+    float band = clamp(0.06 * meshHeight, 0.16 * radius, 0.28 * radius);
     float rim = 1.0 - smoothstep(0.04 * band, band, 0.5 * radius * view * view);
     // Small suspended lobes already have an extra curved mesh.
     rim *= 1.0 - iSuspended * (1.0 - smoothstep(90.0, 240.0, radius));
@@ -1483,6 +1496,9 @@ const WATERCOLOUR_GLSL = /* glsl */ `
   }
   float washCoverage(float wet) {
     return smoothstep(0.29, 0.55, wet);
+  }
+  float pigmentPressure(float pigment) {
+    return 2.0 * smoothstep(0.19, 0.81, pigment) - 1.0;
   }
   float diffusion(float wet, float variation) {
     return variation * (1.0 - smoothstep(0.51, 0.76, wet));
@@ -1998,7 +2014,7 @@ const BALL_FRAG = /* glsl */ `
         float pressure = 2.0 * (sweep - 0.5) + 1.4 * (tip - 0.5);
         pigmentLoad = clamp(mix(pigmentLoad, 0.5 + pressure, 0.76 * close), 0.0, 1.0);
       }
-      float drops = 2.0 * smoothstep(0.19, 0.81, pigmentLoad) - 1.0;
+      float drops = pigmentPressure(pigmentLoad);
       float amount = 1.0 - pow(1.0 - foldWash, 2.2 + 1.6 * deck);
       // A thin stain can remain on a shaded fold even where the outer
       // contour is dry. A whole small bank can fit within one dry patch.
@@ -2162,9 +2178,13 @@ const BALL_FIX_FRAG = /* glsl */ `
       }
     }
     #endif
-    // Even one quarter-covered corner of this 3x3 footprint needs the
-    // filter. Its contribution to the alpha difference is 0.25 * 0.75 / 9.
-    float weight = smoothstep(0.0, 0.02, d.a - c.a);
+    // A single quarter-covered sample used to switch the whole 3x3 filter
+    // on or off. Reserve that full resolve for the dithered fly-through.
+    // Elsewhere ease it in across a depth break or a change in coverage.
+    // Distances are premultiplied, so the same test catches open sky.
+    float edge = abs(d.x - outDist.x) / max(d.y, 1.0);
+    float dissolve = smoothstep(0.0, 0.02, min(nearSum.y, d.a - c.a));
+    float weight = max(0.88 * smoothstep(0.0, 0.45, edge), dissolve);
     outDist = mix(outDist, d, weight);
     outNear = nearPuffs ? mix(texelFetch(tNear, px, 0).rg, nearSum, weight) : vec2(0.0);
     outColour = vec4(mix(raw.rgb, c.rgb, weight), outDist.a);
@@ -2581,8 +2601,8 @@ const COMPOSITE_GLSL = /* glsl */ `
     float outline = length(inward);
     bool layered = outline < 0.25;
     if (layered) {
-      if (cl.a < 0.99 || dot(nearer, nearer) < 0.001) return;
-      wash *= smoothstep(0.99, 1.0, cl.a) * (1.0 - smoothstep(0.0, 0.25, outline));
+      if (cl.a <= 0.75 || dot(nearer, nearer) < 0.001) return;
+      wash *= smoothstep(0.75, 1.0, cl.a) * (1.0 - smoothstep(0.0, 0.25, outline));
       inward = nearer;
     } else wash *= smoothstep(0.25, 0.55, outline);
     float back = layered ? centre : 1e6;
@@ -2629,24 +2649,18 @@ const COMPOSITE_GLSL = /* glsl */ `
     if (layered) width = mix(min(0.5, 5.0 / edgeWash.y), 1.0, width);
     wash *= washCoverage(wet);
     if (wash <= 0.0 || abs(dist) >= width || front.a <= 0.001) return;
-    // Follow the actual curve at the crossing. A common root keeps the
-    // bristles together as they pick up paint and run dry along the rim.
-    vec4 view = ccProjInv * vec4(root * 2.0 - 1.0, 1.0, 1.0);
-    vec3 ray = normalize(mat3(ccViewInv) * view.xyz);
-    vec3 world = ccViewInv[3].xyz + ray * metres;
-    float soft = diffusion(wet, washVariation);
-    float scale = textureScale * edgeBrush.x;
-    float foot = 2.0 * ccProjInv[1][1] * texelSize.y * metres / scale;
-    float lod = log2(max(1.0, foot * float(textureSize(tDabs, 0).x) / 120.0) + edgeBlur(world) + 1.85 * soft);
-    float pigment = paint.x / front.a;
-    float bristles = contourPaint(world / scale, dist * min(1.0, edgeWash.y / 16.0) / scale, lod);
+    // Sample pigment evaluated on the actual surfaces before MSAA resolve.
+    // At a silhouette the mean depth can move hundreds of metres between
+    // frames, so it cannot anchor a world-space brush texture.
+    float bristles = pigmentPressure(paint.x / front.a);
     // Shift the coverage transition within the wash. Leave room for the
     // entire feather on either side so no bristle clips at the width limit.
-    float shift = clamp(0.16 + 0.52 * bristles + 0.76 * (pigment - 0.5), -0.58, 0.58);
-    float pressure = wash * smoothstep(0.1, 3.2, span) * front.a;
+    float shift = clamp(0.16 + 0.52 * bristles, -0.58, 0.58);
+    float across = dist / width;
+    float pressure = wash * smoothstep(0.1, 3.2, span) * front.a * (1.0 - smoothstep(0.58, 1.0, abs(across)));
+    float add = smoothstep(-0.42, 0.42, shift - across);
     // Anchor the outer bristles to the rim even when the stroke is
     // several pixels wide. Shorten the dry tips as pressure falls.
-    float add = smoothstep(-0.42, 0.42, shift - dist / width);
     float tip = smoothstep(0.0, width * clamp(0.68 + shift, 0.22, 1.0), dist);
     add = max(add, 0.48 * (1.0 - tip) * smoothstep(-0.42, 0.0, shift));
     if (layered) {
@@ -2974,12 +2988,13 @@ const COMPOSITE_GLSL = /* glsl */ `
     if (strength <= 0.0 || textureSize(tDabs, 0).x <= 1) return;
 
     vec2 inward = vec2(0.0);
-    float nearest = centre, farthest = centre;
+    float nearest = centre, farthest = centre, coverage = data.a;
     for (int i = 0; i < 8; ++i) {
       float angle = float(i) * 0.7853982;
       vec2 dir = vec2(cos(angle), sin(angle));
       vec4 tap = textureLod(tCloudDist, uv + dir * radius / cloudSize, 0.0);
-      if (tap.a < 0.99) return; // paintFringe handles open sky.
+      coverage = min(coverage, tap.a);
+      if (coverage <= 0.75) return; // paintFringe handles open sky.
       float d = cloudFront(tap);
       nearest = min(nearest, d);
       farthest = max(farthest, d);
@@ -2987,7 +3002,11 @@ const COMPOSITE_GLSL = /* glsl */ `
     }
     float gap = farthest - nearest;
     float span = max(2.5, 0.025 * min(nearest, 300.0));
-    if (nearest >= 980.0 || gap <= span || length(inward) < 0.4 * gap) return;
+    if (nearest >= 980.0 || gap <= span) return;
+    // Fade when a ring tap crosses the sky or two contours meet. A hard
+    // switch here would remove the entire stroke as a single sample moves.
+    strength *= smoothstep(0.4, 1.0, length(inward) / gap);
+    if (strength <= 0.0) return;
 
     // Integrate the near layer along the normal to locate the crossing.
     // Refine at the tip so a moving edge slides between the coarse taps.
@@ -3016,16 +3035,17 @@ const COMPOSITE_GLSL = /* glsl */ `
       strength *= nearbyDetail(metres);
     #endif
     strength *= smoothstep(0.30, 0.60, jump / gap) * smoothstep(span, 2.2 * span, jump);
-    if (strength <= 0.0 || min(front.a, back.a) < 0.99) return;
+    strength *= smoothstep(0.75, 1.0, min(coverage, min(front.a, back.a)));
+    if (strength <= 0.0) return;
     // Hand off the narrow fringe to the wider stroke at opaque joins.
     overlap.z *= 1.0 - smoothstep(0.0, 0.5, strength);
     float shade = smoothstep(0.65, 0.98, min(front.z, back.z));
 
     // Read the same wash controls as the outer silhouette. Anchor them on
     // the front layer so both sides of the stroke share its width and gaps.
-    vec2 wash = textureLod(tFringe, frontUV, 0.0).ba / front.a;
-    float wet = wash.x;
-    float width = mix(min(0.5, 3.0 / radius), 1.0, clamp(wash.y, 0.0, 1.0));
+    vec3 wash = textureLod(tFringe, frontUV, 0.0).gba / front.a;
+    float wet = wash.y;
+    float width = mix(min(0.5, 3.0 / radius), 1.0, clamp(wash.z, 0.0, 1.0));
     // Taper a drying brush before it lifts off so the last bristles
     // still carry the full colour of the puff.
     float load = mix(1.0, washCoverage(wet), washVariation);
@@ -3034,13 +3054,7 @@ const COMPOSITE_GLSL = /* glsl */ `
     across /= width * mix(0.68, 1.0, load);
     strength *= mix(0.85 * shade, 1.0, smoothstep(0.0, 0.19, load)) * (1.0 - smoothstep(0.5, 0.94, abs(across)));
     if (strength <= overlap.z) return;
-    vec4 view = ccProjInv * vec4(frontUV * 2.0 - 1.0, 1.0, 1.0);
-    vec3 world = ccViewInv[3].xyz + normalize(mat3(ccViewInv) * view.xyz) * metres;
-    float scale = textureScale * edgeBrush.x;
-    float foot = 2.0 * ccProjInv[1][1] * texelSize.y * metres / scale;
-    float lod = log2(max(1.0, foot * float(textureSize(tDabs, 0).x) / 100.0)
-                     + 0.6 * edgeBlur(world) + 0.28 * diffusion(wet, washVariation));
-    float bristles = contourPaint(world / scale, across * 0.42 / scale, lod);
+    float bristles = pigmentPressure(wash.x);
     float soft = mix(0.46, 0.94, shade);
     float ink = smoothstep(-soft, soft, across + 0.12 * (1.0 - shade) + mix(0.50, 0.23, shade) * bristles);
     float cover = clamp((cloudFront(back) - centre) / jump, 0.0, 1.0);
@@ -3091,10 +3105,10 @@ const COMPOSITE_GLSL = /* glsl */ `
       // At full coverage, a wash only reaches from a nearer bank and
       // pencil only marks a farther neighbour. Test each direction against
       // this pixel, leaving headroom below the 8% and 10% shader thresholds.
-      // The layered wash only contributes over uncovered sky (see below).
-      bool wet = solid && inputColor.a == 0.0 && dc.x - bounds.z > 0.075 * min(dc.x, 520.0);
+      // Keep the layered wash on the sky samples of a partial wall pixel.
+      bool wet = solid && coverage < 1.0 && dc.x - bounds.z > 0.075 * min(dc.x, 520.0);
       if (wash > 0.0 && (silhouette || wet || edgeWash.y * ratio > margin)) paintFringe(uv, wash, cl, data, overlap);
-      if (inputColor.a == 0.0 && dc.a >= 0.999) brushJoin(uv, dc, overlap);
+      if (coverage < 1.0 && dc.a > 0.75) brushJoin(uv, dc, overlap);
       #endif
       #ifndef SKIP_INK
       // The largest pencil is 2.5 times its width with another 20% of wobble.
@@ -3169,7 +3183,7 @@ const COMPOSITE_GLSL = /* glsl */ `
     }
     cl = mix(farCloud, nearCloud, layers.z);
     #ifndef SKIP_PIGMENT
-    if (overlap.z > 0.001 && inputColor.a == 0.0) {
+    if (overlap.z > 0.001 && coverage < 1.0) {
       vec4 fg = textureLod(tClouds, overlap.xy, 0.0);
       vec4 fd = textureLod(tCloudDist, overlap.xy, 0.0);
       float front = cloudFront(fd);

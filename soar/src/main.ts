@@ -2443,6 +2443,7 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   picture.edges.enabled = city.hasEdges;
   // (The buildings' edge lines bright red on the screen, whatever the exposure: solved back through the tone curve.)
   city.setEdgeColour(picture.screenColour(EDGE_RED, edgeScene));
+  picture.clouds.meshPixelRatio = MAX_RATIO;
   updateCloudPaint(picture, options, renderer.getPixelRatio());
   if (inspectWalls.mask && renderer instanceof THREE.WebGLRenderer) city.drawWallAO(renderer, scene, camera);
   else picture.render(dt || 1 / 60);

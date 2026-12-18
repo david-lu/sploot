@@ -330,6 +330,22 @@ async function city(query, expected, hideGPU = false) {
       for (const quality of ['Low', 'Medium', 'High', 'Ultra']) {
         select('Quality preset', quality);
         advance(3);
+        if (quality === 'Medium' || quality === 'High') {
+          // Hold the camera still and change only the raster scale. Both
+          // lighting paths must keep the same puffs at every mesh level.
+          const { renderer, picture } = soar;
+          const ratio = renderer.getPixelRatio();
+          const counts = () => Array.from(picture.clouds.ballCounts);
+          const full = counts();
+          renderer.setPixelRatio(0.75);
+          picture.render(0);
+          const reduced = counts();
+          if (!full.some(Boolean) || full.some((n, i) => n !== reduced[i])) {
+            throw Error(quality + ' changed puff selection during adaptive resolution');
+          }
+          renderer.setPixelRatio(ratio);
+          picture.render(0);
+        }
       }
       const { camera, effects } = soar;
       const point = camera.position.clone();

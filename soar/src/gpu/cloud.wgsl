@@ -278,8 +278,8 @@ fn surface(b: Ball, dir: vec3f, scale: vec3f, r: f32) -> vec3f {
   let eye = (f.eye.xyz-b.centre.xyz)/b.radii.xyz-dir*scale.x;
   let invRange = inverseSqrt(max(dot(eye,eye),1e-6));
   let view = max(0.,dot(dir,eye)*invRange);
-  let radius = f.eye.w*invRange;
-  let band = clamp(.06*f.screen.y,.16*radius,.28*radius);
+  let radius = f.puffMesh.x*invRange;
+  let band = clamp(.06*f.puffMesh.y,.16*radius,.28*radius);
   let rim = 1.-smoothstep(.04*band,band,.5*radius*view*view);
   let roundness = rim*(1.-b.radii.w*(1.-smoothstep(90.,240.,radius)));
   let gain = mix(vec2f(1),vec2f(f.puffMin.w,f.puffMax.w),roundness);
@@ -309,8 +309,8 @@ fn curvedPuff(b: Ball, first: vec4f, last: vec4f, scale: vec3f, r: f32) -> PuffP
   let b = balls[id];
   let r = max(max(b.radii.x,b.radii.y), b.radii.z);
   let dist = distance(b.centre.xyz,f.eye.xyz);
-  let px = r*f.eye.w/max(dist,1.);
-  let lod = r*f.eye.w/max(dist-r,30.);
+  let px = r*f.puffMesh.x/max(dist,1.);
+  let lod = r*f.puffMesh.x/max(dist-r,30.);
   let quality = mix(f.cloud.x,1.,nearby(dist-r));
   let rim = (1.+.45*b.radii.w*smoothstep(85.,140.,lod));
   let scale = smoothstep(2.5,6.,px*quality)*vec3f(1.08,.34*rim*smoothstep(3.,8.,px),.19*rim*smoothstep(8.,22.,px));
@@ -634,8 +634,7 @@ fn cloudPaint(v: PuffVertex, ray: vec3f, dist: f32, foot: f32) -> CloudPigment {
   let c = pigment*pigment;
   let rgb = mix(c,max(c,crestInk),crest*.56*smoothstep(-.34,.45,diffuse)*day);
   if fastLighting {
-    // Record the bank's brush settings with its lighting. Sample the fine
-    // pigment once at the visible surface, after the puffs occlude each other.
+    // Pass brush settings to the fragment shader alongside cached lighting.
     if f.pigment.x<=0. || (f.cloud.z==0. && f.transition.y<=0.) {
       return CloudPigment(vec4f(rgb,1.-sun),vec4f(0));
     }
@@ -733,6 +732,9 @@ fn brushDrag(p: vec3f, n: vec3f, foot: f32, sun: f32, beam: f32, bounce: f32) ->
   }
   return drag;
 }
+fn pigmentPressure(pigment: f32) -> f32 {
+  return 2.*smoothstep(.19,.81,pigment)-1.;
+}
 fn strokePressure(v: PuffVertex, n: vec3f, dist: f32, foot: f32, deck: f32, sun: f32, beam: f32, custom: f32,
                   bandDrag: f32, bounce: f32, bouncePressure: f32, sheen: f32) -> vec4f {
   let neutral = vec4f(128./255.,.5,.5,1);
@@ -763,7 +765,7 @@ fn strokePressure(v: PuffVertex, n: vec3f, dist: f32, foot: f32, deck: f32, sun:
       let pressure = 2.*(sweep-.5)+1.4*(tip-.5);
       pigment = saturate(mix(pigment,.5+pressure,.76*close));
     }
-    let drops = 2.*smoothstep(.19,.81,pigment)-1.;
+    let drops = pigmentPressure(pigment);
     let amount = 1.-pow(1.-f.folds.z,2.2+1.6*deck);
     let stain = mix(.48,1.,smoothstep(.29,.55,moisture));
     drag = mix(drag,drops*stain,amount);
@@ -773,6 +775,33 @@ fn strokePressure(v: PuffVertex, n: vec3f, dist: f32, foot: f32, deck: f32, sun:
   drag *= smoothstep(48.,112.,dist);
   let pressure = clamp(drag*1.65*f.pigment.x,-1.,1.);
   return mix(neutral,vec4f((128.+127.*pressure)/255.,pigment,moisture,breadth),quality);
+}
+
+// Cache the lighting at vertices, but sample paint on each puff before
+// MSAA combines it with another bank. Mixed depth has no stable world point.
+fn cachedMarks(p: vec3f, dist: f32, signal: vec4f) -> vec4f {
+  let neutral = vec4f(128./255.,.5,.5,1);
+  if f.pigment.x<=0. || max(f.cloud.z,nearby(dist))<=0. { return neutral; }
+  let foot = dist/f.eye.w;
+  let moisture = wetness(p,f.edgeWash.w);
+  let breadth = bleedScale(p);
+  let unit = .009*(1.+(signal.g-.5)*1.25*f.edgeBrush.z)/(f.pigment.y*f.edgeBrush.x);
+  let soft = f.edgeWash.w*(1.-smoothstep(.51,.76,moisture));
+  var pigment = dapple(p,unit,foot,soft);
+  if dist<655. {
+    let close = 1.-smoothstep(215.,655.,dist);
+    let fine = unit*4.5;
+    let tip = log2(max(1.,foot*fine*f32(textureDimensions(dabs).x))+edgeBlur(p));
+    let sweep = textureSampleLevel(dabs,repeatLinear,edgePoint(p,fine),tip).r;
+    pigment = saturate(mix(pigment,.5+2.4*(sweep-.5),.76*close));
+  }
+  let drops = 2.*smoothstep(.27,.73,pigment)-1.;
+  let stain = mix(.48,1.,smoothstep(.29,.55,moisture));
+  let broad = textureSampleLevel(detail,repeatLinear,p/(265.*f.pigment.y),0);
+  let band = (signal.x*255.-128.)/127.;
+  let drag = (broad.r-.5)*signal.z*4.+drops*stain*signal.w+band;
+  let pressure = clamp(drag*1.65*f.pigment.x*smoothstep(48.,112.,dist),-1.,1.);
+  return vec4f((128.+127.*pressure)/255.,pigment,moisture,breadth);
 }
 
 struct CloudOutput {
@@ -788,8 +817,10 @@ struct CloudOutput {
   let alpha = puffCoverage(v.facing,dist,v.clip.xy);
   if !fastLighting && alpha==0. { discard; }
   var colour = CloudPigment(v.lighting,v.pressure);
-  if fastLighting { colour.paint = vec4f(v.lighting.rgb*v.lighting.rgb,v.lighting.a); }
-  else { colour = cloudPaint(v,ray,dist,foot); }
+  if fastLighting {
+    colour.paint = vec4f(v.lighting.rgb*v.lighting.rgb,v.lighting.a);
+    colour.marks = cachedMarks(v.p,dist,v.pressure);
+  } else { colour = cloudPaint(v,ray,dist,foot); }
   let span = max(clamp(v.bank.z*.3,8.,60.),dist*.035);
   return CloudOutput(vec4f(colour.paint.rgb,alpha),vec4f(dist,span,colour.paint.a,1),colour.marks,
                      vec2f(dist,1)*(1.-smoothstep(112.,160.,dist)));

@@ -34,6 +34,9 @@ export class GpuRenderer {
     readonly format: GPUTextureFormat
   ) {}
 
+  get pageHeight() {
+    return this.height;
+  }
   getPixelRatio() {
     return this.ratio;
   }

@@ -296,7 +296,14 @@ export class GpuPicture extends Lighting {
 
   private writeFrame(width: number, height: number, dt: number) {
     const { camera, clouds, quality: q, data: d } = this;
-    const focal = height * 0.5 * camera.projectionMatrix.elements[5];
+    const projection = 0.5 * camera.projectionMatrix.elements[5];
+    const focal = height * projection;
+    // The native cloud pass uses the full canvas. Keep its geometry at the
+    // requested scale while lighting and paint follow the drawing buffer.
+    const ratio = this.renderer.getPixelRatio();
+    const meshRatio = clouds.meshPixelRatio ?? ratio;
+    const meshHeight = Math.max(1, Math.floor(this.renderer.pageHeight * meshRatio));
+    const meshFocal = meshHeight * projection;
     const p = this.vp.copy(camera.projectionMatrix);
     // Infinite reversed Z. Close geometry keeps precision even above the entire city.
     p.elements[10] = 0;
@@ -346,8 +353,7 @@ export class GpuPicture extends Lighting {
     vec(u('hazeBeta'), u('hazeFar'), u('densityScale'), u('cloudShade'));
     // Scale the tessellation thresholds, never the render targets. Keep
     // matching CPU selection and vertex morphs when DPR changes.
-    const ratio = this.renderer.getPixelRatio();
-    if (!q.perPixelAir) b.detailScale.value = (q.cloudMesh ? 0.8 : 0.6) / Math.max(1, ratio);
+    if (!q.perPixelAir) b.detailScale.value = (q.cloudMesh ? 0.8 : 0.6) / Math.max(1, meshRatio);
     vec(b.detailScale.value, +q.cloudLight, +q.cloudPaint, u('directionalClouds'));
     const range = u('nearDetailRange');
     vec(range.x, range.y, u('cloudSpecular'), b.puffBlend.value);
@@ -442,7 +448,7 @@ export class GpuPicture extends Lighting {
       shade.windowFadeDistance.value,
       shade.buildingAwaySpecular.value
     );
-    clouds.setPaintSize(height / ratio, height);
+    clouds.setPaintSize(this.renderer.pageHeight, height);
     copy(u('edgeBrush'));
     copy(u('edgeWash'), u('washVariation'));
     vec(clouds.foldRadius.value.x, clouds.foldRadius.value.y, clouds.foldWash.value, u('softEdge'));
@@ -464,8 +470,9 @@ export class GpuPicture extends Lighting {
     vec(ground.x, ground.y, u('colourWidth'), u('colourStrokeOpacity'));
     const school = this.sceneDraw.schools?.light;
     vec(school?.width ?? 1, school?.sampleCount ?? 0, 1 - Math.exp(-dt / 0.18), +q.fishLight);
+    vec(meshFocal, meshHeight, 0, 0);
     this.device.queue.writeBuffer(this.frameBuffer, 0, d, 0, at);
-    return focal;
+    return meshFocal;
   }
 
   render(dt: number) {
@@ -486,14 +493,14 @@ export class GpuPicture extends Lighting {
     sceneDraw.begin();
     const encoder = device.createCommandEncoder({ label: 'Soar' });
     this.shadowPasses(encoder);
-    const focal = this.writeFrame(width, height, dt);
+    const meshFocal = this.writeFrame(width, height, dt);
     const lighting = this.cloudDraw.prepare();
     if (fast && !sceneDraw.mask) this.cloudDraw.lightAir(encoder, this.frameGroup, lighting);
     sceneDraw.lightSchools(encoder, this.frameGroup, lighting);
     if (this.clouds.skyline && !sceneDraw.mask) {
       this.horizon.render(encoder, this.clouds.skyline, size, this.frameGroup, lighting);
     }
-    if (!sceneDraw.mask) this.cloudDraw.paint(encoder, size.cloud, this.frameGroup, lighting, focal);
+    if (!sceneDraw.mask) this.cloudDraw.paint(encoder, size.cloud, this.frameGroup, lighting, meshFocal);
     sceneDraw.collect(this.scene, this.camera);
     const world = encoder.beginRenderPass({
       label: 'World',
