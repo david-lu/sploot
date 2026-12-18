@@ -1,5 +1,6 @@
 // Building ribbons from city.ts, drawn into the resolved world before
 // applying haze. Their projected width doesn't depend on the camera angle.
+@group(1) @binding(10) var strokeFiltering: sampler;
 struct Pencil {
   @builtin(position) @invariant clip: vec4f,
   @location(0) p: vec3f,
@@ -40,7 +41,9 @@ fn lineUV(t: vec2f) -> vec2f {
   if max(ca.w,cb.w)<.05 || max(facing.x,facing.y)<=0. { return out; }
   let start = select(0.,(.05-ca.w)/(cb.w-ca.w),ca.w<.05);
   let end = select(1.,(.05-ca.w)/(cb.w-ca.w),cb.w<.05);
-  let t = mix(start,end,v.uv.x);
+  // city.ribbons emits four consecutive vertices per edge.
+  let corner = vec2f(f32((v.index>>1u)&1u),f32(v.index&1u)*2.-1.);
+  let t = mix(start,end,corner.x);
   let p = mix(a,b,t);
   let clip = mix(ca,cb,t);
   let delta = projectLine(mix(ca,cb,end))-projectLine(mix(ca,cb,start));
@@ -61,17 +64,18 @@ fn lineUV(t: vec2f) -> vec2f {
   let width = draw.fx.x*f.quality.w;
   let wander = draw.fx.w*1.3*dot(abs(sway),vec2f(1));
   let taper = 15./(10.+max(5.,clip.w));
-  let across = v.uv.y*(.5*width*taper+min(wander,3.*width+6.*f.quality.w)+.25*f.quality.w+1.);
+  let across = corner.y*(.5*width*taper+min(wander,3.*width+6.*f.quality.w)+.25*f.quality.w+1.);
   out.clip = vec4f(clip.xy+side*across*2.*clip.w/f.screen.xy,clip.zw);
   out.p = p;
   out.normal = n;
   out.second = second;
   out.features = vec3f(seed,outside,share);
-  out.screen = vec3f(across,v.uv.x*px,px);
+  out.screen = vec3f(across,corner.x*px,px);
   out.pencil = vec3f(sway,width*taper);
   out.slab = vec2f(v.tint.w,-v.m3.w);
   out.side = side*vec2f(1,-1);
-  out.uv = vec4f(lineUV(v.colour.xy),lineUV(v.colour.zw));
+  let uv = mix(v.colour,vec4f(v.uv,v.a.w,v.b.w),t);
+  out.uv = vec4f(lineUV(uv.xy),lineUV(uv.zw));
   out.colour = draw.base.rgb*select(v.tint.rgb,vec3f(1),draw.params.x>0.);
   out.fade = 1.-smoothstep(.66*draw.fx.y,draw.fx.y,distance(p,f.eye.xyz));
   if draw.uv1.w>0. {
@@ -151,7 +155,7 @@ fn lineStroke(v: Pencil) -> f32 {
     let row = floor(pencilHash(seed*17.3)*4.);
     let uv = vec2f(along/1024.+pencilHash(seed*29.1),(row+.5+across/(64.*f.quality.w))*.25);
     let edge = abs(across)-.5*w;
-    var ink = textureSampleLevel(mask,repeatLinear,uv,max(0.,-log2(f.quality.w))).a;
+    var ink = textureSampleLevel(mask,strokeFiltering,uv,max(0.,-log2(f.quality.w))).a;
     ink *= clamp(.5-edge+min(.25*f.quality.w,.15*w),0.,min(1.,w));
     let core = clamp(.5-edge,0.,min(1.,w));
     ink = mix(ink,max(ink,core),max(2.*draw.base.a-1.,0.));

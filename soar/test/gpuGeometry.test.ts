@@ -68,3 +68,42 @@ it('uploads changed pencil instances without repacking their static vertices', (
   gpu.vertex(geometry);
   expect(writeBuffer.mock.calls[1][0]).toBe(vertices);
 });
+
+it('keeps both face UVs at each end when clipping pencil strokes', () => {
+  const { gpu, writeBuffer } = recorder();
+  const geometry = new THREE.InstancedBufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute([0, 1, 2], 3));
+  geometry.setAttribute('b', new THREE.Float32BufferAttribute([3, 4, 5], 3));
+  geometry.setAttribute('otherNormal', new THREE.Float32BufferAttribute([0, 1, 0], 3));
+  geometry.setAttribute('corner', new THREE.Float32BufferAttribute([0, -1], 2));
+  geometry.setAttribute('uvStart', new THREE.Float32BufferAttribute([1, 2, 3, 4], 4));
+  const end = new THREE.Float32BufferAttribute([5, 6, 7, 8], 4);
+  geometry.setAttribute('uvEnd', end);
+  gpu.vertex(geometry);
+  const data = writeBuffer.mock.lastCall![2];
+  expect(Array.from(data.subarray(6, 20))).toEqual([5, 6, 1, 2, 3, 4, 3, 4, 5, 7, 0, 1, 0, 8]);
+  writeBuffer.mockClear();
+  end.setW(0, 9);
+  end.needsUpdate = true;
+  gpu.vertex(geometry);
+  gpu.vertex(geometry);
+  expect(writeBuffer).toHaveBeenCalledTimes(1);
+  expect(writeBuffer.mock.calls[0][2][19]).toBe(9);
+});
+
+it('refreshes plant colour and spread when only the bloom changes', () => {
+  const { gpu, writeBuffer } = recorder();
+  const geometry = new THREE.InstancedBufferGeometry();
+  const bloom = new THREE.InstancedBufferAttribute(new Float32Array([0, 0, 1, 1]), 4);
+  geometry.setAttribute('root', new THREE.InstancedBufferAttribute(new Float32Array([2, 3, 4, 1]), 4));
+  geometry.setAttribute('bloom', bloom);
+  const mesh = new THREE.Mesh(geometry);
+  gpu.instance(mesh, 1, Kind.Plant);
+  writeBuffer.mockClear();
+  bloom.setXYZW(0, 1, 0.5, 2, 1);
+  bloom.needsUpdate = true;
+  gpu.instance(mesh, 1, Kind.Plant);
+  gpu.instance(mesh, 1, Kind.Plant);
+  expect(writeBuffer).toHaveBeenCalledTimes(1);
+  expect(Array.from(writeBuffer.mock.calls[0][2].subarray(0, 8))).toEqual([2, 3, 4, 1, 1, 0.5, 2, 1]);
+});

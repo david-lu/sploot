@@ -16,7 +16,7 @@ export class Clouds {
   private readonly contents: GPUBindGroupLayout;
   private readonly cloud: GPURenderPipeline[];
   private readonly resolve: GPURenderPipeline;
-  private readonly sky: GPURenderPipeline[];
+  private readonly sky: GPURenderPipeline[][];
   private readonly airPipeline: GPUComputePipeline;
   private readonly airGroup: GPUBindGroup;
   readonly sunVolume: GPUTextureView;
@@ -147,14 +147,14 @@ export class Clouds {
     });
     const skyLayout = device.createPipelineLayout({ bindGroupLayouts: [frame, this.layers, lighting, fog] });
     this.sky = [0, 1].map((fastLighting) =>
-      device.createRenderPipeline({
-        label: 'Sky and cloud sea',
+      [1, 4].map((count) => device.createRenderPipeline({
+        label: 'Sky and cloud sea ' + count + 'x',
         layout: skyLayout,
         vertex: { module, entryPoint: 'fullscreen' },
         fragment: { module, entryPoint: 'compose', constants: { fastLighting }, targets: [{ format: 'rgba16float' }] },
-        multisample: { count: 4 },
-        depthStencil: { ...depthStencil, depthWriteEnabled: false, depthCompare: 'always' },
-      })
+        multisample: { count },
+        depthStencil: count === 1 ? undefined : { ...depthStencil, depthWriteEnabled: false, depthCompare: 'always' },
+      }))
     );
     this.textures = new Textures(device);
     this.detail = volume(device, clouds.field.detail, 4);
@@ -366,9 +366,9 @@ export class Clouds {
     resolve.end();
   }
 
-  compose(pass: GPURenderPassEncoder, target: ReturnType<Clouds['targets']>) {
+  compose(pass: GPURenderPassEncoder, target: ReturnType<Clouds['targets']>, effectAA: boolean) {
     pass.setBindGroup(1, target.group);
-    pass.setPipeline(this.sky[+target.fast]);
+    pass.setPipeline(this.sky[+target.fast][+effectAA]);
     pass.draw(3);
   }
 }

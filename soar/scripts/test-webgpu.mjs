@@ -191,6 +191,31 @@ async function checkLasers(page, backend) {
     checks.push(red(-0.25, 0.055) && !red(-3, 0.055) && !red(1, 0.055));
     draw(ray.clone().set(1, 0, 0), 1);
     checks.push(red(-3, 0.055) && !red(1, 0.055));
+    if (renderer.device) {
+      // Put a real equipment case between the camera and a head-on bolt.
+      // At 1x there is no hardware depth attachment to hide the laser.
+      const { scene, sceneDraw } = soar.picture;
+      const chest = scene.getObjectByName('Rooftop stations').getObjectByName('chest');
+      const normal = chest.material.normalMap;
+      const textures = sceneDraw.textures.cached;
+      if (!textures.has(normal)) throw Error('Missing rooftop normal map during warmup');
+      const geometry = chest.geometry.clone().deleteAttribute('fade');
+      const cover = new chest.constructor(geometry, chest.material, 1);
+      cover.position.copy(ray).multiplyScalar(4);
+      cover.position.y -= 0.4;
+      cover.position.applyMatrix4(camera.matrixWorld);
+      cover.quaternion.copy(camera.quaternion);
+      scene.add(cover);
+      draw(ray.clone().negate(), 1);
+      checks.push(!red(0.105, 0));
+      // A changed relief map must refresh the binding even when the
+      // albedo and charcoal paper are unchanged.
+      normal.needsUpdate = true;
+      draw(ray.clone().negate(), 1);
+      if (textures.get(normal).version !== normal.version) throw Error('Stale rooftop normal map');
+      scene.remove(cover);
+      geometry.dispose();
+    }
     soar.timeScale = speed;
     return checks;
   });
@@ -198,6 +223,7 @@ async function checkLasers(page, backend) {
   assert.ok(results[1], backend + ' diagonal laser should have a rounded red tip');
   assert.ok(results[2], backend + ' new laser should start at the muzzle');
   assert.ok(results[3], backend + ' laser wake should trail the projectile');
+  if (results.length > 4) assert.ok(results[4], backend + ' laser should be hidden behind equipment');
 }
 
 async function city(query, expected, hideGPU = false) {
@@ -208,6 +234,11 @@ async function city(query, expected, hideGPU = false) {
   const label = expected === 'webgpu' ? 'WebGPU' : 'WebGL';
   assert.equal(await page.locator('#renderer-name').textContent(), label);
   await checkLasers(page, expected);
+  if (expected === 'webgpu') {
+    await page.evaluate(() => { select('Quality preset', 'Medium'); advance(3); });
+    await checkLasers(page, 'webgpu 1x');
+    await page.evaluate(() => { select('Quality preset', 'High'); advance(3); });
+  }
 
   async function measure(view) {
     if (!benchmark || hideGPU) return;
@@ -339,10 +370,23 @@ async function city(query, expected, hideGPU = false) {
     await page.setViewportSize({ width: 1580, height: 720 });
     await page.waitForFunction(() => soar.renderer.domElement.width === 1280 && soar.renderer.domElement.height === 720);
     await page.evaluate(async () => {
+      const { renderer } = soar;
+      const { pageWidth, pageHeight } = renderer;
+      const initialRatio = renderer.getPixelRatio();
+      const limit = renderer.device.limits.maxTextureDimension2D;
+      renderer.setDrawingBufferSize(limit, 64, 2);
+      if (renderer.domElement.width !== limit || renderer.domElement.height !== 64 || renderer.getPixelRatio() !== 1) {
+        throw Error('Oversized WebGPU surface did not fit the device');
+      }
+      renderer.setSize(512, 64, false);
+      if (renderer.getPixelRatio() !== 2) throw Error('Lost sharpness after resizing');
+      renderer.setDrawingBufferSize(pageWidth, pageHeight, initialRatio);
       select('Style preset', 'Rain');
       for (const quality of ['Low', 'Medium', 'High', 'Ultra']) {
         select('Quality preset', quality);
         advance(3);
+        const smooth = quality === 'High' || quality === 'Ultra';
+        if (soar.picture.sceneDraw.effectAA !== smooth) throw Error(quality + ' ignored effect smoothing');
         if (quality === 'Medium' || quality === 'High') {
           // Hold the camera still and change only the raster scale. Both
           // lighting paths must keep the same puffs at every mesh level.

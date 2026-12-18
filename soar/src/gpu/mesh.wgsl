@@ -611,12 +611,13 @@ struct BoltPixel {
   @location(0) colour: vec4f,
   @builtin(frag_depth) depth: f32,
 }
-@fragment fn boltColour(v: Bolt) -> BoltPixel {
+fn boltSample(v: Bolt) -> BoltPixel {
   let d = length(vec2f(v.at.x,max(abs(v.at.y)-v.halfSpan,0.)));
   if d>=1. { discard; }
-  // Restore reversed depth along the segment for the world's MSAA test.
+  // Restore reversed depth along the segment for both depth tests.
   let t = saturate(.5+.5*v.at.y/max(v.halfSpan,.0001));
   let invZ = mix(v.invDepth.x,v.invDepth.y,mix(step(v.invDepth.x,v.invDepth.y),t,smoothstep(0.,.18,v.halfSpan)));
+  if f.options.z==1. && 1./invZ>sceneDepth(v.clip.xy) { discard; }
   let here = length(vec3f((v.clip.xy-.5*f.screen.xy)/f.eye.w,1))/invZ;
   let seen = throughCloud(v.clip.xy/f.screen.xy,here,10.);
   let wake = max(v.halfSpan-v.at.y,0.)*smoothstep(0.,.18,v.halfSpan);
@@ -635,6 +636,9 @@ struct BoltPixel {
     +vec3f(3.4,.48,.16)*flare*(1.-smoothstep(.07,.1,d)*body);
   return BoltPixel(vec4f(light*draw.fx.x,body)*seen,f.screen.z*invZ);
 }
+
+@fragment fn boltColour(v: Bolt) -> BoltPixel { return boltSample(v); }
+@fragment fn boltSingle(v: Bolt) -> @location(0) vec4f { return boltSample(v).colour; }
 
 // Sparks, smoke and trails need no surface lighting or volumetric haze.
 // Reject outside the sprite before sampling the scene and both cloud layers.
@@ -736,6 +740,7 @@ struct BoltPixel {
     let weight = clamp(.5+(v.uv.y-abs(v.uv.x))/span,0.,min(1.,2.*v.uv.y/span));
     return vec4f(v.colour.rgb*select(1.,weight,draw.params.w>0.),1);
   }
+  if f.options.z==1. && 1./v.clip.w>z { discard; }
   let base = shadeMesh(v,front,sunlight(v.p+f.cloudRay.xyz*2.,select(18,5,fastLighting)));
   let ray = normalize(v.p-f.eye.xyz);
   let view = hazeView(ray);

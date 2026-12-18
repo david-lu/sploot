@@ -212,7 +212,7 @@ export class GpuPicture extends Lighting {
 
   setQuality(q: Quality, nearCloudRange = 0) {
     this.quality = q;
-    this.sceneDraw.setLighting(!q.fullShading, !q.perPixelAir);
+    this.sceneDraw.setQuality(q);
     this.clouds.setQuality(q, nearCloudRange);
   }
   setBloom(on: boolean) {
@@ -549,15 +549,20 @@ export class GpuPicture extends Lighting {
     world.end();
     sceneDraw.drawLines(encoder, size.surface, size.pencilDepth, this.frameGroup, lighting, size.visibility.pencil);
     if (!sceneDraw.mask) {
+      // At 1x, compose directly into HDR. Effects sample the world depth
+      // themselves, so the world and cloud geometry can keep their 4x AA.
+      const effectAA = this.quality.effectAA === 4;
       const mix = encoder.beginRenderPass({
         label: 'Cloud contact, air and translucent effects',
-        colorAttachments: [{ view: size.colour, resolveTarget: size.hdr, loadOp: 'clear', storeOp: 'discard' }],
-        depthStencilAttachment: { view: size.depth, depthReadOnly: true },
+        colorAttachments: [effectAA
+          ? { view: size.colour, resolveTarget: size.hdr, loadOp: 'clear', storeOp: 'discard' }
+          : { view: size.hdr, loadOp: 'clear', storeOp: 'store' }],
+        depthStencilAttachment: effectAA ? { view: size.depth, depthReadOnly: true } : undefined,
       });
       mix.setBindGroup(0, this.frameGroup);
       mix.setBindGroup(2, lighting);
       mix.setBindGroup(3, size.backdrop);
-      this.cloudDraw.compose(mix, size.cloud);
+      this.cloudDraw.compose(mix, size.cloud, effectAA);
       mix.setBindGroup(3, size.visibility.effects);
       sceneDraw.draw(mix, true);
       mix.end();
