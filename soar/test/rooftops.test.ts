@@ -55,8 +55,12 @@ function render(npcs: Gunners) {
   }
   const view = new RoofProps(npcs, kit);
   const mesh = (kind: string) => view.group.getObjectByName(kind) as THREE.InstancedMesh;
-  const fade = (kind: string, i = 0) => mesh(kind).geometry.getAttribute('fade').getX(i);
-  return { view, mesh, fade };
+  const threshold = (kind: string, i = 0) => mesh(kind).geometry.getAttribute('fade').getX(i);
+  const fade = (kind: string, i = 0) => {
+    const t = threshold(kind, i);
+    return t < 0 ? 1 + t : t;
+  };
+  return { view, mesh, fade, threshold };
 }
 
 describe('robot rooftops', () => {
@@ -489,6 +493,24 @@ describe('robot rooftops', () => {
     expect(solid.roofReady(roof)).toBe(false);
   });
 
+  it('keeps the far dissolve on the same pixels when a roof arrives during a detail change', () => {
+    const npcs = new Gunners(town);
+    const { view, threshold, fade } = render(npcs);
+    const anchor = new THREE.Vector3(...npcs.gunners[0].roofStart);
+    const at = (d: number, clock: number) => view.update(anchor.clone().add(new THREE.Vector3(d, 0, 0)), ROOF_REACH, clock);
+    at(150, 1);
+    at(140, 1.3);
+    const far = threshold('cargoFar');
+    expect(fade('cargoFar')).toBeCloseTo(0.5);
+    at(139.99, 1.3);
+    expect(threshold('cargoFar')).toBeCloseTo(far, 5);
+    at(115, 1.3);
+    expect(fade('cargo')).toBeCloseTo(0.25);
+    expect(fade('cargoFar')).toBeCloseTo(0.25);
+    at(140, 1.3);
+    expect(threshold('cargoFar')).toBe(far);
+  });
+
   it('shortens the visual fade without unloading distant roofs or their collision shapes', () => {
     const { solid, npcs } = station(true);
     const { view, mesh, fade } = render(npcs);
@@ -550,7 +572,7 @@ describe('robot rooftops', () => {
   it('batches roofs together and animates the dish, lid and scraps without rebuilding static shadows', () => {
     const other: Block = { kind: 'rock', min: [90, 0, -30], max: [150, 80, 30] };
     const npcs = new Gunners({ ...town, blocks: [roof, other] });
-    const { view, mesh, fade } = render(npcs);
+    const { view, mesh, fade, threshold } = render(npcs);
     const at = (kind: string) => {
       const matrix = new THREE.Matrix4();
       mesh(kind).getMatrixAt(0, matrix);
@@ -584,7 +606,7 @@ describe('robot rooftops', () => {
     expect(mesh('lidFar').count).toBe(1);
     expect(view.update(camera.set(10, 90, 0), 320, 2)).toBe(true);
     expect(mesh('chest').count).toBe(2);
-    expect(Math.min(fade('chest', 0), fade('chest', 1))).toBeCloseTo(-fade('chestFar'));
+    expect(Math.min(fade('chest', 0), fade('chest', 1))).toBeCloseTo(-threshold('chestFar'));
     expect(view.update(camera.set(15, 90, 0), 320, 2)).toBe(false);
     expect(view.update(camera.set(60, 90, 0), 320, 2)).toBe(true);
     expect(mesh('chest').count).toBe(2);

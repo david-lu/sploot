@@ -202,7 +202,9 @@ export class Geometry {
         data[j + 21] = data[j + 19];
         data[j + 19] = 1;
       }
-      if (a.fade && !mesh.castShadow) read(data, j + 20, a.fade, i);
+      // Roof props share a stream between the shadow and camera passes.
+      // Shadow shaders ignore the fade, but depth and colour both need it.
+      if (a.fade) read(data, j + 20, a.fade, i);
       switch (kind) {
         case Kind.Plant:
           read(data, j, a.root, i);

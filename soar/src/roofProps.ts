@@ -178,10 +178,15 @@ export class RoofProps {
       const arrival = site.entered === 0 ? 1 : THREE.MathUtils.smoothstep(clock - site.entered, 0, 0.6);
       const fade = Math.min(arrival, 1 - THREE.MathUtils.smoothstep(d, draw * 0.56, draw));
       const detail = 1 - THREE.MathUtils.smoothstep(d, start, end);
-      // Near and far keep opposite ends of the same threshold range.
-      // At full visibility they meet exactly, even on a moving dish.
+      // Near keeps the low end of the dissolve and far keeps the high
+      // end, even when it is the only mesh. Flipping ends mid-arrival
+      // would replace every visible pixel at the detail boundary.
       if (detail > 0) this.draw(site, false, fade * detail, clock);
-      if (detail < 1) this.draw(site, true, detail > 0 ? fade * (1 - detail) - 1 : fade, clock);
+      if (detail < 1) {
+        const far = fade * (1 - detail);
+        // Zero means hidden in the shader, so encode full coverage as +1.
+        this.draw(site, true, far === 1 ? 1 : far - 1, clock);
+      }
     }
     let redraw = false;
     for (const { mesh, props, moving, fade, count, dirty, fadeDirty } of this.batches.values()) {
