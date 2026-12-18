@@ -12,7 +12,7 @@ import { leafBrush } from '../garden';
 import { plasterTexture, stippleTexture, washField } from '../plaster';
 
 const uniformStride = 256;
-type WorldPass = 'buildingDepth' | 'meshColour' | 'effectColour' | 'particleColour' | 'pencilColour';
+type WorldPass = 'buildingDepth' | 'meshColour' | 'effectColour' | 'particleColour' | 'boltColour' | 'pencilColour';
 type Material = THREE.Material & {
   color?: THREE.Color;
   map?: THREE.Texture;
@@ -137,6 +137,7 @@ export class SceneDraw {
 
   private warmWorld() {
     this.pipeline('back', 'pencilColour');
+    this.pipeline('none', 'boltColour');
     this.pipeline('back', 'meshColour');
     this.pipeline('none', 'meshColour');
     for (const pass of ['effectColour', 'particleColour'] as const) {
@@ -212,7 +213,8 @@ export class SceneDraw {
   private pipeline(cullMode: GPUCullMode, entryPoint: WorldPass, additive = false, lines = false) {
     const depthOnly = entryPoint === 'buildingDepth';
     const pencil = entryPoint === 'pencilColour';
-    const transparent = pencil || entryPoint === 'effectColour' || entryPoint === 'particleColour';
+    const bolt = entryPoint === 'boltColour';
+    const transparent = pencil || bolt || entryPoint === 'effectColour' || entryPoint === 'particleColour';
     const shaded = pencil || entryPoint === 'meshColour' || entryPoint === 'effectColour';
     const cachedSun = this.cachedSun && (pencil || entryPoint === 'meshColour');
     const key =
@@ -227,7 +229,7 @@ export class SceneDraw {
     if (!pipeline) {
       const blend: GPUBlendState | undefined = transparent
         ? {
-            color: { srcFactor: 'src-alpha', dstFactor: additive ? 'one' : 'one-minus-src-alpha' },
+            color: { srcFactor: bolt ? 'one' : 'src-alpha', dstFactor: additive ? 'one' : 'one-minus-src-alpha' },
             alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
           }
         : undefined;
@@ -235,7 +237,7 @@ export class SceneDraw {
       pipeline = this.device.createRenderPipeline({
         label: 'World ' + key,
         layout: pencil ? this.pencilLayout : transparent ? this.effects : this.layout,
-        vertex: { module, entryPoint: pencil ? 'pencilVertex' : 'meshVertex', buffers: layouts },
+        vertex: { module, entryPoint: pencil ? 'pencilVertex' : bolt ? 'boltVertex' : 'meshVertex', buffers: layouts },
         fragment: {
           module,
           entryPoint,
@@ -417,7 +419,7 @@ export class SceneDraw {
       d[at + 45] = u.uBright.value;
       d[at + 46] = u.uAround.value;
       d[at + 47] = +u.uSmooth.value;
-    } else if (kind === Kind.Particle && u) {
+    } else if ((kind === Kind.Particle || kind === Kind.Bolt) && u) {
       d[at + 40] = u.uUnit.value;
       d[at + 41] = +(material.blending === THREE.AdditiveBlending);
     } else if (kind === Kind.Rain && u) {
@@ -540,6 +542,7 @@ export class SceneDraw {
             : 'back';
       let pipeline: GPURenderPipeline;
       if (kind === Kind.Pencil && cascade < 0) pipeline = this.pipeline('back', 'pencilColour');
+      else if (kind === Kind.Bolt && cascade < 0) pipeline = this.pipeline('none', 'boltColour');
       else if (cascade < 0) {
         const entry = depthOnly
           ? 'buildingDepth'

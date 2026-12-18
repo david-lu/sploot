@@ -121,74 +121,74 @@ export class GunnersView {
     if (n) this.lamps.setColorAt(0, RIFLE);
     this.figures.count = this.lamps.count = 0;
     this.figures.frustumCulled = false; this.lamps.frustumCulled = false;
-    // A bolt: a white-hot core in a red glow, as a blaster's is. Two quads to each: one along the bolt, turned about
-    // its length to face the camera, and one round one at its middle facing the camera outright (what's seen of a
-    // bolt coming straight at her, where the first is edge-on). Added to the picture, bright enough to bloom.
-    const boltGeo = new THREE.BufferGeometry();
-    boltGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0, -1, -1, 1, 1, -1, 1, 1, 1, 1, -1, 1, 1]), 3));
-    boltGeo.setIndex([0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
+    // Project the bolt first, then round its ends in the image plane. A shot
+    // straight at the camera shrinks to a single disc with the same red rim.
+    const boltGeo = new THREE.PlaneGeometry(2, 2);
+    boltGeo.userData.bolt = true;
     this.boltMat = new THREE.ShaderMaterial({
-      transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+      transparent: true, depthWrite: false, premultipliedAlpha: true,
       uniforms: {
-        uLen: { value: 9 }, uWide: { value: 1.1 }, uColour: { value: new THREE.Color(1, 0.1, 0.04) }, uGlow: { value: 1.6 }, uCore: { value: 4 },
+        uUnit: { value: 1 },
         tSceneDepth: { value: null }, tCloudDist: { value: null }, uRes: { value: new THREE.Vector2(1, 1) }, uProjInv: { value: new THREE.Matrix4() },
       },
       vertexShader: /* glsl */ `
-        uniform float uLen, uWide;
-        varying vec2 vAt;
-        varying vec3 vWorld;
-        varying float vRound;
-        varying float vEnd;
+        uniform vec2 uRes;
+        varying vec2 vAt, vRay, vInvDepth;
+        varying float vHalf, vCore;
         void main() {
-          mat4 m = modelMatrix * instanceMatrix;
-          vec3 centre = (m * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
-          vec3 axis = normalize((m * vec4(0.0, 0.0, 1.0, 0.0)).xyz);
-          vec3 toCam = normalize(cameraPosition - centre);
-          // (How nearly end-on it's seen.)
-          vEnd = abs(dot(axis, toCam));
-          vRound = position.z;
-          vec3 w;
-          if (position.z < 0.5) {
-            vec3 side = cross(axis, toCam);
-            float sl = length(side);
-            side = sl > 1e-4 ? side / sl : vec3(1.0, 0.0, 0.0);
-            vAt = vec2(position.x * uWide, position.y * (uLen * 0.5 + uWide));
-            w = centre + axis * vAt.y + side * vAt.x;
-          } else {
-            vec3 right = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]), up = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
-            vAt = position.xy * uWide;
-            w = centre + right * vAt.x + up * vAt.y;
-          }
-          vWorld = w;
-          gl_Position = projectionMatrix * viewMatrix * vec4(w, 1.0);
+          mat4 m = modelViewMatrix * instanceMatrix;
+          vec3 centre = m[3].xyz, halfBolt = m[2].xyz * 4.5;
+          // Clip the nearer end before projecting a shot passing the eye.
+          const float nearZ = -0.1;
+          if (halfBolt.z < 0.0) halfBolt = -halfBolt;
+          vec3 a = centre - halfBolt, b = centre + halfBolt;
+          if (a.z >= nearZ) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+          if (b.z > nearZ) b = mix(a, b, (nearZ - a.z) / (b.z - a.z));
+          vInvDepth = -1.0 / vec2(a.z, b.z);
+          vec2 start = a.xy * vInvDepth.x, end = b.xy * vInvDepth.y;
+          float span = length(end - start);
+          vec2 along = span > 1e-6 ? (end - start) / span : vec2(0.0, 1.0);
+          vec2 across = vec2(along.y, -along.x);
+          // Keep a red line at range, fading the pale centre as it gets
+          // narrower than a pixel. Limit the size of a very close flyby.
+          float depth = max(-centre.z, 2.0);
+          float pixel = uRes.y > 1.0 ? 2.0 * depth / (uRes.y * projectionMatrix[1][1]) : 0.0;
+          float width = max(1.0, 7.0 * pixel) / depth;
+          vCore = 1.0 - smoothstep(0.03, 0.13, pixel);
+          vHalf = 0.5 * span / width;
+          vAt = position.xy * vec2(1.0, vHalf + 1.0);
+          vRay = 0.5 * (start + end) + width * (across * vAt.x + along * vAt.y);
+          gl_Position = projectionMatrix * vec4(vRay * depth, -depth, 1.0);
         }`,
       fragmentShader: /* glsl */ `
-        uniform float uLen, uWide, uGlow, uCore;
-        uniform vec3 uColour;
+        uniform float uUnit;
         #ifdef AFTER_CLOUDS
           #include <logdepthbuf_pars_fragment>
           ${CLOUD_VISIBILITY_GLSL}
           uniform vec2 uRes;
         #endif
-        varying vec2 vAt;
-        varying vec3 vWorld;
-        varying float vRound;
-        varying float vEnd;
+        varying vec2 vAt, vRay, vInvDepth;
+        varying float vHalf, vCore;
         void main() {
-          // (How far from the bolt's line, or from its middle for the round one.)
-          float d = vRound < 0.5 ? length(vec2(vAt.x, max(abs(vAt.y) - uLen * 0.5, 0.0))) : length(vAt);
-          float core = smoothstep(0.2, 0.06, d);
-          float glow = (exp(-d * d / 0.09) * 0.9 + exp(-d / 0.36) * 0.4) * (1.0 - smoothstep(uWide * 0.55, uWide, d));
-          float k = vRound < 0.5 ? 1.0 - 0.6 * smoothstep(0.9, 1.0, vEnd) : smoothstep(0.85, 0.99, vEnd);
-          vec3 c = (uColour * glow * uGlow + vec3(1.0, 0.82, 0.74) * core * uCore) * k;
+          float d = length(vec2(vAt.x, max(abs(vAt.y) - vHalf, 0.0)));
+          if (d >= 1.0) discard;
+          float seen = 1.0;
           #ifdef AFTER_CLOUDS
-            // (Drawn after the clouds: behind the world, nothing; behind a cloud, what the cloud lets through.)
+            // Interpolate reciprocal depth along the original 3D segment.
+            float t = clamp(0.5 + 0.5 * vAt.y / max(vHalf, 0.0001), 0.0, 1.0);
+            // Where the caps coincide, the nearer one covers the farther one.
+            t = mix(1.0, t, smoothstep(0.0, 0.18, vHalf));
+            float here = length(vec3(vRay, 1.0)) / mix(vInvDepth.x, vInvDepth.y, t);
             vec2 suv = gl_FragCoord.xy / uRes;
-            float here = length(vWorld - cameraPosition);
             if (here > sceneDistance(suv)) discard;
-            c *= throughCloud(suv, here, 10.0);
+            seen = throughCloud(suv, here, 10.0);
           #endif
-          gl_FragColor = vec4(c, 1.0);
+          // The red body covers bright sky. The outer glow adds light.
+          float body = 1.0 - smoothstep(0.11, 0.26, d);
+          float core = vCore * (1.0 - smoothstep(0.015, 0.06, d));
+          float glow = exp(-6.0 * d * d) * (1.0 - smoothstep(0.65, 1.0, d));
+          vec3 light = vec3(0.8 * body + 0.36 * glow, 0.0, 0.0) + vec3(2.5, 1.3, 1.1) * core;
+          gl_FragColor = vec4(light * uUnit, body) * seen;
         }`,
     });
     this.bolts = new THREE.InstancedMesh(boltGeo, this.boltMat, MAX_BOLTS);
@@ -232,7 +232,7 @@ export class GunnersView {
     this.packs = packs;
   }
 
-  update({ nearby, riggedCount }: GunnerDrawList) {
+  update({ nearby, riggedCount }: GunnerDrawList, unit = 1) {
     const { m, q, p } = this.tmp;
     const n = Math.min(this.npcs.bolts.length, MAX_BOLTS);
     const launchers = this.launcherFigures;
@@ -263,6 +263,7 @@ export class GunnersView {
       const b = this.npcs.bolts[i];
       this.bolts.setMatrixAt(i, m.compose(p.set(b.pos[0], b.pos[1], b.pos[2]), q.setFromUnitVectors(Z, d.set(b.vel[0], b.vel[1], b.vel[2]).normalize()), one));
     }
+    this.boltMat.uniforms.uUnit.value = unit;
     this.bolts.count = n;
     publish(this.bolts);
     const k = Math.min(this.npcs.missiles.length, MAX_MISSILES);

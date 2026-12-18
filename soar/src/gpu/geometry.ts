@@ -13,6 +13,7 @@ export const enum Kind {
   Streak,
   Pencil,
   Tube,
+  Bolt,
 }
 
 export function kindOf(mesh: Drawable) {
@@ -25,6 +26,7 @@ export function kindOf(mesh: Drawable) {
   if (a.drop) return Kind.Rain;
   if (a.aHead) return Kind.Streak;
   if (a.corner && a.m0) return Kind.Pencil;
+  if (mesh.geometry.userData.bolt) return Kind.Bolt;
   return Kind.Solid;
 }
 

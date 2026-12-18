@@ -2356,9 +2356,9 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   view.update(dt, camera.position);
   if (hurtFlash > 0) { hurtFlash = Math.max(0, hurtFlash - dt * 2.2); hurtEl.style.opacity = String(hurtFlash * hurtFlash); }
   const soldiers = gunnerBodies.update(gunners, camera.position, dt, a, effects);
-  gunnersView.update(soldiers);
   // (The effects' colours as they're to come out on the screen, at the exposure there is: a mid grey solved back through the tone curve.)
   const unit = picture.screenColour(MID_GREY, midGreyScene).g / MID_GREY.g;
+  gunnersView.update(soldiers, unit);
   effects.setUnit(unit);
   view.setFlowDisplay(unit, renderer.getPixelRatio());
   if (dt > 0) for (const m of gunners.missiles) effects.missile(m, dt);

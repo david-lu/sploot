@@ -506,6 +506,59 @@ fn throughCloud(uv: vec2f, d: f32, softness: f32) -> f32 {
   let covered = smoothstep(vec2f(-softness),vec2f(softness),d-layers.xy);
   return 1.-cloud.a*dot(layers.zw,covered);
 }
+// Match the projected laser in npcsView.ts. Pad the projected line so
+// the caps stay round even when the shot points straight at the eye.
+struct Bolt {
+  @builtin(position) clip: vec4f,
+  @location(0) at: vec2f,
+  @location(1) @interpolate(flat) invDepth: vec2f,
+  @location(2) @interpolate(flat) halfSpan: f32,
+  @location(3) @interpolate(flat) core: f32,
+}
+@vertex fn boltVertex(v: Vertex) -> Bolt {
+  let view = transpose(mat3x3f(f.world[0].xyz,f.world[1].xyz,f.world[2].xyz));
+  let centre = view*((draw.model*v.m3).xyz-f.eye.xyz);
+  var halfBolt = view*(draw.model*v.m2).xyz*4.5;
+  if halfBolt.z<0. { halfBolt = -halfBolt; }
+  let a = centre-halfBolt;
+  var b = centre+halfBolt;
+  let nearZ = -f.screen.z;
+  if a.z>=nearZ { return Bolt(vec4f(2,2,2,1),vec2f(0),vec2f(1),0.,0.); }
+  if b.z>nearZ { b = mix(a,b,(nearZ-a.z)/(b.z-a.z)); }
+  let invDepth = -1./vec2f(a.z,b.z);
+  let start = a.xy*invDepth.x;
+  let end = b.xy*invDepth.y;
+  let span = length(end-start);
+  let along = select(vec2f(0,1),(end-start)/max(span,1e-6),span>1e-6);
+  let across = vec2f(along.y,-along.x);
+  let depth = max(-centre.z,2.);
+  let pixel = depth/f.eye.w;
+  let width = max(1.,7.*pixel)/depth;
+  let halfSpan = .5*span/width;
+  let at = v.pos.xy*vec2f(1,halfSpan+1.);
+  let ray = .5*(start+end)+width*(across*at.x+along*at.y);
+  let clip = vec4f(ray*(2.*f.eye.w)/f.screen.xy,1,1);
+  return Bolt(clip,at,invDepth,halfSpan,1.-smoothstep(.03,.13,pixel));
+}
+struct BoltPixel {
+  @location(0) colour: vec4f,
+  @builtin(frag_depth) depth: f32,
+}
+@fragment fn boltColour(v: Bolt) -> BoltPixel {
+  let d = length(vec2f(v.at.x,max(abs(v.at.y)-v.halfSpan,0.)));
+  if d>=1. { discard; }
+  // Restore reversed depth along the segment for the world's MSAA test.
+  let t = saturate(.5+.5*v.at.y/max(v.halfSpan,.0001));
+  let invZ = mix(v.invDepth.x,v.invDepth.y,mix(1.,t,smoothstep(0.,.18,v.halfSpan)));
+  let here = length(vec3f((v.clip.xy-.5*f.screen.xy)/f.eye.w,1))/invZ;
+  let seen = throughCloud(v.clip.xy/f.screen.xy,here,10.);
+  let body = 1.-smoothstep(.11,.26,d);
+  let core = v.core*(1.-smoothstep(.015,.06,d));
+  let glow = exp(-6.*d*d)*(1.-smoothstep(.65,1.,d));
+  let light = vec3f(.8*body+.36*glow,0,0)+vec3f(2.5,1.3,1.1)*core;
+  return BoltPixel(vec4f(light*draw.fx.x,body)*seen,f.screen.z*invZ);
+}
+
 // Sparks, smoke and trails need no surface lighting or volumetric haze.
 // Reject outside the sprite before sampling the scene and both cloud layers.
 @fragment fn particleColour(v: Surface) -> @location(0) vec4f {

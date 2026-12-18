@@ -144,11 +144,54 @@ async function movementPark() {
   }
 }
 
+// Check the final pixels on both backends. A missing native shader used
+// to draw the whole white quad, most obvious on a shallow diagonal.
+async function checkLasers(page, backend) {
+  const results = await page.evaluate(() => {
+    const { camera, gunners, renderer } = soar;
+    const canvas = renderer.domElement;
+    const sample = document.createElement('canvas');
+    sample.width = sample.height = 1;
+    const ctx = sample.getContext('2d', { willReadFrequently: true });
+    const ray = camera.position.clone().set(0, 0.5 / camera.projectionMatrix.elements[5], -1);
+    const centre = ray.clone().multiplyScalar(8).applyMatrix4(camera.matrixWorld);
+    const scale = camera.projectionMatrix.elements[5] * canvas.height / (2 * 8);
+    const speed = soar.timeScale;
+    soar.timeScale = 0;
+    const checks = [0, 0.04].map(tilt => {
+      const axis = ray.clone().negate();
+      axis.x += tilt;
+      axis.y += tilt;
+      axis.normalize().applyQuaternion(camera.quaternion);
+      gunners.bolts.push({ pos: centre.toArray(), vel: axis.toArray(), life: 1 });
+      advance(1);
+      gunners.bolts.pop();
+      // Sample the red rim and the sky just outside the leading cap.
+      const tip = centre.clone().addScaledVector(axis, 4.5).project(camera);
+      const x = (1 + tip.x) * canvas.width / 2, y = (1 - tip.y) * canvas.height / 2;
+      function red(radius, angle) {
+        const px = Math.floor(x + Math.cos(angle) * scale * radius);
+        const py = Math.floor(y - Math.sin(angle) * scale * radius);
+        ctx.drawImage(canvas, px, py, 1, 1, 0, 0, 1, 1);
+        const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+        return r > 200 && r - Math.max(g, b) > 110;
+      }
+      const angles = tilt ? [-1, 0, 1, 2, 3] : [0, 1, 2, 3, 4, 5, 6, 7];
+      return angles.every(i => red(0.105, i * Math.PI / 4) && !red(0.35, i * Math.PI / 4));
+    });
+    soar.timeScale = speed;
+    return checks;
+  });
+  assert.ok(results[0], backend + ' head-on laser should have a round red rim');
+  assert.ok(results[1], backend + ' diagonal laser should have a rounded red tip');
+}
+
 async function city(query, expected, hideGPU = false) {
   const page = await startCity(query, expected, hideGPU, 'High', width, height);
   await page.evaluate(() => advance(4));
   const size = () => page.evaluate(() => [soar.renderer.domElement.width, soar.renderer.domElement.height]);
   assert.deepEqual(await size(), [width, height]);
+  await checkLasers(page, expected);
 
   async function measure(view) {
     if (!benchmark || hideGPU) return;
