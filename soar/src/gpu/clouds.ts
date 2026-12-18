@@ -245,6 +245,7 @@ export class Clouds {
     );
     return {
       fast,
+      dabs: this.dabs,
       dist,
       close,
       unpainted,

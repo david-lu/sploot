@@ -7,6 +7,7 @@ import type { SchoolLight } from '../fishLight';
 import { type Drawable, Geometry, Kind, kindOf, layouts } from './geometry';
 import { Textures, volume } from './textures';
 import { charcoalSurfaces, paper } from '../charcoal';
+import { OUTPOST_FINISHES } from '../outpostFinish';
 import { brushTexture } from '../brushstroke';
 import { leafBrush } from '../garden';
 import { plasterTexture, stippleTexture, washField } from '../plaster';
@@ -45,6 +46,7 @@ const opaqueFirst = (a: Item, b: Item) => a.mesh.renderOrder - b.mesh.renderOrde
 const transparentLast = (a: Item, b: Item) => a.mesh.renderOrder - b.mesh.renderOrder || b.distance - a.distance;
 
 export class SceneDraw {
+  outpostDabs!: GPUTextureView;
   private emptySchools?: GPUBuffer;
   schools?: { pipeline: GPUComputePipeline; light: SchoolLight; centres: GPUBuffer; samples: GPUBuffer; output: GPUBuffer; group: GPUBindGroup };
   private readonly wash: GPUTextureView;
@@ -352,7 +354,9 @@ export class SceneDraw {
     const bones = this.geometry.bones(mesh);
     const view = this.textures.view(map);
     const sampler = this.textures.sampler(map);
-    const charcoal = charcoalSurfaces.has(material);
+    const surface = charcoalSurfaces.get(material);
+    const charcoal = surface !== undefined;
+    const outpost = typeof surface === 'object';
     const mask = this.textures.view(
       item.kind === Kind.Particle
         ? material.uniforms?.tBillows.value
@@ -375,11 +379,13 @@ export class SceneDraw {
       view,
       sampler,
       mask,
-      this.textures.shelter(wall?.shelter.texture),
-      this.textures.view(charcoal ? brushTexture() : wall?.shelter.garden.map),
+      // Outposts reuse the wall volume and plaster slots for pigment
+      // and tangent-space relief. Keep the charcoal paper in its own slot.
+      outpost ? this.outpostDabs : this.textures.shelter(wall?.shelter.texture),
+      this.textures.view(charcoal || item.kind === Kind.Plant ? brushTexture() : wall?.shelter.garden.map),
       bump,
       this.wash,
-      this.textures.view(wall && plasterTexture()),
+      this.textures.view(outpost ? material.normalMap : wall && plasterTexture()),
       ...(pencil ? [] : [this.textures.view(wall && stippleTexture()), { buffer: this.schoolBuffer() }])
     );
     cache.set(bones, { group, view, sampler, mask, bump });
@@ -452,8 +458,17 @@ export class SceneDraw {
     const defines = material.defines ?? {};
     d[at + 56] = +(surface !== undefined);
     d[at + 57] = +(surface === 'hair');
-    d[at + 58] = surface === 'portrait' ? 1 : surface && /^(skin|feet|face)$/.test(surface) ? 0.72 : 0;
+    d[at + 58] = surface === 'portrait' ? 1 : typeof surface === 'string' && /^(skin|feet|face)$/.test(surface) ? 0.72 : 0;
     d[at + 59] = surface === 'metal' ? 1 : surface === 'prop' ? 2 : 0;
+    if (typeof surface === 'object') {
+      const finish = OUTPOST_FINISHES[surface.paint];
+      d[at + 59] = 3;
+      finish.tint.toArray(d, at + 40);
+      d[at + 43] = finish.grey;
+      d[at + 44] = finish.brush;
+      d[at + 45] = +surface.edges;
+      d[at + 47] = material.normalMap ? (material.normalScale?.x ?? 1) : 0;
+    }
     d[at + 60] = 'CHARCOAL_WHALE' in defines ? 2 : +('CHARCOAL_WALRUS' in defines);
     d[at + 61] = +('CHARCOAL_PLAYER' in defines);
     d[at + 62] = +material.vertexColors;

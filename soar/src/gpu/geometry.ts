@@ -145,7 +145,7 @@ export class Geometry {
     const data = this.staging.fill(0, 0, count * 20);
     const normal = a.normal ?? a.aNormal;
     const uv = a.corner ?? a.uv,
-      extra = a.skinIndex ?? a.aFlow ?? a.b ?? a.ink ?? a.uv1 ?? a.fishLevel;
+      extra = a.skinIndex ?? a.aFlow ?? a.b ?? a.ink ?? a.edges ?? a.uv1 ?? a.fishLevel;
     const weights = a.skinWeight ?? a.aTan ?? a.otherNormal;
     for (let i = 0, j = 0; i < count; i++, j += 20) {
       read(data, j, a.position, i);

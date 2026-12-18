@@ -371,8 +371,8 @@ async function capture(backend, quality) {
   const page = await startCity('&renderer=' + backend, backend, false, quality, clip.width, clip.height);
   const frames = [];
   async function snapshot(name, edges = false) {
-    const state = await page.evaluate(async () => {
-      advance(6);
+    const state = await page.evaluate(async (name) => {
+      if (name !== 'Rooftop tanks') advance(6);
       await drain();
       const { camera, picture, renderer } = soar;
       return {
@@ -382,7 +382,7 @@ async function capture(backend, quality) {
         width: renderer.domElement.width,
         height: renderer.domElement.height,
       };
-    });
+    }, name);
     assert.equal(state.renderer, backend);
     assert.deepEqual([state.width, state.height], [clip.width, clip.height]);
     const screenshot = async () => (await page.screenshot({ clip })).toString('base64');
@@ -417,7 +417,19 @@ async function capture(backend, quality) {
       dry = await without('foldWash');
       sharp = await without('softEdge');
     }
-    frames.push({ name, state, png, debug, dry, sharp });
+    let bare;
+    if (backend === 'webgpu' && name === 'Rooftop tanks') {
+      await page.evaluate(async () => {
+        const { BRUSHWORK } = await import('/src/brushstroke.ts');
+        const amount = BRUSHWORK.value;
+        BRUSHWORK.value = 0;
+        soar.picture.render(0);
+        BRUSHWORK.value = amount;
+        await drain();
+      });
+      bare = await screenshot();
+    }
+    frames.push({ name, state, png, debug, dry, sharp, bare });
   }
   async function move(y, heading, relative = false) {
     await page.evaluate(
@@ -452,6 +464,18 @@ async function capture(backend, quality) {
         await snapshot([style, y + 'm', dir ? 'away' : 'toward'].join(' '));
       }
   }
+  await page.evaluate(async () => {
+    select('Style preset', 'Clear day');
+    const { goTo, camera, picture } = soar;
+    goTo({ pos: [-55.9, 693.2, -299.4], noclip: true, vel: [0, 0, 0] });
+    advance(15);
+    camera.position.set(-55.9, 697.2, -299.4);
+    camera.lookAt(-51.1, 695, -303.1);
+    camera.updateMatrixWorld();
+    picture.render(0);
+    await drain();
+  });
+  await snapshot('Rooftop tanks');
   await page.close();
   return frames;
 }
@@ -487,7 +511,17 @@ async function compareViews(quality) {
           bitmap.close();
           pixels.push(ctx.getImageData(0, 0, canvas.width, canvas.height).data);
         }
-        const [a, b, redA, redB, dry, sharp] = pixels;
+        const [a, b, redA, redB, dry, sharp, bare] = pixels;
+        if (bare) {
+          // Both painted cylinders fill this crop. The sky and roof also
+          // react to brushwork, so avoid measuring either of them.
+          let marks = 0;
+          for (let y = 266; y < 392; y++) for (let x = 530; x < 776; x++) {
+            const i = 4 * (y * canvas.width + x);
+            if (Math.abs(b[i] - bare[i]) > 8) marks++;
+          }
+          if (marks < 1500) throw Error('Missing rooftop pigment (' + marks + ' changed pixels)');
+        }
         if (dry) {
           let marks = 0;
           for (let y = 347; y < 441; y++) {
@@ -527,7 +561,7 @@ async function compareViews(quality) {
         if (redA && count < 1000) throw Error('Missing building pencil strokes');
         return sum / (count * 3);
       },
-      [a.png, b.png, a.debug, b.debug, b.dry, b.sharp]
+      [a.png, b.png, a.debug, b.debug, b.dry, b.sharp, b.bare]
     );
     console.log(a.name, error.toFixed(2));
     if (a.debug) assert.ok(error < 15, 'Building edge colours diverged from WebGL');

@@ -8,7 +8,7 @@ struct Draw {
   params: vec4f,
   uv0: vec4f,
   uv1: vec4f,
-  charcoal: vec4f,  // painted, hair, skin, metal or prop
+  charcoal: vec4f,  // painted, hair, skin, finish (1 metal, 2 prop, 3 outpost)
   features: vec4f,  // animal (1 Walrus, 2 whale), player, vertex colours, texture map
 }
 @group(1) @binding(0) var<uniform> draw: Draw;
@@ -292,6 +292,12 @@ fn dissolvePixel(centre: vec3f) -> vec2f {
     paper = p*washScale/max(.01,f.wash.y);
     projection = vec3f((p.xz-v.data.yw)*washScale.xz,abs(normal.y));
     face = normalize((t*vec4f(v.normal,0)).xyz);
+  } else if draw.charcoal.w==3. {
+    // Match the instance offset in outpostFinish.ts, independent of
+    // rotation and mesh detail. The other two edge distances are in uv1.
+    let origin = v.m3.xz;
+    extent = fract(vec3f(origin,origin.x-origin.y)*vec3f(.1781,.2791,.3847));
+    face = vec3f(v.a.zw,0);
   }
   return Surface(clip,p,normal,tex,colour,fade,v.a.xy,volume,extent,face,paper,projection,axis,rootInfo,vec2f(v.tint.w,-v.m3.w));
 }
@@ -417,6 +423,16 @@ fn meshSunlight(pixel: vec2f, p: vec3f, d: f32) -> f32 {
 }
 
 override translucent: bool = false;
+fn reliefOffset(v: Surface, relief: vec2f) -> vec3f {
+  let uvx = dpdx(v.uv);
+  let uvy = dpdy(v.uv);
+  let dx = cross(dpdy(v.p),v.normal);
+  let dy = cross(v.normal,dpdx(v.p));
+  let tangent = dx*uvx.x+dy*uvy.x;
+  let binormal = dx*uvx.y+dy*uvy.y;
+  let size = sqrt(max(.00000001,max(dot(tangent,tangent),dot(binormal,binormal))));
+  return (tangent*relief.x+binormal*relief.y)/size;
+}
 fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
   let kind = i32(draw.flags.x);
   var base = v.colour;
@@ -471,16 +487,9 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
     stroke = wallStroke(v);
     joint = wallJoint(v,d);
     if draw.fx.x > 0 {
-      let uvx = dpdx(v.uv);
-      let uvy = dpdy(v.uv);
-      let dx = cross(dpdy(v.p),v.normal);
-      let dy = cross(v.normal,dpdx(v.p));
-      let tangent = dx*uvx.x+dy*uvy.x;
-      let binormal = dx*uvx.y+dy*uvy.y;
-      let size = sqrt(max(.00000001,max(dot(tangent,tangent),dot(binormal,binormal))));
       let relief = textureSample(bump,filtering,v.uv).xy*2.-1.;
       let weight = draw.fx.x*(1.-smoothstep(20.,145.,d));
-      surfaceNormal += (tangent*relief.x+binormal*relief.y)*(weight/size);
+      surfaceNormal += reliefOffset(v,relief)*weight;
     }
     recess = textureSampleLevel(shelter,clampLinear,v.volume,0).r;
     var paint = base.rgb;
@@ -496,6 +505,10 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
       bare = 1.-smoothstep(0.,.18,moss.a);
     }
     base = vec4f(max(vec3f(0),mix(vec3f(dot(paint,luma)),paint,f.wall.y)),base.a);
+  }
+  if draw.charcoal.w==3. && draw.params.w>0. {
+    let relief = textureSample(plaster,filtering,v.uv).xyz*2.-1.;
+    surfaceNormal = v.normal*relief.z+reliefOffset(v,relief.xy)*draw.params.w;
   }
   if kind==2 { base = plantPaint(v); }
   let plane = normalize(select(-v.normal,v.normal,front || kind==2));

@@ -53,6 +53,7 @@ function targets(
   const surface = opaque.createView();
   const depthView = depth.createView();
   const cloud = cloudDraw.targets(width, height, colour.createView(), ridge.createView(), surface, depthView, fast);
+  sceneDraw.outpostDabs = cloud.dabs;
   // One slot for two successive passes keeps both within the WebGPU
   // baseline limit of 16 sampled fragment textures.
   const backdrop = (volume: GPUTextureView) =>

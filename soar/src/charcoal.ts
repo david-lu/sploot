@@ -14,7 +14,7 @@ export const ROOFTOP_PAINT = new THREE.Color().setScalar(1.8);
 
 // Every material uses the same paper, even the stand-ins drawn before
 // the models load. Mid-grey gives a clean wash until the scan arrives.
-export const charcoalSurfaces = new WeakMap<THREE.Material, string>();
+export const charcoalSurfaces = new WeakMap<THREE.Material, string | Extract<PropFinish, { kind: 'outpost' }>>();
 export const paper = new THREE.Uniform<THREE.Texture>(new THREE.DataTexture(new Uint8Array([128]), 1, 1, THREE.RedFormat));
 paper.value.needsUpdate = true;
 export async function loadCharcoal() {
@@ -249,7 +249,7 @@ const charcoalKey = () => 'soar-charcoal';
 export function charcoalMaterial(material: THREE.MeshLambertMaterial, surface: string | PropFinish = '', player = false) {
   const detail = typeof surface === 'string' ? undefined : surface;
   const name = typeof surface === 'string' ? surface : 'prop';
-  charcoalSurfaces.set(material, name);
+  charcoalSurfaces.set(material, detail?.kind === 'outpost' ? detail : name);
   const metal = name === 'metal' || name === 'prop';
   material.defines = { ...material.defines };
   if (metal) material.defines.CHARCOAL_METAL = '';
