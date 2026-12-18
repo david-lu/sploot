@@ -3,7 +3,7 @@
  * chase camera and the HUD.
  */
 
-import { applyQuality, QUALITY_LABELS, QUALITY_PRESETS, readQuality, validNearCloudRange } from './quality';
+import { applyQuality, currentQuality, QUALITY_LABELS, QUALITY_PRESETS, readQuality, validNearCloudRange } from './quality';
 import { buildingLabels, qualityPanel } from './qualityPanel';
 import * as THREE from 'three';
 import { uploadPrefix } from './uploads';
@@ -207,7 +207,9 @@ const gpuFailure = takeGpuFailure();
 const gpu = gpuFailure || query.get('renderer') === 'webgl' ? null : await GpuRenderer.create();
 const renderer = gpu ?? createRenderer();
 if (renderer instanceof THREE.WebGLRenderer) renderer.shadowMap.enabled = true;
-renderer.domElement.dataset.renderer = gpu ? 'webgpu' : 'webgl';
+const rendererName = gpu ? 'WebGPU' : 'WebGL';
+renderer.domElement.dataset.renderer = rendererName.toLowerCase();
+document.getElementById('renderer-name')!.textContent = rendererName;
 gpu?.device.pushErrorScope('validation');
 /** The sharpest it's drawn (device pixels to a page pixel): the display's own, up to 2, or less if the options say. */
 let requestedRatio = CLEAR.sharp;
@@ -939,7 +941,7 @@ const KEPT_ACROSS = new Set(['sick', 'steerWithCamera', 'help', 'anim', 'hud', '
 const DEFAULT_LOOK = 'Apricot sky';
 const options = (() => {
   const o = {
-    ...structuredClone(SKIES[DEFAULT_LOOK]), cloudPalette: DEFAULT_LOOK, cloudRev: PALETTE_REV, shadowRev: 1, edgeRev: 2, skyRev: 2, buildingRev: 5, air: 12,
+    ...structuredClone(SKIES[DEFAULT_LOOK]), cloudPalette: DEFAULT_LOOK, cloudRev: PALETTE_REV, shadowRev: 1, edgeRev: 2, skyRev: 2, buildingRev: 5, qualityRev: 1, air: 12,
     customHaze: null as HazeProfile | null, awayHaze: copyViewHaze(SKIES[DEFAULT_LOOK]),
     skyToward: null as SkyStop[] | null, skyAway: null as SkyStop[] | null, skyFlat: null as string | null,
     awayGradients: {} as GradientSettings,
@@ -985,6 +987,12 @@ const options = (() => {
       if (typeof saved.sunHeight === 'number') Object.assign(o, skyLook(saved.sunHeight, ''));
     }
     Object.assign(o, saved);
+    // Upgrade the previous Medium preset once. A later explicit choice
+    // of Per pixel can have exactly the same values as the old default.
+    if (saved.qualityRev === undefined && quality?.perPixelAir) {
+      const cached = { ...quality, perPixelAir: false };
+      if (currentQuality({ ...o, quality: cached }) === 'Medium') o.quality = cached;
+    }
     if (!validHazeProfile(o.hazeProfile)) o.hazeProfile = null;
     if (!validHazeProfile(o.customHaze)) o.customHaze = null;
     if (!saved.awayHaze || !validViewHaze(o.awayHaze)) o.awayHaze = copyViewHaze(o);
@@ -1097,7 +1105,7 @@ function applyOptions() {
   flyer.diveStrength = options.diveStrength;
   flyer.flareStrength = options.flareStrength;
   for (const id of ['help', 'anim', 'hud', 'fps', 'where'] as const) {
-    const visible = debug || (nativeRun && id === 'fps') ? options[id] : id === 'hud';
+    const visible = debug || id === 'fps' ? options[id] : id === 'hud';
     document.getElementById(id)!.classList.toggle('hidden', !visible);
   }
   // Draw distance: nothing's drawn past it (the haze has nearly all of it by then).
@@ -1264,7 +1272,7 @@ let mouseLook: HTMLInputElement;
     panel.toggle(readouts, { label, tip, value: options[key], set: (on) => { options[key] = on; hudClock = 1; applyOptions(); } });
   overlay('help', 'Instructions', 'Show controls for the current movement mode.');
   overlay('hud', 'HUD', 'Show health and stamina in the top left.');
-  overlay('fps', 'Frame rate', 'Show frame rate, frame times and pixel ratio.');
+  overlay('fps', 'Frame rate', 'Show the renderer, frame rate, frame times and pixel ratio.');
   overlay('anim', 'Animation state', 'Show the current animation blend.');
   overlay('where', 'Position readout', 'Show flight data and movement state alongside player and camera coordinates.');
   panel.button(readouts, { label: 'Copy position', tip: 'Copy player and camera state as JSON for soar.goTo().', click: () => void copyWhere() });
@@ -2190,7 +2198,10 @@ function showPace(now: number, took: number) {
   const span = now - rate.since;
   if (span < 500) return;
   const ms = span / rate.frames;
-  if (options.fps) fpsEl.textContent = `${(1000 / ms).toFixed(0)} fps · ${ms.toFixed(1)} ms (${rate.worst.toFixed(0)}) · ${renderer.getPixelRatio().toFixed(2)}×`;
+  if (options.fps) {
+    const timing = viewport.width >= 600 ? ` · ${ms.toFixed(1)} ms (${rate.worst.toFixed(0)})` : '';
+    fpsEl.textContent = `${rendererName} · ${(1000 / ms).toFixed(0)} fps${timing} · ${renderer.getPixelRatio().toFixed(2)}×`;
+  }
   rate.since = now; rate.frames = 0; rate.worst = 0;
 }
 function frame(now: number) {
@@ -2211,7 +2222,7 @@ function frame(now: number) {
     rate.since = now; rate.frames = 0; rate.worst = 0;
     last = now;
   }
-  if (debug || nativeRun) showPace(now, now - last);
+  showPace(now, now - last);
   // (soar.timeScale slows everything down, to watch an animation: soar.timeScale = 0.1 in the console.)
   if (!paused) keepPace((now - last) / 1000);
   // Hold a hit briefly, then ease back up to speed. Counted in real time.

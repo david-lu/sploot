@@ -147,7 +147,7 @@ body:has(#paused.show, #inventory[open], #settings[open]) :is(#banner, #execute,
 #settings input { margin: 0; cursor: pointer; }
 #settings input[type=checkbox] { width: 19px; height: 19px; }
 #settings input[type=range] { margin-left: auto; width: calc(50% - 52px); }
-#render-size { margin-left: auto; color: #c7cfdd; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#render-size, #renderer-name { margin-left: auto; color: #c7cfdd; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 #volume-percent { width: 44px; text-align: right; font-variant-numeric: tabular-nums; }
 #settings :focus-visible { outline: 2px solid white; outline-offset: 2px; }
 @media (max-height: 430px) {
@@ -232,6 +232,9 @@ body:has(#paused.show, #inventory[open], #settings[open]) :is(#banner, #execute,
 
 #fps { position: fixed; top: 12px; left: calc(250px + 2.8vmin); padding: 4px 10px; background: rgba(0, 0, 0, 0.35); border-radius: 6px; font: 12px/1.35 ui-monospace, Menlo, monospace; pointer-events: none; white-space: pre; }
 #fps.hidden { display: none; }
+@media (max-width: 600px) {
+  #fps { left: auto; right: 12px; }
+}
 /* Debug readout below the HUD. */
 #where { position: fixed; top: calc(104px + 2.8vmin); left: 12px; margin: 0; padding: 6px 10px; background: rgba(0, 0, 0, 0.45); border-radius: 6px; font: 12px/1.4 ui-monospace, Menlo, monospace; pointer-events: none; white-space: pre; }
 #where.hidden { display: none; }

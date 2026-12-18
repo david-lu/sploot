@@ -2,14 +2,19 @@ import * as THREE from 'three';
 
 export type OutpostFinish = 'panel' | 'case' | 'dish';
 
+// Shared by WebGL and the native material uniforms.
+export const OUTPOST_FINISHES = {
+  panel: { tint: new THREE.Vector3(0.89, 0.98, 1.05), grey: 0.19, brush: 1 },
+  dish: { tint: new THREE.Vector3(0.57, 0.59, 0.52), grey: 1, brush: 0.54 },
+  case: { tint: new THREE.Vector3(0.56, 0.64, 0.57), grey: 0.29, brush: 0.76 },
+};
+
 // Project Soar's brush field in local metres so curved tanks and the
 // turning reflector keep their strokes through the detail transition.
 // The charcoal shader supplies vPaper, the dab volume and brush strength.
 const pigment = /* glsl */ `
-  #ifdef OUTPOST_IMPORTED
-    uniform vec3 panelTint;
-    uniform float panelGrey, panelBrush;
-  #endif
+  uniform vec3 panelTint;
+  uniform float panelGrey, panelBrush;
   vec2 outpostBrush(vec3 p, vec3 w, mat2 turn) {
     return texture2D(tActorBrush, turn * p.zy).rg * w.x
          + texture2D(tActorBrush, turn * p.xz).rg * w.y
@@ -23,10 +28,8 @@ const finish = /* glsl */ `
 {
   vec3 base = diffuseColor.rgb;
   float value = dot(base, vec3(0.27, 0.63, 0.1));
-  #ifdef OUTPOST_IMPORTED
-    base = mix(base, vec3(value), panelGrey) * panelTint;
-  #else
-    base = mix(base, vec3(value), 0.19) * vec3(0.89, 0.98, 1.05);
+  base = mix(base, vec3(value), panelGrey) * panelTint;
+  #ifndef OUTPOST_IMPORTED
     base *= mix(vec3(0.84, 0.91, 1.02), vec3(1.12, 1.06, 0.92), vOffset.z);
   #endif
 
@@ -40,10 +43,8 @@ const finish = /* glsl */ `
   float pool = textureSize(tDabs, 0).x > 1 ? texture(tDabs, q * 1.24).r - 0.5 : 0.0;
   // Keep the pale reflector and concrete quiet, with most of the colour
   // variation on the larger painted metal panels.
-  float amount = brushwork;
-  #ifdef OUTPOST_IMPORTED
-    amount *= panelBrush;
-  #else
+  float amount = brushwork * panelBrush;
+  #ifndef OUTPOST_IMPORTED
     amount *= 1.0 - 0.28 * smoothstep(0.36, 0.56, value);
   #endif
   float load = broad.r + 0.37 * fleck.r + 0.42 * pool;
@@ -79,12 +80,10 @@ const finish = /* glsl */ `
 `;
 
 export function bindOutpostFinish(shader: THREE.WebGLProgramParametersWithUniforms, paint: OutpostFinish) {
-  if (paint !== 'panel') {
-    const dish = paint === 'dish';
-    shader.uniforms.panelTint = { value: dish ? new THREE.Vector3(0.57, 0.59, 0.52) : new THREE.Vector3(0.56, 0.64, 0.57) };
-    shader.uniforms.panelGrey = { value: dish ? 1 : 0.29 };
-    shader.uniforms.panelBrush = { value: dish ? 0.54 : 0.76 };
-  }
+  const { tint, grey, brush } = OUTPOST_FINISHES[paint];
+  shader.uniforms.panelTint = { value: tint };
+  shader.uniforms.panelGrey = { value: grey };
+  shader.uniforms.panelBrush = { value: brush };
   const coordinates = /* glsl */ `
     varying vec3 vOffset;
     #ifdef OUTPOST_EDGES

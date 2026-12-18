@@ -8,7 +8,7 @@ struct Draw {
   params: vec4f,
   uv0: vec4f,
   uv1: vec4f,
-  charcoal: vec4f,  // painted, hair, skin, metal or prop
+  charcoal: vec4f,  // painted, hair, skin, finish (1 metal, 2 prop, 3 outpost)
   features: vec4f,  // animal (1 Walrus, 2 whale), player, vertex colours, texture map
 }
 @group(1) @binding(0) var<uniform> draw: Draw;
@@ -292,6 +292,12 @@ fn dissolvePixel(centre: vec3f) -> vec2f {
     paper = p*washScale/max(.01,f.wash.y);
     projection = vec3f((p.xz-v.data.yw)*washScale.xz,abs(normal.y));
     face = normalize((t*vec4f(v.normal,0)).xyz);
+  } else if draw.charcoal.w==3. {
+    // Match the instance offset in outpostFinish.ts, independent of
+    // rotation and mesh detail. The other two edge distances are in uv1.
+    let origin = v.m3.xz;
+    extent = fract(vec3f(origin,origin.x-origin.y)*vec3f(.1781,.2791,.3847));
+    face = vec3f(v.a.zw,0);
   }
   return Surface(clip,p,normal,tex,colour,fade,v.a.xy,volume,extent,face,paper,projection,axis,rootInfo,vec2f(v.tint.w,-v.m3.w));
 }
@@ -417,6 +423,16 @@ fn meshSunlight(pixel: vec2f, p: vec3f, d: f32) -> f32 {
 }
 
 override translucent: bool = false;
+fn reliefOffset(v: Surface, relief: vec2f) -> vec3f {
+  let uvx = dpdx(v.uv);
+  let uvy = dpdy(v.uv);
+  let dx = cross(dpdy(v.p),v.normal);
+  let dy = cross(v.normal,dpdx(v.p));
+  let tangent = dx*uvx.x+dy*uvy.x;
+  let binormal = dx*uvx.y+dy*uvy.y;
+  let size = sqrt(max(.00000001,max(dot(tangent,tangent),dot(binormal,binormal))));
+  return (tangent*relief.x+binormal*relief.y)/size;
+}
 fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
   let kind = i32(draw.flags.x);
   var base = v.colour;
@@ -471,16 +487,9 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
     stroke = wallStroke(v);
     joint = wallJoint(v,d);
     if draw.fx.x > 0 {
-      let uvx = dpdx(v.uv);
-      let uvy = dpdy(v.uv);
-      let dx = cross(dpdy(v.p),v.normal);
-      let dy = cross(v.normal,dpdx(v.p));
-      let tangent = dx*uvx.x+dy*uvy.x;
-      let binormal = dx*uvx.y+dy*uvy.y;
-      let size = sqrt(max(.00000001,max(dot(tangent,tangent),dot(binormal,binormal))));
       let relief = textureSample(bump,filtering,v.uv).xy*2.-1.;
       let weight = draw.fx.x*(1.-smoothstep(20.,145.,d));
-      surfaceNormal += (tangent*relief.x+binormal*relief.y)*(weight/size);
+      surfaceNormal += reliefOffset(v,relief)*weight;
     }
     recess = textureSampleLevel(shelter,clampLinear,v.volume,0).r;
     var paint = base.rgb;
@@ -496,6 +505,10 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
       bare = 1.-smoothstep(0.,.18,moss.a);
     }
     base = vec4f(max(vec3f(0),mix(vec3f(dot(paint,luma)),paint,f.wall.y)),base.a);
+  }
+  if draw.charcoal.w==3. && draw.params.w>0. {
+    let relief = textureSample(plaster,filtering,v.uv).xyz*2.-1.;
+    surfaceNormal = v.normal*relief.z+reliefOffset(v,relief.xy)*draw.params.w;
   }
   if kind==2 { base = plantPaint(v); }
   let plane = normalize(select(-v.normal,v.normal,front || kind==2));
@@ -538,7 +551,7 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
   // The world prepass already wrote depth. Skip wall paint well behind
   // a solid bank, retaining the contact band, split layers and horizon.
   if cachedSun && draw.uv1.w>0. && f.wallAO.w==0. {
-    let bank = textureLoad(cloudDist,vec2i(v.clip.xy),0);
+    let bank = textureSampleLevel(cloudDist,clampLinear,v.clip.xy/f.screen.xy,0);
     if bank.a==1. && bank.x>160. && bank.x+2.*bank.y<d && bank.x<.5*f.air.y { discard; }
   }
   var cover = 1.;
@@ -598,12 +611,13 @@ struct BoltPixel {
   @location(0) colour: vec4f,
   @builtin(frag_depth) depth: f32,
 }
-@fragment fn boltColour(v: Bolt) -> BoltPixel {
+fn boltSample(v: Bolt) -> BoltPixel {
   let d = length(vec2f(v.at.x,max(abs(v.at.y)-v.halfSpan,0.)));
   if d>=1. { discard; }
-  // Restore reversed depth along the segment for the world's MSAA test.
+  // Restore reversed depth along the segment for both depth tests.
   let t = saturate(.5+.5*v.at.y/max(v.halfSpan,.0001));
   let invZ = mix(v.invDepth.x,v.invDepth.y,mix(step(v.invDepth.x,v.invDepth.y),t,smoothstep(0.,.18,v.halfSpan)));
+  if f.options.z==1. && 1./invZ>sceneDepth(v.clip.xy) { discard; }
   let here = length(vec3f((v.clip.xy-.5*f.screen.xy)/f.eye.w,1))/invZ;
   let seen = throughCloud(v.clip.xy/f.screen.xy,here,10.);
   let wake = max(v.halfSpan-v.at.y,0.)*smoothstep(0.,.18,v.halfSpan);
@@ -622,6 +636,9 @@ struct BoltPixel {
     +vec3f(3.4,.48,.16)*flare*(1.-smoothstep(.07,.1,d)*body);
   return BoltPixel(vec4f(light*draw.fx.x,body)*seen,f.screen.z*invZ);
 }
+
+@fragment fn boltColour(v: Bolt) -> BoltPixel { return boltSample(v); }
+@fragment fn boltSingle(v: Bolt) -> @location(0) vec4f { return boltSample(v).colour; }
 
 // Sparks, smoke and trails need no surface lighting or volumetric haze.
 // Reject outside the sprite before sampling the scene and both cloud layers.
@@ -723,6 +740,7 @@ struct BoltPixel {
     let weight = clamp(.5+(v.uv.y-abs(v.uv.x))/span,0.,min(1.,2.*v.uv.y/span));
     return vec4f(v.colour.rgb*select(1.,weight,draw.params.w>0.),1);
   }
+  if f.options.z==1. && 1./v.clip.w>z { discard; }
   let base = shadeMesh(v,front,sunlight(v.p+f.cloudRay.xyz*2.,select(18,5,fastLighting)));
   let ray = normalize(v.p-f.eye.xyz);
   let view = hazeView(ray);

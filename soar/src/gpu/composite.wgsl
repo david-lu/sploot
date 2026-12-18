@@ -92,7 +92,7 @@ struct Resolved {
     }}
     if c.data.a>=.999 && next.a>=.999 {
       let blend = f.transition.w*max(f.cloud.z,nearby(c.data.x))*smoothstep(28.,74.,c.data.x)
-                 *(1.-smoothstep(215.,655.,c.data.x))*(1.-smoothstep(.25,.75,abs(c.data.x-next.x)/c.data.y));
+                 *mix(1.-smoothstep(215.,655.,c.data.x),puffJoin(c.data.x),.5)*(1.-smoothstep(.25,.75,abs(c.data.x-next.x)/c.data.y));
       c.rgb = mix(c.rgb,outer.rgb,blend);
       c.data.z = mix(c.data.z,next.z,blend);
     }
@@ -470,8 +470,8 @@ fn brushJoin(uv: vec2f, data: vec4f, previous: vec3f) -> vec3f {
     inward += dir*(centre-d);
   }
   let gap = farthest-nearest;
-  let span = max(2.5,.025*min(nearest,300.));
-  if nearest>=980. || gap<=span { return previous; }
+  let span = max(max(2.5,.025*min(nearest,300.)),.012*nearest);
+  if nearest>=3000. || gap<=span { return previous; }
   strength *= smoothstep(.4,1.,length(inward)/gap);
   if strength<=0. { return previous; }
   let stepUV = normalize(inward)*radius/f.screen.xy;
@@ -492,7 +492,7 @@ fn brushJoin(uv: vec2f, data: vec4f, previous: vec3f) -> vec3f {
   let back = depthAt(backUV);
   let metres = frontOf(front);
   let jump = frontOf(back)-metres;
-  strength *= smoothstep(28.,74.,metres)*(1.-smoothstep(320.,980.,metres))*max(f.cloud.z,nearby(metres));
+  strength *= smoothstep(28.,74.,metres)*(1.-smoothstep(850.,3000.,metres))*max(f.cloud.z,nearby(metres));
   strength *= smoothstep(.30,.60,jump/gap)*smoothstep(span,2.2*span,jump);
   strength *= smoothstep(.75,1.,min(coverage,min(front.a,back.a)));
   if strength<=0. { return previous; }
@@ -503,6 +503,7 @@ fn brushJoin(uv: vec2f, data: vec4f, previous: vec3f) -> vec3f {
   let load = mix(1.,smoothstep(.29,.55,wet),f.edgeWash.w);
   var width = mix(min(.5,3./radius),1.,saturate(marks.z));
   width = mix(.58,1.15,shade)*mix(.66*shade,1.,width);
+  width *= min(1.,46.*f.eye.w/max(radius*metres,.001));
   across /= width*mix(.68,1.,load);
   strength *= mix(.85*shade,1.,smoothstep(0.,.19,load))*(1.-smoothstep(.5,.94,abs(across)));
   if strength<=other.z { return other; }
@@ -522,7 +523,8 @@ fn brushColour(uv: vec2f, colour: vec3f, base: Paint, depths: texture_2d<f32>) -
   let metres = frontOf(base.data);
   let strength = f.layers.w*f.pigment.x*max(f.cloud.z,nearby(metres));
   let footprint = metres/f.eye.w;
-  let radius = min(.045*f.screen.y,6.*f.pigment.y/max(footprint,.001))*colourReach(base.data);
+  let minimum = 6.5*(1.-smoothstep(2200.,3600.,metres));
+  let radius = min(.045*f.screen.y,max(minimum,6.*f.pigment.y/max(footprint,.001)))*colourReach(base.data);
   var opacity = f.colourStroke.y*smoothstep(2.,7.,radius)*smoothstep(48.,112.,metres);
   if opacity<=0. || strength<=0. { return colour; }
   var axis = vec2f(cos(.47),sin(.47));
@@ -559,7 +561,13 @@ fn brushColour(uv: vec2f, colour: vec3f, base: Paint, depths: texture_2d<f32>) -
   let p = (f.eye.xyz+rayAt(uv*f.screen.xy)*metres)/f.pigment.y;
   let lod = log2(max(1.,footprint*f32(textureDimensions(dabs).x)/(100.*f.pigment.y)));
   let load = smoothstep(.38,.67,textureSampleLevel(dabs,repeatLinear,p/340.,max(1.4,lod-2.)).r);
-  let pressure = contourPaint(p,across+.09*log2(middle),lod);
+  let along = across+.09*log2(middle);
+  var pressure = contourPaint(p,along,lod);
+  let farBrush = smoothstep(1.25,3.,footprint/f.pigment.y);
+  if farBrush>0. {
+    let broad = contourPaint(p*.35,along,max(0.,lod-1.5));
+    pressure = mix(pressure,clamp(1.6*broad,-1.,1.),farBrush);
+  }
   let shift = pressure*mix(.37,.66,load)*min(1.15,sqrt(1.5*strength));
   let ink = smoothstep(-.5,.5,across+shift);
   return mix(colour,base.rgb+mix(lo,hi,ink),opacity*min(1.,1.65*strength));

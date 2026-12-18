@@ -812,6 +812,16 @@
       const ok = !mask && (name === 'Low' ? colour === 0 : colour > 100) && gl.getError() === gl.NO_ERROR;
       output.textContent += `${name} puff blending  ${ok ? 'PASS' : 'FAIL'}  ${colour} changed colours, ${mask} changed coverage\n`;
     }
+    // Small folds should still share paint well beyond the first bank.
+    camera.position.copy(puff).addScaledVector(direction, -1550);
+    const separate = resolve(0), together = resolve(0.85);
+    let joined = 0, holes = 0;
+    for (let i = 0; i < separate.length; i += 4) {
+      if (separate[i] !== together[i]) joined++;
+      if (separate[i + 3] !== together[i + 3]) holes++;
+    }
+    output.textContent += `distant puff blending  ${joined > 100 && !holes ? 'PASS' : 'FAIL'}  ${joined} changed colours, ${holes} changed coverage\n`;
+    camera.position.copy(puff).addScaledVector(direction, -290);
     uniforms.puffBlend = original;
     picture.setQuality(QUALITY_PRESETS.High);
     clouds.restart();
@@ -1522,7 +1532,7 @@
 
       // Hold both other washes at zero. Measure the same transition through
       // the final tone curve, then back away from the same puff.
-      function colourMarks(z) {
+      function colourMarks(z, radius = 174 * 260) {
         camera.position.z = z;
         picture.playerAt(...camera.position.toArray(), false);
         const [off, partial, full, reset] = [0, 0.4, 1, 0].map(opacity => {
@@ -1530,7 +1540,7 @@
           return bankPaint(0);
         });
         let ink = 0, tint = 0, marks = 0, residual = 0;
-        const r = Math.floor(174 * 260 / z);
+        const r = Math.floor(radius / z);
         for (let y = -r; y <= r; y++) for (let x = -r; x <= r; x++) {
           if (x * x + y * y > r * r) continue;
           const i = 4 * ((h / 2 + y) * w + w / 2 + x);
@@ -1544,7 +1554,17 @@
         }
         return { marks, ratio: tint / ink, residual };
       }
-      const ink = [320, 640, 960].map(colourMarks);
+      const ink = [320, 640, 960].map(z => colourMarks(z));
+      // The wide controls above leave the brush at 4x. Exercise the
+      // normal brush too, where a six metre tip falls below two pixels.
+      const scale = picture.clouds.uniforms.get('textureScale').value;
+      picture.clouds.textureScale = 1;
+      camera.position.set(3500, 1280, 0);
+      const distantInk = [1450, 1750, 2250].map(z => colourMarks(z, 450 * h));
+      camera.position.set(2420, 0, 260);
+      picture.clouds.textureScale = scale;
+      const readable = distantInk.every(t => t.marks > 150 && !t.residual && Math.abs(t.ratio - 0.4) < 0.06);
+      output.textContent += `${name} distant colour strokes  ${readable ? 'PASS' : 'FAIL'}  ${distantInk.map(t => t.marks).join('/')} marks, 40% response ${distantInk.map(t => t.ratio.toFixed(2)).join('/')}\n`;
       const scaled = ink[0].marks > 1.5 * ink[1].marks && ink[1].marks > 1.5 * ink[2].marks
         && ink.every(t => t.marks > 50 && !t.residual && Math.abs(t.ratio - 0.4) < 0.06);
       output.textContent += `${name} colour stroke opacity and distance  ${scaled ? 'PASS' : 'FAIL'}  ${ink.map(t => t.marks).join('/')} marks, 40% response ${ink.map(t => t.ratio.toFixed(2)).join('/')}\n`;
@@ -1589,6 +1609,36 @@
       // pixel pan skips the intermediate frames where a stroke can flash.
       const puff = new THREE.Vector3(2420, 0, 0);
       const toward = new THREE.Vector3(0, 400, 0).sub(puff).normalize();
+      // Isolate the wider overlap brush. Keep silhouette paint active in
+      // both frames so it cannot pass this check on its own.
+      picture.clouds.textureScale = 1;
+      camera.position.copy(puff).addScaledVector(toward, -1750);
+      camera.lookAt(puff);
+      picture.playerAt(...camera.position.toArray(), false);
+      BRUSHWORK.value = 0;
+      const bare = bankPaint(1);
+      BRUSHWORK.value = preset.brushwork;
+      const rim = bankPaint(1);
+      const farDepth = new Uint16Array(w * h * 4);
+      renderer.readRenderTargetPixels(picture.clouds.ballRT, 0, 0, w, h, farDepth, undefined, 1);
+      let distant = 0, farStrong = 0, inside = 0;
+      for (let y = h / 2 - 80; y < h / 2 + 80; y++) for (let x = w / 2 - 80; x < w / 2 + 80; x++) {
+        const i = 4 * (y * w + x);
+        if (farDepth[i + 3] !== full) continue;
+        const delta = Math.abs(luma(rim, i) - luma(bare, i));
+        if (delta <= 2) continue;
+        distant++;
+        if (delta > 5) farStrong++;
+        let lo = Infinity, hi = 0;
+        for (let a = -12; a <= 12; a += 2) for (let b = -12; b <= 12; b += 2) {
+          const d = THREE.DataUtils.fromHalfFloat(farDepth[i + 4 * (a * w + b)]);
+          lo = Math.min(lo, d);
+          hi = Math.max(hi, d);
+        }
+        if (hi - lo < 60) inside++;
+      }
+      output.textContent += `${name} distant overlap strokes  ${distant > 40 && !inside && gl.getError() === gl.NO_ERROR ? 'PASS' : 'FAIL'}  ${farStrong}/${distant} strong marks, ${inside} interior marks\n`;
+      picture.clouds.textureScale = scale;
       camera.position.copy(puff).addScaledVector(toward, -610);
       camera.lookAt(puff);
       picture.playerAt(...camera.position.toArray(), false);

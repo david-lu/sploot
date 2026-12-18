@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { Quality } from '../quality';
 import { EDGE_LAYER, SEE_THROUGH_LAYER } from '../takram';
 import { SOLDIER_LAYER } from '../actorShadows';
 import { EDGE_UNIFORMS, wallSurfaces } from '../city';
@@ -7,6 +8,7 @@ import type { SchoolLight } from '../fishLight';
 import { type Drawable, Geometry, Kind, kindOf, layouts } from './geometry';
 import { Textures, volume } from './textures';
 import { charcoalSurfaces, paper } from '../charcoal';
+import { OUTPOST_FINISHES } from '../outpostFinish';
 import { brushTexture } from '../brushstroke';
 import { leafBrush } from '../garden';
 import { plasterTexture, stippleTexture, washField } from '../plaster';
@@ -26,6 +28,8 @@ interface Binding {
   view: GPUTextureView;
   mask: GPUTextureView;
   bump: GPUTextureView;
+  relief: GPUTextureView;
+  stroke?: GPUSampler;
   sampler: GPUSampler;
 }
 interface Item {
@@ -45,6 +49,7 @@ const opaqueFirst = (a: Item, b: Item) => a.mesh.renderOrder - b.mesh.renderOrde
 const transparentLast = (a: Item, b: Item) => a.mesh.renderOrder - b.mesh.renderOrder || b.distance - a.distance;
 
 export class SceneDraw {
+  outpostDabs!: GPUTextureView;
   private emptySchools?: GPUBuffer;
   schools?: { pipeline: GPUComputePipeline; light: SchoolLight; centres: GPUBuffer; samples: GPUBuffer; output: GPUBuffer; group: GPUBindGroup };
   private readonly wash: GPUTextureView;
@@ -70,10 +75,13 @@ export class SceneDraw {
   private cursor = 0;
   private fast = false;
   private cachedSun = false;
-  setLighting(enabled: boolean, cachedSun: boolean) {
-    if (enabled === this.fast && cachedSun === this.cachedSun) return;
+  private effectAA = true;
+  setQuality(q: Quality) {
+    const fast = !q.fullShading, cachedSun = !q.perPixelAir, effectAA = q.effectAA === 4;
+    if (fast === this.fast && cachedSun === this.cachedSun && effectAA === this.effectAA) return;
     this.cachedSun = cachedSun;
-    this.fast = enabled;
+    this.fast = fast;
+    this.effectAA = effectAA;
     this.warmWorld();
   }
   mask = false;
@@ -106,7 +114,9 @@ export class SceneDraw {
       { binding: 8, visibility: vertex | fragment, texture: { viewDimension: '3d' } },
       { binding: 9, visibility: fragment, texture: {} },
     ];
-    this.pencilMaterial = device.createBindGroupLayout({ entries: common });
+    this.pencilMaterial = device.createBindGroupLayout({
+      entries: [...common, { binding: 10, visibility: fragment, sampler: {} }],
+    });
     this.material = device.createBindGroupLayout({
       entries: [
         ...common,
@@ -215,6 +225,7 @@ export class SceneDraw {
     const pencil = entryPoint === 'pencilColour' || entryPoint === 'pencilDepth';
     const bolt = entryPoint === 'boltColour';
     const transparent = pencil || bolt || entryPoint === 'effectColour' || entryPoint === 'particleColour';
+    const single = transparent && !pencil && !this.effectAA;
     const shaded = (pencil && !depthOnly) || entryPoint === 'meshColour' || entryPoint === 'effectColour';
     const cachedSun = this.cachedSun && shaded && (pencil || entryPoint === 'meshColour');
     const key =
@@ -223,6 +234,7 @@ export class SceneDraw {
       entryPoint +
       (shaded && this.fast ? ' fast' : '') +
       (cachedSun ? ' sun' : '') +
+      (single ? ' 1x' : '') +
       (lines ? ' lines' : '') +
       (additive ? '+' : '');
     let pipeline = this.pipelines.get(key);
@@ -240,15 +252,15 @@ export class SceneDraw {
         vertex: { module, entryPoint: pencil ? 'pencilVertex' : bolt ? 'boltVertex' : 'meshVertex', buffers: layouts },
         fragment: {
           module,
-          entryPoint,
+          entryPoint: bolt && single ? 'boltSingle' : entryPoint,
           constants: shaded
             ? { translucent: +transparent, fastLighting: +this.fast, cachedSun: +cachedSun }
             : undefined,
           targets: [{ format: 'rgba16float', blend, writeMask: depthOnly ? 0 : GPUColorWrite.ALL }],
         },
         primitive: { cullMode, topology: lines ? 'line-list' : 'triangle-list' },
-        multisample: { count: pencil ? 1 : 4 },
-        depthStencil: pencil
+        multisample: { count: pencil || single ? 1 : 4 },
+        depthStencil: single ? undefined : pencil
           ? { format: 'depth32float', depthWriteEnabled: depthOnly, depthCompare: depthOnly ? 'greater' : 'equal' }
           : { format: 'depth32float', depthWriteEnabled: !transparent, depthCompare: 'greater-equal' },
       });
@@ -267,6 +279,7 @@ export class SceneDraw {
         for (const material of materials) {
           this.textures.view(material.map);
           this.textures.view(material.alphaMap);
+          this.textures.view(material.normalMap);
         }
       });
   }
@@ -352,21 +365,26 @@ export class SceneDraw {
     const bones = this.geometry.bones(mesh);
     const view = this.textures.view(map);
     const sampler = this.textures.sampler(map);
-    const charcoal = charcoalSurfaces.has(material);
+    const surface = charcoalSurfaces.get(material);
+    const charcoal = surface !== undefined;
+    const outpost = typeof surface === 'object';
+    const pencil = item.kind === Kind.Pencil;
+    const stroke = pencil ? this.textures.sampler(EDGE_UNIFORMS.strokeMap.value) : undefined;
     const mask = this.textures.view(
       item.kind === Kind.Particle
         ? material.uniforms?.tBillows.value
-        : item.kind === Kind.Pencil
-          ? (EDGE_UNIFORMS.strokeMap.value ?? undefined)
+        : pencil
+          ? EDGE_UNIFORMS.strokeMap.value
           : (leafBrush.get(material) ?? material.alphaMap)
     );
     const bump = this.textures.view(charcoal ? paper.value : material.normalMap);
+    const wall = wallSurfaces.get(material);
+    const relief = this.textures.view(outpost ? material.normalMap : wall && plasterTexture());
     let cache = this.bindings.get(material);
     if (!cache) this.bindings.set(material, (cache = new WeakMap()));
     const old = cache.get(bones);
-    if (old && old.view === view && old.mask === mask && old.bump === bump && old.sampler === sampler) return old.group;
-    const wall = wallSurfaces.get(material);
-    const pencil = item.kind === Kind.Pencil;
+    if (old && old.view === view && old.mask === mask && old.bump === bump && old.sampler === sampler &&
+        old.relief === relief && old.stroke === stroke) return old.group;
     const group = bind(
       this.device,
       pencil ? this.pencilMaterial : this.material,
@@ -375,14 +393,16 @@ export class SceneDraw {
       view,
       sampler,
       mask,
-      this.textures.shelter(wall?.shelter.texture),
-      this.textures.view(charcoal ? brushTexture() : wall?.shelter.garden.map),
+      // Outposts reuse the wall volume and plaster slots for pigment
+      // and tangent-space relief. Keep the charcoal paper in its own slot.
+      outpost ? this.outpostDabs : this.textures.shelter(wall?.shelter.texture),
+      this.textures.view(charcoal || item.kind === Kind.Plant ? brushTexture() : wall?.shelter.garden.map),
       bump,
       this.wash,
-      this.textures.view(wall && plasterTexture()),
-      ...(pencil ? [] : [this.textures.view(wall && stippleTexture()), { buffer: this.schoolBuffer() }])
+      relief,
+      ...(stroke ? [stroke] : [this.textures.view(wall && stippleTexture()), { buffer: this.schoolBuffer() }])
     );
-    cache.set(bones, { group, view, sampler, mask, bump });
+    cache.set(bones, { group, view, sampler, mask, bump, relief, stroke });
     return group;
   }
 
@@ -452,8 +472,17 @@ export class SceneDraw {
     const defines = material.defines ?? {};
     d[at + 56] = +(surface !== undefined);
     d[at + 57] = +(surface === 'hair');
-    d[at + 58] = surface === 'portrait' ? 1 : surface && /^(skin|feet|face)$/.test(surface) ? 0.72 : 0;
+    d[at + 58] = surface === 'portrait' ? 1 : typeof surface === 'string' && /^(skin|feet|face)$/.test(surface) ? 0.72 : 0;
     d[at + 59] = surface === 'metal' ? 1 : surface === 'prop' ? 2 : 0;
+    if (typeof surface === 'object') {
+      const finish = OUTPOST_FINISHES[surface.paint];
+      d[at + 59] = 3;
+      finish.tint.toArray(d, at + 40);
+      d[at + 43] = finish.grey;
+      d[at + 44] = finish.brush;
+      d[at + 45] = +surface.edges;
+      d[at + 47] = material.normalMap ? (material.normalScale?.x ?? 1) : 0;
+    }
     d[at + 60] = 'CHARCOAL_WHALE' in defines ? 2 : +('CHARCOAL_WALRUS' in defines);
     d[at + 61] = +('CHARCOAL_PLAYER' in defines);
     d[at + 62] = +material.vertexColors;

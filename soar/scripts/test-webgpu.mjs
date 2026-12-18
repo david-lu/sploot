@@ -55,6 +55,9 @@ async function startCity(query, expected, hideGPU, quality, w, h) {
       control.dispatchEvent(new Event('change', { bubbles: true }));
       if (control.value !== value) throw new Error('Could not select ' + value);
     };
+    if (element('Quality preset').value !== 'Medium' || element('WebGPU atmosphere').value !== 'Cached') {
+      throw Error('Fresh city should default to Medium with cached atmosphere');
+    }
     if (element('Quality preset').value !== quality) select('Quality preset', quality);
     if (element('Adaptive resolution').checked) element('Adaptive resolution').click();
     let time = performance.now();
@@ -191,6 +194,31 @@ async function checkLasers(page, backend) {
     checks.push(red(-0.25, 0.055) && !red(-3, 0.055) && !red(1, 0.055));
     draw(ray.clone().set(1, 0, 0), 1);
     checks.push(red(-3, 0.055) && !red(1, 0.055));
+    if (renderer.device) {
+      // Put a real equipment case between the camera and a head-on bolt.
+      // At 1x there is no hardware depth attachment to hide the laser.
+      const { scene, sceneDraw } = soar.picture;
+      const chest = scene.getObjectByName('Rooftop stations').getObjectByName('chest');
+      const normal = chest.material.normalMap;
+      const textures = sceneDraw.textures.cached;
+      if (!textures.has(normal)) throw Error('Missing rooftop normal map during warmup');
+      const geometry = chest.geometry.clone().deleteAttribute('fade');
+      const cover = new chest.constructor(geometry, chest.material, 1);
+      cover.position.copy(ray).multiplyScalar(4);
+      cover.position.y -= 0.4;
+      cover.position.applyMatrix4(camera.matrixWorld);
+      cover.quaternion.copy(camera.quaternion);
+      scene.add(cover);
+      draw(ray.clone().negate(), 1);
+      checks.push(!red(0.105, 0));
+      // A changed relief map must refresh the binding even when the
+      // albedo and charcoal paper are unchanged.
+      normal.needsUpdate = true;
+      draw(ray.clone().negate(), 1);
+      if (textures.get(normal).version !== normal.version) throw Error('Stale rooftop normal map');
+      scene.remove(cover);
+      geometry.dispose();
+    }
     soar.timeScale = speed;
     return checks;
   });
@@ -198,6 +226,7 @@ async function checkLasers(page, backend) {
   assert.ok(results[1], backend + ' diagonal laser should have a rounded red tip');
   assert.ok(results[2], backend + ' new laser should start at the muzzle');
   assert.ok(results[3], backend + ' laser wake should trail the projectile');
+  if (results.length > 4) assert.ok(results[4], backend + ' laser should be hidden behind equipment');
 }
 
 async function city(query, expected, hideGPU = false) {
@@ -205,7 +234,14 @@ async function city(query, expected, hideGPU = false) {
   await page.evaluate(() => advance(4));
   const size = () => page.evaluate(() => [soar.renderer.domElement.width, soar.renderer.domElement.height]);
   assert.deepEqual(await size(), [width, height]);
+  const label = expected === 'webgpu' ? 'WebGPU' : 'WebGL';
+  assert.equal(await page.locator('#renderer-name').textContent(), label);
   await checkLasers(page, expected);
+  if (expected === 'webgpu') {
+    await page.evaluate(() => { select('Quality preset', 'Medium'); advance(3); });
+    await checkLasers(page, 'webgpu 1x');
+    await page.evaluate(() => { select('Quality preset', 'High'); advance(3); });
+  }
 
   async function measure(view) {
     if (!benchmark || hideGPU) return;
@@ -323,14 +359,39 @@ async function city(query, expected, hideGPU = false) {
     }
   }
 
+  // The pause menu and the debug panel share the same saved toggle.
+  await page.evaluate(() => {
+    document.querySelector('#setting-fps').click();
+    advance(34);
+  });
+  assert.equal(await page.locator('#fps').isVisible(), true);
+  assert.ok((await page.locator('#fps').textContent()).startsWith(label + ' · '));
+  await page.evaluate(() => document.querySelector('#setting-fps').click());
+  assert.equal(await page.locator('#fps').isVisible(), false);
+
   if (expected === 'webgpu') {
     await page.setViewportSize({ width: 1580, height: 720 });
+    await page.waitForFunction(() => soar.renderer.domElement.width === 1280 && soar.renderer.domElement.height === 720);
     await page.evaluate(async () => {
+      const { renderer } = soar;
+      const { pageWidth, pageHeight } = renderer;
+      const initialRatio = renderer.getPixelRatio();
+      const limit = renderer.device.limits.maxTextureDimension2D;
+      renderer.setDrawingBufferSize(limit, 64, 2);
+      if (renderer.domElement.width !== limit || renderer.domElement.height !== 64 || renderer.getPixelRatio() !== 1) {
+        throw Error('Oversized WebGPU surface did not fit the device');
+      }
+      renderer.setSize(512, 64, false);
+      if (renderer.getPixelRatio() !== 2) throw Error('Lost sharpness after resizing');
+      renderer.setDrawingBufferSize(pageWidth, pageHeight, initialRatio);
       select('Style preset', 'Rain');
       for (const quality of ['Low', 'Medium', 'High', 'Ultra']) {
         select('Quality preset', quality);
         advance(3);
-        if (quality === 'Medium' || quality === 'High') {
+        const smooth = quality === 'High' || quality === 'Ultra';
+        if (soar.picture.sceneDraw.effectAA !== smooth) throw Error(quality + ' ignored effect smoothing');
+        if (soar.picture.sized.fast !== (quality !== 'Ultra')) throw Error(quality + ' used the wrong atmosphere');
+        if (quality !== 'Low') {
           // Hold the camera still and change only the raster scale. Both
           // lighting paths must keep the same puffs at every mesh level.
           const { renderer, picture } = soar;
@@ -343,6 +404,25 @@ async function city(query, expected, hideGPU = false) {
           if (!full.some(Boolean) || full.some((n, i) => n !== reduced[i])) {
             throw Error(quality + ' changed puff selection during adaptive resolution');
           }
+          // On a 2x display only the native-cloud option should enlarge
+          // the cloud pass. Changing it must not resize the world.
+          const clouds = picture.clouds;
+          const { sharp, meshPixelRatio } = clouds;
+          clouds.meshPixelRatio = 2;
+          renderer.setPixelRatio(2);
+          for (const native of [false, true]) {
+            clouds.sharp = native;
+            picture.render(0);
+            const { width, height, cloud } = picture.sized;
+            const scale = native ? 2 : 1;
+            if (width !== 2560 || height !== 1440 || cloud.width !== 1280 * scale || cloud.height !== 720 * scale) {
+              throw Error(`${quality} with native clouds ${native} drew ${width}×${height} and clouds ${cloud.width}×${cloud.height}`);
+            }
+            if (!native && full.some((n, i) => n !== clouds.ballCounts[i])) {
+              throw Error(quality + ' used native puff detail for page-resolution clouds');
+            }
+          }
+          Object.assign(clouds, { sharp, meshPixelRatio });
           renderer.setPixelRatio(ratio);
           picture.render(0);
         }
@@ -359,7 +439,24 @@ async function city(query, expected, hideGPU = false) {
     assert.ok(await page.evaluate(() => soar.picture.clouds.ballCounts.some((n) => n > 0)));
     assert.equal(await page.evaluate(() => soar.renderer.domElement.dataset.renderer), 'webgpu');
 
-    await checkRecovery(page, () => page.waitForFunction(() => window.tick && window.soar && !document.querySelector('#loading')));
+    const ready = () => page.waitForFunction(() => window.tick && window.soar && !document.querySelector('#loading'));
+    // An old Medium save upgrades once. The same combination chosen by
+    // the player after migration must survive both recovery and reload.
+    await page.evaluate(() => {
+      select('Quality preset', 'Medium');
+      const saved = JSON.parse(localStorage.getItem('soar.options'));
+      delete saved.qualityRev;
+      saved.quality.perPixelAir = true;
+      localStorage.setItem('soar.options', JSON.stringify(saved));
+    });
+    await page.reload();
+    await ready();
+    const atmosphere = page.locator('[aria-label="WebGPU atmosphere"]');
+    assert.equal(await atmosphere.inputValue(), 'Cached');
+    // The Image controls start in a collapsed section.
+    await atmosphere.selectOption('Per pixel', { force: true });
+    await checkRecovery(page, ready);
+    assert.equal(await atmosphere.inputValue(), 'Per pixel');
   }
   await page.close();
 }
@@ -371,8 +468,8 @@ async function capture(backend, quality) {
   const page = await startCity('&renderer=' + backend, backend, false, quality, clip.width, clip.height);
   const frames = [];
   async function snapshot(name, edges = false) {
-    const state = await page.evaluate(async () => {
-      advance(6);
+    const state = await page.evaluate(async (name) => {
+      if (name !== 'Rooftop tanks') advance(6);
       await drain();
       const { camera, picture, renderer } = soar;
       return {
@@ -382,7 +479,7 @@ async function capture(backend, quality) {
         width: renderer.domElement.width,
         height: renderer.domElement.height,
       };
-    });
+    }, name);
     assert.equal(state.renderer, backend);
     assert.deepEqual([state.width, state.height], [clip.width, clip.height]);
     const screenshot = async () => (await page.screenshot({ clip })).toString('base64');
@@ -417,7 +514,19 @@ async function capture(backend, quality) {
       dry = await without('foldWash');
       sharp = await without('softEdge');
     }
-    frames.push({ name, state, png, debug, dry, sharp });
+    let bare;
+    if (backend === 'webgpu' && name === 'Rooftop tanks') {
+      await page.evaluate(async () => {
+        const { BRUSHWORK } = await import('/src/brushstroke.ts');
+        const amount = BRUSHWORK.value;
+        BRUSHWORK.value = 0;
+        soar.picture.render(0);
+        BRUSHWORK.value = amount;
+        await drain();
+      });
+      bare = await screenshot();
+    }
+    frames.push({ name, state, png, debug, dry, sharp, bare });
   }
   async function move(y, heading, relative = false) {
     await page.evaluate(
@@ -452,6 +561,18 @@ async function capture(backend, quality) {
         await snapshot([style, y + 'm', dir ? 'away' : 'toward'].join(' '));
       }
   }
+  await page.evaluate(async () => {
+    select('Style preset', 'Clear day');
+    const { goTo, camera, picture } = soar;
+    goTo({ pos: [-55.9, 693.2, -299.4], noclip: true, vel: [0, 0, 0] });
+    advance(15);
+    camera.position.set(-55.9, 697.2, -299.4);
+    camera.lookAt(-51.1, 695, -303.1);
+    camera.updateMatrixWorld();
+    picture.render(0);
+    await drain();
+  });
+  await snapshot('Rooftop tanks');
   await page.close();
   return frames;
 }
@@ -487,7 +608,17 @@ async function compareViews(quality) {
           bitmap.close();
           pixels.push(ctx.getImageData(0, 0, canvas.width, canvas.height).data);
         }
-        const [a, b, redA, redB, dry, sharp] = pixels;
+        const [a, b, redA, redB, dry, sharp, bare] = pixels;
+        if (bare) {
+          // Both painted cylinders fill this crop. The sky and roof also
+          // react to brushwork, so avoid measuring either of them.
+          let marks = 0;
+          for (let y = 266; y < 392; y++) for (let x = 530; x < 776; x++) {
+            const i = 4 * (y * canvas.width + x);
+            if (Math.abs(b[i] - bare[i]) > 8) marks++;
+          }
+          if (marks < 1500) throw Error('Missing rooftop pigment (' + marks + ' changed pixels)');
+        }
         if (dry) {
           let marks = 0;
           for (let y = 347; y < 441; y++) {
@@ -527,7 +658,7 @@ async function compareViews(quality) {
         if (redA && count < 1000) throw Error('Missing building pencil strokes');
         return sum / (count * 3);
       },
-      [a.png, b.png, a.debug, b.debug, b.dry, b.sharp]
+      [a.png, b.png, a.debug, b.debug, b.dry, b.sharp, b.bare]
     );
     console.log(a.name, error.toFixed(2));
     if (a.debug) assert.ok(error < 15, 'Building edge colours diverged from WebGL');

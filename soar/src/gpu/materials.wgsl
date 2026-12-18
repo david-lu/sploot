@@ -384,6 +384,46 @@ fn whalePaint(v: Surface) -> vec3f {
   }
   return max(paint,vec3f(0));
 }
+// Project the same two brush scales, weathering and dry seams as
+// outpostFinish.ts. Use local metres so paint follows the moving parts.
+fn outpostBrush(p: vec3f, w: vec3f, turn: mat2x2f) -> vec2f {
+  return actorStroke(turn*p.zy)*w.x+actorStroke(turn*p.xz)*w.y+actorStroke(turn*p.xy)*w.z;
+}
+fn outpostPaint(v: Surface, albedo: vec3f, w: vec3f) -> vec3f {
+  let value = dot(albedo,vec3f(.27,.63,.1));
+  var base = mix(albedo,vec3f(value),draw.fx.w)*draw.fx.rgb;
+  var amount = f.material.x*draw.params.x;
+  if draw.features.w==0. {
+    base *= mix(vec3f(.84,.91,1.02),vec3f(1.12,1.06,.92),v.extent.z);
+    amount *= 1.-.28*smoothstep(.36,.56,value);
+  }
+  let p = v.paper/2.4;
+  let q = p*.143+v.extent;
+  let broad = outpostBrush(q,w,mat2x2f(.97,-.24,.24,.97));
+  let fleck = outpostBrush(2.36*q+.37,w,mat2x2f(.76,.65,-.65,.76));
+  let pool = textureSample(shelter,repeatLinear,q*1.24).r-.5;
+  let load = broad.r+.37*fleck.r+.42*pool;
+  let warm = broad.g+.33*fleck.g;
+  let foot = 1.-smoothstep(0.,.84,p.y+.62*load);
+  let under = base*vec3f(.68,.76,.86)+vec3f(.021,.028,.039);
+  let body = mix(under,base,.63+.26*w.y);
+  var paint = mix(body,under*.69,.78*smoothstep(.04,.151,-load));
+  paint = mix(paint,body*1.24+vec3f(.061,.061,.045),.80*smoothstep(.051,.146,load));
+  paint *= 1.+vec3f(.19,.02,-.19)*smoothstep(-.16,.18,warm)+vec3f(-.15,0,.18)*smoothstep(.04,.18,-warm);
+  let run = outpostBrush(q*vec3f(2.6,1.4,2.6),w,mat2x2f(.03,1.,-1.,.03));
+  let rust = smoothstep(.213,.35,run.g*(1.-w.y)-.42*load+.12*foot);
+  paint = mix(paint,vec3f(.201,.096,.052)*(.87+run.r),rust*.65)*(1.-.34*foot);
+  if draw.params.y>0. {
+    let dist = min(min(v.uv1.x,v.uv1.y),min(v.face.x,v.face.y));
+    let width = max(.004,.045+.086*fleck.r+.07*broad.g);
+    let line = 1.-smoothstep(0.,width,dist);
+    let dry = smoothstep(.02,.19,fleck.g+.5*broad.r);
+    let steel = smoothstep(.044,.18,value);
+    paint *= mix(.73,1.,smoothstep(0.,width*2.6,dist));
+    paint = mix(paint,vec3f(.54,.49,.35),line*dry*(.19+.42*steel));
+  }
+  return max(vec3f(.003),mix(body,paint,amount));
+}
 fn actorPaint(v: Surface, base: vec3f, w: vec3f) -> vec3f {
   if draw.features.x==1. {
     var p = v.paper/2.4;
@@ -397,6 +437,7 @@ fn actorPaint(v: Surface, base: vec3f, w: vec3f) -> vec3f {
     let tint = vec3f(.54,.58,.64)*wash.x+vec3f(.32,.05,-.29)*wash.y;
     return base*max(vec3f(.21),1.+load*tint);
   }
+  if draw.charcoal.w==3. { return outpostPaint(v,base,w); }
   if draw.charcoal.w==1. {
     let olive = smoothstep(0.,.12,(base.g-max(base.r,base.b))/max(.001,base.g));
     return mix(base,vec3f(dot(base,luma)),.62*olive);
@@ -464,10 +505,18 @@ fn charcoal(v: Surface, n: vec3f, eye: vec3f, albedo: vec3f, occluded: f32) -> v
   return c*max(.035,graphite*(1.-edge));
 }
 fn plantPaint(v: Surface) -> vec4f {
-  if v.uv1.x>=2.5 { return v.colour; }
   let t = saturate(v.uv.x);
   let side = clamp(v.uv.y,-1.,1.);
   let blade = v.uv1.x<1.5;
+  // Match the strip coordinates and width filter in garden.ts.
+  var pigment = vec3f(1.);
+  if (blade || (v.uv1.x>2.5 && v.uv1.x<5.5)) && v.root.z>1.5 && f.material.x>0. {
+    let at = vec2f(.82*t,.19*side)+v.uv1.y*vec2f(.37,.61);
+    let ink = textureSampleLevel(garden,repeatLinear,at,max(0.,log2(96./v.root.z))).rg-.5;
+    let amount = f.material.x*smoothstep(1.5,8.,v.root.z);
+    pigment += amount*(1.38*ink.r+vec3f(.64,.12,-.42)*ink.g);
+  }
+  if v.uv1.x>=2.5 { return vec4f(v.colour.rgb*pigment,v.colour.a); }
   var base = max(mix(vec3f(dot(v.paper,luma)),v.paper,f.wall.y),vec3f(0))*.93;
   let height = max(v.root.x,0.)+select(0.,.40*t,blade);
   var alpha = mix(.16,1.,smoothstep(0.,.11,height));
@@ -479,7 +528,7 @@ fn plantPaint(v: Surface) -> vec4f {
     let stroke = textureSampleLevel(mask,clampLinear,uv,lod).rg;
     alpha *= mix(1.,stroke.r,1.-smoothstep(.09,.44,pixel));
     shadow = stroke.g;
-    base *= 1.+v.colour.rgb*mix(t,t*t,.7);
+    base *= (1.+v.colour.rgb*mix(t,t*t,.7))*pigment;
   }
   if f.material.z>0. {
     let pull = .26*f.sun.xz;

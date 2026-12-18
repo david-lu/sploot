@@ -266,6 +266,10 @@ struct PuffVertex {
   @location(6) lighting: vec4f,
   @location(7) pressure: vec4f,
 }
+// Broad joins remain visible beyond the reach of the fine fold texture.
+fn puffJoin(metres: f32) -> f32 {
+  return 1.-smoothstep(250.,2600.,metres);
+}
 fn nearby(metres: f32) -> f32 {
   return 1.-smoothstep(f.transition.x, max(f.transition.y, f.transition.x+.01), metres);
 }
@@ -503,8 +507,8 @@ fn cloudPaint(v: PuffVertex, ray: vec3f, dist: f32, foot: f32) -> CloudPigment {
   let base = v.bank.y*(1.-smoothstep(-.63,-.18,v.form.y))*f.transition.w;
   // Share the slope and the rim across touching puffs. On the low deck,
   // read a finer patch of the field to keep its shallow folds visible.
-  let close = f.transition.w*(1.-smoothstep(175.,670.,dist));
-  let sea = close*deck;
+  let close = f.transition.w*puffJoin(dist);
+  let sea = f.transition.w*(1.-smoothstep(215.,655.,dist))*deck;
   let merge = close*(1.-smoothstep(.65,1.,v.bank.w))*max(f.cloud.z,nearby(dist));
   let joint = mix(mix(.53,.21,deck)*close,1.,merge);
   var nb = ns;
@@ -692,6 +696,14 @@ fn dapple(world: vec3f, unit: f32, foot: f32, soft: f32) -> f32 {
   let drops = textureSampleLevel(dabs,repeatLinear,p.zxy*2.41+.17,lod+1.08).r;
   return .72*pools+.28*drops;
 }
+// Blend fixed scales on each puff before MSAA mixes different depths.
+fn puffPigment(p: vec3f, unit: f32, foot: f32, soft: f32, dist: f32) -> f32 {
+  let fine = dapple(p,unit,foot,soft);
+  if dist<=540. { return fine; }
+  let broad = dapple(p,unit*.34,foot,soft);
+  let ink = saturate(.5+1.85*(broad-.5));
+  return mix(fine,ink,smoothstep(540.,1750.,dist));
+}
 fn brushDrag(p: vec3f, n: vec3f, foot: f32, sun: f32, beam: f32, bounce: f32) -> f32 {
   var drag = 0.;
   let strength = f.awayBounce.w*(1.-smoothstep(1.8,6.5,foot));
@@ -751,7 +763,7 @@ fn strokePressure(v: PuffVertex, n: vec3f, dist: f32, foot: f32, deck: f32, sun:
     let unit = .009*(1.+(size-.5)*1.25*f.edgeBrush.z)/(f.pigment.y*f.edgeBrush.x);
     moisture = wetness(v.p,f.edgeWash.w);
     breadth = bleedScale(v.p);
-    pigment = dapple(v.p,unit,foot,f.edgeWash.w*(1.-smoothstep(.51,.76,moisture)));
+    pigment = puffPigment(v.p,unit,foot,f.edgeWash.w*(1.-smoothstep(.51,.76,moisture)),dist);
     sheenDabs = f.folds.z*(2.*smoothstep(.34,.66,pigment)-1.);
     let close = 1.-smoothstep(215.,655.,dist);
     if close>0. {
@@ -787,7 +799,7 @@ fn cachedMarks(p: vec3f, dist: f32, signal: vec4f) -> vec4f {
   let breadth = bleedScale(p);
   let unit = .009*(1.+(signal.g-.5)*1.25*f.edgeBrush.z)/(f.pigment.y*f.edgeBrush.x);
   let soft = f.edgeWash.w*(1.-smoothstep(.51,.76,moisture));
-  var pigment = dapple(p,unit,foot,soft);
+  var pigment = puffPigment(p,unit,foot,soft,dist);
   if dist<655. {
     let close = 1.-smoothstep(215.,655.,dist);
     let fine = unit*4.5;

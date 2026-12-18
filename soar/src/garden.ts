@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { maskBuildingLines } from './actorShadows';
 import { uploadPrefix } from './uploads';
-import { leafStrokes, STROKE_ROWS } from './brushstroke';
+import { brushTexture, leafStrokes, STROKE_ROWS } from './brushstroke';
 import { surfaceShadows } from './shadowColour';
 import { random } from './world';
 import { PART, plantGeometry, type Plant } from './gardenPlants';
@@ -258,6 +258,7 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
   material.onBeforeCompile = shader => {
     surfaceShadows(shader);
     shader.uniforms.washField = washField;
+    shader.uniforms.leafPaint = { value: brushTexture() };
     shader.uniforms.buildingSpecular = { value: 0 }; // moss is matte
     shader.uniforms.saturation = saturation;
     shader.uniforms.plantShadows = shadows;
@@ -272,7 +273,7 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
       centroid varying vec3 vRoot; // attachment height, distance fade, blade width in pixels
     `;
     shader.fragmentShader = varyings + /* glsl */ `
-      uniform sampler2D leafStroke;
+      uniform sampler2D leafStroke, leafPaint;
       uniform float saturation;
       uniform bool plantShadows;
       ${ROOT_LIGHT}
@@ -304,6 +305,14 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
             float shade = stemShade * vRoot.y * (1. - smoothstep(0., 0.25, vRoot.x));
             diffuseColor.rgb *= rootLight(vec2(0.), shadowSun, castStrength, shade);
           }
+        }
+        // Carry the brush along the bent strip. Fade the fine strokes
+        // with projected width before they can shimmer on distant leaves.
+        if ((blade || (part > 2.5 && part < 5.5)) && vRoot.z > 1.5 && brushwork > 0.) {
+          vec2 at = vec2(0.82 * t, 0.19 * side) + vStroke.w * vec2(0.37, 0.61);
+          vec2 ink = textureLod(leafPaint, at, max(0., log2(96. / vRoot.z))).rg - 0.5;
+          float amount = brushwork * smoothstep(1.5, 8., vRoot.z);
+          diffuseColor.rgb *= 1. + amount * (1.38 * ink.r + vec3(0.64, 0.12, -0.42) * ink.g);
         }
       `).replace('#include <normal_fragment_begin>', 'vec3 normal = normalize(vLeafNormal);')
       .replace('#include <lights_fragment_end>', /* glsl */ `

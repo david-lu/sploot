@@ -816,6 +816,11 @@ export class CloudsEffect extends Effect {
   /** Keep mesh detail at the chosen resolution while adaptive rendering resizes the buffers. */
   meshPixelRatio?: number;
 
+  meshRatio(pixelRatio: number) {
+    const requested = this.meshPixelRatio ?? pixelRatio;
+    return this.sharp ? requested : Math.min(1, requested);
+  }
+
   // Change mesh selection and the subdivision blend together. Colour,
   // depth, brush widths and all render targets stay at their normal size.
   private readonly detailScale = new THREE.Uniform(1);
@@ -1173,8 +1178,7 @@ export class CloudsEffect extends Effect {
     // A resolution step must not resize every puff, change its subdivision
     // and cull a different set of small folds in one frame. Only the brush
     // quads are measured in the current render target's pixels.
-    const ratio = this.meshPixelRatio ?? r.getPixelRatio();
-    const meshHeight = Math.max(1, Math.round(pageHeight * (this.sharp ? ratio : Math.min(1, ratio))));
+    const meshHeight = Math.max(1, Math.round(pageHeight * this.meshRatio(r.getPixelRatio())));
     const projection = 0.5 * cam.projectionMatrix.elements[5];
     const focal = meshHeight * projection;
     this.ballMat.uniforms.meshHeight.value = meshHeight;
@@ -1525,6 +1529,11 @@ const WATERCOLOUR_GLSL = /* glsl */ `
   }`;
 
 const CLOSE_PAINT_GLSL = /* glsl */ `
+  // Broad joins are visible across the valley. The much finer dry
+  // brush still belongs on the nearest folds.
+  float puffJoin(float metres) {
+    return 1.0 - smoothstep(250.0, 2600.0, metres);
+  }
   float closePaint(float metres) {
     return 1.0 - smoothstep(215.0, 655.0, metres);
   }`;
@@ -1790,8 +1799,8 @@ const BALL_FRAG = /* glsl */ `
     float base = vSuspended * (1.0 - smoothstep(-0.63, -0.18, form.y)) * puffBlend;
     // Share the slope and rim across touching puffs. On the low deck,
     // read a finer patch of the field to keep its shallow folds visible.
-    float close = puffBlend * (1.0 - smoothstep(175.0, 670.0, fragD));
-    float sea = close * deck;
+    float close = puffBlend * puffJoin(fragD);
+    float sea = puffBlend * closePaint(fragD) * deck;
     float joint = mix(0.53, 0.21, deck) * close;
     float merge = 0.0;
     #ifndef SKIP_PIGMENT
@@ -1996,7 +2005,15 @@ const BALL_FRAG = /* glsl */ `
       float unit = 0.009 * (1.0 + (size - 0.5) * 1.25 * edgeBrush.z) / (textureScale * edgeBrush.x);
       moisture = wetness(vWorld, washVariation);
       breadth = bleedScale(vWorld);
-      pigmentLoad = dapple(vWorld, unit, foot, diffusion(moisture, washVariation));
+      float soft = diffusion(moisture, washVariation);
+      pigmentLoad = dapple(vWorld, unit, foot, soft);
+      // At range the fine texture filters to grey. Crossfade to broader
+      // world-fixed marks before resolve, keeping the brush on the puff.
+      if (fragD > 540.0) {
+        float broad = dapple(vWorld, unit * 0.34, foot, soft);
+        float ink = clamp(0.5 + 1.85 * (broad - 0.5), 0.0, 1.0);
+        pigmentLoad = mix(pigmentLoad, ink, smoothstep(540.0, 1750.0, fragD));
+      }
       // Keep round dabs in the glint even where close strokes take over.
       // The resolve admits this pressure only across a real colour break.
       sheenDabs = foldWash * (2.0 * smoothstep(0.34, 0.66, pigmentLoad) - 1.0);
@@ -2133,7 +2150,7 @@ const BALL_FIX_FRAG = /* glsl */ `
     // Reuse the resolved neighbourhood to soften small joins. Leave the
     // original coverage and both depths intact for contact and haze.
     if (outDist.a >= 0.999 && d.a >= 0.999) {
-      float blend = puffBlend * closePaint(outDist.x) * smoothstep(28.0, 74.0, outDist.x);
+      float blend = puffBlend * mix(closePaint(outDist.x), puffJoin(outDist.x), 0.5) * smoothstep(28.0, 74.0, outDist.x);
       #ifdef NEAR_PAINT
         blend *= nearbyDetail(outDist.x);
       #endif
@@ -2922,10 +2939,11 @@ const COMPOSITE_GLSL = /* glsl */ `
     #endif
     if (strength <= 0.0 || textureSize(tDabs, 0).x <= 1) return colour;
 
-    // Project a six-metre brush into the cloud buffer. Limit its reach
-    // during fly-throughs and filter away subpixel bristles in the distance.
+    // Keep a small readable stroke when the six-metre brush projects
+    // to only a couple of pixels. Let it taper away at the horizon.
     float footprint = 2.0 * ccProjInv[1][1] * metres / cloudSize.y;
-    float radius = min(0.045 * cloudSize.y, 6.0 * textureScale / max(footprint, 0.001)) * colourReach(data);
+    float minimum = 6.5 * (1.0 - smoothstep(2200.0, 3600.0, metres));
+    float radius = min(0.045 * cloudSize.y, max(minimum, 6.0 * textureScale / max(footprint, 0.001))) * colourReach(data);
     float opacity = colourStrokeOpacity * smoothstep(2.0, 7.0, radius) * smoothstep(48.0, 112.0, metres);
     if (opacity <= 0.0) return colour;
 
@@ -2972,7 +2990,15 @@ const COMPOSITE_GLSL = /* glsl */ `
     vec3 p = (ccViewInv[3].xyz + ray * metres) / textureScale;
     float lod = log2(max(1.0, footprint * float(textureSize(tDabs, 0).x) / (100.0 * textureScale)));
     float load = smoothstep(0.38, 0.67, textureLod(tDabs, p / 340.0, max(1.4, lod - 2.0)).r);
-    float pressure = contourPaint(p, across + 0.09 * log2(middle), lod);
+    float along = across + 0.09 * log2(middle);
+    float pressure = contourPaint(p, along, lod);
+    // Filter the tips as they shrink, then pick up wider bristles on
+    // the same colour break. Never rescale world coordinates in flight.
+    float farBrush = smoothstep(1.25, 3.0, footprint / textureScale);
+    if (farBrush > 0.0) {
+      float broad = contourPaint(p * 0.35, along, max(0.0, lod - 1.5));
+      pressure = mix(pressure, clamp(1.6 * broad, -1.0, 1.0), farBrush);
+    }
     float shift = pressure * mix(0.37, 0.66, load) * min(1.15, sqrt(1.5 * strength));
     float ink = smoothstep(-0.5, 0.5, across + shift);
     return mix(colour, base.rgb + mix(lo, hi, ink), opacity * min(1.0, 1.65 * strength));
@@ -3001,8 +3027,8 @@ const COMPOSITE_GLSL = /* glsl */ `
       inward += dir * (centre - d);
     }
     float gap = farthest - nearest;
-    float span = max(2.5, 0.025 * min(nearest, 300.0));
-    if (nearest >= 980.0 || gap <= span) return;
+    float span = max(max(2.5, 0.025 * min(nearest, 300.0)), 0.012 * nearest);
+    if (nearest >= 3000.0 || gap <= span) return;
     // Fade when a ring tap crosses the sky or two contours meet. A hard
     // switch here would remove the entire stroke as a single sample moves.
     strength *= smoothstep(0.4, 1.0, length(inward) / gap);
@@ -3030,7 +3056,7 @@ const COMPOSITE_GLSL = /* glsl */ `
     // range. Require a step concentrated at the root of the brush.
     // Use the front depth on both sides. Scaling each half by the
     // surface underneath it leaves a second rim behind the stroke.
-    strength *= smoothstep(28.0, 74.0, metres) * (1.0 - smoothstep(320.0, 980.0, metres));
+    strength *= smoothstep(28.0, 74.0, metres) * (1.0 - smoothstep(850.0, 3000.0, metres));
     #ifdef NEAR_PAINT
       strength *= nearbyDetail(metres);
     #endif
@@ -3051,6 +3077,10 @@ const COMPOSITE_GLSL = /* glsl */ `
     float load = mix(1.0, washCoverage(wet), washVariation);
     // Two shaded layers share a broad base even when the brush runs dry.
     width = mix(0.58, 1.15, shade) * mix(0.66 * shade, 1.0, width);
+    // Limit the physical width on distant puffs. A page-width stroke
+    // would otherwise reach across a whole small bank from both sides.
+    float foot = 2.0 * ccProjInv[1][1] * metres / cloudSize.y;
+    width *= min(1.0, 46.0 / max(radius * foot, 0.001));
     across /= width * mix(0.68, 1.0, load);
     strength *= mix(0.85 * shade, 1.0, smoothstep(0.0, 0.19, load)) * (1.0 - smoothstep(0.5, 0.94, abs(across)));
     if (strength <= overlap.z) return;

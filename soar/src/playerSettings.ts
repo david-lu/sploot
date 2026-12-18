@@ -29,6 +29,7 @@ export function playerSettings(dialog: HTMLDialogElement, canvas: HTMLCanvasElem
   const style = choices('#setting-style', Object.keys(SKIES));
   const quality = choices('#setting-quality', QUALITY_NAMES);
   const adaptive = dialog.querySelector<HTMLInputElement>('#setting-adaptive')!;
+  const fps = dialog.querySelector<HTMLInputElement>('#setting-fps')!;
   const size = dialog.querySelector('#render-size')!;
   // The buffer can change independently of the window when frame pacing kicks in.
   const showSize = () => { size.textContent = `${canvas.width} × ${canvas.height}`; };
@@ -51,6 +52,7 @@ export function playerSettings(dialog: HTMLDialogElement, canvas: HTMLCanvasElem
       if (preset) applyQuality(options, preset);
     }
     if (target === adaptive) options.adaptiveSharpness = adaptive.checked;
+    if (target === fps) options.fps = fps.checked;
     if (target === ambient && validAmbientSound(ambient.value)) options.ambientSound = ambient.value;
     if (target === sound) options.sound = sound.checked;
     if (target === volume) options.volume = volume.valueAsNumber / 100;
@@ -63,6 +65,7 @@ export function playerSettings(dialog: HTMLDialogElement, canvas: HTMLCanvasElem
     style.value = currentLook(options);
     quality.value = currentQuality(options);
     adaptive.checked = options.adaptiveSharpness;
+    fps.checked = options.fps;
     ambient.value = options.ambientSound;
     sound.checked = options.sound;
     volume.valueAsNumber = options.volume * 100;

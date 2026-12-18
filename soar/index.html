@@ -45,7 +45,7 @@
       </div>
     </div>
     <div id="hud"></div>
-    <div id="fps" class="hidden" title="Frame rate, average and slowest frame time, and pixel ratio"></div>
+    <div id="fps" class="hidden" title="Renderer, frame rate, average and slowest frame time, and pixel ratio"></div>
     <pre id="where" class="hidden" title="Player and camera position"></pre>
     <div id="hurt"></div>
     <div id="banner"></div>
@@ -69,6 +69,10 @@
         Adaptive resolution
         <span id="render-size" aria-hidden="true"></span>
         <input id="setting-adaptive" type="checkbox" aria-describedby="render-size">
+      </label>
+      <label>Show FPS
+        <span id="renderer-name"></span>
+        <input id="setting-fps" type="checkbox" aria-describedby="renderer-name">
       </label>
       <label>Sound <input id="setting-sound" type="checkbox"></label>
       <label>Volume <input id="setting-volume" type="range" min="0" max="100" step="5"><span id="volume-percent" aria-hidden="true"></span></label>

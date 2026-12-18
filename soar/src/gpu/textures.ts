@@ -81,6 +81,11 @@ export function volume(
   return texture;
 }
 
+const addressModes: GPUAddressMode[] = ['clamp-to-edge', 'repeat', 'mirror-repeat'];
+function addressIndex(wrap?: THREE.Wrapping) {
+  return wrap === THREE.RepeatWrapping ? 1 : wrap === THREE.MirroredRepeatWrapping ? 2 : 0;
+}
+
 export class Textures {
   private readonly emptyVolume: GPUTextureView;
   private readonly volumes = new WeakMap<THREE.Data3DTexture, GPUTextureView>();
@@ -129,15 +134,15 @@ export class Textures {
   }
 
   sampler(map?: THREE.Texture | null) {
-    const repeat = map?.wrapS === THREE.RepeatWrapping;
+    // The pencil atlas tiles along the stroke but clamps across its rows.
+    const u = addressIndex(map?.wrapS), v = addressIndex(map?.wrapT);
     const maxAnisotropy = Math.min(16, Math.max(1, map?.anisotropy ?? 1));
-    const key = repeat ? maxAnisotropy : -maxAnisotropy;
+    const key = (u * 3 + v) * 16 + maxAnisotropy;
     let sampler = this.samplers.get(key);
     if (!sampler) {
-      const address = repeat ? 'repeat' : 'clamp-to-edge';
       sampler = this.device.createSampler({
-        addressModeU: address,
-        addressModeV: address,
+        addressModeU: addressModes[u],
+        addressModeV: addressModes[v],
         minFilter: 'linear',
         magFilter: 'linear',
         mipmapFilter: 'linear',

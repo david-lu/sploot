@@ -1,6 +1,7 @@
 /** Own a single native presentation surface. The WebGL fallback gets a fresh canvas. */
 export class GpuRenderer {
   readonly isWebGPURenderer = true;
+  private requestedRatio = 1;
   private ratio = 1;
   private width = 1;
   private height = 1;
@@ -34,6 +35,9 @@ export class GpuRenderer {
     readonly format: GPUTextureFormat
   ) {}
 
+  get pageWidth() {
+    return this.width;
+  }
   get pageHeight() {
     return this.height;
   }
@@ -44,15 +48,21 @@ export class GpuRenderer {
     this.setDrawingBufferSize(this.width, this.height, value);
   }
   setSize(width: number, height: number, updateStyle = true) {
-    this.setDrawingBufferSize(width, height, this.ratio);
+    this.setDrawingBufferSize(width, height, this.requestedRatio);
     if (updateStyle) Object.assign(this.domElement.style, { width: width + 'px', height: height + 'px' });
   }
   setDrawingBufferSize(width: number, height: number, ratio: number) {
     this.width = width;
     this.height = height;
-    this.ratio = ratio;
-    this.domElement.width = Math.max(1, Math.floor(width * ratio));
-    this.domElement.height = Math.max(1, Math.floor(height * ratio));
+    // A window spanning displays can exceed the device's texture limit.
+    // Keep the requested scale so shrinking the window restores sharpness.
+    this.requestedRatio = ratio;
+    const limit = this.device.limits.maxTextureDimension2D;
+    this.ratio = Math.min(ratio, limit / Math.max(1, width, height));
+    const w = Math.max(1, Math.floor(width * this.ratio));
+    const h = Math.max(1, Math.floor(height * this.ratio));
+    if (this.domElement.width !== w) this.domElement.width = w;
+    if (this.domElement.height !== h) this.domElement.height = h;
   }
 }
 

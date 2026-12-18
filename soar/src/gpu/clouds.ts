@@ -16,7 +16,7 @@ export class Clouds {
   private readonly contents: GPUBindGroupLayout;
   private readonly cloud: GPURenderPipeline[];
   private readonly resolve: GPURenderPipeline;
-  private readonly sky: GPURenderPipeline[];
+  private readonly sky: GPURenderPipeline[][];
   private readonly airPipeline: GPUComputePipeline;
   private readonly airGroup: GPUBindGroup;
   readonly sunVolume: GPUTextureView;
@@ -147,14 +147,14 @@ export class Clouds {
     });
     const skyLayout = device.createPipelineLayout({ bindGroupLayouts: [frame, this.layers, lighting, fog] });
     this.sky = [0, 1].map((fastLighting) =>
-      device.createRenderPipeline({
-        label: 'Sky and cloud sea',
+      [1, 4].map((count) => device.createRenderPipeline({
+        label: 'Sky and cloud sea ' + count + 'x',
         layout: skyLayout,
         vertex: { module, entryPoint: 'fullscreen' },
         fragment: { module, entryPoint: 'compose', constants: { fastLighting }, targets: [{ format: 'rgba16float' }] },
-        multisample: { count: 4 },
-        depthStencil: { ...depthStencil, depthWriteEnabled: false, depthCompare: 'always' },
-      })
+        multisample: { count },
+        depthStencil: count === 1 ? undefined : { ...depthStencil, depthWriteEnabled: false, depthCompare: 'always' },
+      }))
     );
     this.textures = new Textures(device);
     this.detail = volume(device, clouds.field.detail, 4);
@@ -186,8 +186,7 @@ export class Clouds {
   targets(
     width: number,
     height: number,
-    colour: GPUTextureView,
-    data: GPUTextureView,
+    shared: { colour: GPUTextureView; data: GPUTextureView } | undefined,
     opaque: GPUTextureView,
     depth: GPUTextureView,
     fast: boolean
@@ -204,8 +203,9 @@ export class Clouds {
       owned.push(t);
       return t.createView();
     };
-    // These two multisample attachments are also used by the skyline and
-    // opaque world in separate passes. Only their resolves survive.
+    // Reuse skyline and world MSAA storage whenever the sizes match.
+    const colour = shared?.colour ?? make('rgba16float', 4);
+    const data = shared?.data ?? make('rgba16float', 4);
     const unpainted = make('rgba16float'),
       rawDist = make('rgba16float');
     const drag = make('rgba8unorm'),
@@ -244,7 +244,10 @@ export class Clouds {
       this.dabs
     );
     return {
+      width,
+      height,
       fast,
+      dabs: this.dabs,
       dist,
       close,
       unpainted,
@@ -363,9 +366,9 @@ export class Clouds {
     resolve.end();
   }
 
-  compose(pass: GPURenderPassEncoder, target: ReturnType<Clouds['targets']>) {
+  compose(pass: GPURenderPassEncoder, target: ReturnType<Clouds['targets']>, effectAA: boolean) {
     pass.setBindGroup(1, target.group);
-    pass.setPipeline(this.sky[+target.fast]);
+    pass.setPipeline(this.sky[+target.fast][+effectAA]);
     pass.draw(3);
   }
 }

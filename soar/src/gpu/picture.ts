@@ -32,6 +32,8 @@ function targets(
   device: GPUDevice,
   width: number,
   height: number,
+  cloudWidth: number,
+  cloudHeight: number,
   fogLayout: GPUBindGroupLayout,
   display: Finish,
   cloudDraw: Clouds,
@@ -52,7 +54,11 @@ function targets(
   const opaque = device.createTexture({ size, format: 'rgba16float', usage: render | sample });
   const surface = opaque.createView();
   const depthView = depth.createView();
-  const cloud = cloudDraw.targets(width, height, colour.createView(), ridge.createView(), surface, depthView, fast);
+  const shared = cloudWidth === width && cloudHeight === height
+    ? { colour: colour.createView(), data: ridge.createView() }
+    : undefined;
+  const cloud = cloudDraw.targets(cloudWidth, cloudHeight, shared, surface, depthView, fast);
+  sceneDraw.outpostDabs = cloud.dabs;
   // One slot for two successive passes keeps both within the WebGPU
   // baseline limit of 16 sampled fragment textures.
   const backdrop = (volume: GPUTextureView) =>
@@ -116,6 +122,8 @@ export class GpuPicture extends Lighting {
   readonly finish: Finish;
   private readonly frameBuffer: GPUBuffer;
   private readonly frameGroup: GPUBindGroup;
+  private readonly cloudBuffer: GPUBuffer;
+  private readonly cloudGroup: GPUBindGroup;
   private readonly input: GPUBindGroupLayout;
   private readonly shadows: GPUTextureView[];
   readonly cityShadow = new CityShadowScene();
@@ -154,6 +162,8 @@ export class GpuPicture extends Lighting {
     const uniform = layout([{ binding: 0, visibility: all, buffer: {} }]);
     this.frameBuffer = buffer(device, 'Lighting and view', this.data.byteLength, GPUBufferUsage.UNIFORM);
     this.frameGroup = bind(device, uniform, { buffer: this.frameBuffer });
+    this.cloudBuffer = buffer(device, 'Cloud view', this.data.byteLength, GPUBufferUsage.UNIFORM);
+    this.cloudGroup = bind(device, uniform, { buffer: this.cloudBuffer });
     const lighting = layout([
       { binding: 0, visibility: all, sampler: {} },
       { binding: 1, visibility: all, sampler: {} },
@@ -202,7 +212,7 @@ export class GpuPicture extends Lighting {
 
   setQuality(q: Quality, nearCloudRange = 0) {
     this.quality = q;
-    this.sceneDraw.setLighting(!q.fullShading, !q.perPixelAir);
+    this.sceneDraw.setQuality(q);
     this.clouds.setQuality(q, nearCloudRange);
   }
   setBloom(on: boolean) {
@@ -294,14 +304,13 @@ export class GpuPicture extends Lighting {
     this.probe.copy(sky.sh).scale(sky.intensity);
   }
 
-  private writeFrame(width: number, height: number, dt: number) {
+  private writeFrame({ width, height, cloud }: ReturnType<typeof targets>, dt: number) {
     const { camera, clouds, quality: q, data: d } = this;
     const projection = 0.5 * camera.projectionMatrix.elements[5];
     const focal = height * projection;
-    // The native cloud pass uses the full canvas. Keep its geometry at the
-    // requested scale while lighting and paint follow the drawing buffer.
+    // Both backends keep the same puff mesh across adaptive resolution steps.
     const ratio = this.renderer.getPixelRatio();
-    const meshRatio = clouds.meshPixelRatio ?? ratio;
+    const meshRatio = clouds.meshRatio(ratio);
     const meshHeight = Math.max(1, Math.floor(this.renderer.pageHeight * meshRatio));
     const meshFocal = meshHeight * projection;
     const p = this.vp.copy(camera.projectionMatrix);
@@ -328,6 +337,7 @@ export class GpuPicture extends Lighting {
     const light = this.cloudShadows.cityWide!;
     const b = clouds.puffSettings;
     copy(camera.position, focal);
+    const screenAt = at;
     vec(width, height, camera.near, this.time);
     copy(this.sunDir, light.castShadow ? light.shadow.intensity : 0);
     vec(light.color.r * light.intensity, light.color.g * light.intensity, light.color.b * light.intensity, 0);
@@ -451,6 +461,7 @@ export class GpuPicture extends Lighting {
     clouds.setPaintSize(this.renderer.pageHeight, height);
     copy(u('edgeBrush'));
     copy(u('edgeWash'), u('washVariation'));
+    const foldsAt = at;
     vec(clouds.foldRadius.value.x, clouds.foldRadius.value.y, clouds.foldWash.value, u('softEdge'));
     vec(b.brushShadow.value, b.bounceTexture.value, b.litNoise.value, b.dryLight.value);
     vec(+q.separateHaze, u('olRatio'), u('resolveKnee'), u('skyBrushwork'));
@@ -472,7 +483,17 @@ export class GpuPicture extends Lighting {
     vec(school?.width ?? 1, school?.sampleCount ?? 0, 1 - Math.exp(-dt / 0.18), +q.fishLight);
     vec(meshFocal, meshHeight, 0, 0);
     this.device.queue.writeBuffer(this.frameBuffer, 0, d, 0, at);
-    return meshFocal;
+    // The puff and resolve passes measure footprints and brush radii in
+    // cloud pixels. The world and final composite stay at canvas resolution.
+    if (cloud.width === width && cloud.height === height) return { meshFocal, frame: this.frameGroup };
+    const scale = cloud.height / height;
+    d[screenAt - 1] = cloud.height * projection;
+    d[screenAt] = cloud.width;
+    d[screenAt + 1] = cloud.height;
+    d[foldsAt] *= scale;
+    d[foldsAt + 1] *= scale;
+    this.device.queue.writeBuffer(this.cloudBuffer, 0, d, 0, at);
+    return { meshFocal, frame: this.cloudGroup };
   }
 
   render(dt: number) {
@@ -480,11 +501,17 @@ export class GpuPicture extends Lighting {
     const { device, renderer, sceneDraw } = this;
     const { width, height } = renderer.domElement;
     const fast = !this.quality.perPixelAir;
-    if (!this.sized || fast !== this.sized.fast || width !== this.sized.width || height !== this.sized.height) {
-      this.sized?.destroy();
-      this.sized = targets(device, width, height, this.input, this.finish, this.cloudDraw, sceneDraw, fast);
+    const cloudWidth = this.clouds.sharp ? width : Math.min(width, renderer.pageWidth);
+    const cloudHeight = this.clouds.sharp ? height : Math.min(height, renderer.pageHeight);
+    let size = this.sized;
+    if (
+      !size || fast !== size.fast || width !== size.width || height !== size.height ||
+      cloudWidth !== size.cloud.width || cloudHeight !== size.cloud.height
+    ) {
+      size?.destroy();
+      size = targets(device, width, height, cloudWidth, cloudHeight, this.input, this.finish, this.cloudDraw, sceneDraw, fast);
+      this.sized = size;
     }
-    const size = this.sized;
     this.wisps.uniforms.uRes.value.set(width, height);
     this.wisps.uniforms.uProjInv.value.copy(this.camera.projectionMatrixInverse);
     this.scene.updateMatrixWorld();
@@ -493,14 +520,14 @@ export class GpuPicture extends Lighting {
     sceneDraw.begin();
     const encoder = device.createCommandEncoder({ label: 'Soar' });
     this.shadowPasses(encoder);
-    const meshFocal = this.writeFrame(width, height, dt);
+    const { meshFocal, frame: cloudFrame } = this.writeFrame(size, dt);
     const lighting = this.cloudDraw.prepare();
     if (fast && !sceneDraw.mask) this.cloudDraw.lightAir(encoder, this.frameGroup, lighting);
     sceneDraw.lightSchools(encoder, this.frameGroup, lighting);
     if (this.clouds.skyline && !sceneDraw.mask) {
       this.horizon.render(encoder, this.clouds.skyline, size, this.frameGroup, lighting);
     }
-    if (!sceneDraw.mask) this.cloudDraw.paint(encoder, size.cloud, this.frameGroup, lighting, meshFocal);
+    if (!sceneDraw.mask) this.cloudDraw.paint(encoder, size.cloud, cloudFrame, lighting, meshFocal);
     sceneDraw.collect(this.scene, this.camera);
     const world = encoder.beginRenderPass({
       label: 'World',
@@ -522,15 +549,20 @@ export class GpuPicture extends Lighting {
     world.end();
     sceneDraw.drawLines(encoder, size.surface, size.pencilDepth, this.frameGroup, lighting, size.visibility.pencil);
     if (!sceneDraw.mask) {
+      // At 1x, compose directly into HDR. Effects sample the world depth
+      // themselves, so the world and cloud geometry can keep their 4x AA.
+      const effectAA = this.quality.effectAA === 4;
       const mix = encoder.beginRenderPass({
         label: 'Cloud contact, air and translucent effects',
-        colorAttachments: [{ view: size.colour, resolveTarget: size.hdr, loadOp: 'clear', storeOp: 'discard' }],
-        depthStencilAttachment: { view: size.depth, depthReadOnly: true },
+        colorAttachments: [effectAA
+          ? { view: size.colour, resolveTarget: size.hdr, loadOp: 'clear', storeOp: 'discard' }
+          : { view: size.hdr, loadOp: 'clear', storeOp: 'store' }],
+        depthStencilAttachment: effectAA ? { view: size.depth, depthReadOnly: true } : undefined,
       });
       mix.setBindGroup(0, this.frameGroup);
       mix.setBindGroup(2, lighting);
       mix.setBindGroup(3, size.backdrop);
-      this.cloudDraw.compose(mix, size.cloud);
+      this.cloudDraw.compose(mix, size.cloud, effectAA);
       mix.setBindGroup(3, size.visibility.effects);
       sceneDraw.draw(mix, true);
       mix.end();

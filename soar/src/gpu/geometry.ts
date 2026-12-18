@@ -128,7 +128,12 @@ export class Geometry {
     // Pencil tint shares the instance stream with the transform. Updating
     // the visible storeys must not invalidate the entire ribbon mesh.
     const vertexColour = a.m0 ? undefined : a.color;
-    const rev = version(a.position) + version(a.normal) + version(vertexColour) + version(a.uv);
+    const normal = a.normal ?? a.aNormal;
+    const uv = a.uvStart ? undefined : a.corner ?? a.uv,
+      extra = a.skinIndex ?? a.aFlow ?? a.b ?? a.ink ?? a.edges ?? a.uv1 ?? a.fishLevel;
+    const weights = a.skinWeight ?? a.aTan ?? a.otherNormal;
+    const rev = version(a.position) + version(normal) + version(vertexColour) + version(uv) +
+      version(extra) + version(weights) + version(a.blade) + version(a.uvStart) + version(a.uvEnd);
     let stream = this.vertices.get(g);
     if (stream && rev === stream.version && count === stream.count) return stream.gpu;
     if (!stream || count !== stream.count) {
@@ -143,10 +148,6 @@ export class Geometry {
     }
     if (this.staging.length < count * 20) this.staging = new Float32Array(count * 20);
     const data = this.staging.fill(0, 0, count * 20);
-    const normal = a.normal ?? a.aNormal;
-    const uv = a.corner ?? a.uv,
-      extra = a.skinIndex ?? a.aFlow ?? a.b ?? a.ink ?? a.uv1 ?? a.fishLevel;
-    const weights = a.skinWeight ?? a.aTan ?? a.otherNormal;
     for (let i = 0, j = 0; i < count; i++, j += 20) {
       read(data, j, a.position, i);
       if (normal) read(data, j + 3, normal, i);
@@ -157,8 +158,15 @@ export class Geometry {
       // Whale vertex tints are greyscale. Use the other three components for
       // the flipper coordinates and blend while keeping all the skin weights.
       if (a.blade) read(data, j + 9, a.blade, i);
-      // The two face UVs follow the ribbon in perspective.
-      if (a.uvStart) read(data, j + 8, a.corner.getX(i) ? a.uvEnd : a.uvStart, i);
+      // A clipped ribbon needs both pairs of face UVs at both ends.
+      // The vertex index supplies the quad corner, freeing uv and both spare w slots.
+      if (a.uvStart) {
+        read(data, j + 8, a.uvStart, i);
+        data[j + 6] = a.uvEnd.getX(i);
+        data[j + 7] = a.uvEnd.getY(i);
+        data[j + 15] = a.uvEnd.getZ(i);
+        data[j + 19] = a.uvEnd.getW(i);
+      }
       if (extra) read(data, j + 12, extra, i);
       if (weights) read(data, j + 16, weights, i);
     }
@@ -173,15 +181,18 @@ export class Geometry {
     const a = mesh.geometry.attributes;
     const matrix = instanced?.instanceMatrix;
     const colour = instanced?.instanceColor ?? a.fishPaint ?? a.aColour ?? (a.m0 && a.color);
-    const rev =
-      version(matrix) +
-      version(colour) +
-      version(a.fade) +
-      version(a.slabAbove) +
-      version(a.aOffset) +
-      version(a.aHead) +
-      version(a.root) +
-      version(a.m0);
+    let rev = version(matrix) + version(colour) + version(a.fade) + version(a.slabAbove) + version(a.washScale);
+    // Include independently updated attributes even when the positions
+    // or transforms are unchanged. Tube and pencil data are interleaved.
+    switch (kind) {
+      case Kind.Plant: rev += version(a.root) + version(a.bloom); break;
+      case Kind.Particle: rev += version(a.aOffset) + version(a.aStretch) + version(a.aProfile); break;
+      case Kind.Wisp: rev += version(a.aRadius) + version(a.aOpacity) + version(a.aTiming); break;
+      case Kind.Rain: rev += version(a.drop); break;
+      case Kind.Streak: rev += version(a.aHead) + version(a.aShape); break;
+      case Kind.Tube: rev += version(a.centreA); break;
+      case Kind.Pencil: rev += version(a.m0); break;
+    }
     let stream = this.instances.get(mesh);
     if (stream && rev === stream.version && stream.count >= count) return stream.gpu;
     if (!stream || stream.data.length < count * 24) {
@@ -202,7 +213,9 @@ export class Geometry {
         data[j + 21] = data[j + 19];
         data[j + 19] = 1;
       }
-      if (a.fade && !mesh.castShadow) read(data, j + 20, a.fade, i);
+      // Roof props share a stream between the shadow and camera passes.
+      // Shadow shaders ignore the fade, but depth and colour both need it.
+      if (a.fade) read(data, j + 20, a.fade, i);
       switch (kind) {
         case Kind.Plant:
           read(data, j, a.root, i);

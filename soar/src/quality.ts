@@ -51,7 +51,7 @@ const low = endpoints(false), ultra = endpoints(true);
 
 export const QUALITY_PRESETS = {
   Low: low,
-  Medium: { ...low, fullShading: true, perPixelAir: true, cloudMesh: true, cloudInk: true, hazeLight: ultra.hazeLight, wallFiltering: ultra.wallFiltering,
+  Medium: { ...low, fullShading: true, cloudMesh: true, cloudInk: true, hazeLight: ultra.hazeLight, wallFiltering: ultra.wallFiltering,
     shawlDetail: true, denseFish: ultra.denseFish, smaa: true, propDetail: ultra.propDetail, longWisps: ultra.longWisps },
   High: { ...ultra, perPixelAir: false, fullEdges: 50, longBuildings: 50, distantRebar: false, wallFiltering: 4,
     fishDetail: false, fishLight: false, walrusDetail: false, npcDetail: low.npcDetail,

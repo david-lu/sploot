@@ -171,11 +171,12 @@ describe('sharing Soar settings', () => {
   it('round trips individual quality choices only with personal settings', async () => {
     const source = settings();
     expect(currentQuality(source)).toBe('Medium');
+    expect(source.quality).toMatchObject({ fullShading: true, perPixelAir: false });
     expect(source.adaptiveSharpness).toBe(true);
     const styleOnly = settingsFile(source, false);
     source.adaptiveSharpness = false;
     source.nearCloudRange = 973;
-    source.quality = { ...QUALITY_PRESETS.Medium, fishLight: true, hazeLight: 4, distantClouds: 8,
+    source.quality = { ...QUALITY_PRESETS.Medium, perPixelAir: true, fishLight: true, hazeLight: 4, distantClouds: 8,
       longBuildings: 62, fullEdges: 70, wallFiltering: 5, longProps: 980, propDetail: 111,
       longPlants: 66, denseFish: 81, longWisps: 73, npcDetail: 11 };
     Object.assign(source, { draw: 4300, sharp: 0.75, cloudSharp: true, wispDraw: 1200, shadowReach: 400, detail: 0.8 });
