@@ -117,8 +117,8 @@ export interface Solid {
   canStand(x: number, floor: number, z: number, height: number, radius: number, buildingsOnly?: boolean): boolean;
   /** How far (x, z) a ball of radius r has to move sideways to be out of the wall it's in; null if it's in none. */
   pushOut(x: number, y: number, z: number, r: number): [number, number] | null;
-  /** Whether anything's in the way between two points. */
-  blocked(a: Vec3, b: Vec3): boolean;
+  /** Whether anything's in the way, optionally recording the first face hit. */
+  blocked(a: Vec3, b: Vec3, first?: Pick<SurfaceHit, 'fraction' | 'normal'>): boolean;
   /** The physics world it's all in (the engine's own; the ragdoll tumbles in it). */
   readonly rapier?: RAPIER.World;
 }

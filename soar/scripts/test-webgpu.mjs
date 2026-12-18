@@ -56,7 +56,7 @@ async function startCity(query, expected, hideGPU, quality, w, h) {
       if (control.value !== value) throw new Error('Could not select ' + value);
     };
     if (element('Quality preset').value !== quality) select('Quality preset', quality);
-    if (element('Adaptive sharpness').checked) element('Adaptive sharpness').click();
+    if (element('Adaptive resolution').checked) element('Adaptive resolution').click();
     let time = performance.now();
     window.advance = (frames) => {
       for (let i = 0; i < frames; i++) window.tick((time += 1000 / 60));

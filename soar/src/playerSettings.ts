@@ -20,7 +20,7 @@ export function adjustSetting(control: Element | null, step: number) {
 
 /** The pause menu edits the same options as the sidebar, including custom
  * looks and temporary previews from shared links. */
-export function playerSettings(dialog: HTMLDialogElement, options: Options & { customHaze: HazeProfile | null }, refresh: () => void) {
+export function playerSettings(dialog: HTMLDialogElement, canvas: HTMLCanvasElement, options: Options & { customHaze: HazeProfile | null }, refresh: () => void) {
   function choices(id: string, names: readonly string[]) {
     const select = dialog.querySelector<HTMLSelectElement>(id)!;
     for (const name of names) select.add(new Option(name, name));
@@ -28,6 +28,12 @@ export function playerSettings(dialog: HTMLDialogElement, options: Options & { c
   }
   const style = choices('#setting-style', Object.keys(SKIES));
   const quality = choices('#setting-quality', QUALITY_NAMES);
+  const adaptive = dialog.querySelector<HTMLInputElement>('#setting-adaptive')!;
+  const size = dialog.querySelector('#render-size')!;
+  // The buffer can change independently of the window when frame pacing kicks in.
+  const showSize = () => { size.textContent = `${canvas.width} × ${canvas.height}`; };
+  new MutationObserver(showSize).observe(canvas, { attributeFilter: ['width', 'height'] });
+  showSize();
   const ambient = choices('#setting-ambient', AMBIENT_SOUNDS);
   const sound = dialog.querySelector<HTMLInputElement>('#setting-sound')!;
   const volume = dialog.querySelector<HTMLInputElement>('#setting-volume')!;
@@ -44,6 +50,7 @@ export function playerSettings(dialog: HTMLDialogElement, options: Options & { c
       const preset = QUALITY_NAMES.find(name => name === quality.value);
       if (preset) applyQuality(options, preset);
     }
+    if (target === adaptive) options.adaptiveSharpness = adaptive.checked;
     if (target === ambient && validAmbientSound(ambient.value)) options.ambientSound = ambient.value;
     if (target === sound) options.sound = sound.checked;
     if (target === volume) options.volume = volume.valueAsNumber / 100;
@@ -55,6 +62,7 @@ export function playerSettings(dialog: HTMLDialogElement, options: Options & { c
   return () => {
     style.value = currentLook(options);
     quality.value = currentQuality(options);
+    adaptive.checked = options.adaptiveSharpness;
     ambient.value = options.ambientSound;
     sound.checked = options.sound;
     volume.valueAsNumber = options.volume * 100;

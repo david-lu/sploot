@@ -233,12 +233,20 @@ export class CitySolid implements Solid {
     return floor;
   }
 
-  blocked(a: Vec3, b: Vec3): boolean {
+  blocked(a: Vec3, b: Vec3, first?: Pick<SurfaceHit, 'fraction' | 'normal'>): boolean {
     const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], l = Math.hypot(dx, dy, dz);
     if (l < 1e-6) return false;
     this.sight.origin.x = a[0]; this.sight.origin.y = a[1]; this.sight.origin.z = a[2];
     this.sight.dir.x = dx / l; this.sight.dir.y = dy / l; this.sight.dir.z = dz / l;
-    return this.rapier.castRay(this.sight, l, true, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC) !== null;
+    const filter = RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC;
+    if (!first) return this.rapier.castRay(this.sight, l, true, filter) !== null;
+    const hit = this.rapier.castRayAndGetNormal(this.sight, l, true, filter);
+    if (!hit) return false;
+    first.fraction = hit.timeOfImpact / l;
+    const n = hit.normal;
+    // A muzzle inside a solid prop has no entry face.
+    first.normal = n.x || n.y || n.z ? [n.x, n.y, n.z] : [-dx / l, -dy / l, -dz / l];
+    return true;
   }
 
   touches(x: number, y: number, z: number, r: number): boolean {

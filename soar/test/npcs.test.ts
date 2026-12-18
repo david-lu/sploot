@@ -457,6 +457,7 @@ describe('the gunners', () => {
     target.executing = true;
     g.bolts.push({ pos: [0, 70, 24], vel: [0, 0, BOLT_SPEED], life: 1 });
     expect(g.step(target, DT)).toEqual([0, 0, BOLT_SPEED]);
+    expect(g.boltImpacts).toHaveLength(0);
   });
 
   it('mostly miss her if she keeps turning', () => {
@@ -506,6 +507,40 @@ describe('the gunners', () => {
     const hit = steps(g, still([200, 100, 0], 'crashed'), 1.5, false);
     expect(hit).toBeNull();
     expect(g.bolts.length).toBe(0);
+  });
+
+  it('reports each surface once at the point of entry, including multiple hits in one step', () => {
+    const g = new Gunners(town), target = still([90, 100, 0]);
+    g.bolts.push(
+      { pos: [15.5, 48, 3], vel: [-BOLT_SPEED, 0, 0], life: 1 },
+      { pos: [1, 60.5, 3], vel: [60, -120, 0], life: 1 },
+    );
+    expect(g.step(target, DT)).toBeNull();
+    expect(g.bolts).toHaveLength(0);
+    expect(g.boltImpacts).toHaveLength(2);
+    expect(g.boltImpacts).toContainEqual({ point: [15, 48, 3], normal: [1, 0, 0] });
+    expect(g.boltImpacts).toContainEqual({ point: [1.25, 60, 3], normal: [0, 1, 0] });
+    g.step(target, DT);
+    expect(g.boltImpacts).toHaveLength(0);
+  });
+
+  it('distinguishes a ground strike from a bolt fading in open air or leaving the world', () => {
+    const target = still([90, 100, 0]);
+    const g = new Gunners(empty);
+    g.bolts.push(
+      { pos: [2, 0.5, 3], vel: [0, -BOLT_SPEED, 0], life: 1 },
+      { pos: [2, 50, 3], vel: [0, -BOLT_SPEED, 0], life: DT },
+    );
+    g.step(target, DT);
+    expect(g.bolts).toHaveLength(0);
+    expect(g.boltImpacts).toEqual([{ point: [2, 0, 3], normal: [0, 1, 0] }]);
+    g.reset();
+    expect(g.boltImpacts).toHaveLength(0);
+    const sky = new Gunners({ ...empty, bottom: -90 });
+    sky.bolts.push({ pos: [2, -89.5, 3], vel: [0, -BOLT_SPEED, 0], life: 1 });
+    sky.step(target, DT);
+    expect(sky.bolts).toHaveLength(0);
+    expect(sky.boltImpacts).toHaveLength(0);
   });
 
   it('she can take a few: the bolt that takes the last of her health is the one that knocks her down', () => {

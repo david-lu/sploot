@@ -92,12 +92,19 @@ describe('sharing Soar settings', () => {
     expect(openSettingsFile(settingsFile(source, true), range)).toEqual(source);
   });
 
+  it('ignores the retired texture setting while keeping the rest of the look', () => {
+    const source = settings();
+    const file = JSON.parse(settingsFile(source, true));
+    file.soar.cityTexture = 'Gouache';
+    expect(openSettingsFile(JSON.stringify(file), range)).toEqual(source);
+  });
+
   it('defaults older files to pencil strength and round-trips line opacity', async () => {
     const source = settings();
     const file = JSON.parse(settingsFile(source, true));
     delete file.soar.look.edgeOpacity;
-    expect(openSettingsFile(JSON.stringify(file), range)).toEqual(source);
-    for (const edgeOpacity of [0, 0.25, 0.75, 1]) {
+    expect(openSettingsFile(JSON.stringify(file), range)).toEqual({ ...source, edgeOpacity: 0.5 });
+    for (const edgeOpacity of [0, 0.25, 0.5, 0.75, 1]) {
       const edited = { ...source, edgeOpacity };
       expect(await openSettingsCode(await settingsCode(edited, true), range)).toEqual(edited);
       expect(openSettingsFile(settingsFile(edited, true), range)).toEqual(edited);

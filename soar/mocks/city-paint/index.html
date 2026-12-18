@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Soar · City paint studies</title>
+<link rel="icon" href="data:,">
+<style>
+:root{color-scheme:dark;--paper:#fff5e6;--peach:#ffcb9f;--dim:#b5bfd1;--hair:#394457;--field:#1a2334;--ink:#111927}
+*{box-sizing:border-box}
+body{margin:0;color:var(--paper);background:var(--ink);font:15px/1.47 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+main{max-width:1592px;width:94vw;margin:auto;padding:clamp(16px,3vh,40px) 0 24px}
+h1,h2,p,figure{margin:0}
+h1,h2,.name{font:normal 32px/1.1 Georgia,serif}
+header,.row,.tools,nav,.tabs,.caption,.option,.strip,.brand,.clip{display:flex;align-items:center}
+header,.row,.caption,.clip{justify-content:space-between;gap:12px}
+header{padding-bottom:21px;border-bottom:1px solid var(--hair)}
+.brand{gap:20px}
+small,.label,.number,.overline{font:600 11px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;letter-spacing:.14em;text-transform:uppercase}
+small{font-size:15px;letter-spacing:.27em;color:var(--peach);border-right:1px solid var(--hair);padding:4px 21px 4px 0}
+button{cursor:pointer;border:0;background:none;padding:0;color:inherit;font:inherit;border-radius:6px}
+button:focus-visible,input:focus-visible{outline:2px solid var(--peach);outline-offset:4px}
+.tools{gap:8px}
+.tools button,#dismiss{padding:9px 14px;border:1px solid var(--hair);font-size:14px}
+.tools button:hover,#dismiss:hover,.option:hover,.tabs button:hover{background:#293449}
+.tools button[aria-pressed=true],.tabs button[aria-pressed=true]{background:var(--peach);color:var(--ink)}
+.triangle{display:inline-block;margin:0 8px 0 0;border:5px solid transparent;border-left:8px solid var(--peach);border-right:0}
+.row{margin:18px 0}
+nav{gap:clamp(14px,2.6vw,44px)}
+nav button{padding:7px 0 8px;color:var(--dim);border-radius:0;border-bottom:2px solid transparent;font-size:16px}
+nav button:hover{color:var(--paper)}
+nav button[aria-pressed=true]{color:var(--peach);border-color:var(--peach)}
+.tabs{border:1px solid var(--hair);border-radius:8px;padding:3px;gap:2px}
+.tabs button{font-size:14px;padding:6px 16px;color:var(--dim)}
+.stage{display:grid;grid-template-columns:minmax(0,1fr) minmax(282px,24%);gap:clamp(16px,2vw,34px)}
+#image{position:relative;overflow:hidden;aspect-ratio:16/9;border-radius:8px;background:#28334a;isolation:isolate;user-select:none;--x:39%}
+#image img{position:absolute;display:block;inset:0;width:100%;height:100%;pointer-events:none}
+#before{clip-path:inset(0 calc(100% - var(--x)) 0 0)}
+#image:focus-within{outline:2px solid var(--peach);outline-offset:4px}
+#image input{margin:0;cursor:ew-resize;position:absolute;inset:0;opacity:0;width:100%;height:100%;touch-action:pan-y}
+.tag{position:absolute;top:15px;padding:6px 11px;border-radius:5px;background:#101728d9;color:#fff;font-size:14px;font-weight:500}
+#lhs{left:15px}#rhs{right:15px}
+#rule{position:absolute;inset:0 auto 0 var(--x);width:2px;transform:translateX(-1px);background:white;box-shadow:0 0 4px #0f213950;pointer-events:none}
+#rule::before{content:'↔';position:absolute;left:1px;top:50%;transform:translate(-50%,-50%);height:36px;width:36px;border-radius:50%;font:600 22px/35px system-ui;text-align:center;color:#152237;background:white;box-shadow:0 1px 8px #16203957}
+.label,.overline,.number{color:var(--peach)}
+.caption{gap:10px;flex-wrap:wrap;font-size:14px;color:var(--dim);margin:12px 0 18px}
+#look{color:var(--paper);font-weight:500}
+.strip{display:grid;gap:12px;grid-template-columns:repeat(var(--count),minmax(0,1fr))}
+.strip button{display:block;min-width:0;text-align:left;font-size:13px;color:var(--dim)}
+.strip button[aria-pressed=true]{color:var(--peach)}
+.strip img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:5px;margin-bottom:6px;opacity:.74}
+.strip button:hover img,.strip button[aria-pressed=true] img{opacity:1}
+.strip button[aria-pressed=true] img{outline:2px solid var(--peach);outline-offset:2px}
+aside{display:flex;flex-direction:column;gap:12px}
+.overline{color:var(--dim);margin:2px 0 3px}
+.option{display:flex;flex-direction:column;align-items:flex-start;justify-content:flex-start;width:100%;text-align:left;border:1px solid var(--hair);padding:clamp(14px,1.3vw,22px);background:var(--field);border-radius:8px}
+.option[aria-pressed=true]{background:#2a3040;border-color:var(--peach)}
+.option>span{display:block}
+.option .name{font-size:clamp(21px,1.8vw,27px);margin:8px 0}
+.explain,#tip{font-size:clamp(14px,1vw,16px);color:#cdd4e0}
+#note{padding:14px 4px 0}
+#tip{margin-top:8px}
+#tip strong{color:var(--paper)}
+.gray img,.gray video{filter:grayscale(1)}
+dialog{padding:0;color:var(--paper);border:1px solid var(--hair);border-radius:10px;width:min(94vw,1680px);background:var(--ink)}
+dialog::backdrop{background:#080d17de}
+video{display:block;width:100%;max-height:79vh}
+.clip{padding:14px 20px}
+.clip h2{font-size:23px}
+@media(min-width:981px){main{width:min(94vw,max(1040px,174vh))}}
+@media(max-width:1100px){.caption{font-size:13px}.strip{gap:9px}.strip button{font-size:12px}}
+@media(min-width:981px) and (max-height:940px){
+ main{padding:17px 0 10px}header{padding-bottom:15px}.row{margin:14px 0}
+}
+@media(min-width:981px) and (max-height:790px){
+ main{padding:12px 0 8px;width:min(94vw,max(1000px,150vh))}
+ header{padding-bottom:10px}.row{margin:10px 0}.caption{margin:8px 0 12px}
+ .option{padding:12px 14px}aside{gap:8px}#note{padding:8px 4px 0}#tip{margin-top:5px}
+}
+@media(max-width:980px){
+ .stage{display:flex;flex-direction:column}
+ aside{display:grid;grid-template-columns:repeat(2,1fr)}
+ .overline{display:none}
+ #note{grid-column:1/-1;padding:6px 0 0}
+ .caption{margin:9px 0 14px}
+}
+@media(max-width:690px){
+ main{width:93vw;padding:14px 0 24px}
+ h1{font-size:24px}
+ small{font-size:12px;padding-right:12px}.brand{gap:12px}
+ header{flex-wrap:wrap;padding-bottom:12px;gap:10px}
+ .tools button{font-size:12px;padding:6px 10px}
+ nav{width:100%;justify-content:space-between;gap:8px}nav button{font-size:14px}
+ .row{flex-wrap:wrap;gap:10px;margin:10px 0 12px}.tabs{margin:auto}.tabs button{font-size:12px;padding:5px 13px}
+ .strip{display:flex;overflow-x:auto;padding:5px;margin:0 -5px;scrollbar-width:thin}
+ .strip button{flex:0 0 26%;font-size:12px}
+ .caption{font-size:12px;margin:7px 0 5px;gap:2px 12px}
+ .tag{font-size:11px;padding:4px 7px;top:9px}#lhs{left:9px}#rhs{right:9px}
+ #rule::before{font-size:20px;width:30px;height:30px;line-height:29px}
+ aside{gap:8px}.option{padding:12px 10px;align-self:stretch}
+ .option .name{font-size:19px}.explain,#tip{font-size:13px}
+ .number,.label{font-size:10px}.clip h2{font-size:18px}
+}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="brand"><small>Soar</small><h1>City paint studies</h1></div>
+    <div class="tools">
+      <button id="gray" aria-pressed="false">Grayscale</button>
+      <button id="watch"><span class="triangle"></span>Watch in motion</button>
+    </div>
+  </header>
+  <div class="row">
+    <nav aria-label="Study">
+      <button>Buildings &amp; clouds</button><button>Props &amp; plaster</button><button>Pairings</button>
+    </nav>
+    <div class="tabs" role="group" aria-label="Comparison">
+      <button>Current</button><button>Split</button><button>Proposal</button>
+    </div>
+  </div>
+  <div class="stage">
+    <section aria-label="Same-camera comparison">
+      <figure>
+        <div id="image">
+          <img id="after" alt=""><img id="before" alt="">
+          <span class="tag" id="lhs">Current</span><span class="tag" id="rhs"></span>
+          <div id="rule" aria-hidden="true"></div>
+          <input type="range" id="split" aria-label="Share of current image on the left" min="0" max="100" step=".1" value="39">
+        </div>
+        <figcaption class="caption">
+          <span id="look" aria-live="polite"></span><span>Drag to compare · ← → to change view</span>
+        </figcaption>
+      </figure>
+      <div class="strip" role="group" aria-label="Camera view"></div>
+    </section>
+    <aside>
+      <div class="overline">Select a proposal</div>
+      <button class="option"></button>
+      <button class="option"></button>
+      <div id="note"><div class="label">What to look for</div><p id="tip"></p></div>
+    </aside>
+  </div>
+</main>
+<dialog id="movie" aria-label="Motion comparison">
+  <div class="clip"><h2>Five camera moves through Soar</h2><button id="dismiss">Close</button></div>
+  <video playsinline muted controls preload="none" src="comparison.mp4"></video>
+</dialog>
+<script>
+const sets = [
+  {
+    options: [
+      ['a','A','Bank mist','Thicken the mist just above the clouds. Lower floors fade together in backlight, though some cloud folds fade with them.'],
+      ['b','B','Cloud colour','Tint lower walls with the cloud shadows below. Blue or violet softens the window grid while roof edges stay clear for landing.']
+    ],
+    shots: [
+      ['day-west','Tower bases','Clear day','Compare the exposed floors at the foot of the wide tower. B softens them while the gaps between the clouds stay bright.'],
+      ['apricot-up','Backlight','Apricot sky','Watch the lower windows of the middle tower. A pushes warm air into the gaps. B brings the walls closer to the colour of the shaded folds.'],
+      ['day-east','Roof gardens','Clear day','Follow the roof garden on the right down to the cloud line. The grass and landing edge should separate from the wall.'],
+      ['gold-street','Low glide','Golden hour','Watch the dark wings against the light over the nearest bank. The changes should fall mainly behind the player.'],
+      ['blue-high','High glide','Blue hour','Read the towers in groups by distance. In grayscale the nearest silhouettes should remain clear, even when the lower floors merge.']
+    ]
+  },
+  {
+    options: [
+      ['c','C','Gouache','Group plaster and metal into warm and cool shapes. Soften pencil lines and glints so openings and orange crates stand out.'],
+      ['d','D','Dry brush','Drag broken strokes down walls and across panels. Catch seams with short ochre marks. Dense patches can compete with small props.']
+    ],
+    shots: [
+      ['day-lamp','Pipes & tanks','Clear day','Trace the curves of the three pipes. C groups their shadows into a single base. D separates the flanges with chipped paint.'],
+      ['apricot-pillar','Windows','Apricot sky','Follow the glint past the left windows and the shadow inside each opening. The stroke direction belongs to the wall as the sun moves.'],
+      ['day-cash','Loot crate','Clear day','Look first at the orange lid, then at the fan. C simplifies the surrounding panels so the crate is easier to spot.'],
+      ['apricot-booth','Shelter','Apricot sky','Check the horizontal vent slats against the long vertical supports. D adds wear, especially where those directions meet.'],
+      ['blue-airfield','Guard post','Blue hour','The pale light on the guard and the orange crate need to read quickly, even when the equipment falls into shadow.']
+    ]
+  },
+  {
+    options: [
+      ['bc','B + C · Recommended','Cloud colour + Gouache','Bring cool shade into the lower walls. Group nearby props into larger shapes so openings and ledges guide the player.'],
+      ['ad','A + D','Bank mist + Dry brush','Set a weathered outpost against a softer skyline. Use chipped edges sparingly where the same forms repeat.']
+    ],
+    shots: [
+      ['apricot-windmill','Roof garden','Apricot sky','Compare the soft tank shadows with the towers behind them. The flowers, thin pipes and tower tops should still pull your eye through the scene.'],
+      ['gold-lowbank','Broken tower','Golden hour','Compare the sunlit window grid with the shaded tower on the left. The two buildings should feel several cloud banks apart.'],
+      ['last-pillar','Sun glint','Last embers','The broad band of sunlight still crosses the plaster. Check how the treatment changes the edges of its reflection.'],
+      ['day-case2','Supplies','Clear day','Look from the orange crate to the barrel, then through the fence. The three distances should stay distinct in grayscale.'],
+      ['apricot-street','In flight','Apricot sky','Compare the nearby wall on the left with the next two rows of towers. The gap ahead of the player should read immediately.'],
+    ]
+  }
+];
+const $ = q => document.querySelector(q);
+const nav = [...document.querySelectorAll('nav button')];
+const options = [...document.querySelectorAll('.option')];
+const modes = [...document.querySelectorAll('.tabs button')];
+const split = $('#split'), strip = $('.strip'), movie = $('#movie'), video = $('video');
+const pictures = {};
+const source = (shot, key) => pictures[shot+'-'+key] || 'frames/'+shot+'-'+key+'.webp';
+const press = (items, i) => items.forEach((el, j) => el.setAttribute('aria-pressed', String(i === j)));
+let section = 0, shot = 0, choice = 1, saved = 39;
+function divide(x) {
+  split.value = x;
+  if (x > 0 && x < 100) saved = x;
+  $('#image').style.setProperty('--x', x+'%');
+  $('#lhs').hidden = x * $('#image').clientWidth / 100 < 102;
+  $('#rhs').hidden = x > 0 && (100 - x) * $('#image').clientWidth / 100 < (section === 2 ? 203 : 119);
+  $('#rule').hidden = x === 0 || x === 100;
+  press(modes, x === 100 ? 0 : x === 0 ? 2 : 1);
+}
+function show(index, scroll = false) {
+  const {options:variants, shots} = sets[section];
+  shot = (index + shots.length) % shots.length;
+  const [file, scene, light, tip] = shots[shot];
+  const [key,code,title] = variants[choice];
+  $('#before').src = source(file,'original');
+  $('#before').alt = scene + ' in the current game';
+  $('#after').src = source(file,key);
+  $('#after').alt = scene + ' with ' + title;
+  $('#rhs').textContent = title;
+  $('#look').textContent = scene + '  /  ' + light;
+  $('#tip').textContent = tip;
+  press([...strip.children],shot);
+  if (scroll && strip.scrollWidth > strip.clientWidth) strip.children[shot].scrollIntoView({block:'nearest',inline:'nearest'});
+}
+function choose(index) {
+  choice = index;
+  press(options,choice);
+  const group=sets[section];
+  group.shots.forEach(([file],i) => strip.children[i].firstChild.src = source(file,group.options[choice][0]));
+  if (+split.value===100) divide(saved);
+  show(shot);
+}
+function openSet(index) {
+  section=index;
+  shot=0;
+  press(nav,index);
+  sets[section].options.forEach(([,code,title,text],i) => {
+    options[i].innerHTML = '<span class="number">'+code+'</span><span class="name">'+title+'</span><span class="explain">'+text+'</span>';
+  });
+  strip.style.setProperty('--count',sets[section].shots.length);
+  strip.replaceChildren(...sets[section].shots.map(([,name],i)=>{
+    const b=document.createElement('button'), img=new Image();
+    img.alt='';
+    b.append(img,document.createTextNode(name));
+    b.onclick=()=>show(i);
+    return b;
+  }));
+  strip.scrollLeft=0;
+  choose([1,0,0][section]);
+  divide(+split.value);
+}
+nav.forEach((b,i)=>b.onclick=()=>openSet(i));
+options.forEach((b,i)=>b.onclick=()=>choose(i));
+modes.forEach((b,i)=>b.onclick=()=>divide([100,saved,0][i]));
+split.oninput=()=>divide(+split.value);
+$('#gray').onclick=()=>$('#gray').setAttribute('aria-pressed',String(document.body.classList.toggle('gray')));
+$('#watch').onclick=()=>{movie.showModal();video.play().catch(()=>{});};
+$('#dismiss').onclick=()=>movie.close();
+movie.onclose=()=>video.pause();
+document.addEventListener('keydown',e=>{
+  if (movie.open || e.target === split || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key==='ArrowLeft' || e.key==='ArrowRight') {
+    e.preventDefault();
+    show(shot + (e.key==='ArrowLeft' ? -1 : 1), true);
+  }
+});
+window.addEventListener('resize',()=>divide(+split.value));
+openSet(0);
+divide(saved);
+</script>
+</body>
+</html>

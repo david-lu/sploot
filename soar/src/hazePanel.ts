@@ -49,7 +49,7 @@ function cloudHazeControls(panel: Panel, section: HTMLElement, settings: Setting
   const metres = (v: number) => v + ' m';
   panel.number(layer, {
     label: names.cloudHazeNear, value: options.cloudHazeNear, min: 0, max: 15999, step: 1, speed: 2,
-    reset: CLOUD_HAZE.cloudHazeNear, format: metres, tip: 'Keep near strength within this radius around the player.',
+    reset: CLEAR.cloudHazeNear, format: metres, tip: 'Keep near strength within this radius around the player.',
     set: v => {
       options.cloudHazeNear = v;
       options.cloudHazeFar = Math.max(v + 1, options.cloudHazeFar);
@@ -64,7 +64,7 @@ function cloudHazeControls(panel: Panel, section: HTMLElement, settings: Setting
   });
   panel.number(layer, {
     label: names.cloudHazeFar, value: options.cloudHazeFar, min: 1, max: 16000, step: 1, speed: 5,
-    reset: CLOUD_HAZE.cloudHazeFar, format: metres, tip: 'Use far strength from this distance onwards.',
+    reset: CLEAR.cloudHazeFar, format: metres, tip: 'Use far strength from this distance onwards.',
     set: v => {
       options.cloudHazeFar = v;
       options.cloudHazeNear = Math.min(v - 1, options.cloudHazeNear);

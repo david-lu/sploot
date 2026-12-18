@@ -314,6 +314,9 @@ export class Gunners {
   private readonly startSeed: number;
   readonly bolts: Bolt[] = [];
   readonly missiles: Missile[] = [];
+  /** Surface contacts this step, separate from hits on the player. */
+  readonly boltImpacts: Pick<SurfaceHit, 'point' | 'normal'>[] = [];
+  private readonly boltContact = { fraction: 1, normal: [0, 0, 0] as Vec3 };
   /** The missiles that went off in the last step (cleared at the start of each). */
   readonly blasts: Blast[] = [];
   /** Origins this step, including projectiles that immediately hit a surface. */
@@ -399,7 +402,7 @@ export class Gunners {
     this.retry = new WeakMap();
     this.awakeCell = undefined;
     this.awake.length = this.bolts.length = this.missiles.length = this.blasts.length = 0;
-    this.shots.length = this.launches.length = 0;
+    this.boltImpacts.length = this.shots.length = this.launches.length = 0;
     this.fired = this.hits = this.launched = this.killed = 0;
   }
 
@@ -772,7 +775,7 @@ export class Gunners {
   step(target: Target, dt: number): Vec3 | null {
     const fair = target.mode !== 'crashed' && !target.landing;
     const hitRadius = target.executing ? EXECUTE_HIT_RADIUS : HIT_RADIUS;
-    this.blasts.length = this.shots.length = this.launches.length = 0;
+    this.blasts.length = this.boltImpacts.length = this.shots.length = this.launches.length = 0;
     this.clock += dt;
     // Off-grid crews stop ticking, so clear their memory before they go to sleep.
     const cell = key(Math.floor(target.pos[0] / CELL), Math.floor(target.pos[2] / CELL));
@@ -889,12 +892,31 @@ export class Gunners {
         const t = Math.max(0, Math.min(dt, vv > 1e-9 ? -(rel[0] * rv[0] + rel[1] * rv[1] + rel[2] * rv[2]) / vv : 0));
         if (len([rel[0] + rv[0] * t, rel[1] + rv[1] * t, rel[2] + rv[2] * t]) < hitRadius) { hit = [...b.vel]; this.hits++; gone = true; }
       }
-      if (!gone && blocked(this.world, from, next)) gone = true;
+      if (!gone && this.stopBolt(from, next)) gone = true;
       b.pos = next;
       if (gone) this.bolts.splice(i, 1);
     }
     this.flyMissiles(target, fair, dt);
     return hit;
+  }
+
+  private stopBolt(from: Vec3, to: Vec3) {
+    const { solid, bottom } = this.world;
+    const floor = bottom ?? 0;
+    if (from[1] < floor) return true;
+    const first = this.boltContact;
+    first.fraction = 1;
+    const hit = solid ? solid.blocked(from, to, first) : crossesBlock(this.world, from, to, 0, 0, first);
+    // Only worlds with ground have a surface at their lower limit.
+    const limit = to[1] <= floor && to[1] < from[1] ? (from[1] - floor) / (from[1] - to[1]) : Infinity;
+    if (limit <= first.fraction) {
+      if (bottom !== undefined) return true;
+      first.fraction = limit;
+      first.normal = [0, 1, 0];
+    } else if (!hit) return false;
+    const point = from.map((x, i) => x + (to[i] - x) * first.fraction) as Vec3;
+    this.boltImpacts.push({ point, normal: first.normal });
+    return true;
   }
 
   /** A launcher fires: out of the tube toward her, lofted a little (so it clears its own roof), slow at first. */

@@ -52,7 +52,7 @@ const clearShadowStart = 1500, clearShadowEnd = 3000;
 const clearHaze = (farTint: number) => haze(
   [100, 0, '#91c1eb', 0], [540, 0.02, '#95c9f1', 0.25], [clearShadowStart, 0.07, '#9acef1', 0.45],
   [clearShadowEnd, 0.27, '#acdbf3', 0.8], [5550, 0.4, '#aed7f1', farTint]);
-export const CLEAR = {
+const clearV14 = {
   ...BASE, sunHeight: 49, sunTurn: 18, sunSize: 1, sunGlow: 1,
   sunSpread: 55, horizonScale: 1, directionalSky: 0.58, directionalHaze: 0.52,
   skyZenith: '#174598', skyMid: '#289ad5', skyHorizon: '#abe2f3', skyGlow: '#e2f6fa', skyAnti: '#79c3ee', skySun: '#fff4bf',
@@ -78,10 +78,11 @@ export const CLEAR = {
   ...awayPigments('#5979b3', '#93bae4', '#c5e4f9', '#fff5df', '#c4eaff'),
   ...pigments('#89a9d1', '#bdd8f1', '#e8f1fa', '#fffcef', '#9bdbfc'),
 };
-export type Look = typeof CLEAR;
+export type Look = typeof clearV14;
 
-export const SKIES: Record<string, Look> = {
-  'Clear day': CLEAR,
+// Keep the original bank settings to recognise older saves on both bearings.
+const skiesV14: Record<string, Look> = {
+  'Clear day': clearV14,
   // Keep orange close to the disc. Scarlet light catches the ridges,
   // with burgundy shadows fading into crimson mist on the opposite skyline.
   'Blood dawn': {
@@ -593,6 +594,17 @@ export const SKIES: Record<string, Look> = {
   },
 };
 
+// One shallow layer wraps the lower storeys. The two directions retain
+// their own tint, shadow response and distance curve.
+const BANK_MIST = {
+  cloudHazeHeight: 335, cloudHazeFalloff: 0.83, cloudHazeNear: 60, cloudHazeFar: 500,
+  cloudHazeNearStrength: 0.24, cloudHazeFarStrength: 0.73,
+};
+const BANK_SETTINGS = { ...BANK_MIST, windowFadeDistance: 440, edgeOpacity: 0.36 };
+export const SKIES: Record<string, Look> = Object.fromEntries(
+  Object.entries(skiesV14).map(([name, look]) => [name, { ...look, ...BANK_SETTINGS }]));
+export const CLEAR = SKIES['Clear day'];
+
 export function cloudLook(sunHeight: number, name = 'Clear day') {
   return Object.hasOwn(SKIES, name) ? cloudColoursAt(sunHeight, SKIES[name]) : hourColours(sunHeight);
 }
@@ -623,7 +635,7 @@ export function setSunHeight(look: Pick<Look, 'sunHeight' | typeof ORIGINAL_KEYS
   look.sunHeight = height;
 }
 
-export const PALETTE_REV = 14;
+export const PALETTE_REV = 15;
 const rainV13 = {
   cloudShadowStrength: 0.38, buildingSat: 0.21, gradeContrast: 1.08, gradeSat: 0.22, gradeTintAmount: 0.68,
   cloudAOAmount: 0.64, cloudBounceAmount: 0.52, cloudSkylight: 0.19,
@@ -928,30 +940,26 @@ export function upgradeLighting(saved: Record<string, unknown>) {
   // Pick up the softer preset once for browsers that saved the first
   // facade setting. Keep other strengths, including an explicit zero.
   if (saved.buildingRev === 2 && saved.facadeContrast === 0.7) saved.facadeContrast = CLEAR.facadeContrast;
-  for (const key of ['rain', 'wetness', 'specularity', 'upperAtmosphere', 'upperAltitude', 'edgeOpacity'] as const) {
-    saved[key] ??= CLEAR[key];
-  }
   const prior = saved.cloudRev !== PALETTE_REV;
+  const defaults = prior ? clearV14 : CLEAR;
+  for (const key of ['rain', 'wetness', 'specularity', 'upperAtmosphere', 'upperAltitude', 'edgeOpacity', 'plantShadows'] as const) {
+    saved[key] ??= defaults[key];
+  }
   const oldAway = saved.awayHaze as ViewHaze | undefined;
   // These revisions compare the whole preset before the usual building defaults are filled in.
   if (saved.cloudRev === 12 || saved.cloudRev === 13) saved.facadeContrast ??= CLEAR.facadeContrast;
-  if (saved.cloudRev === 13) {
-    if (saved.cloudPalette === 'Rain' && !saved.skyToward && !usesGradient(saved)
-      && validSkyStops(saved.skyAway) && isPresetSky('Rain', saved.skyAway)
-      && validViewHaze(oldAway) && sameAir(oldAway, views.Rain.awayHaze)
-      && matchesLook(saved as Look, { ...SKIES.Rain, ...rainV13 })) {
-      Object.assign(saved, structuredClone(SKIES.Rain));
-    }
-    return;
-  }
-  if (saved.cloudRev === 12) {
+  if (saved.cloudRev === 14 || saved.cloudRev === 13 || saved.cloudRev === 12) {
     const name = saved.cloudPalette;
-    if (name !== 'Apricot sky' || saved.skyToward || usesGradient(saved)
+    if (typeof name !== 'string' || !Object.hasOwn(skiesV14, name) || saved.skyToward || usesGradient(saved)
       || !validSkyStops(saved.skyAway) || !validViewHaze(oldAway)) return;
-    const oldLook = { ...SKIES[name], ...lightingV12[name] };
-    const oldView = makeViews(oldLook, apricotV12);
-    if (matchesLook(saved as Look, oldLook) && sameSky(saved.skyAway, oldView.skyAway) && sameAir(oldAway, oldView.awayHaze)) {
-      Object.assign(saved, structuredClone(SKIES[name]), presetViews(name, oldAway.customHaze));
+    const oldApricot = saved.cloudRev === 12 && name === 'Apricot sky';
+    const previous = { ...skiesV14[name], ...(oldApricot && lightingV12[name]),
+      ...(saved.cloudRev === 13 && name === 'Rain' && rainV13) };
+    const view = makeViews(previous, oldApricot ? apricotV12 : AWAY[name]);
+    // Quality is independent of the palette. Retain it and both custom curves.
+    if (matchesLook(saved as Look, previous, true) && sameSky(saved.skyAway, view.skyAway)
+        && sameAir(oldAway, view.awayHaze)) {
+      Object.assign(saved, structuredClone(SKIES[name]), presetViews(name, oldAway.customHaze), keepQuality(saved as Look));
     }
     return;
   }
@@ -982,7 +990,11 @@ function upgradePalette(saved: Record<string, unknown>) {
       ...(saved.cloudRev === 8 && lightingV8[name]),
       ...(saved.cloudRev === 8 && name === 'Golden hour' && saved.directionalBuildings == null && goldenBeforeBuildings),
     }).filter(([key]) => saved[key] != null)) : null;
-  const looks = current ? SKIES : v3.SKIES;
+  // Older saves can have either a complete historical bank or newer
+  // defaults. Compare against that bank before replacing the whole preset.
+  const hasBankMist = saved.cloudHazeHeight === BANK_MIST.cloudHazeHeight && saved.cloudHazeFalloff === BANK_MIST.cloudHazeFalloff;
+  const palettes = (before8 || priorPalette) && !hasBankMist ? skiesV14 : SKIES;
+  const looks = current ? palettes : v3.SKIES;
   const preset = Object.hasOwn(looks, name) ? looks[name] : undefined;
   saved.cloudTextureStrength ??= CLEAR.cloudTextureStrength;
   saved.cloudTextureSize ??= CLEAR.cloudTextureSize;
@@ -1000,7 +1012,7 @@ function upgradePalette(saved: Record<string, unknown>) {
   const defaults = { ...BUILDING_LIGHT_DEFAULTS, ...CLOUD_LIGHT_DEFAULTS, ...SUN_DEFAULTS, distantWisps: 1, gardens: current ? CLEAR.gardens : false, cloudDryLight: current ? CLEAR.cloudDryLight : 0, cloudSpecularOn: false,
     plantShadows: CLEAR.plantShadows, cloudSpecular: v3.CLEAR.cloudSpecular, ...HAZE_HEIGHT, ...CLOUD_HAZE, ...LIGHT_AND_SHADE, ...WATERCOLOUR, ...WALL_AO };
   for (const key of Object.keys(defaults) as (keyof typeof defaults)[]) {
-    saved[key] ??= current && preset ? SKIES[name][key] : defaults[key];
+    saved[key] ??= current && preset ? palettes[name][key] : defaults[key];
   }
   if (current || saved.cloudRev === 3) {
     if (name && SKY_COLOURS.some(k => saved[k] === undefined)) {
@@ -1030,7 +1042,7 @@ function upgradePalette(saved: Record<string, unknown>) {
       const gradients = saved as DirectionalGradients & SkyGradients;
       if (usesGradient(gradients) || gradients.skyToward || gradients.skyAway) return;
       const reference = {
-        ...SKIES[name], ...previousPalette,
+        ...palettes[name], ...previousPalette,
         ...(before8 && lightingV7[name]), ...(before8 && missingBounce && { buildingBounce: SKIES[name].buildingBounce }),
       };
       // An older save can have newer defaults for fields it never stored.
@@ -1039,7 +1051,7 @@ function upgradePalette(saved: Record<string, unknown>) {
         return;
       }
       if (saved.cloudRev === 7) {
-        if (matches(reference)) Object.assign(saved, structuredClone(preset));
+        if (matches(reference)) Object.assign(saved, structuredClone(SKIES[name]));
         return;
       }
       const cloudDryLight = name === 'Apricot sky' ? 0.42 : name === 'Wind garden' ? 0.32 : 0;
@@ -1055,20 +1067,20 @@ function upgradePalette(saved: Record<string, unknown>) {
           prior.directionalHaze = SKIES[name].directionalHaze;
         }
         if (matchesLighting(prior) || matchesOldWash(prior)) {
-          Object.assign(saved, structuredClone(preset));
+          Object.assign(saved, structuredClone(SKIES[name]));
           return;
         }
       }
       if (((bareRoof || oldFilter) && matches(preset)) || (before7 && matches(reference))
         || (oldShade && matches({ ...reference, ...oldShade })) || matchesOldWash(reference)) {
-        Object.assign(saved, structuredClone(preset));
+        Object.assign(saved, structuredClone(SKIES[name]));
         return;
       }
       if (name === 'Morning mist') {
         // Keep hand edits, including explicit 85% shadows after the wash shipped.
         const previousMist = { ...reference, hazeLiftLimit: 0.03 };
         if (matches(previousMist) || matchesOldWash(previousMist)) {
-          Object.assign(saved, structuredClone(preset));
+          Object.assign(saved, structuredClone(SKIES[name]));
           return;
         }
         if (!missingShadowBrush) return;
@@ -1078,7 +1090,7 @@ function upgradePalette(saved: Record<string, unknown>) {
       if (missingDirection && name === 'Clear day') {
         const old = { ...reference, hazeProfile: clearHaze(0.9) };
         if ([old, { ...old, ...previousClearDay }].some(look => matches(look) || matchesOldWash(look))) {
-          Object.assign(saved, structuredClone(preset));
+          Object.assign(saved, structuredClone(SKIES[name]));
           return;
         }
       }
@@ -1089,7 +1101,7 @@ function upgradePalette(saved: Record<string, unknown>) {
         const look = { ...reference, ...version };
         return matchesLighting(look) || matchesOldWash(look);
       })) {
-        Object.assign(saved, structuredClone(preset));
+        Object.assign(saved, structuredClone(SKIES[name]));
       }
       return;
     }
@@ -1175,7 +1187,11 @@ function makeViews(look: Look, { sky, air }: typeof AWAY[string]) {
   return { skyAway, awayHaze: { ...copyViewHaze(look), ...air } };
 }
 
-const views = Object.fromEntries(Object.entries(SKIES).map(([name, look]) => [name, makeViews(look, AWAY[name])]));
+const views = Object.fromEntries(Object.entries(SKIES).map(([name, look]) => {
+  const view = makeViews(look, AWAY[name]);
+  Object.assign(view.awayHaze, BANK_MIST);
+  return [name, view];
+}));
 
 /** Editors mutate stops and haze keys in place. Give each selection its own copy. */
 export function presetViews(name: string, customHaze: HazeProfile | null = null) {

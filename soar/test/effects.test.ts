@@ -16,6 +16,23 @@ it('shares the seamless billow texture across smoke, flame and resets', () => {
   expect(textures()[1]).toBe(smoke);
 });
 
+it('throws laser sparks and smoke out from the struck face, then clears both batches', () => {
+  const effects = new Effects(), eye = new THREE.Vector3();
+  effects.boltImpact([5, 3, 0], [-1, 0, 0]);
+  effects.update(1 / 30, eye);
+  const [glow, smoke] = effects.group.children.map(mesh => (mesh as THREE.Mesh<THREE.InstancedBufferGeometry>).geometry);
+  expect(glow.instanceCount).toBeGreaterThan(1);
+  expect(smoke.instanceCount).toBeGreaterThan(0);
+  for (const batch of [glow, smoke]) {
+    for (let i = 0; i < batch.instanceCount; i++) {
+      expect(batch.getAttribute('aOffset').getX(i)).toBeLessThan(5);
+      expect(batch.getAttribute('aColour').getW(i)).toBeGreaterThan(0);
+    }
+  }
+  effects.update(0.5, eye);
+  expect(effects.group.children.every(mesh => !mesh.visible)).toBe(true);
+});
+
 it('kicks dust behind a diagonal lunge and clears it before the next step', () => {
   const effects = new Effects(), eye = new THREE.Vector3();
   effects.lungeDust([0, 0, 0], [-9, 0, 9]);

@@ -1,0 +1,377 @@
+{
+  "sploot": "settings",
+  "v": 1,
+  "soar": {
+    "cloudPalette": "Clear day",
+    "look": {
+      "draw": 7000,
+      "detail": 1,
+      "wispDraw": 2500,
+      "shadowReach": 1000,
+      "sharp": 1,
+      "cloudSharp": false,
+      "paintedWalls": true,
+      "gardens": true,
+      "plantShadows": false,
+      "paintFilter": 1,
+      "paintFrom": 45,
+      "washWidth": 1,
+      "washStrength": 0.8,
+      "edges": true,
+      "edgeDebug": false,
+      "edgeWidth": 5,
+      "edgeOpacity": 0.36,
+      "edgeWobble": 0,
+      "edgeSketch": 1,
+      "edgeReach": 300,
+      "autoExposure": true,
+      "manualExposure": 8,
+      "exposureComp": 0,
+      "bloomOn": false,
+      "bloom": 0.05,
+      "punch": 1,
+      "ao": 1,
+      "aoRadius": 2,
+      "glare": false,
+      "glareBloom": 1,
+      "glareWash": 1,
+      "glareGhosts": 1,
+      "gradeBright": 1,
+      "gradeTint": "#ffffff",
+      "gradeTintAmount": 0,
+      "rain": 0,
+      "wetness": 0,
+      "specularity": 1,
+      "upperAtmosphere": 0,
+      "upperAltitude": 650,
+      "facadeContrast": 0.42,
+      "shadows": true,
+      "localShadowOpacity": 0.98,
+      "matchShadowsToSky": true,
+      "shadowByHeight": true,
+      "skySingle": false,
+      "cloudHazeOn": true,
+      "skyHazeMix": 1,
+      "arrows": false,
+      "distantWisps": 0.2,
+      "cloudBlend": 0.85,
+      "cloudBillows": 1,
+      "cloudLitNoise": 0,
+      "cloudTextureStrength": 1,
+      "cloudTextureSize": 1,
+      "hazeHeightDropOff": false,
+      "hazeHalfHeight": 1200,
+      "cloudWatercolour": true,
+      "cloudEdgeWash": 1,
+      "cloudBleed": 0.07,
+      "cloudBleedJitter": 0.55,
+      "cloudFoldWash": 0.58,
+      "cloudEdgeTextureSize": 1.12,
+      "cloudEdgeSizeJitter": 1,
+      "cloudEdgeBlur": 0.12,
+      "cloudEdgeBlurJitter": 0.36,
+      "cloudWashVariation": 0.86,
+      "shadowBrush": true,
+      "shadowBrushAmount": 0.8,
+      "shadowBrushSize": 1,
+      "shadowBrushSoft": 0.65,
+      "shadowBrushVariation": 0.9,
+      "wallAO": "Painted",
+      "wallStrength": 0.72,
+      "wallReach": 0.67,
+      "wallBrush": 1.18,
+      "wallBrushSize": 1.24,
+      "wallPigment": "Indigo",
+      "cloudStrokes": 0,
+      "cloudStrokeSoft": 0.6,
+      "cloudBands": 0,
+      "cloudEdgeSoft": 0.5,
+      "cloudDryLight": 0.32,
+      "cloudSpecularOn": false,
+      "cloudSpecular": 0.22,
+      "cloudLine": true,
+      "cloudOutlineWidth": 1.6,
+      "cloudOutlineByDist": 0.7,
+      "cloudLineDark": 0,
+      "cloudOutlineGrain": 0.35,
+      "cloudBrush": true,
+      "cloudBrushAmount": 0.35,
+      "cloudBrushSoft": 1.45,
+      "cloudHighlightSoftness": 0,
+      "cloudAwaySoftness": 0.84,
+      "cloudAO": true,
+      "cloudAOAmount": 0.55,
+      "cloudBounce": true,
+      "cloudBounceAmount": 0.95,
+      "cloudBounceTexture": 0,
+      "sunHeight": 49,
+      "sunTurn": 18,
+      "sunSize": 1,
+      "sunGlow": 1,
+      "sunSpread": 55,
+      "horizonScale": 1,
+      "directionalSky": 0.58,
+      "directionalHaze": 0.52,
+      "skyZenith": "#174598",
+      "skyMid": "#289ad5",
+      "skyHorizon": "#abe2f3",
+      "skyGlow": "#e2f6fa",
+      "skyAnti": "#79c3ee",
+      "skySun": "#fff4bf",
+      "sunlightColour": "#ffe1ad",
+      "sunlightMix": 0.38,
+      "ambientBounceColour": "#e5edff",
+      "ambientBounceMix": 0.65,
+      "sunIntensity": 1.23,
+      "distantSunlight": 1,
+      "buildingSpecular": 0.74,
+      "buildingBounce": 0.68,
+      "skyFill": 2.55,
+      "lightSoftness": 0.42,
+      "shadowStrength": 0.9,
+      "cloudShadowStrength": 0.3,
+      "cloudShadeMix": 0.08,
+      "shadowEven": 0.6,
+      "localShadowDepth": 0.56,
+      "localShadowStart": 1500,
+      "localShadowFade": 3000,
+      "lightSkyBlend": 0.08,
+      "lightSkyFade": 1080,
+      "skyShadowDarkenFactor": 0.34,
+      "skyShadowContrast": 0.48,
+      "skyShadowFill": 0.94,
+      "buildingTint": "#fff1da",
+      "buildingLight": 1.7,
+      "buildingSat": 0.66,
+      "gradeContrast": 1.04,
+      "gradeSat": 1.08,
+      "directionalBuildings": 0.78,
+      "buildingAwayLit": "#fff7e7",
+      "buildingAwayShade": "#708ebf",
+      "buildingAwaySunlight": 0.99,
+      "buildingAwayBounce": 0.72,
+      "buildingAwaySpecular": 0.9,
+      "windowDepth": 0.59,
+      "buildingAwayWindowDepth": 0.74,
+      "windowFadeDistance": 440,
+      "haze": 7,
+      "hazeShadows": 1,
+      "hazeLiftLimit": 0.04,
+      "hazeHighlightFade": 0.1,
+      "hazeProfile": {
+        "enabled": true,
+        "range": 5550,
+        "blend": "linear",
+        "keys": [
+          {
+            "position": 0,
+            "opacity": 0,
+            "tint": null,
+            "blur": 0
+          },
+          {
+            "position": 0.018018018018018018,
+            "opacity": 0,
+            "tint": {
+              "color": "#91c1eb",
+              "amount": 0
+            },
+            "blur": 0
+          },
+          {
+            "position": 0.0972972972972973,
+            "opacity": 0.02,
+            "tint": {
+              "color": "#95c9f1",
+              "amount": 0.25
+            },
+            "blur": 0
+          },
+          {
+            "position": 0.2702702702702703,
+            "opacity": 0.07,
+            "tint": {
+              "color": "#9acef1",
+              "amount": 0.45
+            },
+            "blur": 0
+          },
+          {
+            "position": 0.5405405405405406,
+            "opacity": 0.27,
+            "tint": {
+              "color": "#acdbf3",
+              "amount": 0.8
+            },
+            "blur": 0
+          },
+          {
+            "position": 1,
+            "opacity": 0.4,
+            "tint": {
+              "color": "#aed7f1",
+              "amount": 0.7
+            },
+            "blur": 0
+          }
+        ]
+      },
+      "cloudHazeHeight": 335,
+      "cloudHazeFalloff": 0.83,
+      "cloudHazeNear": 60,
+      "cloudHazeFar": 500,
+      "cloudHazeNearStrength": 0.24,
+      "cloudHazeFarStrength": 0.73,
+      "cloudHazeTint": "#b8dff8",
+      "cloudHazeTintAmount": 0.48,
+      "brushwork": 0.75,
+      "cloudDensity": 1.05,
+      "directionalClouds": 0.83,
+      "cloudHalfToneWidth": 0.56,
+      "cloudSkylight": 0.29,
+      "cloudShadowSoftness": 0.3,
+      "distantCloudContrast": 0.66,
+      "cloudFadeDistance": 2850,
+      "cloudAwayDeep": "#5979b3",
+      "cloudAwayShade": "#93bae4",
+      "cloudAwayMid": "#c5e4f9",
+      "cloudAwayLit": "#fff5df",
+      "cloudAwayBounce": "#c4eaff",
+      "cloudColDeep": "#89a9d1",
+      "cloudColShade": "#bdd8f1",
+      "cloudColMid": "#e8f1fa",
+      "cloudColLit": "#fffcef",
+      "cloudBounceColour": "#9bdbfc"
+    },
+    "skyToward": null,
+    "skyAway": [
+      {
+        "angle": 0,
+        "source": 0,
+        "colour": null,
+        "preset": {
+          "colour": "#bee4f7",
+          "sunHeight": 49
+        }
+      },
+      {
+        "angle": 9,
+        "source": 9,
+        "colour": null,
+        "preset": {
+          "colour": "#93d2f7",
+          "sunHeight": 49
+        }
+      },
+      {
+        "angle": 22,
+        "source": 22,
+        "colour": null,
+        "preset": {
+          "colour": "#509fea",
+          "sunHeight": 49
+        }
+      },
+      {
+        "angle": 39,
+        "source": 39,
+        "colour": null,
+        "preset": {
+          "colour": "#2d73c2",
+          "sunHeight": 49
+        }
+      },
+      {
+        "angle": 60,
+        "source": 60,
+        "colour": null
+      },
+      {
+        "angle": 90,
+        "source": 90,
+        "colour": null
+      }
+    ],
+    "skyFlat": null,
+    "cloudGradient": null,
+    "cloudBounceGradient": null,
+    "awayGradients": {
+      "cloudGradient": null,
+      "cloudBounceGradient": null
+    },
+    "awayHaze": {
+      "cloudHazeOn": true,
+      "cloudHazeHeight": 335,
+      "cloudHazeFalloff": 0.83,
+      "cloudHazeNear": 60,
+      "cloudHazeFar": 500,
+      "cloudHazeNearStrength": 0.24,
+      "cloudHazeFarStrength": 0.73,
+      "cloudHazeTint": "#9fcdfc",
+      "cloudHazeTintAmount": 0.7,
+      "directionalHaze": 0.48,
+      "hazeShadows": 1,
+      "hazeHeightDropOff": false,
+      "hazeHalfHeight": 1200,
+      "haze": 7,
+      "hazeProfile": {
+        "enabled": true,
+        "range": 5550,
+        "blend": "linear",
+        "keys": [
+          {
+            "position": 0,
+            "opacity": 0,
+            "tint": null,
+            "blur": 0
+          },
+          {
+            "position": 0.025225225225225224,
+            "opacity": 0,
+            "tint": {
+              "color": "#a2ccff",
+              "amount": 0
+            },
+            "blur": 0
+          },
+          {
+            "position": 0.11171171171171171,
+            "opacity": 0.022,
+            "tint": {
+              "color": "#8dbcea",
+              "amount": 0.47
+            },
+            "blur": 0
+          },
+          {
+            "position": 0.28468468468468466,
+            "opacity": 0.07,
+            "tint": {
+              "color": "#9ac6f3",
+              "amount": 0.65
+            },
+            "blur": 0
+          },
+          {
+            "position": 0.5621621621621622,
+            "opacity": 0.24,
+            "tint": {
+              "color": "#a3d9f6",
+              "amount": 0.68
+            },
+            "blur": 0
+          },
+          {
+            "position": 1,
+            "opacity": 0.54,
+            "tint": {
+              "color": "#bfe6f8",
+              "amount": 0.28
+            },
+            "blur": 0
+          }
+        ]
+      }
+    }
+  }
+}

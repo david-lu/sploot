@@ -388,7 +388,7 @@ city.drawEdgesAfterWorld(EDGE_LAYER, picture.edges.uniforms);
 for (const light of [sun, sunNear, skyLight]) light.layers.enable(EDGE_LAYER);
 const gunnerBodies = new GunnerBodies();
 scene.add(gunnerBodies.group);
-// (Sparks where a bolt finds her, missiles' flames and smoke, and their blasts.)
+// (Sparks where a bolt hits, missiles' flames and smoke, and their blasts.)
 const effects = new Effects();
 scene.add(effects.group);
 effects.drawAfterClouds(SEE_THROUGH_LAYER, picture.wisps.uniforms);
@@ -970,6 +970,7 @@ const options = (() => {
       return Object.assign(o, presetViews(DEFAULT_LOOK), saved);
     }
     delete saved.outlines;
+    delete saved.cityTexture;
     upgradeLighting(saved);
     // Older palettes still use these fields to recognise an unedited save.
     delete saved.cloudRough;
@@ -1556,7 +1557,7 @@ let mouseLook: HTMLInputElement;
     ...pitchLabels, ...buildingLabels,
     help: 'Instructions', hud: 'HUD', fps: 'Frame rate', anim: 'Animation state', where: 'Position readout',
     steerWithCamera: 'Steer with camera', fov: 'Field of view', shake: 'Screen shake', sick: 'Motion sickness mode',
-    adaptiveSharpness: 'Adaptive sharpness', sound: 'Sound', ambientSound: 'Ambient sound', volume: 'Volume',
+    adaptiveSharpness: 'Adaptive resolution', sound: 'Sound', ambientSound: 'Ambient sound', volume: 'Volume',
   };
   const refreshSettings = () => {
     for (const key of Object.keys(personalLabels) as (keyof typeof personalLabels)[]) panel.show(personalLabels[key], options[key]);
@@ -1568,7 +1569,7 @@ let mouseLook: HTMLInputElement;
     refreshLook();
     resize();
   };
-  syncPlayerSettings = playerSettings(settings, options, refreshSettings);
+  syncPlayerSettings = playerSettings(settings, canvas, options, refreshSettings);
   // Sharpness can come from a higher-density screen. applyOptions caps it for this device.
   sharing = sharePanel(panel, options, (key, value) =>
     key === 'sharp' ? value >= 0.25 && value <= 2 : panel.inRange(SKY_KNOBS[key], value),
@@ -2062,6 +2063,20 @@ function nearestSound(origins: Vec3[]) {
   return distance;
 }
 
+// Show every impact, and pan the nearest one to its side of the view.
+function boltImpacts() {
+  let nearest = Infinity, pan = 0;
+  for (const { point, normal } of gunners.boltImpacts) {
+    effects.boltImpact(point, normal);
+    const local = camera.worldToLocal(new THREE.Vector3(...point));
+    const distance = local.length();
+    if (distance >= nearest) continue;
+    nearest = distance;
+    pan = local.x / Math.max(1, distance);
+  }
+  if (nearest < 300) sound.play('boltImpact', 18 / Math.max(18, nearest), { far: nearest / 300, pan });
+}
+
 /**
  * The bolts that go past her: each heard once, as it passes the closest it
  * comes, within NEAR_MISS metres (closer, louder), and only if it went by on
@@ -2239,6 +2254,7 @@ function frame(now: number) {
     // (The gunners on the rooftops: aiming, firing, and a bolt finding her.)
     // (Down, or getting up, she's left alone.)
     const struck = gunners.step(flyer.gunnerTarget, STEP);
+    if (gunners.boltImpacts.length) boltImpacts();
     bow.step(STEP, arrowImpact);
     if (struck) {
       // (Where it found her: her middle, on the side it came from.)

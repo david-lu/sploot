@@ -152,11 +152,11 @@ export function qualityPanel(panel: Panel, options: Options, applyOptions: () =>
   panel.tip(resolution, 'Presets leave resolution unchanged.');
   panel.number(resolution, {
     label: QUALITY_LABELS.sharp, value: options.sharp, min: 0.5, max: CLEAR.sharp, step: 0.25, reset: CLEAR.sharp,
-    tip: 'Device pixels drawn per page pixel. With adaptive sharpness enabled, this sets the upper limit.',
+    tip: 'Device pixels drawn per page pixel. With adaptive resolution enabled, this sets the upper limit.',
     format: v => `${v.toFixed(2)}×`, set: v => { options.sharp = v; applyOptions(); },
   });
   panel.toggle(resolution, {
-    label: 'Adaptive sharpness', value: options.adaptiveSharpness,
+    label: 'Adaptive resolution', value: options.adaptiveSharpness,
     tip: 'Temporarily lower resolution when frames stay slow. Turn off to keep your selected sharpness.',
     set: v => { options.adaptiveSharpness = v; applyOptions(); },
   });

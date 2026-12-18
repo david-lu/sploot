@@ -11,7 +11,7 @@
 
 import type { Mode } from './flight';
 
-export type Cue = 'jump' | 'rustle' | 'step' | 'land' | 'roll' | 'slide' | 'bump' | 'slam' | 'concrete' | 'shot' | 'whiz' | 'hurt' | 'swing' | 'hit' | 'launch' | 'boom' | 'loot' | 'bow' | 'whistle' | 'balloon';
+export type Cue = 'jump' | 'rustle' | 'step' | 'land' | 'roll' | 'slide' | 'bump' | 'slam' | 'concrete' | 'shot' | 'boltImpact' | 'whiz' | 'hurt' | 'swing' | 'hit' | 'launch' | 'boom' | 'loot' | 'bow' | 'whistle' | 'balloon';
 export const AMBIENT_SOUNDS = ['Auto', 'Wind', 'Rain', 'Off'] as const;
 export type AmbientSound = typeof AMBIENT_SOUNDS[number];
 export function validAmbientSound(value: unknown): value is AmbientSound {
@@ -44,7 +44,7 @@ const TAKE_FILES: Partial<Record<Cue, string[]>> = {
 const LEVEL: Record<Cue, number> = {
   jump: 0.36, rustle: 0.16, step: 0.55, loot: 0.23, bow: 0.56, whistle: 0.18, balloon: 0.56,
   land: 0.48, roll: 0.22, slide: 0.17, bump: 0.42, slam: 0.53, concrete: 0.5,
-  shot: 0.6, whiz: 0.86, hurt: 0.73, swing: 0.5, hit: 0.8, launch: 0.55, boom: 0.92,
+  shot: 0.6, boltImpact: 0.65, whiz: 0.86, hurt: 0.73, swing: 0.5, hit: 0.8, launch: 0.55, boom: 0.92,
 };
 
 /** Short HL2SFX accents. Delays are relative to the event, in seconds. */
@@ -56,7 +56,7 @@ const LAYERS: Partial<Record<Cue, { cue: Cue; gain: number; rate: number; delay:
 };
 
 /** How many takes of each sound made here (one picked at random each time). */
-const TAKES: Partial<Record<Cue, number>> = { boom: 3, step: 8, jump: 4, rustle: 3, land: 3, shot: 4, hit: 3, hurt: 2, bump: 3, slam: 2, balloon: 3 };
+const TAKES: Partial<Record<Cue, number>> = { boom: 3, step: 8, jump: 4, rustle: 3, land: 3, shot: 4, boltImpact: 4, hit: 3, hurt: 2, bump: 3, slam: 2, balloon: 3 };
 
 export interface Hearing {
   mode: Mode;
@@ -162,7 +162,7 @@ export class Sound {
    * can still fill any missing take immediately, including on browsers without idle callbacks. */
   private async prepareBursts(ctx: AudioContext) {
     if (!window.requestIdleCallback) return;
-    for (const cue of ['whistle', 'balloon', 'launch', 'boom', 'bow', 'jump', 'rustle', 'land', 'roll', 'hit', 'loot'] as const) {
+    for (const cue of ['whistle', 'balloon', 'launch', 'boom', 'bow', 'jump', 'rustle', 'land', 'roll', 'hit', 'boltImpact', 'loot'] as const) {
       const takes = this.takesFor(cue);
       for (let i = 0; i < takes.length; i++) {
         await new Promise<void>(resolve => window.requestIdleCallback(() => resolve()));
@@ -611,6 +611,18 @@ function synth(ctx: AudioContext, name: Cue | Loop, take: number): AudioBuffer {
         const off = Math.floor((rate * ms) / 1000);
         let e = 0;
         for (let i = d.length - 1; i >= off; i--) { e += (d[i - off] - e) * 0.15; d[i] += e * k; }
+      }
+    });
+    // A sharp snap against the surface, a falling electric chirp and a short hiss.
+    case 'boltImpact': return make(ctx, 0.22, seed, (d, rate, r) => {
+      const body = pole(420, rate), edge = pole(5200, rate), pitch = 850 + 400 * r();
+      let low = 0, high = 0, phase = 0;
+      for (let i = 0; i < d.length; i++) {
+        const t = i / rate, x = r() * 2 - 1;
+        low += (x - low) * body; high += (x - high) * edge;
+        phase += 2 * Math.PI * (pitch + 2300 * Math.exp(-t / 0.016)) / rate;
+        const snap = x * Math.exp(-t / 0.004) + 3 * low * Math.exp(-t / 0.024);
+        d[i] = snap + 0.38 * Math.sin(phase) * Math.exp(-t / 0.031) + (high - low) * Math.exp(-t / 0.043);
       }
     });
     case 'shot': return make(ctx, 0.55, seed, (d, rate, r) => {

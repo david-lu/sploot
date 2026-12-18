@@ -1,6 +1,6 @@
 /**
- * Things that flare up and are gone: sparks and a flash where a bolt finds
- * her, a missile's exhaust and the smoke it leaves behind it, and a missile
+ * Things that flare up and are gone: sparks and a flash where a bolt hits,
+ * a missile's exhaust and the smoke it leaves behind it, and a missile
  * going off (a flash, a fireball, sparks thrown out and falling, and smoke
  * that hangs and drifts up).
  *
@@ -267,6 +267,23 @@ export class Effects {
         c0: [0.6, 0.57, 0.53], c1: [0.7, 0.67, 0.61], a0: 0.3, a1: 0, drag: 5, lift: 0.25, streak: 0.045,
       });
     }
+  }
+
+  /** The bolt's white core flares red, throwing sparks off the struck face. */
+  boltImpact(at: Vec3, normal: Vec3) {
+    // Lift the flare just clear of the surface where soft particles fade out.
+    const p: Vec3 = [at[0] + normal[0] * 0.14, at[1] + normal[1] * 0.14, at[2] + normal[2] * 0.14];
+    this.glow.add({ p: [...p], v: [0, 0, 0], age: 0, life: 0.09, s0: 0.3, s1: 0.16,
+      c0: [16, 13, 11], c1: [5, 2, 0.5], a0: 1, a1: 0, drag: 0, lift: 0, streak: 0 });
+    this.glow.add({ p, v: [0, 0, 0], age: 0, life: 0.14, s0: 0.48, s1: 0.85,
+      c0: [7, 0.65, 0.21], c1: [2, 0.12, 0.03], a0: 1, a1: 0, drag: 0, lift: 0, streak: 0 });
+    for (let i = 0; i < 12; i++) {
+      const v = scaled(around(normal, 0.49), rnd(7, 16));
+      this.glow.add({ p: [...at], v, age: 0, life: rnd(0.16, 0.34), s0: rnd(0.03, 0.05), s1: 0.008,
+        c0: [5, 2.4, 1.1], c1: [2, 0.16, 0.03], a0: 1, a1: 0, drag: 4, lift: -9.8, streak: 0.035 });
+    }
+    this.smoke.add({ p: [...at], v: scaled(normal, 2.4), age: 0, life: 0.5, s0: 0.12, s1: 0.55,
+      c0: [0.26, 0.2, 0.18], c1: [0.52, 0.5, 0.48], a0: 0.42, a1: 0, drag: 4, lift: 0.8, streak: 0 });
   }
 
   /** A bolt finding her: a hot flash at the spot, sparks thrown back off her and some on through, a wisp of smoke. */

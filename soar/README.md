@@ -61,6 +61,7 @@ Open [debug mode](http://localhost:5181/?debug=1) for the settings sidebar, keyb
 
 - **Pause** — Press **P**, **Esc** outside fullscreen, or **Menu / Options** on a controller. Pausing releases the mouse. Select **Resume** to continue with your previous mouse mode. Switching windows or tabs suspends play and audio without opening a menu. When you return, click the game to capture the mouse again.
 - **Settings** — Choose **Settings** from the pause menu or press **S** while paused. Adjust the style preset, graphics quality, sound, volume, ambient sound, camera steering and screen shake. The debug sidebar shares these preferences. Changes save automatically on this device. During a shared settings preview, **Keep** and **Revert** apply to these changes too. **Back** returns to the pause menu.
+- **Adaptive resolution** — Settings shows the current game resolution in pixels alongside the checkbox. Leave it on to lower resolution when frames stay slow. Turn it off to hold the sharpness selected under **Quality → Resolution** in the debug sidebar. On desktop the default is the display’s pixel density up to 2×. Changing quality presets keeps this preference.
 - **Mouse look** — Click in the game to look around or steer without holding the mouse button. If the browser declines capture, hold and drag instead. **Esc** releases the pointer. Use **P** to pause in any mouse mode.
 - **Full screen** — Press **Tab** during play. Debug mode also has a full screen button at the lower right. The detection meter and the **F** prompt (**X/□** on a controller) remain visible when needed. Press **Tab** again to leave fullscreen. In menus, **Tab** and **Shift+Tab** move between controls.
 - **Detection** — Each yellow arc points toward a robot and grows larger and brighter as it notices you. With a clear view, a robot recognises you instantly within 4 m, in about 1.4 seconds at 25 m and in three seconds at 100 m. The arc turns red when the robot becomes hostile.
@@ -279,6 +280,7 @@ Enable **Debug → Animation state** to see the animation blend, movement speed 
   - Wind over the city grows brighter with altitude. Speed adds the rush of a glide, then a stereo roar above 35 m/s that builds up to 150 m/s (540 km/h). It follows her speed through a pullout. The brake briefly catches more air, and both layers fade on touchdown. The two wind recordings from OpenGameArt and their synthesized stand-ins are matched by average power.
   - Footsteps play when a heel or toe reaches the ground. Running makes the steps stronger and crouching softens them. A jump makes a single low whoosh at takeoff. Walking off an edge is quiet. Rolls follow the palms, shoulder, hips and first boot back on the roof. Climbing and mounting use their own contact poses.
   - The [HL2SFX](https://hl2sfx.com/) recordings in `public/audio` supply steps, impacts, swings, shots and near misses. Melee swings follow the final part of each strike, including a lunge with a longer approach. Robot armour gives a short metallic knock on contact. A visible near miss within 8 m sweeps across the stereo field and drops in pitch. Distant sounds lose volume and high frequencies. During a tumble, the two hardest impacts each frame play as knocks or slams.
+  - When a laser strikes a surface, a white flash surrounded by red throws sparks away from the surface and leaves a wisp of smoke. A short electric snap comes from the direction of the hit and fades with distance. When several bolts hit in the same step, each flashes and the nearest one supplies the sound.
   - The game synthesizes the high-speed wind and fills in any missing recordings. A soft limiter controls peaks when effects overlap. See [audio credits](public/audio/CREDITS.md) for sources and the project's restriction on public use of the Valve clips.
 - **Climbing.** `src/wallClimb.ts` probes the collision geometry at the torso and around each limb. The surface normal defines the movement axes. Intersecting adjacent faces gives the pivot for a corner. `src/ledge.ts` checks support across the landing plane and `src/wallPose.ts` solves arm and leg positions from the holds. The movement design draws on [Unity’s climbing controller](https://github.com/Unity-Technologies/CharacterControllerSamples/blob/master/_Documentation/Samples/PlatformerSample/CharacterStates/climbing.md) and [Catlike Coding’s wall movement tutorial](https://catlikecoding.com/unity/tutorials/movement/climbing/). [UpRoom Games’ procedural climbing article](https://www.uproomgames.com/dev-log/procedural-climbing) describes coordinating the body and limb targets.
 - **Footing.** Fey can run 12 cm past a block edge to cross a seam between roofs and step down drops of up to 60 cm. When rooftop props leave a gap too tight for her 70 cm wide collision capsule, she lands on the highest rim under her feet and can walk across. Wider passages and open edges still let her drop through.
@@ -418,57 +420,61 @@ preset or 200% for brighter reflections. The building and cloud settings keep th
 650 m to soften the tallest towers and the overhead sky while leaving the lower streets
 clear. The layer thickens over 800 m as you climb. All presets start with it at 0%.
 
-Each look has separate distance curves and mist layers for its two directions.
-The table gives the shared sky contrast and the **Towards** haze and mist settings.
-Near and far are the mist strengths at the two player distances. Extra sunlight applies
-to distant buildings.
+All presets use **Bank mist**. The mist thins to clear air 335 m above each
+cloud bank. The 83% height falloff keeps most of it around the lower floors.
+Strength increases from 24% within 60 m of the player to 73% at 500 m.
+Each direction keeps its own tint, shadow response and distance curve.
+You can adjust either mist layer independently.
 
-| Look | Lighting | Directional sky / haze | Mist height | Near → far | Extra sunlight | Shadow fade ends |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Clear day | Warm limestone over pale blue banks | 58% / 52% | 280 m | 6% → 46% | 100% | 3,000 m |
-| Blood dawn | Scarlet light over burgundy shadows and crimson mist | 100% / 100% | 350 m | 6% → 57% | 108% | 2,380 m |
-| First light | Rose light above violet shade | 78% / 72% | 430 m | 10% → 40% | 125% | 2,460 m |
-| Morning mist | Green-blue folds dissolving into pearl | 36% / 32% | 620 m | 10% → 68% | 110% | 1,800 m |
-| High summer | Crisp sunlight against a deep blue sky | 74% / 64% | 170 m | 2% → 38% | 104% | 3,800 m |
-| Storm light | Gold rims on slate clouds | 72% / 82% | 490 m | 8% → 65% | 106% | 2,220 m |
-| Rain | Silver highlights under blue-grey overcast | 46% / 42% | 560 m | 9% → 68% | 124% | 1,810 m |
-| Golden hour | Amber reflections against blue haze | 80% / 87% | 300 m | 8% → 62% | 105% | 2,740 m |
-| Last embers | An orange horizon fading to violet | 90% / 94% | 390 m | 11% → 64% | 150% | 2,700 m |
-| Blue hour | Cool skylight under a pink afterglow | 52% / 56% | 460 m | 8% → 61% | 0% | 2,340 m |
-| Wind garden | Ivory crests and teal shade around planted roofs | 56% / 46% | 240 m | 3% → 50% | 98% | 1,900 m |
-| Apricot sky | Warm yellow crests over blue-violet banks | 100% / 100% | 320 m | 5% → 49% | 95% | 2,620 m |
-| Porcelain | Ivory crests above powder-blue folds | 53% / 46% | 220 m | 5% → 39% | 112% | 2,920 m |
-| Jade tide | Gold light over deep teal banks | 88% / 82% | 360 m | 7% → 57% | 125% | 2,580 m |
-| Wild rose | Peach light across raspberry clouds | 94% / 86% | 315 m | 7% → 50% | 135% | 2,450 m |
-| Moonstone | A pale disc casting silver light over indigo clouds | 90% / 78% | 390 m | 6% → 52% | 100% | 2,770 m |
-| Sunshower | Golden light through rain over wet rooftops | 97% / 91% | 460 m | 8% → 62% | 135% | 2,320 m |
-| Wisteria | Cream light and pink cloud edges in lavender mist | 74% / 67% | 345 m | 6% → 50% | 114% | 2,760 m |
-| Polar glow | Mint twilight above blue mist | 83% / 72% | 425 m | 7% → 58% | 0% | 2,420 m |
+The table gives the sky contrast and the **Towards** haze settings.
+Extra sunlight applies to distant buildings.
+
+| Look | Lighting | Directional sky / haze | Extra sunlight | Shadow fade ends |
+| --- | --- | ---: | ---: | ---: |
+| Clear day | Warm limestone over pale blue banks | 58% / 52% | 100% | 3,000 m |
+| Blood dawn | Scarlet light over burgundy shadows and crimson mist | 100% / 100% | 108% | 2,380 m |
+| First light | Rose light above violet shade | 78% / 72% | 125% | 2,460 m |
+| Morning mist | Green-blue folds dissolving into pearl | 36% / 32% | 110% | 1,800 m |
+| High summer | Crisp sunlight against a deep blue sky | 74% / 64% | 104% | 3,800 m |
+| Storm light | Gold rims on slate clouds | 72% / 82% | 106% | 2,220 m |
+| Rain | Silver highlights under blue-grey overcast | 46% / 42% | 124% | 1,810 m |
+| Golden hour | Amber reflections against blue haze | 80% / 87% | 105% | 2,740 m |
+| Last embers | An orange horizon fading to violet | 90% / 94% | 150% | 2,700 m |
+| Blue hour | Cool skylight under a pink afterglow | 52% / 56% | 0% | 2,340 m |
+| Wind garden | Ivory crests and teal shade around planted roofs | 56% / 46% | 98% | 1,900 m |
+| Apricot sky | Warm yellow crests over blue-violet banks | 100% / 100% | 95% | 2,620 m |
+| Porcelain | Ivory crests above powder-blue folds | 53% / 46% | 112% | 2,920 m |
+| Jade tide | Gold light over deep teal banks | 88% / 82% | 125% | 2,580 m |
+| Wild rose | Peach light across raspberry clouds | 94% / 86% | 135% | 2,450 m |
+| Moonstone | A pale disc casting silver light over indigo clouds | 90% / 78% | 100% | 2,770 m |
+| Sunshower | Golden light through rain over wet rooftops | 97% / 91% | 135% | 2,320 m |
+| Wisteria | Cream light and pink cloud edges in lavender mist | 74% / 67% | 114% | 2,760 m |
+| Polar glow | Mint twilight above blue mist | 83% / 72% | 0% | 2,420 m |
 
 Facing away, the colour of the sky above the skyline changes independently of the mist
 among the towers. The **Away** tab edits the following defaults.
 
-| Look | Away sky and clouds | Directional haze | Mist height | Near → far |
-| --- | --- | ---: | ---: | ---: |
-| Clear day | Pale azure fading to deep blue above white cloud tops | 48% | 235 m | 4% → 34% |
-| Blood dawn | Scarlet horizon above plum folds and coral crests | 46% | 295 m | 4% → 41% |
-| First light | A pink band above a lavender skyline, with cool periwinkle shade | 47% | 365 m | 7% → 34% |
-| Morning mist | Warm pearl above a deep layer of pale blue mist | 36% | 555 m | 8% → 58% |
-| High summer | Cobalt sky and cool white crests above a low cyan mist | 68% | 150 m | 3% → 31% |
-| Storm light | Blue-grey rain light and amber edges against slate | 64% | 420 m | 7% → 52% |
-| Rain | Slate-blue folds and a cool line of mist | 38% | 485 m | 7% → 55% |
-| Golden hour | Mauve horizon, blue shadows and peach-gold light | 60% | 245 m | 5% → 42% |
-| Last embers | Rose afterglow over indigo banks with copper edges | 50% | 295 m | 7% → 47% |
-| Blue hour | A trace of lilac above the towers, fading into deep blue | 53% | 380 m | 5% → 47% |
-| Wind garden | Mint horizon and turquoise sky over sunlit cream clouds | 38% | 205 m | 3% → 38% |
-| Apricot sky | Peach and rose fading to slate blue above violet mist and orange cloud tops | 26% | 1,125 m | 80% → 12% |
-| Porcelain | A blush horizon and periwinkle shadows | 40% | 195 m | 3% → 32% |
-| Jade tide | Emerald sky and golden crests above turquoise mist | 54% | 335 m | 6% → 47% |
-| Wild rose | Pink fading into plum above violet banks | 52% | 270 m | 5% → 39% |
-| Moonstone | Lilac horizon with silver edges against midnight blue | 53% | 330 m | 4% → 41% |
-| Sunshower | A thin band of peach beneath the blue storm clouds | 58% | 380 m | 6% → 48% |
-| Wisteria | Peach cloud tops against a lilac sky | 50% | 285 m | 4% → 35% |
-| Polar glow | Turquoise horizon above violet mist | 46% | 340 m | 5% → 44% |
+| Look | Away sky and clouds | Directional haze |
+| --- | --- | ---: |
+| Clear day | Pale azure fading to deep blue above white cloud tops | 48% |
+| Blood dawn | Scarlet horizon above plum folds and coral crests | 46% |
+| First light | A pink band above a lavender skyline, with cool periwinkle shade | 47% |
+| Morning mist | Warm pearl above a deep layer of pale blue mist | 36% |
+| High summer | Cobalt sky and cool white crests above a low cyan mist | 68% |
+| Storm light | Blue-grey rain light and amber edges against slate | 64% |
+| Rain | Slate-blue folds and a cool line of mist | 38% |
+| Golden hour | Mauve horizon, blue shadows and peach-gold light | 60% |
+| Last embers | Rose afterglow over indigo banks with copper edges | 50% |
+| Blue hour | A trace of lilac above the towers, fading into deep blue | 53% |
+| Wind garden | Mint horizon and turquoise sky over sunlit cream clouds | 38% |
+| Apricot sky | Peach and rose fading to slate blue above violet mist and orange cloud tops | 26% |
+| Porcelain | A blush horizon and periwinkle shadows | 40% |
+| Jade tide | Emerald sky and golden crests above turquoise mist | 54% |
+| Wild rose | Pink fading into plum above violet banks | 52% |
+| Moonstone | Lilac horizon with silver edges against midnight blue | 53% |
+| Sunshower | A thin band of peach beneath the blue storm clouds | 58% |
+| Wisteria | Peach cloud tops against a lilac sky | 50% |
+| Polar glow | Turquoise horizon above violet mist | 46% |
 
 Every preset enables rooftop vegetation. You can turn it off under **Picture → Roof gardens**.
 
@@ -563,10 +569,10 @@ Select a preset to adopt the new lighting and mist.
   rebuilds the curve from the current percentage and draw distance.
 - **Cloud-top mist** adds mist just above the low cloud sea. It follows the
   banks and thins as you climb. From above, you can still see mist around tower bases
-  when you look down. **Layer height** sets where the mist clears (280 m in Clear day).
+  when you look down. **Layer height** sets where the mist clears (335 m by default).
   Raise **Height falloff** to keep more of the mist close to the clouds.
-  **Near strength** applies within **Near distance** of the player (6% within 75 m in Clear day).
-  It blends smoothly to **Far strength** at **Far distance** (46% from 760 m on in Clear day).
+  **Near strength** applies within **Near distance** of the player (24% within 60 m).
+  It blends smoothly to **Far strength** at **Far distance** (73% from 500 m on).
   Both use the opacity through 500 m of air at the cloud surface before shadow weighting.
   Set the near strength to zero for clear air nearby, or match the strengths for
   the same density at every distance. With **Tint mix** at zero, the mist follows the
@@ -641,7 +647,7 @@ Select a preset to adopt the new lighting and mist.
     still determine which surfaces receive direct light.
   - **Window depth** and **Away window depth** set how much indirect light a covered
     floor loses. Raise them to separate openings from the surrounding concrete.
-    Reduce **Window fade distance** to let the openings blend together sooner.
+    **Window fade distance** defaults to 440 m. Reduce it to let the openings blend together sooner.
     **Reset building lighting** restores the selected look’s lighting settings, including facade contrast.
 - **Wall occlusion** adds a wash where nearby walls, ledges and floors meet. **Wall AO** switches
   between **Off**, **Smooth** and **Painted**. Every look starts with Painted, 72% strength,

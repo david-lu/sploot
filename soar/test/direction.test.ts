@@ -66,7 +66,14 @@ describe('direction controls', () => {
     expect(validViewHaze(a.awayHaze)).toBe(true);
     expect(a.awayHaze.hazeProfile).not.toEqual(a.hazeProfile);
     expect(a.awayHaze.cloudHazeTint).not.toBe(a.cloudHazeTint);
-    expect(a.awayHaze.cloudHazeFarStrength).toBeLessThan(a.cloudHazeFarStrength);
+    const bank = { cloudHazeHeight: 335, cloudHazeFalloff: 0.83, cloudHazeNear: 60, cloudHazeFar: 500,
+      cloudHazeNearStrength: 0.24, cloudHazeFarStrength: 0.73 };
+    expect(a).toMatchObject({ ...bank, windowFadeDistance: 440, edgeOpacity: 0.36 });
+    expect(a.awayHaze).toMatchObject(bank);
+    a.awayHaze.cloudHazeNearStrength = 0;
+    expect(a.cloudHazeNearStrength).toBe(0.24);
+    expect(b.awayHaze.cloudHazeNearStrength).toBe(0.24);
+    a.awayHaze.cloudHazeNearStrength = 0.24;
     const keys = a.awayHaze.hazeProfile!.keys;
     expect(keys.slice(1).every((k, i) => k.position > keys[i].position && k.opacity >= keys[i].opacity)).toBe(true);
     const sky = new PaintedSky();
@@ -99,13 +106,34 @@ describe('direction controls', () => {
     }
     expect(look.awayHaze).toMatchObject({
       directionalHaze: 0.26, hazeShadows: 0.5, hazeHeightDropOff: true,
-      cloudHazeHeight: 1125, cloudHazeNearStrength: 0.8, cloudHazeFarStrength: 0.12,
+      cloudHazeHeight: 335, cloudHazeNearStrength: 0.24, cloudHazeFarStrength: 0.73,
     });
+  });
+
+  const apricotV14 = {
+    windowFadeDistance: 2130, edgeOpacity: 0.5, cloudHazeHeight: 320, cloudHazeFalloff: 0.54,
+    cloudHazeNear: 95, cloudHazeFar: 810, cloudHazeNearStrength: 0.05, cloudHazeFarStrength: 0.49,
+  };
+  it('adds bank mist to an untouched saved sky without changing quality or overwriting hand edits', () => {
+    const old = settings();
+    const previous = { ...old, ...apricotV14, cloudRev: 14, sharp: 0.75, draw: 3200,
+      awayHaze: { ...old.awayHaze, cloudHazeHeight: 1125, cloudHazeFalloff: 0.59, cloudHazeNear: 95,
+        cloudHazeFar: 980, cloudHazeNearStrength: 0.8, cloudHazeFarStrength: 0.12, customHaze: preset.hazeProfile } };
+    const saved = structuredClone(previous);
+    upgradeLighting(saved);
+    expect(currentLook(saved)).toBe('Apricot sky');
+    expect(saved).toMatchObject({ sharp: 0.75, draw: 3200, awayHaze: { customHaze: preset.hazeProfile } });
+    for (const edit of [{ edgeOpacity: 0 }, { cloudHazeOn: false }, { windowFadeDistance: 1600 },
+      { awayHaze: { ...previous.awayHaze, cloudHazeHeight: 300 } }]) {
+      const custom = structuredClone({ ...previous, ...edit });
+      upgradeLighting(custom);
+      expect(custom).toEqual({ ...previous, ...edit });
+    }
   });
 
   it('updates the complete revision 12 Apricot sky and leaves custom views alone', () => {
     const previous = {
-      ...settings(), cloudRev: 12, fov: 76,
+      ...settings(), ...apricotV14, cloudRev: 12, fov: 76,
       buildingAwayLit: '#ffeed3', buildingAwayShade: '#746faa', buildingAwaySunlight: 0.79,
       buildingAwayBounce: 0.54, buildingAwaySpecular: 0.82, buildingAwayWindowDepth: 0.68,
       cloudAwayMid: '#d99baf', cloudAwayLit: '#ffe69d',
@@ -117,7 +145,7 @@ describe('direction controls', () => {
         ...copyViewHaze(preset), directionalHaze: 0.17, hazeProfile: presetHaze(
           [130, 0, '#bab0ec', 0], [620, 0.027, '#888dd0', 0.58], [1450, 0.105, '#9287c9', 0.8],
           [2680, 0.34, '#cb90ac', 0.67], [5450, 0.86, '#ffd5b8', 0.19]),
-        cloudHazeHeight: 265, cloudHazeFalloff: 0.65, cloudHazeFar: 980,
+        cloudHazeHeight: 265, cloudHazeFalloff: 0.65, cloudHazeNear: 95, cloudHazeFar: 980,
         cloudHazeNearStrength: 0.04, cloudHazeFarStrength: 0.32, cloudHazeTint: '#8792e0', cloudHazeTintAmount: 0.86,
         customHaze: preset.hazeProfile,
       },
@@ -138,10 +166,10 @@ describe('direction controls', () => {
 
   it('moves an untouched revision 11 look to the new sky and air together, preserving manual edits', () => {
     const previous = {
-      ...structuredClone(preset), cloudPalette: 'Apricot sky', cloudRev: 11, fov: 76,
+      ...structuredClone(preset), ...apricotV14, cloudPalette: 'Apricot sky', cloudRev: 11, fov: 76,
       buildingAwayLit: '#ffefc8', buildingAwayShade: '#747da0', buildingAwaySunlight: 0.7, buildingAwayBounce: 0.46,
       cloudAwayDeep: '#394277', cloudAwayShade: '#787ba5', cloudAwayMid: '#e9af8e', cloudAwayLit: '#ffe599',
-      cloudAwayBounce: '#f2b28d', cloudAwaySoftness: 0.52, skyAway: null, awayHaze: copyViewHaze(preset),
+      cloudAwayBounce: '#f2b28d', cloudAwaySoftness: 0.52, skyAway: null, awayHaze: copyViewHaze({ ...preset, ...apricotV14 }),
     };
     const saved = structuredClone(previous);
     upgradeLighting(saved);

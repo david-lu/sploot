@@ -65,6 +65,11 @@
       </header>
       <label>Style preset <select id="setting-style"><option value="" disabled>Custom</option></select></label>
       <label>Quality <select id="setting-quality"><option value="" disabled>Custom</option></select></label>
+      <label title="Lower the rendering resolution when frames stay slow. Turn off to keep your selected sharpness.">
+        Adaptive resolution
+        <span id="render-size" aria-hidden="true"></span>
+        <input id="setting-adaptive" type="checkbox" aria-describedby="render-size">
+      </label>
       <label>Sound <input id="setting-sound" type="checkbox"></label>
       <label>Volume <input id="setting-volume" type="range" min="0" max="100" step="5"><span id="volume-percent" aria-hidden="true"></span></label>
       <label>Ambient sound <select id="setting-ambient"></select></label>

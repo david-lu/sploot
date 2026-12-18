@@ -80,7 +80,7 @@ describe('quality presets', () => {
 
 describe('painted presets', () => {
   const textureDefaults = {
-    edgeOpacity: 0.5, plantShadows: false,
+    edgeOpacity: 0.36, plantShadows: false,
     wallAO: 'Painted', wallStrength: 0.72, wallReach: 0.67, wallBrush: 1.18, wallBrushSize: 1.24, wallPigment: 'Indigo',
     shadowBrush: true, shadowBrushAmount: 0.8, shadowBrushSize: 1, shadowBrushSoft: 0.65, shadowBrushVariation: 0.9,
     cloudTextureStrength: 1, cloudTextureSize: 1, cloudWatercolour: true,
@@ -377,7 +377,7 @@ describe('painted presets', () => {
         expect(custom).toEqual({ ...old, ...edit });
       }
     }
-    expect(SKIES['First light']).toMatchObject({ distantCloudContrast: 0.85, cloudHazeFarStrength: 0.4, cloudFadeDistance: 2350 });
+    expect(SKIES['First light']).toMatchObject({ distantCloudContrast: 0.85, cloudHazeFarStrength: 0.73, cloudFadeDistance: 2350 });
   });
 
   it('softens revision 9 away clouds only on untouched presets', () => {
@@ -581,6 +581,10 @@ describe('painted presets', () => {
   it('restores colour and lighter shadows to untouched Rain saves while preserving custom paint and air', () => {
     const old = {
       ...SKIES.Rain, cloudRev: 13, cloudPalette: 'Rain', ...presetViews('Rain'), volume: 0.35,
+      windowFadeDistance: 1490, edgeOpacity: 0.5, cloudHazeHeight: 560, cloudHazeFalloff: 0.51,
+      cloudHazeNear: 60, cloudHazeFar: 780, cloudHazeNearStrength: 0.09, cloudHazeFarStrength: 0.68,
+      awayHaze: { ...presetViews('Rain').awayHaze, cloudHazeHeight: 485, cloudHazeFalloff: 0.57,
+        cloudHazeFar: 930, cloudHazeNearStrength: 0.07, cloudHazeFarStrength: 0.55 },
       cloudShadowStrength: 0.38, buildingSat: 0.21, gradeContrast: 1.08, gradeSat: 0.22, gradeTintAmount: 0.68,
       cloudAOAmount: 0.64, cloudBounceAmount: 0.52, cloudSkylight: 0.19,
       cloudAwayDeep: '#13243e', cloudAwayShade: '#304865', cloudAwayMid: '#577897',
@@ -678,7 +682,7 @@ describe('painted presets', () => {
     const original = structuredClone(options);
     upgradeLighting(options);
     expect(options).toEqual({ ...original, cloudPalette: 'v3:Morning mist', rain: 0, wetness: 0,
-      specularity: 1, upperAtmosphere: 0, upperAltitude: 650, ...textureDefaults, ...HAZE_HEIGHT,
+      specularity: 1, upperAtmosphere: 0, upperAltitude: 650, ...textureDefaults, edgeOpacity: 0.5, ...HAZE_HEIGHT,
       ...BUILDING_LIGHT_DEFAULTS, ...CLOUD_LIGHT_DEFAULTS, ...awayColoursAt(original.sunHeight),
       directionalSky: 0, directionalHaze: 0, sunSpread: 60, horizonScale: 1, hazeHighlightFade: 0, buildingBounce: 0, distantWisps: 1 });
     options.cloudRev = PALETTE_REV;
@@ -754,7 +758,7 @@ describe('painted presets', () => {
       const custom = { ...previous, ...edit };
       upgradeLighting(custom);
       expect(custom).toEqual({ ...previous, ...edit, cloudPalette: 'v3:Clear day', rain: 0, wetness: 0,
-        specularity: 1, upperAtmosphere: 0, upperAltitude: 650, ...textureDefaults, ...HAZE_HEIGHT,
+        specularity: 1, upperAtmosphere: 0, upperAltitude: 650, ...textureDefaults, edgeOpacity: 0.5, ...HAZE_HEIGHT,
         ...BUILDING_LIGHT_DEFAULTS, ...CLOUD_LIGHT_DEFAULTS, ...awayColoursAt(previous.sunHeight),
         directionalSky: 0, directionalHaze: 0, sunSpread: 60, horizonScale: 1, hazeHighlightFade: 0, buildingBounce: 0, distantWisps: 1 });
     }
@@ -784,7 +788,7 @@ describe('painted presets', () => {
     expect(saved.edgeOpacity).toBe(0);
     expect(currentLook(saved)).toBe('');
     applyLook(saved, 'Clear day');
-    expect(saved.edgeOpacity).toBe(0.5);
+    expect(saved.edgeOpacity).toBe(0.36);
   });
 
   it('sets an entire look and honours hand edits when the sun moves', () => {

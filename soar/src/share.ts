@@ -104,7 +104,7 @@ export function settingsFile(o: Options, personal: boolean) {
 export async function settingsCode(o: Options, personal: boolean) {
   const state = snapshot(o, personal);
   const keys = o.plantShadows ? LINK_FIELDS
-    : o.edgeOpacity !== CLEAR.edgeOpacity ? EDGE_FIELDS
+    : o.edgeOpacity !== 0.5 ? EDGE_FIELDS
     : o.facadeContrast !== CLEAR.facadeContrast ? FACADE_FIELDS
     : LIGHTING_FIELDS.some(k => o[k] !== CLEAR[k]) ? LIT_FIELDS
     : o.rain || o.wetness ? WEATHER_FIELDS : LINK_FIELDS_V1;
@@ -152,7 +152,8 @@ function readSnapshot(data: Record<string, unknown> | null, inRange: InRange) {
   if (!('rain' in s.look) && !('wetness' in s.look)) Object.assign(s.look, { rain: 0, wetness: 0 });
   const fields = s.look;
   if (!('facadeContrast' in fields)) fields.facadeContrast = CLEAR.facadeContrast;
-  if (!('edgeOpacity' in fields)) fields.edgeOpacity = CLEAR.edgeOpacity;
+  // Older links omitted the original half-opacity pencil.
+  if (!('edgeOpacity' in fields)) fields.edgeOpacity = 0.5;
   if (!('plantShadows' in fields)) fields.plantShadows = CLEAR.plantShadows;
   if (LIGHTING_FIELDS.every(k => !(k in fields))) {
     for (const k of LIGHTING_FIELDS) fields[k] = CLEAR[k];

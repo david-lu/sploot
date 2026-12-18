@@ -343,6 +343,27 @@ describe('the buildings as what is solid', () => {
     expect(sightBlocked(w, [-30, 150, 0], [30, -200, 0])).toBe(true);
   });
 
+  it('locates laser impacts on the first face of a thin roof and angled equipment', () => {
+    const solid = new CitySolid([box(0, 0, 99.9, 100)]);
+    onTestFinished(() => solid.rapier.free());
+    solid.addRoofProp([4, 100, 0], [1, 2, 1], Math.PI / 4);
+    solid.focus([0, 101, 0], true);
+    const g = new Gunners({ ...world, blocks: [], solid });
+    const target = { pos: [50, 101, 0] as Vec3, vel: [0, 0, 0] as Vec3, mode: 'ground' };
+    g.bolts.push({ pos: [1, 100.7, 0], vel: [0, -168, 0], life: 1 });
+    g.step(target, DT);
+    const [roof] = g.boltImpacts;
+    expect(roof.point[1]).toBeCloseTo(100, 4);
+    expect(roof.normal[1]).toBeCloseTo(1, 4);
+
+    g.bolts.push({ pos: [3, 101, 1], vel: [120, 0, -120], life: 1 });
+    g.step(target, DT);
+    const [prop] = g.boltImpacts;
+    expect(prop.point[0]).toBeCloseTo(4 - Math.SQRT1_2 / 2, 4);
+    expect(prop.normal[0]).toBeCloseTo(-Math.SQRT1_2, 4);
+    expect(prop.normal[2]).toBeCloseTo(Math.SQRT1_2, 4);
+  });
+
   it('the gunners are on top of their buildings: on the walls\' own top, not the box\'s, and they keep to it', () => {
     // (The building stands 10 m past its box's top, as a ruin's broken walls do.)
     const s = new CitySolid([box(0, 0, 0, 100)]);
