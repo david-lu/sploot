@@ -192,8 +192,6 @@ export class MonetViewer extends SplootViewer {
   /** The scene's and the character's loads (the collision's is read off the build, see `loading`). */
   private sceneLoad: LoadPart = { state: 'waiting' };
   private characterLoad: LoadPart = { state: 'waiting' };
-  /** How many scenes have been asked for (`load`): only the latest says how it went. */
-  private sceneAsked = 0;
   /** When the collision being built started, how long the last took, and why the last failed. */
   private collisionSince = 0;
   private collisionMs = 0;
@@ -292,20 +290,19 @@ export class MonetViewer extends SplootViewer {
    * still going for the scene before no longer says how it went.
    */
   findingScene(note: string, error?: string) {
-    ++this.sceneAsked;
+    this.placed = Promise.resolve();
     this.sceneLoad = error ? { state: 'failed', note: error } : { state: 'loading', note, since: performance.now() };
     this.loadChanged();
   }
 
   /** Load the scene's splats (see SplootViewer.load); the camera's held until it, the character and the collision are in. */
   async load(src: string | Blob | ArrayBuffer, opts: LoadOptions = {}): Promise<SplatData> {
-    const asked = ++this.sceneAsked;
     const since = performance.now();
     let place = () => {};
-    this.placed = new Promise((r) => (place = () => setTimeout(r, 0)));
+    const placed = this.placed = new Promise<void>((r) => (place = () => setTimeout(r, 0)));
     this.sceneLoad = { state: 'loading', progress: 0, since };
     this.loadChanged();
-    const mine = () => asked === this.sceneAsked && !this.disposed;
+    const mine = () => placed === this.placed && !this.disposed;
     try {
       const data = await super.load(src, {
         ...opts,

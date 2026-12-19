@@ -19,20 +19,18 @@ export function defaultLevel(counts: number[], gpuMax = Infinity) {
   const i = counts.findIndex((n) => n <= Math.min(DEFAULT_MAX_SPLATS, gpuMax));
   return i >= 0 ? i : counts.length - 1;
 }
-const lodCounts = new Map<string, Promise<number[] | null>>();
-
-/** A streamed scene's splat count at each level of detail, finest first (null for one that isn't streamed). */
-export function levelCounts(url: string) {
-  if (!/lod-meta\.json(\?|#|$)/i.test(url)) return Promise.resolve(null);
-  let p = lodCounts.get(url);
-  if (!p) {
-    p = fetch(url)
-      .then((r) => r.json())
-      .then((j: { counts?: number[] }) => j.counts ?? null)
-      .catch(() => null);
-    lodCounts.set(url, p);
+/** A failed or cancelled metadata lookup must not poison future requests. */
+export async function levelCounts(url: string, signal: AbortSignal): Promise<number[] | null> {
+  if (!/lod-meta\.json(\?|#|$)/i.test(url)) return null;
+  try {
+    const res = await fetch(url, { signal });
+    if (!res.ok) return null;
+    const { counts } = await res.json();
+    return Array.isArray(counts) && counts.every(Number.isSafeInteger) ? counts : null;
+  } catch {
+    signal.throwIfAborted();
+    return null;
   }
-  return p;
 }
 
 // SuperSplat links (superspl.at/scene/<id>, /view?id=<id>, /s?id=<id>).
@@ -53,8 +51,11 @@ export function superSplatId(url: string): string | null {
  * the first few are tried at once and the newest found wins.
  */
 const SUPERSPLAT_VERSIONS = 8;
-async function superSplatContent(id: string): Promise<{ url: string; base: string }> {
-  const exists = (url: string) => fetch(url, { method: 'HEAD' }).then((r) => r.ok, () => false);
+async function superSplatContent(id: string, signal: AbortSignal): Promise<{ url: string; base: string }> {
+  const exists = (url: string) => fetch(url, { method: 'HEAD', signal }).then(r => r.ok, () => {
+    signal.throwIfAborted();
+    return false;
+  });
   const found = await Promise.all(Array.from({ length: SUPERSPLAT_VERSIONS }, async (_, i) => {
     const base = `${SUPERSPLAT_CDN}/${id}/v${i + 1}/`;
     for (const file of ['lod-meta.json', 'meta.json', 'scene.compressed.ply']) if (await exists(base + file)) return { url: base + file, base };
@@ -70,9 +71,9 @@ async function superSplatContent(id: string): Promise<{ url: string; base: strin
  * starts (see superSplatCamera) and the colour it shows behind the scene
  * ('#rrggbb'; a scene with no sky splats has only that for a sky).
  */
-async function superSplatSettings(base: string, aspect: number): Promise<{ start: { camera: SceneInfo['camera']; fov: number } | null; background: string | null }> {
+async function superSplatSettings(base: string, aspect: number, signal: AbortSignal): Promise<{ start: { camera: SceneInfo['camera']; fov: number } | null; background: string | null }> {
   try {
-    const res = await fetch(`${base}settings.json`);
+    const res = await fetch(`${base}settings.json`, { signal });
     if (!res.ok) return { start: null, background: null };
     const json = await res.json();
     return { start: superSplatCamera(json, aspect), background: superSplatBackground(json) };
@@ -146,15 +147,15 @@ export function sourceName(src: string | File) {
  * view); a link to a scene's page on Polycam, Hugging Face or GitHub, its
  * file; any other URL as it is. Throws if it can't be found.
  */
-export async function openSource(src: string | File, aspect: number): Promise<Source> {
+export async function openSource(src: string | File, aspect: number, signal: AbortSignal): Promise<Source> {
   if (typeof src !== 'string') return { src, name: src.name, up: null, background: null };
   const ssId = superSplatId(src);
   if (ssId) {
-    const found = await superSplatContent(ssId);
-    const { start, background } = await superSplatSettings(found.base, aspect);
+    const found = await superSplatContent(ssId, signal);
+    const { start, background } = await superSplatSettings(found.base, aspect, signal);
     return { src: found.url, name: `SuperSplat ${ssId}`, up: '-y', camera: start?.camera, fov: start?.fov, background };
   }
-  const link = await resolveLink(src);
+  const link = await resolveLink(src, signal);
   if (link) return { src: link.url, name: link.name, up: link.up ?? null, background: null };
   return { src, name: fileName(src), up: null, background: null };
 }

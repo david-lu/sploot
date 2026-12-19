@@ -94,7 +94,7 @@ export interface VisualPanelOptions {
   /** Makes the page's own sections between Background and Rendering (the demo's Cleanup & simplify). */
   afterBackground?: (section: Section) => void;
   /** The rest of a preset's look, beyond Animate, if the page has it (the demo's Cleanup & simplify); else the defaults. */
-  look?: { get(): Omit<Look, 'animation'>; set(l: Look): void };
+  look?: { get(): Omit<Look, 'animation'>; set(l: Look, prepared?: boolean): void };
   /** After the scene's own sky was shown or hidden, which changes the splats drawn (the demo's Stats). */
   onSplatsChanged?: () => void;
   /**
@@ -593,13 +593,13 @@ export function buildVisualPanel(o: VisualPanelOptions) {
     ...(o.look?.get() ?? { cleanup: defaultLook.cleanup, simplify: defaultLook.simplify }),
   });
   // Set them (and the panel).
-  const setLook = (l: Look) => {
+  const setLook = (l: Look, prepared = false) => {
     Object.assign(anim, defaultAnimation, l.animation);
     animOn.checked = !!l.animation;
     for (const [k, scrub, scale] of animInputs) scrub.set((anim[k] as number) * scale);
     moveBy();
     animate();
-    o.look?.set(l);
+    o.look?.set(l, prepared);
   };
 
   // For settings files: the rest of the Rendering section, the settings that
@@ -705,7 +705,7 @@ export function buildVisualPanel(o: VisualPanelOptions) {
       sky: background.shareSky() ?? undefined,
     };
   }
-  function applyShareState(st: Record<string, unknown>) {
+  function applyShareState(st: Record<string, unknown>, prepared = false) {
     viewer.setBrush(merge(defaultBrush, st.brush));
     viewer.setEffects(Array.isArray(st.effects) ? st.effects : null);
     viewer.setVolumetric(merge(defaultVolumetric, st.volumetric));
@@ -713,7 +713,7 @@ export function buildVisualPanel(o: VisualPanelOptions) {
     const p = typeof st.preset === 'string' ? st.preset : '';
     fillPresets(p.startsWith(USER) ? (p.slice(USER.length) in userPresets() ? p : '') : p in brushPresets ? p : '');
     syncBrush();
-    setLook(merge(defaultLook, st.look));
+    setLook(merge(defaultLook, st.look), prepared);
     setShareRender(merge(defaultRender, st.render));
     const s = st.sky as ShareSky | undefined;
     if (s && (s.kind === 'colour' || s.kind === 'scene' || (s.kind === 'hdri' && typeof s.id === 'string'))) background.share(s);
@@ -871,6 +871,7 @@ function buildBackgroundUI(viewer: SplootViewer, params: URLSearchParams, div: H
   const stored = (): Record<string, SceneSky> => { try { return JSON.parse(localStorage.getItem(SKY_KEY) ?? '{}'); } catch { return {}; } };
   const fileSkies = new Map<string, { file: File; exposure: number; rotation: number }>();
   let sceneKey = '';
+  let loadingScene = false;
   let applying = false;
   // A background picked while a scene loads (sceneLoading to applySceneSky) is
   // for that scene: it stays when the scene's in, rather than its saved or
@@ -878,7 +879,7 @@ function buildBackgroundUI(viewer: SplootViewer, params: URLSearchParams, div: H
   // scene to keep it for: not the one before, which you've left.)
   let picked = false;
   const remember = () => {
-    if (!sceneKey || applying) return;
+    if (!sceneKey || applying || loadingScene) return;
     const { exposure, rotation } = viewer.skyOptions;
     const all = stored();
     fileSkies.delete(sceneKey);
@@ -983,7 +984,8 @@ function buildBackgroundUI(viewer: SplootViewer, params: URLSearchParams, div: H
   // ?sky= picks the first scene's sky (without keeping it for that scene).
   let startSky = skies.find((k) => k.id === params.get('sky'));
   const applySceneSky = (key: string, colour: string | null = null) => {
-    if (key === sceneKey) return;  // the same scene again (another level of detail)
+    if (!loadingScene && key === sceneKey) return;  // the same scene again (another level of detail)
+    loadingScene = false;
     sceneColour = colour;
     sceneKey = key;
     if (picked) {
@@ -1053,7 +1055,7 @@ function buildBackgroundUI(viewer: SplootViewer, params: URLSearchParams, div: H
     setSkyFrom: (src: string | File | null, label?: string) => { picked = true; return setSkyFrom(src, label); },
     applySceneSky,
     /** Another scene starts loading: a background picked from now on is for it (see applySceneSky). */
-    sceneLoading: () => { sceneKey = ''; picked = false; },
+    sceneLoading: (pending: boolean) => { loadingScene = pending; picked = false; },
     /** Offers the scene's own sky (for scenes that have one) and shows which background is on. */
     refresh: showChoice,
     /** The background now, for a share link; null for an imported sky file. */

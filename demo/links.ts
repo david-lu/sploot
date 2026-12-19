@@ -31,7 +31,7 @@ const CLOSED: [RegExp, string][] = [
  * null for any other link (opened as it is). Throws for a site that can't be
  * read from here.
  */
-export async function resolveLink(src: string): Promise<Link | null> {
+export async function resolveLink(src: string, signal: AbortSignal): Promise<Link | null> {
   let u: URL;
   try { u = new URL(src); } catch { return null; }
   const host = u.hostname.toLowerCase();
@@ -69,20 +69,20 @@ export async function resolveLink(src: string): Promise<Link | null> {
     if (!owner || !repo || (kind !== 'blob' && kind !== 'raw') || rest.length < 2) return null;
     const path = rest.join('/');
     const raw = `https://raw.githubusercontent.com/${owner}/${repo}/${path}`;
-    return { url: (await isLfsPointer(raw)) ? `https://media.githubusercontent.com/media/${owner}/${repo}/${path}` : raw, name: fileName(path) };
+    return { url: (await isLfsPointer(raw, signal)) ? `https://media.githubusercontent.com/media/${owner}/${repo}/${path}` : raw, name: fileName(path) };
   }
   if (host === 'raw.githubusercontent.com' && parts.length >= 4) {
     const [owner, repo, ...rest] = parts;
     const path = rest.join('/');
-    return { url: (await isLfsPointer(src)) ? `https://media.githubusercontent.com/media/${owner}/${repo}/${path}` : src, name: fileName(path) };
+    return { url: (await isLfsPointer(src, signal)) ? `https://media.githubusercontent.com/media/${owner}/${repo}/${path}` : src, name: fileName(path) };
   }
   return null;
 }
 
 /** Whether a file on raw.githubusercontent.com is a Git LFS pointer (read from its first bytes). */
-async function isLfsPointer(url: string) {
+async function isLfsPointer(url: string, signal: AbortSignal) {
   try {
-    const res = await fetch(url, { headers: { Range: 'bytes=0-63' } });
+    const res = await fetch(url, { signal, headers: { Range: 'bytes=0-63' } });
     if (!res.ok) return false;
     const head = new TextDecoder().decode((await res.arrayBuffer()).slice(0, 64));
     return head.startsWith('version https://git-lfs');
