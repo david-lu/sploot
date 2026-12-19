@@ -7,11 +7,20 @@ import { closePopup, withHelpButton } from './popup';
 import type { Look } from './presets';
 import { el } from './visual-panel';
 
+/** Prepare a sample's saved look without applying it to the current scene. */
+export function processingOptions(look: Omit<Look, 'animation'>) {
+  const { on, ...cleanup } = look.cleanup;
+  const { merge, amount, colorTolerance, smooth, smoothColor, smoothTolerance } = look.simplify;
+  return {
+    cleanup: on ? cleanup : false as const,
+    simplify: { amount: merge ? amount : 0, colorTolerance, smoothColor: smooth ? smoothColor : 0, smoothTolerance },
+  };
+}
+
 /**
  * Cleanup and simplify for `viewer`'s scenes (?simplify= and ?smooth= in
  * `params` turn those on). `changed` is called after they've changed the
- * splats (the panel's rule shares, say). `cleanup()` and `simplify()` are
- * what to load a scene with; `build(body)` makes the section (returning its
+ * splats (the panel's rule shares, say). `build(body)` makes the section (returning its
  * part of a preset's look); `stats` lists what they did (`drawStats` again
  * once a scene's loaded).
  */
@@ -28,7 +37,6 @@ export function cleanupSettings(viewer: SplootViewer, params: URLSearchParams, c
     floaterRadius: defaultCleanup.floaterRadius,
     floaterDensity: defaultCleanup.floaterDensity,
   };
-  const cleanupOpts = () => (cleanupOn ? { bleed, floaters, floaterMethod, ...floaterKnobs } : false);
   // Merge splats and Smooth colour are each on or off by a checkbox; their
   // amounts are kept while off (?simplify= and ?smooth= turn them on).
   let simplifyAmount = Number(params.get('simplify') ?? 0);
@@ -39,7 +47,13 @@ export function cleanupSettings(viewer: SplootViewer, params: URLSearchParams, c
   let smoothColor = Number(params.get('smooth') ?? 0);
   let smoothOn = smoothColor > 0;
   if (!smoothOn) smoothColor = 0.5;
-  const simplifyOpts = () => ({ amount: mergeOn ? simplifyAmount : 0, colorTolerance, smoothColor: smoothOn ? smoothColor : 0, smoothTolerance });
+  // Its part of a preset's look: what it's set to.
+  const get = (): Omit<Look, 'animation'> => ({
+    cleanup: { on: cleanupOn, bleed, floaters, floaterMethod, ...floaterKnobs },
+    simplify: { merge: mergeOn, amount: simplifyAmount, colorTolerance, smooth: smoothOn, smoothColor, smoothTolerance },
+  });
+  const cleanupOpts = () => processingOptions(get()).cleanup;
+  const simplifyOpts = () => processingOptions(get()).simplify;
 
   // What cleanup and simplify did, for a Stats section.
   const statsEl = el('dl', { className: 'stats' });
@@ -178,13 +192,8 @@ export function cleanupSettings(viewer: SplootViewer, params: URLSearchParams, c
       ...knobs,
     );
 
-    // Its part of a preset's look: what it's set to.
-    const get = (): Omit<Look, 'animation'> => ({
-      cleanup: { on: cleanupOn, bleed, floaters, floaterMethod, ...floaterKnobs },
-      simplify: { merge: mergeOn, amount: simplifyAmount, colorTolerance, smooth: smoothOn, smoothColor, smoothTolerance },
-    });
     // Set them (and the panel); the scene is cleaned up or simplified again only if that changed.
-    const set = (l: Look) => {
+    const set = (l: Look, prepared = false) => {
       const cleanBefore = JSON.stringify(cleanupOpts());
       ({ on: cleanupOn, bleed, floaters, floaterMethod } = l.cleanup);
       for (const k of Object.keys(floaterKnobs) as Knob[]) floaterKnobs[k] = l.cleanup[k];
@@ -194,7 +203,7 @@ export function cleanupSettings(viewer: SplootViewer, params: URLSearchParams, c
       methodSel.value = floaterMethod;
       for (const [k, scrub, scale] of knobInputs) scrub.set(floaterKnobs[k] * scale);
       syncFloaters();
-      if (JSON.stringify(cleanupOpts()) !== cleanBefore) recleanup();
+      if (!prepared && JSON.stringify(cleanupOpts()) !== cleanBefore) recleanup();
 
       const simpBefore = JSON.stringify(simplifyOpts());
       ({ merge: mergeOn, amount: simplifyAmount, colorTolerance, smooth: smoothOn, smoothColor, smoothTolerance } = l.simplify);
@@ -205,10 +214,10 @@ export function cleanupSettings(viewer: SplootViewer, params: URLSearchParams, c
       tol.set(colorTolerance);
       smoothTol.set(smoothTolerance);
       simpState();
-      if (JSON.stringify(simplifyOpts()) !== simpBefore) resimplify();
+      if (!prepared && JSON.stringify(simplifyOpts()) !== simpBefore) resimplify();
     };
     return { get, set };
   }
 
-  return { cleanup: cleanupOpts, simplify: simplifyOpts, build: buildCleanupUI, stats: statsEl, drawStats, showStats };
+  return { build: buildCleanupUI, stats: statsEl, drawStats, showStats };
 }

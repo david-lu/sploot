@@ -1,19 +1,23 @@
-import { SplootViewer, type Vec3 } from '../src';
-import { scenePicker, type SceneInfo } from './scene-picker';
+import { SplootViewer } from '../src';
+import { sceneSession } from './scene-session';
 import { sampleScenes } from './scenes';
-import { applyViewParam, buildCameraUI, viewParam } from './camera-ui';
+import { buildCameraUI, viewParam } from './camera-ui';
 import { decodeLook, readLook, writeLook } from './share';
 import { USER, presetLook } from './presets';
 import { cleanupSettings } from './cleanup-ui';
 import { fullscreenButton, screenshotButton, statusLine } from './stage-buttons';
 import { togglePopup } from './popup';
-import { defaultLevel, levelCounts, openSource, sourceName, type Source } from './open-scene';
 import { buildVisualPanel, dockPanel, el, frameRate, isSkyFile, openSections, rememberOpen, startPreset } from './visual-panel';
 
 const stage = document.getElementById('stage')!;
 const statusEl = document.getElementById('status')!;
 const controlsEl = document.getElementById('controls')!;
 const params = new URLSearchParams(location.search);
+
+// Decode before registering drop and picker handlers so a delayed link
+// cannot replace a user's subsequent selection.
+const look = readLook(new URL(location.href));
+const shared = look ? await decodeLook(look) : null;
 
 const start = startPreset(params.get('preset'));
 
@@ -68,167 +72,6 @@ const loading = (() => {
 
 const scenes = sampleScenes('thumbs/');
 
-const picker = scenePicker({
-  scenes,
-  onScene: (id) => showScene(id),
-  onOpen: (src) => openOwn(src),
-});
-document.getElementById('scene-slot')!.replaceWith(picker.el);
-const flip = picker.flip;
-
-let loadAbort: AbortController | null = null;
-/** The scene's name, for saved pictures. */
-let sceneName = 'sploot';
-/** Where the open scene came from, for share links: a sample's id or a URL (null: a file of yours, which a link can't carry). */
-let sceneSrc: { scene: string } | { url: string } | null = null;
-/** The colour the scene's own viewer shows behind it (SuperSplat's settings), its sky where it has no sky splats. */
-let sceneBackground: string | null = null;
-/** The open scene's level of detail (streamed scenes), for share links. */
-let sceneLod: number | null = null;
-let camParam = params.get('cam');
-// The current scene's starting view, for Reset view.
-let home: { camera?: Parameters<SplootViewer['controls']['set']>[0]; fov: number } = { fov: viewer.controls.fov };
-function resetView() {
-  viewer.controls.set({ fov: home.fov, roll: 0 });
-  if (home.camera) viewer.controls.set(home.camera);
-  else viewer.fit();
-}
-
-async function load(
-  src: string | File,
-  camera?: Parameters<SplootViewer['controls']['set']>[0],
-  label?: string,
-  more: { lod?: number; fit?: boolean } = {},
-) {
-  const name = label ?? (typeof src === 'string' ? src.split('/').pop() : src.name);
-  const up: Vec3 = flip.checked ? [0, -1, 0] : [0, 1, 0];
-  sceneLod = more.lod ?? null;
-  loadAbort?.abort();
-  const abort = (loadAbort = new AbortController());
-  status('');
-  loading.show(`Loading ${name}…`);
-  try {
-    await viewer.load(src, {
-      up,
-      cleanup: settings.cleanup(),
-      simplify: settings.simplify(),
-      signal: abort.signal,
-      ...more,
-      onProgress: (l, t) => {
-        if (t && l >= t) loading.show(`Preparing ${name}…`);
-        else if (t) loading.show(`Loading ${name}…`, l / t, `${Math.round((l / t) * 100)}% · ${(l / 1e6).toFixed(1)} of ${(t / 1e6).toFixed(1)} MB`);
-        else loading.show(`Loading ${name}…`, null, `${(l / 1e6).toFixed(1)} MB`);
-      },
-    });
-    home = { camera, fov: viewer.controls.fov };
-    sceneName = name ?? 'sploot';
-    if (camera) viewer.controls.set({ ...camera, roll: 0 });
-    else viewer.controls.set({ roll: 0 });
-    // Move speed to suit the scene, from its start view (not for another level of
-    // detail): the target out on the scene first, if it's just in front of the eye.
-    if (more.fit !== false) {
-      viewer.targetScene();
-      viewer.controls.speed = viewer.suggestedSpeed();
-    }
-    // A view from a link (?cam=), for the first scene only.
-    if (camParam && applyViewParam(viewer, camParam)) camParam = null;
-    loading.hide();
-    sceneStatus();
-    settings.showStats();
-    // The sky goes with the scene: the one it had last time, or its own.
-    panel.applySceneSky(picker.current() ?? (typeof src === 'string' ? src : `file:${src.name}`), sceneBackground);
-    // A picture of a sample scene for the scene list, once it has settled.
-    const id = picker.current();
-    if (id && typeof src === 'string') {
-      setTimeout(async () => {
-        if (abort.signal.aborted || picker.current() !== id) return;
-        picker.saveThumb(id, await viewer.snapshot('image/jpeg'));
-      }, 1500);
-    }
-  } catch (e) {
-    if (abort.signal.aborted) return;
-    status(String((e as Error).message ?? e));
-    loading.error(`Couldn't load ${name}: ${(e as Error).message ?? e}`);
-  }
-}
-
-let lodParam = params.has('lod') ? Number(params.get('lod')) : null;
-
-/** A streamed scene's levels as chips (the finest with at most 1.5M splats by default), then load it. */
-async function loadWithLevels(url: string, title: string, camera?: SceneInfo['camera'], isCurrent = () => true) {
-  const counts = await levelCounts(url);
-  if (!isCurrent()) return;  // switched away meanwhile
-  if (!counts) {
-    picker.setLevels(null, 0, () => {});
-    load(url, camera, title);
-    return;
-  }
-  // The finest of at most 1.5M splats, else the coarsest; one the GPU can't draw isn't offered.
-  const max = viewer.gpuMaxSplats;
-  const auto = defaultLevel(counts, max);
-  const lod = lodParam !== null && lodParam >= 0 && lodParam < counts.length && counts[lodParam] <= max ? lodParam : auto;
-  lodParam = null;  // only for the first scene
-  // Another level keeps the current view.
-  picker.setLevels(counts.map((count, i) => ({ count, auto: i === auto, tooMany: count > max })), lod,
-    (i) => load(url, undefined, title, { lod: i, fit: false }));
-  load(url, camera, title, { lod });
-}
-
-/** A file or URL of the user's own (or a link to a scene on SuperSplat, Polycam, Hugging Face or GitHub: see open-scene.ts). */
-async function openOwn(src: string | File) {
-  panel.sceneLoading();
-  sceneSrc = typeof src === 'string' ? { url: src } : null;
-  sceneBackground = null;
-  const token = ++ownToken;
-  const name = sourceName(src);
-  picker.own(name);
-  picker.setLevels(null, 0, () => {});
-  status('');
-  if (typeof src === 'string') loading.show(`Finding ${name}…`);
-  let found: Source;
-  try {
-    found = await openSource(src, viewer.canvas.clientWidth / Math.max(viewer.canvas.clientHeight, 1));
-  } catch (e) {
-    if (token !== ownToken) return;
-    status(`Couldn't open ${typeof src === 'string' ? src : src.name}: ${(e as Error).message}`);
-    loading.error(`Couldn't open ${typeof src === 'string' ? src : src.name}: ${(e as Error).message}`);
-    return;
-  }
-  if (token !== ownToken) return;
-  // A site that says which way is up sets it for its scene only.
-  if (found.up) {
-    flip.checked = found.up === '-y';
-    flipBySite = true;
-  } else if (flipBySite) {
-    flip.checked = true;
-    flipBySite = false;
-  }
-  if (found.fov) viewer.controls.fov = found.fov;
-  sceneBackground = found.background;
-  picker.own(found.name);
-  if (typeof found.src === 'string') await loadWithLevels(found.src, found.name, found.camera, () => token === ownToken);
-  else load(found.src, undefined, found.name);
-}
-let ownToken = 0;
-let flipBySite = false;  // the Y-down box was set by a site (SuperSplat, Polycam), not by you
-
-/** Show a sample scene, in the look it comes with (if it has one) unless `ownLook` (a link's look wins). */
-async function showScene(id: string, ownLook = false) {
-  panel.sceneLoading();
-  const sc = scenes.find((x) => x.id === id) ?? scenes[0];
-  sceneSrc = { scene: sc.id };
-  if (sc.look && !ownLook) {
-    const st = await decodeLook(sc.look);
-    if (st) panel.applyShareState(st);
-  }
-  picker.select(sc.id);
-  flip.checked = true;
-  viewer.controls.fov = ((sc.fov ?? 50) * Math.PI) / 180;
-  ownToken++;
-  sceneBackground = null;
-  await loadWithLevels(sc.url, sc.title, sc.camera, () => picker.current() === sc.id);
-}
-
 // ---------- Controls ----------
 
 // The name (the logo, the word and its ?) opens what sploot is, in a popup,
@@ -262,12 +105,30 @@ const panel = buildVisualPanel({
   preset: start.value,
   params,
   afterBackground: (section) => { cleanup = settings.build(section('Cleanup & simplify', false, false)); },
-  look: { get: () => cleanup.get(), set: (l) => cleanup.set(l) },
+  look: { get: () => cleanup.get(), set: (l, prepared) => cleanup.set(l, prepared) },
   onSplatsChanged: settings.drawStats,
   // A settings file carries the Camera menu's settings too (see camera-ui.ts).
   settings: { get: () => ({ camera: cameraUI.getSettings() }), apply: (st) => cameraUI.applySettings(st.camera) },
 });
-const cameraUI = buildCameraUI(viewer, document.getElementById('camera-panel')!, el, resetView, openSections.Camera ?? false, (on) => rememberOpen('Camera', on));
+const session = sceneSession({
+  viewer, panel, settings, scenes,
+  start(name) {
+    status('');
+    loading.show(`Loading ${name}…`);
+  },
+  progress(name, l, t) {
+    if (t && l >= t) loading.show(`Preparing ${name}…`);
+    else if (t) loading.show(`Loading ${name}…`, l / t, `${Math.round((l / t) * 100)}% · ${(l / 1e6).toFixed(1)} of ${(t / 1e6).toFixed(1)} MB`);
+    else loading.show(`Loading ${name}…`, null, `${(l / 1e6).toFixed(1)} MB`);
+  },
+  ready() { loading.hide(); sceneStatus(); },
+  failed(name, message) {
+    status(message);
+    loading.error(`Couldn't load ${name}: ${message}`);
+  },
+});
+document.getElementById('scene-slot')!.replaceWith(session.el);
+const cameraUI = buildCameraUI(viewer, document.getElementById('camera-panel')!, el, session.resetView, openSections.Camera ?? false, (on) => rememberOpen('Camera', on));
 panel.section('Stats', false, false).append(settings.stats);
 // Opened with a preset of yours: its look too (but ?simplify= and ?smooth= win).
 if (start.value.startsWith(USER)) {
@@ -284,11 +145,6 @@ dockPanel(document.getElementById('collapse')!, document.getElementById('panel-r
 
 // ---------- Loading ----------
 
-flip.onchange = () => {
-  flipBySite = false;
-  viewer.controls.up = flip.checked ? [0, -1, 0] : [0, 1, 0];
-  viewer.fit();
-};
 stage.addEventListener('dragover', (e) => {
   e.preventDefault();
   stage.classList.add('drop');
@@ -302,7 +158,7 @@ stage.addEventListener('drop', (e) => {
   if (f && /\.abr$/i.test(f.name)) panel.importAbr(files.filter(file => /\.abr$/i.test(file.name)));
   else if (f && /\.json$/i.test(f.name)) void panel.importSettings(f);  // a settings file (Export settings)
   else if (f && isSkyFile(f)) panel.setSkyFrom(f);
-  else if (f) openOwn(f);
+  else if (f) void session.open(f);
 });
 
 
@@ -315,16 +171,11 @@ stage.addEventListener('drop', (e) => {
 async function shareLink(): Promise<{ url: string; withScene: boolean }> {
   const u = new URL(location.pathname, location.origin);
   const q = u.searchParams;
-  if (sceneSrc && 'scene' in sceneSrc) q.set('scene', sceneSrc.scene);
-  else if (sceneSrc) {
-    q.set('url', sceneSrc.url);
-    if (!flip.checked) q.set('up', 'y');
-  }
-  if (sceneLod !== null) q.set('lod', String(sceneLod));
+  const withScene = session.writeSource(q);
   if (viewer.mode === 'splat') q.set('mode', 'splat');
   q.set('cam', viewParam(viewer));
   await writeLook(u, panel.shareState());
-  return { url: u.href, withScene: !!sceneSrc };
+  return { url: u.href, withScene };
 }
 
 {
@@ -347,24 +198,11 @@ async function shareLink(): Promise<{ url: string; withScene: boolean }> {
   };
 }
 
-// The first scene: a share link's settings first (they're compressed, so
-// read in a moment), then the scene.
-(async () => {
-  const look = readLook(new URL(location.href));
-  const st = look ? await decodeLook(look) : null;
-  if (st) panel.applyShareState(st);
-  else if (look) console.warn('sploot: couldn\'t read the look in this link');
-  const url = params.get('url');
-  if (url) {
-    flip.checked = params.get('up') !== 'y';
-    openOwn(url);
-  } else {
-    showScene(params.get('scene') ?? 'utrecht', !!st);
-  }
-})();
-
+if (shared) panel.applyShareState(shared);
+else if (look) console.warn("sploot: couldn't read the look in this link");
+void session.initial(params, 'utrecht', !!shared);
 
 // ---------- Full screen and screenshot (see stage-buttons.ts) ----------
 
 fullscreenButton(document.getElementById('fullscreen') as HTMLButtonElement);
-screenshotButton(document.getElementById('screenshot') as HTMLButtonElement, viewer, () => sceneName);
+screenshotButton(document.getElementById('screenshot') as HTMLButtonElement, viewer, () => session.name ?? 'sploot');

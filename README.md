@@ -158,6 +158,8 @@ viewer.setAnimation({ fps: 6, turn: 1, moveBy: 'screen', movePx: 0.4, size: 0.02
 viewer.setAnimation({ moveBy: 'width', move: 0.04 });  // move each stroke by up to ±4% of its own width instead
 ```
 
+Calling `load()` or `setSplats()` supersedes any earlier pending scene request. Pass `{ signal: controller.signal }` to cancel explicitly. The viewer checks for cancellation after file reads, decoding and worker preparation. A superseded request rejects with `AbortError`. The previous scene remains active if preparation fails.
+
 Render your own splats with `viewer.setSplats(data)`, where `data` is a `SplatData`:
 
 ```ts
@@ -391,6 +393,7 @@ For more speed, raise `thinning` toward 1, set `simplify` when loading, or lower
 | `npm run build` | Library → `dist/sploot.js` + type declarations |
 | `npm run build:demo` | Static demo → `demo-dist/` (relative paths, ready for GitHub Pages or Vercel) |
 | `npm run typecheck` | `tsc --noEmit` |
+| `npm run test:scenes` | Exercise cancelled and overlapping loads in Sploot and Monet using local fixtures and Playwright Chromium |
 | `npm run test:brushes` | Run the browser and WebGL tests. Install Chromium once with `npx playwright install chromium` |
 | `node scripts/bake-brushes.mjs <increased_opacity dir>` | Rebuild `src/brushes/long.png`, `round.png` and `layout.json` (the scanned-brush texture strips) from the scans' `grunge_brushes/increased_opacity` folder; see the script for the source and picks. It rewrites `layout.json` without the pencil entry, so run `bake-pencils.mjs` after it. Needs ffmpeg |
 | `node scripts/bake-textures.mjs <DP106881.jpg> <LDR_LLL1_0.png>` | Rebuild `src/brushes/charcoal.png` and `noise.png` (the charcoal and noise textures: tileable, evenly spread threshold maps) from the charcoal drawing and the blue-noise file; see the script for the sources. Needs ffmpeg |

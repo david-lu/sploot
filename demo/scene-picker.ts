@@ -180,7 +180,6 @@ export function scenePicker(opts: {
     own(name: string) {
       showCard(null, name, 'Your own');
     },
-    current: () => current,
     /** The current scene's levels of detail (none: hide the row); `onPick` gets a level's index. */
     setLevels(list: Level[] | null, selected: number, onPick: (i: number) => void) {
       lodRow.hidden = !list;
@@ -195,7 +194,6 @@ export function scenePicker(opts: {
         b.setAttribute('role', 'radio');
         b.setAttribute('aria-checked', String(i === selected));
         b.onclick = () => {
-          for (const c of chips) c.setAttribute('aria-checked', String(c === b));
           onPick(i);
         };
         return b;
@@ -203,11 +201,13 @@ export function scenePicker(opts: {
       levels.replaceChildren(...chips);
     },
     /** Keep a small picture of a sample scene for the list (from a full-size data URL), for one with no thumbnail of its own. */
-    async saveThumb(id: string, dataUrl: string) {
+    async saveThumb(id: string, dataUrl: string, signal: AbortSignal) {
+      if (signal.aborted) return;
       if (opts.scenes.find((s) => s.id === id)?.thumb) return;
       const img = new Image();
       img.src = dataUrl;
       await img.decode();
+      if (signal.aborted) return;
       const c = document.createElement('canvas');
       c.width = THUMB_W;
       c.height = THUMB_H;
