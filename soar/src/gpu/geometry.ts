@@ -60,15 +60,66 @@ function read(out: Float32Array, at: number, a: Attribute, i: number) {
   if (a.itemSize > 2) out[at + 2] = a.getZ(i);
   if (a.itemSize > 3) out[at + 3] = a.getW(i);
 }
-function version(a?: Attribute) {
-  return a instanceof THREE.InterleavedBufferAttribute ? a.data.version : (a?.version ?? 0);
+
+function storageOf(attribute?: Attribute) {
+  return attribute instanceof THREE.InterleavedBufferAttribute ? attribute.data : attribute;
 }
+
+/** Resolve once per draw. Every attribute used to pack the stream goes through
+ * this list, including optional slots. Compare the actual objects as well as
+ * their revisions. Replacing an attribute can reset its version to zero. */
+class Inputs {
+  private slots: { attribute?: Attribute; array?: THREE.TypedArray; version?: number }[] = [];
+  private cursor = 0;
+  private kind?: Kind;
+  private valid = false;
+  changed = true;
+
+  begin(kind?: Kind) {
+    this.cursor = 0;
+    this.changed = !this.valid || this.kind !== kind;
+    this.kind = kind;
+  }
+
+  use<T extends Attribute | undefined>(attribute: T): T {
+    const storage = storageOf(attribute);
+    const slot = this.slots[this.cursor] ??= {};
+    this.cursor++;
+    if (slot.attribute !== attribute || slot.version !== storage?.version || slot.array !== storage?.array) {
+      slot.attribute = attribute;
+      slot.version = storage?.version;
+      slot.array = storage?.array;
+      this.changed = true;
+    }
+    if (this.changed) this.valid = false;
+    return attribute;
+  }
+
+  uploaded() {
+    this.slots.length = this.cursor;
+    this.valid = true;
+  }
+}
+
+// The kind-specific portion of the instance layout, in floats. Packing and
+// invalidation share the same fields, even when only one changes independently.
+const instanceFields: Record<Kind, [string, number][]> = {
+  [Kind.Solid]: [], [Kind.Skin]: [], [Kind.Bolt]: [],
+  [Kind.Plant]: [['root', 0], ['bloom', 4]],
+  [Kind.Particle]: [['aOffset', 0], ['aStretch', 4], ['aProfile', 7]],
+  [Kind.Wisp]: [['aRadius', 20], ['aOpacity', 21], ['aTiming', 22]],
+  [Kind.Rain]: [['drop', 20]],
+  [Kind.Streak]: [['aHead', 0], ['aShape', 4]],
+  [Kind.Pencil]: [['m0', 0], ['m1', 4], ['m2', 8], ['m3', 12]],
+  [Kind.Tube]: [['centreA', 0], ['normalA', 4], ['tangentA', 8], ['centreB', 12], ['normalB', 16], ['tangentB', 20]],
+};
 
 const unit = new Float32Array([...new THREE.Matrix4().elements, 1, 1, 1, 1, 1, 0, 0, 0]);
 interface Stream {
   gpu: GPUBuffer;
   data: Float32Array<ArrayBuffer>;
-  version: number;
+  fields: Attribute[];
+  inputs: Inputs;
   count: number;
 }
 
@@ -76,9 +127,9 @@ interface Stream {
 export class Geometry {
   // writeBuffer copies immediately, so immutable meshes can all share one staging array.
   private staging = new Float32Array(0);
-  private vertices = new WeakMap<THREE.BufferGeometry, Omit<Stream, 'data'>>();
+  private vertices = new WeakMap<THREE.BufferGeometry, Omit<Stream, 'data' | 'fields'>>();
   private instances = new WeakMap<Drawable, Stream>();
-  private indices = new WeakMap<THREE.BufferAttribute, { gpu: GPUBuffer; version: number }>();
+  private indices = new WeakMap<THREE.BufferAttribute, { gpu: GPUBuffer; inputs: Inputs }>();
   private skeletons = new WeakMap<THREE.Skeleton, { gpu: GPUBuffer; frame: number }>();
   private identity: GPUBuffer;
   private rest: GPUBuffer;
@@ -112,44 +163,55 @@ export class Geometry {
   }
 
   index(attr: THREE.BufferAttribute) {
-    let index = this.indices.get(attr);
-    if (index?.version !== attr.version) {
-      index?.gpu.destroy();
-      const data = attr.array instanceof Uint8Array ? Uint16Array.from(attr.array) : attr.array;
-      index = { gpu: upload(this.device, data, GPUBufferUsage.INDEX, 'Indices'), version: attr.version };
-      this.indices.set(attr, index);
-    }
-    return index.gpu;
+    const old = this.indices.get(attr);
+    const inputs = old?.inputs ?? new Inputs();
+    inputs.begin();
+    const { array } = inputs.use(attr);
+    if (old && !inputs.changed) return old.gpu;
+    const data = array instanceof Uint8Array ? Uint16Array.from(array) : array;
+    const gpu = upload(this.device, data, GPUBufferUsage.INDEX, 'Indices');
+    old?.gpu.destroy();
+    inputs.uploaded();
+    this.indices.set(attr, { gpu, inputs });
+    return gpu;
   }
 
   vertex(g: THREE.BufferGeometry) {
-    const a = g.attributes,
-      count = a.position.count;
-    // Pencil tint shares the instance stream with the transform. Updating
-    // the visible storeys must not invalidate the entire ribbon mesh.
-    const vertexColour = a.m0 ? undefined : a.color;
-    const normal = a.normal ?? a.aNormal;
-    const uv = a.uvStart ? undefined : a.corner ?? a.uv,
-      extra = a.skinIndex ?? a.aFlow ?? a.b ?? a.ink ?? a.edges ?? a.uv1 ?? a.fishLevel;
-    const weights = a.skinWeight ?? a.aTan ?? a.otherNormal;
-    const rev = version(a.position) + version(normal) + version(vertexColour) + version(uv) +
-      version(extra) + version(weights) + version(a.blade) + version(a.uvStart) + version(a.uvEnd);
+    const a = g.attributes;
+    const count = a.position.count;
     let stream = this.vertices.get(g);
-    if (stream && rev === stream.version && count === stream.count) return stream.gpu;
-    if (!stream || count !== stream.count) {
-      stream?.gpu.destroy();
+    if (!stream) {
       const gpu = buffer(this.device, 'Mesh vertices', count * 80, GPUBufferUsage.VERTEX);
-      stream = { gpu, version: -1, count };
+      stream = { gpu, inputs: new Inputs(), count };
       this.vertices.set(g, stream);
-      g.addEventListener('dispose', () => {
-        gpu.destroy();
+      const dispose = () => {
+        this.vertices.get(g)?.gpu.destroy();
         this.vertices.delete(g);
-      });
+        g.removeEventListener('dispose', dispose);
+      };
+      g.addEventListener('dispose', dispose);
     }
+    const { inputs } = stream;
+    inputs.begin();
+    const position = inputs.use(a.position);
+    const normal = inputs.use(a.normal ?? a.aNormal);
+    // Pencil tint is per instance. It must not invalidate the entire ribbon.
+    const vertexColour = inputs.use(a.m0 ? undefined : a.color);
+    const uv = inputs.use(a.uvStart ? undefined : a.corner ?? a.uv);
+    const extra = inputs.use(a.skinIndex ?? a.aFlow ?? a.b ?? a.ink ?? a.edges ?? a.uv1 ?? a.fishLevel);
+    const weights = inputs.use(a.skinWeight ?? a.aTan ?? a.otherNormal);
+    const blade = inputs.use(a.blade);
+    const uvStart = inputs.use(a.uvStart);
+    const uvEnd = inputs.use(uvStart ? a.uvEnd : undefined);
+    if (count !== stream.count) {
+      stream.gpu.destroy();
+      stream.gpu = buffer(this.device, 'Mesh vertices', count * 80, GPUBufferUsage.VERTEX);
+      stream.count = count;
+    } else if (!inputs.changed) return stream.gpu;
     if (this.staging.length < count * 20) this.staging = new Float32Array(count * 20);
     const data = this.staging.fill(0, 0, count * 20);
     for (let i = 0, j = 0; i < count; i++, j += 20) {
-      read(data, j, a.position, i);
+      read(data, j, position, i);
       if (normal) read(data, j + 3, normal, i);
       else data[j + 4] = 1;
       if (uv) read(data, j + 6, uv, i);
@@ -157,21 +219,21 @@ export class Geometry {
       if (vertexColour) read(data, j + 8, vertexColour, i);
       // Whale vertex tints are greyscale. Use the other three components for
       // the flipper coordinates and blend while keeping all the skin weights.
-      if (a.blade) read(data, j + 9, a.blade, i);
+      if (blade) read(data, j + 9, blade, i);
       // A clipped ribbon needs both pairs of face UVs at both ends.
       // The vertex index supplies the quad corner, freeing uv and both spare w slots.
-      if (a.uvStart) {
-        read(data, j + 8, a.uvStart, i);
-        data[j + 6] = a.uvEnd.getX(i);
-        data[j + 7] = a.uvEnd.getY(i);
-        data[j + 15] = a.uvEnd.getZ(i);
-        data[j + 19] = a.uvEnd.getW(i);
+      if (uvStart && uvEnd) {
+        read(data, j + 8, uvStart, i);
+        data[j + 6] = uvEnd.getX(i);
+        data[j + 7] = uvEnd.getY(i);
+        data[j + 15] = uvEnd.getZ(i);
+        data[j + 19] = uvEnd.getW(i);
       }
       if (extra) read(data, j + 12, extra, i);
       if (weights) read(data, j + 16, weights, i);
     }
     this.device.queue.writeBuffer(stream.gpu, 0, data, 0, count * 20);
-    stream.version = rev;
+    inputs.uploaded();
     return stream.gpu;
   }
 
@@ -179,29 +241,29 @@ export class Geometry {
     const instanced = mesh instanceof THREE.InstancedMesh ? mesh : null;
     if (!instanced && kind < Kind.Plant && count === 1) return this.identity;
     const a = mesh.geometry.attributes;
-    const matrix = instanced?.instanceMatrix;
-    const colour = instanced?.instanceColor ?? a.fishPaint ?? a.aColour ?? (a.m0 && a.color);
-    let rev = version(matrix) + version(colour) + version(a.fade) + version(a.slabAbove) + version(a.washScale);
-    // Include independently updated attributes even when the positions
-    // or transforms are unchanged. Tube and pencil data are interleaved.
-    switch (kind) {
-      case Kind.Plant: rev += version(a.root) + version(a.bloom); break;
-      case Kind.Particle: rev += version(a.aOffset) + version(a.aStretch) + version(a.aProfile); break;
-      case Kind.Wisp: rev += version(a.aRadius) + version(a.aOpacity) + version(a.aTiming); break;
-      case Kind.Rain: rev += version(a.drop); break;
-      case Kind.Streak: rev += version(a.aHead) + version(a.aShape); break;
-      case Kind.Tube: rev += version(a.centreA); break;
-      case Kind.Pencil: rev += version(a.m0); break;
-    }
     let stream = this.instances.get(mesh);
-    if (stream && rev === stream.version && stream.count >= count) return stream.gpu;
     if (!stream || stream.data.length < count * 24) {
       stream?.gpu.destroy();
-      const data = new Float32Array(24 * Math.max(matrix?.count ?? 1, 2 ** Math.ceil(Math.log2(count))));
+      const data = new Float32Array(24 * Math.max(instanced?.instanceMatrix.count ?? 1, 2 ** Math.ceil(Math.log2(count))));
       const gpu = buffer(this.device, 'Instances', data.byteLength, GPUBufferUsage.VERTEX);
-      stream = { gpu, data, count, version: -1 };
+      stream = { gpu, data, count, inputs: new Inputs(), fields: [] };
       this.instances.set(mesh, stream);
     }
+    const { inputs } = stream;
+    inputs.begin(kind);
+    const matrix = inputs.use(instanced?.instanceMatrix);
+    const fishPaint = inputs.use(a.fishPaint);
+    const colour = inputs.use(instanced?.instanceColor ?? fishPaint ?? a.aColour ?? (a.m0 && a.color));
+    const fade = inputs.use(a.fade);
+    const slabAbove = inputs.use(a.slabAbove);
+    const washScale = inputs.use(a.washScale);
+    const fields = instanceFields[kind];
+    const sources = stream.fields;
+    if (sources.length !== fields.length) sources.length = fields.length;
+    for (let k = 0; k < fields.length; k++) sources[k] = inputs.use(a[fields[k][0]]);
+    const flowA = inputs.use(kind === Kind.Tube ? a.flowA : undefined);
+    const flowB = inputs.use(kind === Kind.Tube ? a.flowB : undefined);
+    if (!inputs.changed && stream.count >= count) return stream.gpu;
     const { data } = stream;
     for (let i = 0, j = 0; i < count; i++, j += 24) {
       data.set(unit, j);
@@ -209,73 +271,38 @@ export class Geometry {
         for (let k = 0; k < 16; k++) data[j + k] = matrix.array[i * 16 + k];
       }
       if (colour) read(data, j + 16, colour, i);
-      if (a.fishPaint) {
+      if (fishPaint) {
         data[j + 21] = data[j + 19];
         data[j + 19] = 1;
       }
       // Roof props share a stream between the shadow and camera passes.
       // Shadow shaders ignore the fade, but depth and colour both need it.
-      if (a.fade) read(data, j + 20, a.fade, i);
-      switch (kind) {
-        case Kind.Plant:
-          read(data, j, a.root, i);
-          read(data, j + 4, a.bloom, i);
-          break;
-        case Kind.Particle:
-          read(data, j, a.aOffset, i);
-          read(data, j + 4, a.aStretch, i);
-          // Seed in m1.w, age and shape in m2.xy.
-          read(data, j + 7, a.aProfile, i);
-          break;
-        case Kind.Wisp:
-          read(data, j + 20, a.aRadius, i);
-          read(data, j + 21, a.aOpacity, i);
-          read(data, j + 22, a.aTiming, i);
-          break;
-        case Kind.Rain:
-          read(data, j + 20, a.drop, i);
-          break;
-        case Kind.Streak:
-          read(data, j, a.aHead, i);
-          read(data, j + 4, a.aShape, i);
-          break;
-        case Kind.Tube:
-          read(data, j, a.centreA, i);
-          read(data, j + 4, a.normalA, i);
-          read(data, j + 8, a.tangentA, i);
-          read(data, j + 12, a.centreB, i);
-          read(data, j + 16, a.normalB, i);
-          read(data, j + 20, a.tangentB, i);
-          data[j + 3] = a.flowA.getY(i);
-          data[j + 7] = a.flowA.getW(i) * a.flowA.getZ(i);
-          data[j + 11] = a.flowA.getX(i);
-          data[j + 15] = a.flowB.getY(i);
-          data[j + 19] = a.flowB.getX(i);
-          data[j + 23] = a.flowA.getZ(i);
-          break;
-        case Kind.Pencil:
-          read(data, j, a.m0, i);
-          read(data, j + 4, a.m1, i);
-          read(data, j + 8, a.m2, i);
-          read(data, j + 12, a.m3, i);
-          break;
+      if (fade) read(data, j + 20, fade, i);
+      for (let k = 0; k < fields.length; k++) read(data, j + fields[k][1], sources[k], i);
+      if (flowA && flowB) {
+        data[j + 3] = flowA.getY(i);
+        data[j + 7] = flowA.getW(i) * flowA.getZ(i);
+        data[j + 11] = flowA.getX(i);
+        data[j + 15] = flowB.getY(i);
+        data[j + 19] = flowB.getX(i);
+        data[j + 23] = flowA.getZ(i);
       }
       // A negative affine w marks a stacked storey. Carry the half-width
       // there and the seat height in its otherwise opaque tint.
-      if (a.slabAbove && a.slabAbove.getY(i) > 0) {
-        data[j + 15] = -a.slabAbove.getY(i);
-        data[j + 19] = a.slabAbove.getX(i);
+      if (slabAbove && slabAbove.getY(i) > 0) {
+        data[j + 15] = -slabAbove.getY(i);
+        data[j + 19] = slabAbove.getX(i);
       }
       // Store facade scale in the unused affine row of the instance.
-      if (a.washScale) {
-        data[j + 3] = a.washScale.getX(i);
-        data[j + 7] = a.washScale.getY(i);
-        data[j + 11] = a.washScale.getZ(i);
+      if (washScale) {
+        data[j + 3] = washScale.getX(i);
+        data[j + 7] = washScale.getY(i);
+        data[j + 11] = washScale.getZ(i);
       }
     }
     this.device.queue.writeBuffer(stream.gpu, 0, data, 0, count * 24);
     stream.count = count;
-    stream.version = rev;
+    inputs.uploaded();
     return stream.gpu;
   }
 }

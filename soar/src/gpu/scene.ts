@@ -4,6 +4,7 @@ import { EDGE_LAYER, SEE_THROUGH_LAYER } from '../takram';
 import { SOLDIER_LAYER } from '../actorShadows';
 import { EDGE_UNIFORMS, wallSurfaces } from '../city';
 import { bind, buffer } from '../../engine/device';
+import { Binding } from './binding';
 import type { SchoolLight } from '../fishLight';
 import { type Drawable, Geometry, Kind, kindOf, layouts } from './geometry';
 import { Textures, volume } from './textures';
@@ -23,15 +24,6 @@ type Material = THREE.Material & {
   normalScale?: THREE.Vector2;
   uniforms?: Record<string, THREE.IUniform>;
 };
-interface Binding {
-  group: GPUBindGroup;
-  view: GPUTextureView;
-  mask: GPUTextureView;
-  bump: GPUTextureView;
-  relief: GPUTextureView;
-  stroke?: GPUSampler;
-  sampler: GPUSampler;
-}
 interface Item {
   mesh: Drawable;
   material: Material;
@@ -382,10 +374,9 @@ export class SceneDraw {
     const relief = this.textures.view(outpost ? material.normalMap : wall && plasterTexture());
     let cache = this.bindings.get(material);
     if (!cache) this.bindings.set(material, (cache = new WeakMap()));
-    const old = cache.get(bones);
-    if (old && old.view === view && old.mask === mask && old.bump === bump && old.sampler === sampler &&
-        old.relief === relief && old.stroke === stroke) return old.group;
-    const group = bind(
+    let binding = cache.get(bones);
+    if (!binding) cache.set(bones, binding = new Binding());
+    return binding.get(
       this.device,
       pencil ? this.pencilMaterial : this.material,
       { buffer: this.uniform, size: uniformStride },
@@ -402,8 +393,6 @@ export class SceneDraw {
       relief,
       ...(stroke ? [stroke] : [this.textures.view(wall && stippleTexture()), { buffer: this.schoolBuffer() }])
     );
-    cache.set(bones, { group, view, sampler, mask, bump, relief, stroke });
-    return group;
   }
 
   private parameters(item: Item, cascade: number, map: THREE.Texture | undefined) {
