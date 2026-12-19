@@ -5,10 +5,10 @@ import { Geometry, Kind } from '../src/gpu/geometry';
 afterEach(() => { vi.unstubAllGlobals(); });
 
 function recorder() {
-  vi.stubGlobal('GPUBufferUsage', { VERTEX: 1, STORAGE: 2, COPY_DST: 4 });
+  vi.stubGlobal('GPUBufferUsage', { VERTEX: 1, STORAGE: 2, COPY_DST: 4, INDEX: 8 });
   const writeBuffer = vi.fn();
   const gpu = new Geometry({
-    createBuffer: ({ size }: GPUBufferDescriptor) => ({ size }),
+    createBuffer: ({ size }: GPUBufferDescriptor) => ({ size, destroy: vi.fn() }),
     queue: { writeBuffer },
   } as unknown as GPUDevice);
   return { gpu, writeBuffer };
@@ -106,4 +106,96 @@ it('refreshes plant colour and spread when only the bloom changes', () => {
   gpu.instance(mesh, 1, Kind.Plant);
   expect(writeBuffer).toHaveBeenCalledTimes(1);
   expect(Array.from(writeBuffer.mock.calls[0][2].subarray(0, 8))).toEqual([2, 3, 4, 1, 1, 0.5, 2, 1]);
+});
+
+it('packs a replacement attribute even with the same count and version, then reuses the upload', () => {
+  const { gpu, writeBuffer } = recorder();
+  const g = new THREE.BufferGeometry();
+  const position = (x: number) => new THREE.Float32BufferAttribute([x, 0, 0], 3);
+  g.setAttribute('position', position(1));
+  const buffer = gpu.vertex(g);
+  writeBuffer.mockClear();
+  g.setAttribute('position', position(2));
+  expect(gpu.vertex(g)).toBe(buffer);
+  gpu.vertex(g);
+  expect(writeBuffer).toHaveBeenCalledTimes(1);
+  expect(writeBuffer.mock.lastCall![2][0]).toBe(2);
+  // A previously absent input has version zero too.
+  g.setAttribute('color', new THREE.Float32BufferAttribute([0.5, 1, 1], 3));
+  gpu.vertex(g);
+  expect(writeBuffer.mock.lastCall![2][8]).toBe(0.5);
+  g.deleteAttribute('color');
+  gpu.vertex(g);
+  expect(writeBuffer.mock.lastCall![2][8]).toBe(1);
+  expect(writeBuffer).toHaveBeenCalledTimes(3);
+});
+
+it('tracks the chosen input and ignores changes to unused alternatives', () => {
+  const { gpu, writeBuffer } = recorder();
+  const g = new THREE.BoxGeometry();
+  const other = new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count * 3), 3);
+  g.setAttribute('aNormal', other);
+  gpu.vertex(g);
+  writeBuffer.mockClear();
+  other.needsUpdate = true;
+  gpu.vertex(g);
+  expect(writeBuffer).not.toHaveBeenCalled();
+  g.deleteAttribute('normal');
+  gpu.vertex(g);
+  expect(writeBuffer).toHaveBeenCalledOnce();
+});
+
+it('repacks changed instance prefixes and extends them when more instances become visible', () => {
+  const { gpu, writeBuffer } = recorder();
+  const g = new THREE.BoxGeometry();
+  const mesh = new THREE.InstancedMesh(g, new THREE.MeshBasicMaterial(), 2);
+  const fade = (v: number) => new THREE.InstancedBufferAttribute(new Float32Array([v, v]), 1);
+  g.setAttribute('fade', fade(0.5));
+  gpu.instance(mesh, 2, Kind.Solid);
+  writeBuffer.mockClear();
+  gpu.instance(mesh, 1, Kind.Solid);
+  expect(writeBuffer).not.toHaveBeenCalled();
+  g.setAttribute('fade', fade(0.75));
+  gpu.instance(mesh, 1, Kind.Solid);
+  gpu.instance(mesh, 2, Kind.Solid);
+  gpu.instance(mesh, 2, Kind.Solid);
+  expect(writeBuffer.mock.calls.map(c => c[4])).toEqual([24, 48]);
+  expect(writeBuffer.mock.lastCall![2][44]).toBe(0.75);
+});
+
+it('matches a fresh pack for independently changed tube and flow attributes', () => {
+  const { gpu, writeBuffer } = recorder();
+  const g = new THREE.InstancedBufferGeometry();
+  const mesh = new THREE.Mesh(g);
+  const names = ['centreA', 'normalA', 'tangentA', 'centreB', 'normalB', 'tangentB', 'flowA', 'flowB'];
+  for (const name of names) g.setAttribute(name, new THREE.InstancedBufferAttribute(new Float32Array(4).fill(1), 4));
+  gpu.instance(mesh, 1, Kind.Tube);
+  for (const name of names) {
+    const attr = g.attributes[name];
+    attr.setXYZW(0, 5, 6, 7, 8);
+    attr.needsUpdate = true;
+    writeBuffer.mockClear();
+    gpu.instance(mesh, 1, Kind.Tube);
+    gpu.instance(mesh, 1, Kind.Tube);
+    expect(writeBuffer, name).toHaveBeenCalledOnce();
+    const fresh = recorder();
+    fresh.gpu.instance(mesh, 1, Kind.Tube);
+    expect(writeBuffer.mock.lastCall![2]).toEqual(fresh.writeBuffer.mock.lastCall![2]);
+  }
+});
+
+it('replaces index storage and disposes the current resized vertex buffer once', () => {
+  const { gpu } = recorder();
+  const index = new THREE.Uint16BufferAttribute([0, 1, 2], 1);
+  const original = gpu.index(index);
+  index.array = new Uint16Array([2, 1, 0]);
+  expect(gpu.index(index)).not.toBe(original);
+  expect(original.destroy).toHaveBeenCalledOnce();
+  const g = new THREE.BoxGeometry();
+  const first = gpu.vertex(g);
+  g.setAttribute('position', new THREE.Float32BufferAttribute([0, 1, 2], 3));
+  const next = gpu.vertex(g);
+  g.dispose();
+  expect(first.destroy).toHaveBeenCalledOnce();
+  expect(next.destroy).toHaveBeenCalledOnce();
 });

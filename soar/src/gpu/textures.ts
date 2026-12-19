@@ -86,25 +86,55 @@ function addressIndex(wrap?: THREE.Wrapping) {
   return wrap === THREE.RepeatWrapping ? 1 : wrap === THREE.MirroredRepeatWrapping ? 2 : 0;
 }
 
+interface Upload {
+  version: number;
+  source: unknown;
+  format: THREE.Texture['format'];
+  colour: string;
+  flip: boolean;
+  texture: GPUTexture;
+  view: GPUTextureView;
+}
+
+function pixels(map: THREE.Texture) {
+  // Data textures can replace the array without changing the image wrapper.
+  return map instanceof THREE.DataTexture || map instanceof THREE.Data3DTexture ? map.image.data : map.image;
+}
+
+function current(map: THREE.Texture, old?: Upload) {
+  const source = pixels(map);
+  return old && old.version === map.version && old.source === source &&
+    old.format === map.format && old.colour === map.colorSpace && old.flip === map.flipY ? old.view : undefined;
+}
+
 export class Textures {
   private readonly emptyVolume: GPUTextureView;
-  private readonly volumes = new WeakMap<THREE.Data3DTexture, GPUTextureView>();
+  private readonly cached = new WeakMap<THREE.Texture, Upload>();
 
-  shelter(source?: THREE.Data3DTexture) {
-    if (!source) return this.emptyVolume;
-    const old = this.volumes.get(source);
-    if (old) return old;
-    const texture = volume(this.device, source, 4);
+  private store(map: THREE.Texture, texture: GPUTexture) {
+    const old = this.cached.get(map);
     const view = texture.createView();
-    this.volumes.set(source, view);
-    source.addEventListener('dispose', () => {
-      this.volumes.delete(source);
-      texture.destroy();
+    if (!old) {
+      const dispose = () => {
+        this.cached.get(map)?.texture.destroy();
+        this.cached.delete(map);
+        map.removeEventListener('dispose', dispose);
+      };
+      map.addEventListener('dispose', dispose);
+    }
+    this.cached.set(map, {
+      texture, view, version: map.version, source: pixels(map),
+      format: map.format, colour: map.colorSpace, flip: map.flipY,
     });
+    old?.texture.destroy();
     return view;
   }
 
-  private cached = new WeakMap<THREE.Texture, { version: number; texture: GPUTexture; view: GPUTextureView }>();
+  shelter(source?: THREE.Data3DTexture) {
+    if (!source) return this.emptyVolume;
+    return current(source, this.cached.get(source)) ?? this.store(source, volume(this.device, source, 4));
+  }
+
   private samplers = new Map<number, GPUSampler>();
   private white: GPUTextureView;
   private mips: GPURenderPipeline;
@@ -155,8 +185,8 @@ export class Textures {
 
   view(map?: THREE.Texture | null) {
     if (!map?.image) return this.white;
-    const old = this.cached.get(map);
-    if (old?.version === map.version) return old.view;
+    const cached = current(map, this.cached.get(map));
+    if (cached) return cached;
     const source = map.image as ImageBitmap;
     const { width, height } = source;
     if (!width || !height) return this.white;
@@ -199,14 +229,6 @@ export class Textures {
       pass.end();
     }
     device.queue.submit([encoder.finish()]);
-    old?.texture.destroy();
-    view = texture.createView();
-    this.cached.set(map, { texture, view, version: map.version });
-    if (!old)
-      map.addEventListener('dispose', () => {
-        this.cached.get(map)?.texture.destroy();
-        this.cached.delete(map);
-      });
-    return view;
+    return this.store(map, texture);
   }
 }
