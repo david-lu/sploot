@@ -1,3 +1,5 @@
+import { fitRatio } from '../src/frameSettings';
+
 /** Own a single native presentation surface. The WebGL fallback gets a fresh canvas. */
 export class GpuRenderer {
   readonly isWebGPURenderer = true;
@@ -68,7 +70,7 @@ export class GpuRenderer {
     // Keep the requested scale so shrinking the window restores sharpness.
     this.requestedRatio = ratio;
     const limit = this.device.limits.maxTextureDimension2D;
-    this.ratio = Math.min(ratio, limit / Math.max(1, width, height));
+    this.ratio = fitRatio(width, height, ratio, limit);
     const w = Math.max(1, Math.floor(width * this.ratio));
     const h = Math.max(1, Math.floor(height * this.ratio));
     if (this.domElement.width !== w) this.domElement.width = w;

@@ -1,4 +1,5 @@
 import type { Quality } from './quality';
+import { resolveFrameSettings, type FrameSettings } from './frameSettings';
 import * as THREE from 'three';
 import { solveAgx } from './agx';
 import { ActorShadows, CHARCOAL_STENCIL, PLAYER_LAYER, PLAYER_STENCIL } from './actorShadows';
@@ -781,11 +782,17 @@ export class Picture extends Lighting {
 
   private effectAA = true;
 
-  setQuality(q: Quality, nearCloudRange = 0) {
-    this.clouds.setQuality(q, nearCloudRange);
-    this.paint.setPerformanceMode(!q.richPaint);
-    this.finalPass.enabled = q.smaa;
-    this.effectAA = q.effectAA === 4;
+  // Standalone lighting and cloud studies set quality without the game panel.
+  setQuality(quality: Quality, nearCloudRange = 0) {
+    this.setFrameSettings(resolveFrameSettings({ quality, nearCloudRange, cloudSharp: this.clouds.sharp }, 'webgl'));
+  }
+
+  setFrameSettings({ quality, nearCloudRange, nativeClouds, multisampleEffects }: FrameSettings) {
+    this.clouds.sharp = nativeClouds;
+    this.clouds.setQuality(quality, nearCloudRange);
+    this.paint.setPerformanceMode(!quality.richPaint);
+    this.finalPass.enabled = quality.smaa;
+    this.effectAA = multisampleEffects;
     this.updateOutput();
   }
 

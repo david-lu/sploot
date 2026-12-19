@@ -311,7 +311,8 @@ export class Clouds {
     target: ReturnType<Clouds['targets']>,
     frame: GPUBindGroup,
     lighting: GPUBindGroup,
-    focal: number
+    focal: number,
+    detailScale: number
   ) {
     const pass = encoder.beginRenderPass({
       label: 'Cloud pigment and coverage',
@@ -320,7 +321,7 @@ export class Clouds {
     });
     pass.setBindGroup(0, frame);
     pass.setBindGroup(2, lighting);
-    const visible = this.clouds.visiblePuffs(focal);
+    const visible = this.clouds.visiblePuffs(focal, detailScale);
     pass.setPipeline(this.cloud[+target.fast]);
     pass.setBindGroup(1, this.field!.balls);
     for (let i = visible.length - 1; i >= 0; i--) {

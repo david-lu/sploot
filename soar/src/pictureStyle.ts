@@ -83,7 +83,6 @@ export function configurePicture(picture: Picture | GameRenderer, options: Style
   picture.clouds.dryLight = options.cloudDryLight;
   picture.clouds.specular = options.cloudSpecularOn ? options.cloudSpecular * options.specularity : 0;
   picture.clouds.setShadowHaze(options.hazeShadows, options.awayHaze.hazeShadows, options.awayHaze.directionalHaze);
-  picture.clouds.sharp = options.cloudSharp;
   picture.clouds.paint(
     options.cloudBrush ? options.cloudBrushAmount : 0,
     options.cloudAO ? options.cloudAOAmount : 0, options.cloudBrushSoft,

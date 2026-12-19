@@ -8,7 +8,8 @@ import { SHADOW_UNIFORMS as shade } from '../src/shadowColour';
 import { Lighting } from '../src/takram';
 import { SEA_BASE, SEA_SIZE, type Cloud } from '../src/world';
 import { SEA_RELIEF } from '../src/puffs';
-import { QUALITY_PRESETS, type Quality } from '../src/quality';
+import { QUALITY_PRESETS } from '../src/quality';
+import { cloudDetailScale, resolveFrameSettings, type FrameSettings } from '../src/frameSettings';
 import { shadowSize } from '../src/mobile';
 import { LightField } from './field';
 import type { Model } from './instances';
@@ -148,7 +149,8 @@ export class GameRenderer extends Lighting {
   rain?: Record<string, THREE.IUniform>;
   private sized?: ReturnType<typeof targets>;
   time = 0;
-  private quality: Quality = QUALITY_PRESETS.High;
+  private settings = resolveFrameSettings({ quality: QUALITY_PRESETS.High }, 'webgpu');
+  get quality() { return this.settings.quality; }
   private paintWidth = 0;
   private paintDistance = 0;
   private bloomOn = false;
@@ -225,10 +227,11 @@ export class GameRenderer extends Lighting {
     this.sceneDraw.setSchools(light);
   }
 
-  setQuality(q: Quality, nearCloudRange = 0) {
-    this.quality = q;
-    this.sceneDraw.setQuality(q);
-    this.clouds.setQuality(q, nearCloudRange);
+  setFrameSettings(settings: FrameSettings) {
+    this.settings = settings;
+    this.sceneDraw.setFrameSettings(settings);
+    this.clouds.sharp = settings.nativeClouds;
+    this.clouds.setQuality(settings.quality, settings.nearCloudRange);
   }
   setBloom(on: boolean) {
     this.bloomOn = on;
@@ -319,14 +322,12 @@ export class GameRenderer extends Lighting {
     this.probe.copy(sky.sh).scale(sky.intensity);
   }
 
-  private writeFrame({ width, height, cloud }: ReturnType<typeof targets>, dt: number) {
+  private writeFrame({ width, height, cloud }: ReturnType<typeof targets>, dt: number, meshHeight: number, detailScale: number) {
     const { camera, clouds, quality: q, data: d } = this;
     const projection = 0.5 * camera.projectionMatrix.elements[5];
     const focal = height * projection;
     // Both backends keep the same puff mesh across adaptive resolution steps.
     const ratio = this.renderer.getPixelRatio();
-    const meshRatio = clouds.meshRatio(ratio);
-    const meshHeight = Math.max(1, Math.floor(this.renderer.pageHeight * meshRatio));
     const meshFocal = meshHeight * projection;
     const p = this.vp.copy(camera.projectionMatrix);
     // Infinite reversed Z. Close geometry keeps precision even above the entire city.
@@ -378,8 +379,7 @@ export class GameRenderer extends Lighting {
     vec(u('hazeBeta'), u('hazeFar'), u('densityScale'), u('cloudShade'));
     // Scale the tessellation thresholds, never the render targets. Keep
     // matching CPU selection and vertex morphs when DPR changes.
-    if (!q.perPixelAir) b.detailScale.value = (q.cloudMesh ? 0.8 : 0.6) / Math.max(1, meshRatio);
-    vec(b.detailScale.value, +q.cloudLight, +q.cloudPaint, u('directionalClouds'));
+    vec(detailScale, +q.cloudLight, +q.cloudPaint, u('directionalClouds'));
     const range = u('nearDetailRange');
     vec(range.x, range.y, u('cloudSpecular'), b.puffBlend.value);
     vec(u('textureStrength'), u('textureScale'), b.bands.value, b.lightSoftness.value);
@@ -491,13 +491,13 @@ export class GameRenderer extends Lighting {
     if (this.rain?.roofs.value) {
       for (const key of ['roofMin', 'roofMax']) for (const corner of this.rain[key].value) copy(corner);
     } else at += 64;
-    vec(VOLUMETRIC_MAX_BLUR, +u('hazeHasBlur'), +!q.perPixelAir, DECK_CURVE_SCALE);
+    vec(VOLUMETRIC_MAX_BLUR, +u('hazeHasBlur'), +this.settings.cachedAir, DECK_CURVE_SCALE);
     const ground = u('groundHaze');
     vec(ground.x, ground.y, u('colourWidth'), u('colourStrokeOpacity'));
     const school = this.sceneDraw.schools?.light;
     vec(school?.width ?? 1, school?.sampleCount ?? 0, 1 - Math.exp(-dt / 0.18), +q.fishLight);
     vec(meshFocal, meshHeight, this.transport.sampleIndex, +this.luminous);
-    vec(...this.transport.parameters(q.perPixelAir ? 12 : q.richPaint ? 8 : q.fullShading ? 4 : 2));
+    vec(...this.transport.parameters(this.settings.probeRays));
     this.device.queue.writeBuffer(this.frameBuffer, 0, d, 0, at);
     // The puff and resolve passes measure footprints and brush radii in
     // cloud pixels. The world and final composite stay at canvas resolution.
@@ -516,9 +516,10 @@ export class GameRenderer extends Lighting {
     this.clouds.updateFog(this.camera.position, dt);
     const { device, renderer, sceneDraw } = this;
     const { width, height } = renderer.domElement;
-    const fast = !this.quality.perPixelAir;
-    const cloudWidth = this.clouds.sharp ? width : Math.min(width, renderer.pageWidth);
-    const cloudHeight = this.clouds.sharp ? height : Math.min(height, renderer.pageHeight);
+    const fast = this.settings.cachedAir;
+    const { cloudWidth, cloudHeight, meshHeight, meshRatio } =
+      this.clouds.targets(renderer.pageWidth, renderer.pageHeight, width, height, renderer.getPixelRatio());
+    const detailScale = cloudDetailScale(this.settings, meshRatio);
     let size = this.sized;
     if (
       !size || fast !== size.fast || width !== size.width || height !== size.height ||
@@ -537,7 +538,7 @@ export class GameRenderer extends Lighting {
     sceneDraw.begin();
     const encoder = device.createCommandEncoder({ label: 'Soar' });
     this.shadowPasses(encoder);
-    const { meshFocal, frame: cloudFrame } = this.writeFrame(size, dt);
+    const { meshFocal, frame: cloudFrame } = this.writeFrame(size, dt, meshHeight, detailScale);
     const lighting = this.cloudDraw.prepare();
     this.transport.gather(encoder, lighting);
     if (fast && !sceneDraw.mask) this.cloudDraw.lightAir(encoder, this.frameGroup, lighting);
@@ -545,7 +546,7 @@ export class GameRenderer extends Lighting {
     if (this.clouds.skyline && !sceneDraw.mask) {
       this.horizon.render(encoder, this.clouds.skyline, size, this.frameGroup, lighting);
     }
-    if (!sceneDraw.mask) this.cloudDraw.paint(encoder, size.cloud, cloudFrame, lighting, meshFocal);
+    if (!sceneDraw.mask) this.cloudDraw.paint(encoder, size.cloud, cloudFrame, lighting, meshFocal, detailScale);
     sceneDraw.collect(this.scene, this.camera);
     const world = encoder.beginRenderPass({
       label: 'World',
@@ -569,7 +570,7 @@ export class GameRenderer extends Lighting {
     if (!sceneDraw.mask) {
       // At 1x, compose directly into HDR. Effects sample the world depth
       // themselves, so the world and cloud geometry can keep their 4x AA.
-      const effectAA = this.quality.effectAA === 4;
+      const effectAA = this.settings.multisampleEffects;
       const mix = encoder.beginRenderPass({
         label: 'Cloud contact, air and translucent effects',
         colorAttachments: [effectAA

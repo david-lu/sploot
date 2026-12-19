@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { Quality } from '../quality';
+import type { FrameSettings } from '../frameSettings';
 import { EDGE_LAYER, SEE_THROUGH_LAYER } from '../takram';
 import { SOLDIER_LAYER } from '../actorShadows';
 import { EDGE_UNIFORMS, wallSurfaces } from '../city';
@@ -76,8 +76,7 @@ export class SceneDraw {
   private fast = false;
   private cachedSun = false;
   private effectAA = true;
-  setQuality(q: Quality) {
-    const fast = !q.fullShading, cachedSun = !q.perPixelAir, effectAA = q.effectAA === 4;
+  setFrameSettings({ fastShading: fast, cachedAir: cachedSun, multisampleEffects: effectAA }: FrameSettings) {
     if (fast === this.fast && cachedSun === this.cachedSun && effectAA === this.effectAA) return;
     this.cachedSun = cachedSun;
     this.fast = fast;

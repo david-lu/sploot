@@ -7,9 +7,9 @@ import { applyQuality, currentQuality, QUALITY_LABELS, QUALITY_PRESETS, readQual
 import { buildingLabels, qualityPanel } from './qualityPanel';
 import * as THREE from 'three';
 import { uploadPrefix } from './uploads';
-import { landscapeReady, layout, mobileRatio, portrait, shadowSize } from './mobile';
+import { landscapeReady, layout, portrait, shadowSize } from './mobile';
 import { touchControls } from './touch';
-import { FramePace } from './framePace';
+import { FrameResolution, resolveFrameSettings } from './frameSettings';
 import { fullscreenButton } from '../../demo/fullscreen';
 import { ChaseCamera, FlightLook } from './camera';
 import { SCENE_DEPTH_GLSL } from './cloudDepth';
@@ -211,16 +211,25 @@ const rendererName = gpu ? 'WebGPU' : 'WebGL';
 renderer.domElement.dataset.renderer = rendererName.toLowerCase();
 document.getElementById('renderer-name')!.textContent = rendererName;
 gpu?.device.pushErrorScope('validation');
-/** The sharpest it's drawn (device pixels to a page pixel): the display's own, up to 2, or less if the options say. */
-let requestedRatio = CLEAR.sharp;
-let MAX_RATIO = layout ? mobileRatio(innerWidth, innerHeight) : requestedRatio;
-renderer.setPixelRatio(MAX_RATIO);
-let framePace: FramePace | undefined;
+const backend = gpu ? 'webgpu' : 'webgl';
+const resolution = new FrameResolution();
+let frameSettings = resolveFrameSettings({ quality: QUALITY_PRESETS.Medium, sharp: CLEAR.sharp }, backend);
+const maxDimension = renderer instanceof THREE.WebGLRenderer
+  ? Math.min(renderer.capabilities.maxTextureSize, renderer.getContext().getParameter(renderer.getContext().MAX_RENDERBUFFER_SIZE))
+  : renderer.device.limits.maxTextureDimension2D;
+let pageWidth = 1, pageHeight = 1;
+
+function configureResolution(resized = false) {
+  const ratio = resolution.configure(frameSettings, {
+    width: pageWidth, height: pageHeight, deviceRatio: devicePixelRatio, maxDimension, mobile: !!layout,
+  });
+  if (resized || ratio !== renderer.getPixelRatio()) renderer.setDrawingBufferSize(pageWidth, pageHeight, ratio);
+}
+
 function keepPace(real: number) {
-  if (!framePace) return;
-  const ratio = renderer.getPixelRatio();
-  const next = framePace.sample(real, ratio, MAX_RATIO);
-  if (next !== ratio) renderer.setPixelRatio(next);
+  const before = resolution.ratio;
+  const next = resolution.advance(real);
+  if (next !== before) renderer.setPixelRatio(next);
 }
 document.getElementById('app')!.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
@@ -547,7 +556,7 @@ function updateStreaks() {
   u.uLongest.value = Math.min(45, speed * (0.08 + 0.22 * fast));
   u.uWidest.value = 0.014 + 0.034 * fast;
   u.uBright.value = show * (0.22 + 0.24 * fast);
-  u.uSmooth.value = options.quality.effectAA === 1;
+  u.uSmooth.value = !frameSettings.multisampleEffects;
   let changed = false;
   for (let i = 0; i < count; i++) {
     const p = streakPoint.fromBufferAttribute(streakHeads, i);
@@ -594,18 +603,18 @@ function resize() {
   backgroundSince = undefined;
   // (The picture has the page but for the options' panel at the right.)
   const app = document.getElementById('app')!, w = Math.max(1, app.clientWidth), h = Math.max(1, app.clientHeight);
-  if (layout) {
-    const limit = Math.min(requestedRatio, mobileRatio(w, h));
-    const ratio = limit === MAX_RATIO ? renderer.getPixelRatio() : limit;
-    MAX_RATIO = limit;
-    renderer.setDrawingBufferSize(w, h, ratio);
-  } else renderer.setSize(w, h, false);
+  const resized = pageWidth !== w || pageHeight !== h;
+  pageWidth = w;
+  pageHeight = h;
+  configureResolution(resized);
   viewport = renderer.domElement.getBoundingClientRect();
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
 }
 // Follow the game area even when fullscreen hides the panel without a window resize.
 new ResizeObserver(resize).observe(document.getElementById('app')!);
+// Moving between displays can change the pixel ratio without a CSS resize.
+window.addEventListener('resize', resize);
 resize();
 
 // --- Input ---
@@ -1132,11 +1141,13 @@ function applyOptions() {
   // brightness as a filter on it, the tint as a wash of colour over it).
   BUILDING_SATURATION.value = options.buildingSat;
   city.setTone(options.buildingLight, options.buildingTint);
-  const q = options.quality;
+  frameSettings = resolveFrameSettings(options, backend);
+  configureResolution();
+  const q = frameSettings.quality;
   city.setQuality(q);
   buildingDetail = buildingLevels(options.detail, q.longBuildings, options);
   syncQualityPanel(buildingDetail);
-  picture.setQuality(q, options.nearCloudRange);
+  picture.setFrameSettings(frameSettings);
   fish.setQuality(q);
   walrus.fullDetail = q.walrusDetail;
   if (gunnerBodies.setDetail(q.npcDetail)) prepareActors();
@@ -1169,15 +1180,6 @@ function applyOptions() {
   { const c = sun.shadow.camera; c.left = c.bottom = -SHADOW_REACH; c.right = c.top = SHADOW_REACH; c.updateProjectionMatrix(); }
   sound.set(options.sound, options.volume);
   if (settings.open) syncPlayerSettings();
-  // Keep the chosen size through loading, camera cuts and combat. Only
-  // use frame time to vary it when the player enables adaptive sharpness.
-  requestedRatio = Math.min(CLEAR.sharp, options.sharp);
-  const limit = layout ? Math.min(requestedRatio, mobileRatio(innerWidth, innerHeight)) : requestedRatio;
-  if (limit !== MAX_RATIO || options.adaptiveSharpness !== !!framePace) {
-    MAX_RATIO = limit;
-    framePace = options.adaptiveSharpness ? new FramePace() : undefined;
-    if (renderer.getPixelRatio() !== limit) renderer.setPixelRatio(limit);
-  }
   if (sharing.previewing) return;
   try { if (!nativeRun) localStorage.setItem('soar.options', JSON.stringify(options)); } catch { /* (not kept, then) */ }
 }
@@ -2418,7 +2420,7 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   const rp = flyer.renderPos;
   placeCamera(inputTime * pace);
   whale.update(Math.max(0, clock - STEP));
-  if (roofProps.update(camera.position, Math.min(ROOF_REACH, options.draw), clock, options.quality)) {
+  if (roofProps.update(camera.position, Math.min(ROOF_REACH, options.draw), clock, frameSettings.quality)) {
     sun.shadow.needsUpdate = sunNear.shadow.needsUpdate = picture.shadowsStale = true;
     if (picture instanceof GameRenderer) picture.transport.invalidateInstances();
   }
@@ -2463,7 +2465,7 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   picture.edges.enabled = city.hasEdges;
   // (The buildings' edge lines bright red on the screen, whatever the exposure: solved back through the tone curve.)
   city.setEdgeColour(picture.screenColour(EDGE_RED, edgeScene));
-  picture.clouds.meshPixelRatio = MAX_RATIO;
+  picture.clouds.meshPixelRatio = resolution.limit;
   updateCloudPaint(picture, options, renderer.getPixelRatio());
   if (inspectWalls.mask && renderer instanceof THREE.WebGLRenderer) city.drawWallAO(renderer, scene, camera);
   else picture.render(dt || 1 / 60);
