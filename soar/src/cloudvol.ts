@@ -1,5 +1,6 @@
 import { layout } from './mobile';
 import type { Quality } from './quality';
+import { frameTargets } from './frameSettings';
 import * as THREE from 'three';
 import { uploadPrefix } from './uploads';
 import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
@@ -816,9 +817,8 @@ export class CloudsEffect extends Effect {
   /** Keep mesh detail at the chosen resolution while adaptive rendering resizes the buffers. */
   meshPixelRatio?: number;
 
-  meshRatio(pixelRatio: number) {
-    const requested = this.meshPixelRatio ?? pixelRatio;
-    return this.sharp ? requested : Math.min(1, requested);
+  targets(pageWidth: number, pageHeight: number, width: number, height: number, pixelRatio: number) {
+    return frameTargets(pageWidth, pageHeight, width, height, this.meshPixelRatio ?? pixelRatio, this.sharp);
   }
 
   // Change mesh selection and the subdivision blend together. Colour,
@@ -913,8 +913,8 @@ export class CloudsEffect extends Effect {
   }
 
   /** Share the exact bank culling, LOD selection and transition widths between backends. */
-  visiblePuffs(focal: number) {
-    this.placeBalls(this.cam, this.cam.position, focal, 0);
+  visiblePuffs(focal: number, detailScale: number) {
+    this.placeBalls(this.cam, this.cam.position, focal, 0, detailScale);
     return this.ballLods;
   }
 
@@ -925,7 +925,7 @@ export class CloudsEffect extends Effect {
    * shaded), each cloud's balls by how big they'd be on the screen: the finest for the biggest, none for those
    * under a few pixels.
    */
-  private placeBalls(cam: THREE.PerspectiveCamera, eye: THREE.Vector3, focal: number, brush: number) {
+  private placeBalls(cam: THREE.PerspectiveCamera, eye: THREE.Vector3, focal: number, brush: number, detailScale = this.detailScale.value) {
     const far = this.shared.fogFar.value as number, B = this.field.balls;
     FRUSTUM.setFromProjectionMatrix(VP.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
     const pl = PLANES;
@@ -955,7 +955,7 @@ export class CloudsEffect extends Effect {
     const strokePx = brush > 0 ? PUFF_LODS.map(() => 0) : null;
     const strokeFocal = this.strokeMat.uniforms.focal.value as number;
     const lods = this.ballLods, counts = this.ballCounts.fill(0), data = B.data, radius = B.radius;
-    const detailFocal = focal * this.detailScale.value;
+    const detailFocal = focal * detailScale;
     const range = this.nearDetailRange.value;
     const boost = detailFocal < focal && range.y > 0;
     // Keep the front-of-sphere bound for bristles, which have their own size test.
@@ -1129,9 +1129,10 @@ export class CloudsEffect extends Effect {
   prepare(r: THREE.WebGLRenderer, dt: number) {
     // The page-resolution option caps the cost on Retina screens. When the
     // drawing buffer shrinks below page size, never supersample the clouds.
-    const cam = this.cam, k = this.sharp ? 1 : 1 / Math.max(1, r.getPixelRatio());
-    const cw = Math.max(1, Math.round(this.size.x * k)), ch = Math.max(1, Math.round(this.size.y * k));
-    const pageHeight = Math.max(1, r.getSize(PAGE_SIZE).y);
+    const cam = this.cam;
+    const { x: pageWidth, y: pageHeight } = r.getSize(PAGE_SIZE);
+    const { cloudWidth: cw, cloudHeight: ch, meshHeight } =
+      this.targets(pageWidth, pageHeight, this.size.x, this.size.y, r.getPixelRatio());
     this.setPaintSize(pageHeight, ch);
     if (this.out.width !== cw || this.out.height !== ch) this.out.setSize(cw, ch);
     cam.updateMatrixWorld();
@@ -1178,7 +1179,6 @@ export class CloudsEffect extends Effect {
     // A resolution step must not resize every puff, change its subdivision
     // and cull a different set of small folds in one frame. Only the brush
     // quads are measured in the current render target's pixels.
-    const meshHeight = Math.max(1, Math.round(pageHeight * this.meshRatio(r.getPixelRatio())));
     const projection = 0.5 * cam.projectionMatrix.elements[5];
     const focal = meshHeight * projection;
     this.ballMat.uniforms.meshHeight.value = meshHeight;

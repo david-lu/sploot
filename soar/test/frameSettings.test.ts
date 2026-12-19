@@ -1,0 +1,92 @@
+import { describe, expect, it } from 'vitest';
+import { cloudDetailScale, FrameResolution, frameTargets, resolveFrameSettings } from '../src/frameSettings';
+import { QUALITY_PRESETS, type Quality } from '../src/quality';
+
+const display = { width: 1280, height: 720, deviceRatio: 2, maxDimension: 4096, mobile: false };
+const request = {
+  quality: QUALITY_PRESETS.High, nearCloudRange: 700,
+  cloudSharp: true, sharp: 2, adaptiveSharpness: true,
+};
+
+describe('resolved frame settings', () => {
+  it.each([
+    ['Low', 2, false, true],
+    ['Medium', 4, false, false],
+    ['High', 8, true, false],
+    ['Ultra', 12, true, false],
+  ] as const)('resolves %s once for all passes', (preset, rays, smoothing, fast) => {
+    const quality = QUALITY_PRESETS[preset];
+    const gpu = resolveFrameSettings({ ...request, quality }, 'webgpu');
+    expect(gpu).toMatchObject({
+      probeRays: rays, cachedAir: preset !== 'Ultra', fastShading: fast, multisampleEffects: smoothing,
+      nearCloudRange: 700, nativeClouds: true,
+    });
+    const gl = resolveFrameSettings({ ...request, quality }, 'webgl');
+    expect(gl).toMatchObject({ probeRays: 0, cachedAir: false, fastShading: false, multisampleEffects: smoothing });
+    expect(gl.quality).toEqual(quality);
+  });
+
+  it('keeps custom preferences across fallback and isolates the current frame from panel edits', () => {
+    const custom = { ...request, quality: { ...request.quality } as Quality };
+    custom.quality.effectAA = 1;
+    const before = resolveFrameSettings(custom, 'webgpu');
+    const gl = resolveFrameSettings(custom, 'webgl');
+    expect(gl.quality).toEqual(custom.quality);
+    expect(resolveFrameSettings(custom, 'webgpu')).toEqual(before);
+    custom.quality.effectAA = 4;
+    custom.quality.perPixelAir = true;
+    expect(before.quality.effectAA).toBe(1);
+    expect(before.multisampleEffects).toBe(false);
+    expect(before.cachedAir).toBe(true);
+    expect(resolveFrameSettings(custom, 'webgpu').probeRays).toBe(12);
+  });
+
+  it('restores requested sharpness after device, mobile and display limits change', () => {
+    const resolution = new FrameResolution();
+    const prefs = resolveFrameSettings(request, 'webgpu');
+    expect(resolution.configure(prefs, display)).toBe(2);
+    expect(resolution.configure(prefs, { ...display, width: 8192 })).toBe(0.5);
+    expect(resolution.configure(prefs, { ...display, height: 4096 })).toBe(1);
+    expect(resolution.configure(prefs, { ...display, deviceRatio: 1.25 })).toBe(1.25);
+    const mobile = resolution.configure(prefs, { ...display, mobile: true });
+    expect(mobile * mobile * display.width * display.height).toBeCloseTo(540000);
+    expect(resolution.configure(prefs, display)).toBe(2);
+    expect(prefs.sharpness).toBe(2);
+  });
+
+  it('keeps adaptive scale across unrelated edits and restores full resolution when disabled', () => {
+    const resolution = new FrameResolution();
+    const prefs = resolveFrameSettings(request, 'webgpu');
+    resolution.configure(prefs, display);
+    for (let i = 0; i < 40; i++) resolution.advance(1 / 30);
+    const reduced = resolution.ratio;
+    expect(reduced).toBeLessThan(2);
+    expect(resolution.limit).toBe(2);
+    const changed = resolveFrameSettings({ ...request, quality: QUALITY_PRESETS.Ultra }, 'webgpu');
+    expect(resolution.configure(changed, display)).toBe(reduced);
+    expect(resolution.configure({ ...changed, adaptive: false }, display)).toBe(2);
+    for (let i = 0; i < 40; i++) resolution.advance(1 / 30);
+    expect(resolution.ratio).toBe(2);
+  });
+
+  it('keeps cloud targets valid when a narrow viewport rounds down to zero pixels', () => {
+    for (const native of [true, false]) {
+      expect(frameTargets(1, 1, 0, 0, 0.5, native)).toMatchObject({ cloudWidth: 1, cloudHeight: 1, meshHeight: 1 });
+    }
+  });
+
+  it.each([true, false])('keeps cloud LOD independent of raster size with native clouds %s', native => {
+    const full = frameTargets(1280, 720, 2560, 1440, 2, native);
+    const reduced = frameTargets(1280, 720, 960, 540, 2, native);
+    expect(full).toMatchObject({
+      width: 2560, height: 1440, cloudWidth: native ? 2560 : 1280, cloudHeight: native ? 1440 : 720,
+    });
+    expect(reduced.cloudWidth).toBe(960);
+    expect(reduced.cloudHeight).toBe(540);
+    expect(reduced.meshHeight).toBe(full.meshHeight);
+    expect(full.meshHeight).toBe(native ? 1440 : 720);
+    const high = resolveFrameSettings(request, 'webgpu');
+    expect(cloudDetailScale(high, reduced.meshRatio)).toBe(native ? 0.4 : 0.8);
+    expect(cloudDetailScale(resolveFrameSettings(request, 'webgl'), reduced.meshRatio)).toBe(1);
+  });
+});

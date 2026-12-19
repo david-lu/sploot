@@ -7,6 +7,7 @@ import { presetHaze } from './haze';
 import { CLEAR, presetViews } from './looks';
 import { configurePicture, luminousLighting, updateCloudPaint } from './pictureStyle';
 import { QUALITY_PRESETS } from './quality';
+import { resolveFrameSettings } from './frameSettings';
 import { random, type Cloud } from './world';
 
 // The city banks are kilometres across. Keep these outside the flying lane
@@ -40,7 +41,7 @@ export function coursePicture(renderer: GpuRenderer | T.WebGLRenderer, scene: T.
   const hazeProfile = presetHaze([18, 0, '#91c1eb', 0], [80, 0.36, '#95c9f1', 0.4], [160, 0.78, '#abe2f3', 0.65]);
   const style = { ...CLEAR, ...views, draw: 650, sunTurn: -36, hazeProfile, awayHaze: { ...views.awayHaze, hazeProfile } };
   camera.far = style.draw * 1.1;
-  picture.setQuality(QUALITY_PRESETS.High);
+  picture.setFrameSettings(resolveFrameSettings({ ...style, quality: QUALITY_PRESETS.High }, 'webgpu'));
   configurePicture(picture, style, sun, near);
 
   // Two fixed projections cover all seven areas. Only Fey's own shadow map

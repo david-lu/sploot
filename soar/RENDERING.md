@@ -17,6 +17,12 @@ its detail controls and distances, including automatic building transitions.
 Resolution stays under manual control. Both the world and cloud geometry keep
 four samples per pixel. Applying a **Style preset** preserves quality settings.
 
+The panel and saved settings hold the player's choices. When those choices
+change, [frameSettings.ts](src/frameSettings.ts) resolves them for the active
+renderer. Resizing reapplies display and device limits without changing the
+saved sharpness. Adaptive sharpness can reduce the drawing buffer and cloud
+targets while cloud mesh detail stays at the chosen resolution.
+
 Phones and tablets keep the Medium default. To limit graphics memory use,
 the drawing buffer stays within 540,000 pixels at up to one pixel per CSS
 pixel. Shadow maps are half the desktop width and height. The fog and shadow
