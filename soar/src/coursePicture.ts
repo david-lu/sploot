@@ -1,3 +1,4 @@
+import { initialClouds } from './prepareClouds';
 import * as T from 'three';
 import { loadCharcoal } from './charcoal';
 import { NEAR_SHADOW_FILTER } from './city';
@@ -29,9 +30,9 @@ function parkClouds() {
   return clouds;
 }
 
-export function coursePicture(renderer: GpuRenderer | T.WebGLRenderer, scene: T.Scene, camera: T.PerspectiveCamera) {
+export async function coursePicture(renderer: GpuRenderer | T.WebGLRenderer, scene: T.Scene, camera: T.PerspectiveCamera) {
   if (renderer instanceof T.WebGLRenderer) return webGLPark(renderer, scene, camera);
-  const picture = new GameRenderer(renderer, scene, camera, new T.Vector3(), import.meta.env.BASE_URL, parkClouds());
+  const picture = new GameRenderer(renderer, scene, camera, new T.Vector3(), import.meta.env.BASE_URL, await initialClouds(parkClouds()));
   picture.luminous = luminousLighting();
   const ready = Promise.all([picture.atmosphere, picture.clouds.brushes, loadCharcoal(), picture.finish.ready]);
   const sky = new T.LightProbe();

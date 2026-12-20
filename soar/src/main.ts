@@ -1,3 +1,4 @@
+import { initialClouds } from './prepareClouds';
 /**
  * soar: the page. Input, the loop (the flight stepped at a fixed 120 Hz), the
  * chase camera and the HUD.
@@ -71,6 +72,17 @@ const query = new URLSearchParams(location.search);
 const debug = debugEnabled(query);
 document.documentElement.classList.toggle('debug', debug);
 const world = makeWorld();
+let skyReady: ReturnType<typeof initialClouds> | undefined = initialClouds(world.clouds);
+// Fetch the large models while the worker builds the volume and the GPU starts.
+// These match the URLs and CORS mode used by the model loaders in prepare().
+const assetBase = import.meta.env.BASE_URL;
+for (const href of [feyUrl, animationsUrl, leapUrl, airUrl, assetBase + 'animations/moves.glb',
+  assetBase + 'city/buildings.glb', assetBase + 'city/rooftops.glb', assetBase + 'characters/gunner.glb',
+  assetBase + 'characters/gunner-far.glb', assetBase + 'characters/walrus-lods.bin']) {
+  document.head.append(Object.assign(document.createElement('link'), {
+    rel: 'preload', as: 'fetch', crossOrigin: 'anonymous', href,
+  }));
+}
 const flyer = new Flyer(world);
 const platformCount = world.blocks.filter((b) => b.kind === 'platform').length;
 const hud = playerHud(flyer, document.getElementById('hud')!, document.getElementById('banner')!, platformCount);
@@ -152,10 +164,11 @@ const wrapDeg = (a: number) => ((a % 360) + 540) % 360 - 180;
 type Where = ReturnType<typeof where>;
 // A paused window may still be visible beside another game window. Let
 // loading, camera moves and layout changes settle before keeping its last frame.
-let backgroundSince: number | undefined;
+let pausedSince: number | undefined;
+let lastCloudLayout = world.clouds;
 /** Put her (and the camera) where a `where()` said: all of it, or the parts given. */
 function goTo(to: Partial<Omit<Where, 'camera'>> & { camera?: Partial<Where['camera']> }) {
-  backgroundSince = undefined;
+  pausedSince = undefined;
   flightLook.reset();
   if (to.pos || to.vel || to.heading !== undefined || to.mode || to.noclip !== undefined) {
     bow.reset();
@@ -283,8 +296,9 @@ const glare = new SunGlare(document.getElementById('app')!, world);
 // Both backends share the atmospheric tables, exposure and palette solver.
 // The WebGPU pass graph and the WebGL composer own separate drawing resources.
 const picture = renderer instanceof GpuRenderer
-  ? new GameRenderer(renderer, scene, camera, skySun, import.meta.env.BASE_URL, world.clouds)
-  : new Picture(renderer, scene, camera, skySun, import.meta.env.BASE_URL, world.clouds);
+  ? new GameRenderer(renderer, scene, camera, skySun, import.meta.env.BASE_URL, await skyReady)
+  : new Picture(renderer, scene, camera, skySun, import.meta.env.BASE_URL, await skyReady);
+skyReady = undefined; // Allow replaced cloud volumes to be reclaimed.
 const luminous = document.querySelector<HTMLInputElement>('#setting-luminous')!;
 if (picture instanceof GameRenderer) {
   luminous.checked = picture.luminous = luminousLighting();
@@ -600,7 +614,7 @@ function shakeOn(dt: number): boolean {
 let viewport: DOMRect;
 function resize() {
   if (portrait?.matches) return;
-  backgroundSince = undefined;
+  pausedSince = undefined;
   // (The picture has the page but for the options' panel at the right.)
   const app = document.getElementById('app')!, w = Math.max(1, app.clientWidth), h = Math.max(1, app.clientHeight);
   const resized = pageWidth !== w || pageHeight !== h;
@@ -812,7 +826,7 @@ function resumeFromMenu() {
   if (!paused) mouseMode(resumeMouseLook);
 }
 function syncPause() {
-  backgroundSince = undefined;
+  pausedSince = undefined;
   const sidebarOpen = debug && !!layout && !inFullscreen() && !document.documentElement.classList.contains('panel-collapsed');
   const on = playerPaused || sidebarOpen || inventory.open || !!portrait?.matches || document.hidden || !document.hasFocus();
   // Losing focus suspends play without opening the menu or changing its selection.
@@ -1117,7 +1131,7 @@ let buildingDetail: BuildingLevels;
 const inspectWalls = { mask: false, gray: false };
 /** The options as they stand, put to work (and kept). */
 function applyOptions() {
-  backgroundSince = undefined;
+  pausedSince = undefined;
   cam.mode = options.sick ? 'body' : 'path';
   flyer.diveStrength = options.diveStrength;
   flyer.flareStrength = options.flareStrength;
@@ -2220,14 +2234,23 @@ function frame(now: number) {
     void landscapeReady().then(() => requestAnimationFrame(frame));
     return;
   }
-  if (paused && (document.hidden || !document.hasFocus()) && !warmProps) {
-    backgroundSince ??= now;
-    if (now - backgroundSince > 1000) {
-      last = undefined;
+  // Keep polling controllers in a focused menu. goTo, resize, applying settings
+  // and pause transitions all restart settling, as does an async sky swap.
+  if (world.clouds !== lastCloudLayout) {
+    lastCloudLayout = world.clouds;
+    pausedSince = undefined;
+  }
+  const background = document.hidden || !document.hasFocus();
+  if (paused && (background || playerPaused || inventory.open) && !warmProps) {
+    pausedSince ??= now;
+    if (now - pausedSince > (background ? 1000 : 300)) {
+      const elapsed = last === undefined ? 0 : Math.min(0.1, (now - last) / 1000);
+      last = now;
+      if (!background) readController(elapsed);
       requestAnimationFrame(frame);
       return;
     }
-  } else backgroundSince = undefined;
+  } else pausedSince = undefined;
   if (last === undefined) {
     rate.since = now; rate.frames = 0; rate.worst = 0;
     last = now;

@@ -156,8 +156,9 @@ export function detailWeights(chunks: DetailChunks, eye: ArrayLike<number>, at: 
   const b = Math.max(band, 1e-6);
   for (let c = 0; c < chunks.count; c++) {
     const d = boxDistance(chunks, c, eye);
-    const near = 1 - smoothstep(at, at + b, d), far = smoothstep(at - b, at, d);
-    if (Math.abs(out[2 * c] - near) > 1e-3 || Math.abs(out[2 * c + 1] - far) > 1e-3) changed = true;
+    // Compare at upload precision. Sub-threshold steps must accumulate all the way to 0 or 1.
+    const near = Math.fround(1 - smoothstep(at, at + b, d)), far = Math.fround(smoothstep(at - b, at, d));
+    if (out[2 * c] !== near || out[2 * c + 1] !== far) changed = true;
     out[2 * c] = near;
     out[2 * c + 1] = far;
   }

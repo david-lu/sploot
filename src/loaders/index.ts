@@ -35,7 +35,7 @@ export async function loadSplatUrl(
   url: string,
   onProgress?: (loaded: number, total: number) => void,
   signal?: AbortSignal,
-  sog?: Pick<SogOptions, 'lod' | 'maxSplats' | 'environment'>,
+  sog?: Pick<SogOptions, 'lod' | 'maxSplats' | 'environment' | 'capacity'>,
 ): Promise<SplatData> {
   if (isSogUrl(url)) return loadSogUrl(url, { ...sog, onProgress, signal });
   const res = await fetch(url, { signal, mode: 'cors' });

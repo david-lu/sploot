@@ -1,3 +1,4 @@
+import type { FrameTextures } from './frameTextures';
 import type { CloudsEffect } from '../cloudvol';
 import { Textures, volume } from './textures';
 import { bind, buffer, upload } from '../../engine/device';
@@ -184,6 +185,7 @@ export class Clouds {
   }
 
   targets(
+    textures: FrameTextures,
     width: number,
     height: number,
     shared: { colour: GPUTextureView; data: GPUTextureView } | undefined,
@@ -192,17 +194,9 @@ export class Clouds {
     fast: boolean
   ) {
     this.paper();
-    const owned: GPUTexture[] = [];
-    const make = (format: GPUTextureFormat, samples = 1) => {
-      const t = this.device.createTexture({
-        size: [width, height],
-        format,
-        sampleCount: samples,
-        usage: GPUTextureUsage.RENDER_ATTACHMENT | (samples === 1 ? GPUTextureUsage.TEXTURE_BINDING : 0),
-      });
-      owned.push(t);
-      return t.createView();
-    };
+    const make = (format: GPUTextureFormat, samples = 1) =>
+      textures.take(this.device, width, height, format,
+        GPUTextureUsage.RENDER_ATTACHMENT | (samples === 1 ? GPUTextureUsage.TEXTURE_BINDING : 0), samples).createView();
     // Reuse skyline and world MSAA storage whenever the sizes match.
     const colour = shared?.colour ?? make('rgba16float', 4);
     const data = shared?.data ?? make('rgba16float', 4);
@@ -257,7 +251,6 @@ export class Clouds {
       group,
       attachments,
       depth: make('depth32float', 4),
-      destroy: () => owned.forEach((t) => t.destroy()),
     };
   }
 

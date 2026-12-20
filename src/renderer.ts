@@ -438,6 +438,7 @@ export class StrokeRenderer {
   private volTex: WebGLTexture | null = null;
   /** Distance detail (see detail.ts): each splat's region and set, and each region's weight per set; null with it off. */
   private detailTex: WebGLTexture | null = null;
+  private detailUpload = new Float32Array(0);
   private detailWTex: WebGLTexture | null = null;
   private volData: Uint8Array | null = null;
   private aoProgs: { ao: ReturnType<typeof link>; blur: ReturnType<typeof link> } | null = null;
@@ -451,6 +452,7 @@ export class StrokeRenderer {
   /** A new texture, nearest-filtered and clamped (for the layers' splat sets). */
   private newTex: () => WebGLTexture;
   private drawCount = 0;
+  private projectionRows: number[] | null = null;
   /**
    * How many splats at the end of the order were behind the camera when it
    * was sorted (they sort as the nearest). Front-to-back batches count from
@@ -572,12 +574,13 @@ export class StrokeRenderer {
 
     // Until the scans decode, strokes that use them are solid rectangles.
     const loads: Promise<void>[] = [];
-    this.brushTex = [longUrl, roundUrl, pencilUrl].map((url) => {
+    const strips = [[longUrl, layout.long], [roundUrl, layout.round], [pencilUrl, layout.pencil]] as const;
+    this.brushTex = strips.map(([url, strip]) => {
       const t = gl.createTexture()!;
       gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
       gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.R8, 1, 1, 1, 0, gl.RED, gl.UNSIGNED_BYTE, new Uint8Array([255]));
       gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      loads.push(this.loadBrushes(t, url));
+      loads.push(this.loadBrushes(t, url, strip));
       return t;
     }) as [WebGLTexture, WebGLTexture, WebGLTexture];
     this.mapTex = [charcoalUrl, grainUrl].map((url) => {
@@ -617,7 +620,7 @@ export class StrokeRenderer {
     this.onChange?.();
   }
 
-  private async loadBrushes(t: WebGLTexture, url: string) {
+  private async loadBrushes(t: WebGLTexture, url: string, strip: { width: number; height: number; layers: number }) {
     const img = new Image();
     img.src = url;
     try {
@@ -627,7 +630,6 @@ export class StrokeRenderer {
     }
     const gl = this.gl;
     if (gl.isContextLost() || !gl.isTexture(t)) return;
-    const strip = url === longUrl ? layout.long : url === roundUrl ? layout.round : layout.pencil;
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
     gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.R8, strip.width, strip.height, strip.layers, 0, gl.RED, gl.UNSIGNED_BYTE, img);
     // Mipmaps per layer: small strokes average the scan instead of aliasing
@@ -659,6 +661,7 @@ export class StrokeRenderer {
       if (this.detailTex) gl.deleteTexture(this.detailTex);
       if (this.detailWTex) gl.deleteTexture(this.detailWTex);
       this.detailTex = this.detailWTex = null;
+      this.detailUpload = new Float32Array(0);
       return;
     }
     this.detailTex ??= nearestTexture(gl);
@@ -675,9 +678,12 @@ export class StrokeRenderer {
     this.detailWTex ??= nearestTexture(gl);
     gl.bindTexture(gl.TEXTURE_2D, this.detailWTex);
     const rows = Math.max(1, Math.ceil(w.length / 4096));
-    const padded = new Float32Array(rows * 4096);
-    padded.set(w);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, 4096, rows, 0, gl.RED, gl.FLOAT, padded);
+    if (this.detailUpload.length !== rows * 4096) {
+      this.detailUpload = new Float32Array(rows * 4096);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, 4096, rows, 0, gl.RED, gl.FLOAT, null);
+    }
+    this.detailUpload.set(w);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 4096, rows, gl.RED, gl.FLOAT, this.detailUpload);
   }
 
   /** Binds distance detail's textures for a pass reading the scene's splats (`on`), or turns it off. */
@@ -703,6 +709,10 @@ export class StrokeRenderer {
     gl.bindTexture(gl.TEXTURE_2D, this.texture);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32UI, packed.width, packed.height, 0,
       gl.RGBA_INTEGER, gl.UNSIGNED_INT, packed.data);
+    if (this.gpuSorter && GpuSorter.padded(this.count) !== GpuSorter.padded(count)) {
+      this.gpuSorter.dispose();
+      this.gpuSorter = null;
+    }
     this.count = count;
     this.seenValid = false;
     const rows = Math.max(1, Math.ceil(count / 1024));
@@ -786,7 +796,8 @@ export class StrokeRenderer {
     set.sorter?.dispose();
   }
 
-  setOrder(indices: Uint32Array, behind = 0) {
+  setOrder(indices: Uint32Array, behind = 0, ranges: number[] | null = null) {
+    this.projectionRows = ranges;
     const gl = this.gl;
     const n = Math.min(indices.length, this.count);
     const rows = Math.max(1, Math.ceil(this.count / 4096));
@@ -827,6 +838,7 @@ export class StrokeRenderer {
     this.drawCount = this.count;
     this.behind = 0;  // (not known: the batches start at the very end)
     this.cpuOrder = null;
+    this.projectionRows = null;
   }
 
   /**
@@ -2095,7 +2107,16 @@ export class StrokeRenderer {
     gl.uniform1ui(u.uBoilStep, f.boil ? f.boil.step >>> 0 : 0);
 
     gl.bindVertexArray(this.paperVao);
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    // Use the rows of the *uploaded* order, even while a newer sort is
+    // running. Keep occlusion history and independently sorted layers complete.
+    const rows = !set && !occlude && this.projectionRows;
+    if (rows) {
+      for (let i = 0; i < rows.length; i += 2) {
+        gl.viewport(0, rows[i], 1024, rows[i + 1] - rows[i]);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      }
+      gl.viewport(0, 0, 1024, st.rows);
+    } else gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 

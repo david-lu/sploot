@@ -1148,6 +1148,8 @@ export class SkinnedLayer implements Layer {
     this.gpu = null;
   }
 
+  contextLost() { this.dispose(); }
+
   dispose() {
     this.disposeGpu();
     this.gl = null;

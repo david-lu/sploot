@@ -6,6 +6,27 @@
 function workerMain() {
   let positions: Float32Array = new Float32Array(0);
   let count = 0;
+  // One block per row of the projection texture. Spatially ordered captures
+  // can reject whole rows without changing splat IDs or depth tie ordering.
+  const block = 1024;
+  let bounds: Float64Array | undefined;
+  function indexRows() {
+    const boxes = new Float64Array(6 * Math.ceil(count / block));
+    for (let first = 0, p = 0; first < count; first += block, p += 6) {
+      const end = Math.min(first + block, count);
+      for (let k = 0; k < 3; k++) {
+        let min = Infinity, max = -Infinity;
+        for (let i = first; i < end; i++) {
+          const v = positions[3 * i + k];
+          min = Math.min(min, v);
+          max = Math.max(max, v);
+        }
+        boxes[p + k] = (min + max) / 2;
+        boxes[p + 3 + k] = (max - min) / 2;
+      }
+    }
+    return boxes;
+  }
   let back: Uint8Array | null = null;
   // Distance detail (see detail.ts): each splat's region and set.
   let detail: Uint16Array | null = null;
@@ -29,6 +50,7 @@ function workerMain() {
   ctx.onmessage = (e: MessageEvent) => {
     const msg = e.data;
     if (msg.type === 'init') {
+      bounds = undefined;
       positions = msg.positions;
       count = msg.count;
       back = msg.back ?? null;
@@ -64,29 +86,52 @@ function workerMain() {
     const bx = v[0], by = v[4], bz = v[8], bw = v[12];  // view-space x
     const cx = v[1], cy = v[5], cz = v[9], cw = v[13];  // view-space y
     let n = 0, min = Infinity, max = -Infinity, behind = 0;
-    for (let i = 0; i < count; i++) {
-      if (include) {
-        const e = detail![i];
-        if (!include[(e & 0x7fff) * 2 + (e >> 15)]) continue;
-      }
-      const px = positions[i * 3], py = positions[i * 3 + 1], pz = positions[i * 3 + 2];
-      const d = ax * px + ay * py + az * pz + aw;
-      if (back && back[i] && d < coreNear) continue;
+    if (near && !bounds) bounds = indexRows();
+    const rows: number[] = [];
+    const step = near || include || back ? block : count;
+    for (let first = 0, row = 0; first < count; first += step, row++) {
       if (near) {
-        const m = near.margin, x = bx * px + by * py + bz * pz + bw, y = cx * px + cy * py + cz * pz + cw;
-        if (d < -m || Math.abs(x) > Math.max(d, 0) * near.tx + m || Math.abs(y) > Math.max(d, 0) * near.ty + m) continue;
+        const p = row * 6, box = bounds!;
+        const x = box[p], y = box[p + 1], z = box[p + 2];
+        const rx = box[p + 3], ry = box[p + 4], rz = box[p + 5];
+        // Project the whole box, using the widest part of the expanded
+        // frustum over its depth range. Keep grazing rows for the exact test.
+        const d = ax*x + ay*y + az*z + aw + Math.abs(ax)*rx + Math.abs(ay)*ry + Math.abs(az)*rz;
+        const m = near.margin + 1e-6 * Math.max(1, Math.abs(d), Math.abs(x), Math.abs(y), Math.abs(z));
+        if (d < -m ||
+            Math.abs(bx*x + by*y + bz*z + bw) > Math.max(0, d)*near.tx + m + Math.abs(bx)*rx + Math.abs(by)*ry + Math.abs(bz)*rz ||
+            Math.abs(cx*x + cy*y + cz*z + cw) > Math.max(0, d)*near.ty + m + Math.abs(cx)*rx + Math.abs(cy)*ry + Math.abs(cz)*rz) continue;
       }
-      // (The back layer sorts first, whatever its depth: not at the end with these.)
-      if (d <= 0 && !(back && back[i])) behind++;
-      // The range is taken from the stored (float32) depths: from the
-      // unrounded ones, the farthest splat could round past the max, its key
-      // wrap around, and it would be drawn last, on top of everything.
-      depth[n] = d;
-      const f = depth[n];
-      idx[n++] = i;
-      if (f < min) min = f;
-      if (f > max) max = f;
+      const before = n, end = Math.min(first + step, count);
+      for (let i = first; i < end; i++) {
+        if (include) {
+          const e = detail![i];
+          if (!include[(e & 0x7fff) * 2 + (e >> 15)]) continue;
+        }
+        const px = positions[i * 3], py = positions[i * 3 + 1], pz = positions[i * 3 + 2];
+        const d = ax * px + ay * py + az * pz + aw;
+        if (back && back[i] && d < coreNear) continue;
+        if (near) {
+          const m = near.margin, x = bx * px + by * py + bz * pz + bw, y = cx * px + cy * py + cz * pz + cw;
+          if (d < -m || Math.abs(x) > Math.max(d, 0) * near.tx + m || Math.abs(y) > Math.max(d, 0) * near.ty + m) continue;
+        }
+        // (The back layer sorts first, whatever its depth: not at the end with these.)
+        if (d <= 0 && !(back && back[i])) behind++;
+        // The range is taken from the stored (float32) depths: from the
+        // unrounded ones, the farthest splat could round past the max, its key
+        // wrap around, and it would be drawn last, on top of everything.
+        depth[n] = d;
+        const f = depth[n];
+        idx[n++] = i;
+        if (f < min) min = f;
+        if (f > max) max = f;
+      }
+      if (n === before) continue;
+      // Coalesce small gaps. Avoid replacing a single draw with many tiny draws.
+      if (!rows.length || row - rows[rows.length - 1] > 4) rows.push(row, row + 1);
+      else rows[rows.length - 1] = row + 1;
     }
+    const ranges = n === count || rows.length > 32 ? null : rows;
     // Key: back layer first (top bit clear), then far to near.
     const scale = 0x7fffffff / (max - min || 1);
     lo.fill(0); hi.fill(0);
@@ -109,7 +154,7 @@ function workerMain() {
     const indices = new Uint32Array(n);
     for (let k = 0; k < n; k++) indices[hi[highBits[k]]++] = idx2[k];
     // (How many at the end are behind the camera: front-to-back drawing starts past them.)
-    ctx.postMessage({ type: 'sorted', indices, behind, ms: performance.now() - t0, id: msg.id }, [indices.buffer]);
+    ctx.postMessage({ type: 'sorted', indices, behind, ranges, ms: performance.now() - t0, id: msg.id }, [indices.buffer]);
   };
 }
 
@@ -129,7 +174,7 @@ export class DepthSorter {
   /** Bumped with each `setPositions`, so a sort of the splats before is dropped. */
   private generation = 0;
   /** A finished sort: the order, back to front, and how many at its end were behind the camera (as it was then). */
-  onSorted: (indices: Uint32Array, behind: number) => void = () => {};
+  onSorted: (indices: Uint32Array, behind: number, ranges: number[] | null) => void = () => {};
   /** The last sort's time in the worker, ms (on its own core: it doesn't hold up frames). */
   lastMs: number | null = null;
 
@@ -142,7 +187,7 @@ export class DepthSorter {
       this.busy = false;
       this.lastMs = e.data.ms ?? null;
       // A sort that was running when new splats came: its order is for those before.
-      if (e.data.id === this.generation) this.onSorted(e.data.indices, e.data.behind ?? 0);
+      if (e.data.id === this.generation) this.onSorted(e.data.indices, e.data.behind ?? 0, e.data.ranges);
       if (this.pending) {
         const p = this.pending;
         this.pending = null;

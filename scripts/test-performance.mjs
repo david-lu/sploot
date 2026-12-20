@@ -1,0 +1,187 @@
+// npm run test:performance for deterministic browser checks. Add -- --benchmark
+// for the 1.2M load, distance-detail and turn measurements on hardware Chrome.
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright';
+import { createServer } from 'vite';
+
+const benchmark = process.argv.includes('--benchmark');
+const server = await createServer({ server: { host: '127.0.0.1', port: 0, hmr: false, watch: null } });
+const browser = await chromium.launch(benchmark ? {
+  channel: 'chrome', args: ['--enable-gpu', ...(process.platform === 'darwin' ? ['--use-angle=metal'] : [])],
+} : { args: ['--enable-unsafe-swiftshader'] });
+try {
+  await server.listen();
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await page.route('**/fixture.html', r => r.fulfill({ contentType: 'text/html',
+    body: '<style>html,body{margin:0;height:100%}</style>' }));
+  await page.goto(server.resolvedUrls.local[0] + 'fixture.html');
+  const result = await page.evaluate(async benchmark => {
+    const { SplootViewer, cleanupSplats, parseSplat, packSplats, loadSogUrl } = await import('/dist/sploot.js');
+    const { detailWeights } = await import('/src/detail.ts');
+    const { DepthSorter } = await import('/src/sorter.ts');
+    function cube(n) {
+      const b = new ArrayBuffer(n * 32), f = new Float32Array(b), u = new Uint8Array(b);
+      let seed = 23312;
+      const rand = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
+      for (let i = 0; i < n; i++) {
+        const x = rand()*2-1, y = rand()*2-1, z = rand()*2-1;
+        f.set([x, y, z, .001 + rand()*.002, .001, .0008], 8*i);
+        u.set([(x+1)*120, (y+1)*120, (z+1)*120, 180, 255, 128, 128, 128], 32*i+24);
+      }
+      return b;
+    }
+    const viewer = new SplootViewer({ framePacing: false, mode: 'splat', grain: 0, frontToBack: false });
+    const d = parseSplat(cube(6));
+    d.positions.set([100,0,0, -100,0,0, 0,100,0, 0,-100,0, 0,0,100, 0,0,-100]);
+    await viewer.setSplats(d);
+    const radius = viewer.controls.distance * Math.sin(viewer.controls.fov / 2);
+    const chunks = { count: 1, min: [0,0,0], max: [0,0,0] };
+    const weights = new Float32Array([1,1]);
+    let sent = [...weights];
+    for (let i = 1; i <= 1600; i++) {
+      if (detailWeights(chunks, [1 + i / 3200,0,0], 1, .5, weights)) sent = [...weights];
+    }
+    d.environment = 2;
+    d.colors[7] = d.colors[19] = 0;
+    const cleaned = await cleanupSplats(d, { minOpacity: .1, background: false, floaters: 'keep', bleed: 0 });
+    const check = { count: cleaned.data.count, environment: cleaned.data.environment,
+      original: d.positions.length, points: [...cleaned.data.positions] };
+
+    // Two front rows straddle a long run behind the camera. Order must
+    // still be stable on ties. Rotating 180 degrees selects the complement.
+    const sorter = new DepthSorter();
+    const n = 10240, positions = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) positions[3*i+2] = i < 1024 || i >= n-1024 ? -1 : 1;
+    sorter.setPositions(positions, n);
+    const turn = sign => new Promise(resolve => {
+      sorter.onSorted = (ids, behind, ranges) => resolve([ids.length, ids[0], ids.at(-1), behind, ranges]);
+      sorter.sort(new Float32Array([sign,0,0,0, 0,1,0,0, 0,0,sign,0, 0,0,0,1]), { tx: 1, ty: 1, margin: .1 });
+    });
+    const turns = [await turn(1), await turn(-1)];
+    sorter.dispose();
+
+    // Mock only the wire. All five textures are decoded by the real SOG reader.
+    const original = window.fetch;
+    let pending = 0, peak = 0;
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 1;
+    const tex = await new Promise(done => canvas.toBlob(done));
+    const files = Array.from({ length: 7 }, (_, i) => i + '/meta.json');
+    window.fetch = async url => {
+      if (url.endsWith('lod-meta.json')) return Response.json({ lodLevels: 1, counts: [7], filenames: files,
+        environment: '7/meta.json', tree: { children: files.map((_, file) => ({ lods: { 0: { file } } })) } });
+      if (!url.endsWith('meta.json')) return new Response(tex);
+      const x = Number(url.split('/').at(-2));
+      peak = Math.max(peak, ++pending);
+      await new Promise(r => setTimeout(r, 10 - x));
+      pending--;
+      const layer = { files: ['a.png'] };
+      return Response.json({ count: 1, means: { files: ['a.png','b.png'], mins: [x,0,0], maxs: [x,0,0] },
+        scales: layer, quats: layer, sh0: layer });
+    };
+    const refused = await loadSogUrl(location.origin + '/lod-meta.json', { capacity: 7 })
+      .then(() => false, e => /exceed the GPU budget/.test(e.message));
+    if (!refused) throw Error('SOG capacity ignored the environment');
+    const sog = await loadSogUrl(location.origin + '/lod-meta.json');
+    window.fetch = original;
+    const ordered = sog.positions.every((x, i, a) => i % 3 || i === 0 || x > a[i-3]);
+
+    const dot = parseSplat(cube(1));
+    dot.positions.fill(0);
+    dot.colors.set([255,0,0,255]);
+    dot.scales.fill(.4);
+    await viewer.setSplats(dot, { cleanup: true });
+    await viewer.setDetail({ enabled: true });
+    const gl = viewer.renderer.gl;
+    const pixel = async () => {
+      await viewer.snapshot();
+      viewer.draw(performance.now(), true);
+      const rgba = new Uint8Array(4);
+      gl.readPixels(gl.drawingBufferWidth >> 1, gl.drawingBufferHeight >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
+      return [...rgba];
+    };
+    const before = await pixel();
+    const ext = gl.getExtension('WEBGL_lose_context');
+    const event = name => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(Error('Timeout awaiting ' + name)), 8000);
+      viewer.canvas.addEventListener(name, () => { clearTimeout(timer); resolve(); }, { once: true });
+    });
+    const lost = event('webglcontextlost');
+    ext.loseContext();
+    await lost;
+    await new Promise(r => setTimeout(r, 100));
+    const restored = event('webglcontextrestored');
+    ext.restoreContext();
+    await restored;
+    const after = await pixel();
+    const recovered = !gl.isContextLost() && viewer.splatCount === 1 && !!viewer.detail && !viewer.frontToBack;
+    await viewer.setDetail({ enabled: false });
+    // Exercise the built, minified worker against independent CPU packing.
+    const input = parseSplat(cube(40000));
+    const expected = packSplats(input);
+    let identical = false;
+    const upload = viewer.renderer.setSplats.bind(viewer.renderer);
+    viewer.renderer.setSplats = (packed, ...args) => {
+      identical = packed.data.every((v,i) => v === expected.data[i]);
+      return upload(packed, ...args);
+    };
+    await viewer.setSplats(input, { cleanup: { minOpacity: 0, floaters: 'keep', background: false, bleed: 0 } });
+    viewer.renderer.setSplats = upload;
+    const metrics = {};
+    if (benchmark) {
+      const source = cube(1200000);
+      const tasks = [];
+      const observer = new PerformanceObserver(list => tasks.push(...list.getEntries().map(e => e.duration)));
+      observer.observe({ type: 'longtask' });
+      const start = performance.now();
+      await viewer.load(source);
+      metrics.loadMs = Math.round(performance.now() - start);
+      await new Promise(r => setTimeout(r, 100));
+      metrics.longestTaskMs = Math.max(0, ...tasks);
+      observer.disconnect();
+      await viewer.load(source.slice(0, 480000 * 32), { cleanup: false });
+      await viewer.setDetail({ enabled: true });
+      metrics.combined = viewer.drawn.count;
+      metrics.autoGPU = viewer.sortsOnGPU;
+      viewer.sortMode = 'gpu';
+      metrics.forcedGPU = viewer.sortsOnGPU;
+      viewer.sortMode = 'auto';
+      viewer.controls.distance = 4;
+      viewer.mode = 'sploot';
+      const batches = [];
+      for (let i = 0; i < 6; i++) {
+        const start = performance.now();
+        for (let tick = 0; tick < 12; tick++) {
+          viewer.controls.yaw += .02;
+          viewer.draw(performance.now(), true);
+        }
+        gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(4));
+        if (i) batches.push((performance.now() - start) / 12);
+        await new Promise(requestAnimationFrame);
+      }
+      metrics.turnMs = +batches.sort((a,b) => a-b)[2].toFixed(2);
+    }
+    viewer.dispose();
+    return { radius, sent, check, turns, peak, ordered, sky: sog.environment, before, after, recovered, identical, metrics };
+  }, benchmark);
+  assert.deepEqual(errors, []);
+  assert.equal(Math.round(result.radius), 100);
+  assert.deepEqual(result.sent, [0,1]);
+  assert.deepEqual(result.check, { count: 4, environment: 1, original: 18, points: [100,0,0, 0,100,0, 0,-100,0, 0,0,-100] });
+  assert.deepEqual(result.turns, [[2048,0,10239,0,[0,1,9,10]], [8192,1024,9215,0,[1,9]]]);
+  assert.equal(result.peak, 3);
+  assert.ok(result.ordered && result.sky === 1);
+  assert.ok(result.before[0] - result.before[2] > 100 && result.recovered, JSON.stringify(result));
+  assert.deepEqual(result.after, result.before);
+  assert.ok(result.identical);
+  if (benchmark) {
+    console.log(result.metrics);
+    assert.ok(result.metrics.combined > 524288 && !result.metrics.autoGPU && result.metrics.forcedGPU);
+  }
+  console.log('Sploot processing, camera, sorting, SOG, detail and context recovery passed');
+} finally {
+  await browser.close();
+  await server.close();
+}

@@ -1,5 +1,5 @@
-import { layout } from './mobile';
-import type { CloudRequest, CloudResult } from './cloudWorker';
+import { prepareClouds } from './prepareClouds';
+import type { CloudRequest } from './cloudWorker';
 import type { CloudsEffect } from './cloudvol';
 import { el, type Panel } from './panel';
 import type { World } from './world';
@@ -42,7 +42,7 @@ export function cloudGeneratorPanel(panel: Panel, world: World, effect: CloudsEf
     seed.disabled = generate.disabled = restore.disabled = true;
     status.textContent = 'seed' in request ? 'Generating…' : 'Restoring…';
     try {
-      const { baked, clouds } = await prepare(request);
+      const { baked, clouds } = await prepareClouds(request);
       effect.replaceClouds(baked);
       world.clouds = 'seed' in request ? clouds : original;
       status.textContent = 'seed' in request ? 'Seed ' + request.seed : 'Original sky';
@@ -53,18 +53,5 @@ export function cloudGeneratorPanel(panel: Panel, world: World, effect: CloudsEf
       seed.disabled = generate.disabled = false;
       restore.disabled = world.clouds === original;
     }
-  }
-}
-
-async function prepare(request: CloudRequest) {
-  const worker = new Worker(new URL('./cloudWorker.ts', import.meta.url), { type: 'module' });
-  try {
-    return await new Promise<CloudResult>((resolve, reject) => {
-      worker.onmessage = ({ data }) => resolve(data);
-      worker.onerror = worker.onmessageerror = reject;
-      worker.postMessage({ ...request, compact: !!layout });
-    });
-  } finally {
-    worker.terminate();
   }
 }

@@ -1,4 +1,5 @@
-import { elongationRanks } from './pack';
+import { runJob } from './job';
+import { elongationRanks, packingSource } from './pack';
 import type { SplatData } from './types';
 
 /**
@@ -422,36 +423,29 @@ export async function simplifySplats(
   data: SplatData,
   backLayer: Uint8Array | null = null,
   options: Partial<SimplifyOptions> = {},
+  signal?: AbortSignal,
 ): Promise<SimplifyResult> {
+  signal?.throwIfAborted();
   const opts = { ...defaultSimplify, ...options };
-  const rank = data.elongationRank && data.elongationRank.length >= data.count ? data.elongationRank : elongationRanks(data);
-  const input: Arrays = {
+  const rank = data.elongationRank && data.elongationRank.length >= data.count ? data.elongationRank : null;
+  const input = {
     positions: data.positions, scales: data.scales, rotations: data.rotations, colors: data.colors,
     rank, back: backLayer, count: data.count,
   };
   let out: ReturnType<typeof merge>;
   if (typeof Worker === 'undefined') {
-    out = merge(input, opts);
+    out = merge({ ...input, rank: rank ?? elongationRanks(data) }, opts);
   } else {
-    const src = `const merge = ${merge.toString()};
+    const src = `${packingSource()}
+      const merge = ${merge.toString()};
       self.onmessage = (e) => {
+        e.data.input.rank ??= elongationRanks(e.data.input);
         const r = merge(e.data.input, e.data.opts);
         const t = [r.positions.buffer, r.scales.buffer, r.rotations.buffer, r.colors.buffer, r.rank.buffer];
         if (r.back) t.push(r.back.buffer);
         self.postMessage(r, t);
       };`;
-    const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
-    const worker = new Worker(url);
-    try {
-      out = await new Promise((resolve, reject) => {
-        worker.onmessage = (e) => resolve(e.data);
-        worker.onerror = (e) => reject(new Error(`sploot: simplify failed: ${e.message}`));
-        worker.postMessage({ input, opts });
-      });
-    } finally {
-      worker.terminate();
-      URL.revokeObjectURL(url);
-    }
+    out = await runJob(src, { input, opts }, signal);
   }
   return {
     data: {

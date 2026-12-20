@@ -22,7 +22,8 @@
     "build:demo": "vite build --mode demo && vite build monet --mode site && npm ci --prefix soar && npm run build --prefix soar -- --mode site",
     "typecheck": "tsc --noEmit",
     "test:brushes": "node scripts/test-brushes.mjs",
-    "test:scenes": "node scripts/test-scenes.mjs"
+    "test:scenes": "node scripts/test-scenes.mjs",
+    "test:performance": "npm run build && node scripts/test-performance.mjs"
   },
   "keywords": [
     "gaussian-splatting",

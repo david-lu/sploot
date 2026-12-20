@@ -90,3 +90,24 @@ describe('resolved frame settings', () => {
     expect(cloudDetailScale(resolveFrameSettings(request, 'webgl'), reduced.meshRatio)).toBe(1);
   });
 });
+
+describe('raster memory budget', () => {
+  it('caps large displays and restores the requested sharpness on smaller ones', () => {
+    const resolution = new FrameResolution();
+    const settings = resolveFrameSettings(request, 'webgpu');
+    const large = { ...display, width: 7680, height: 4320, maxDimension: 16384 };
+    const ratio = resolution.configure(settings, large);
+    expect(ratio).toBeLessThan(1);
+    expect(large.width * large.height * ratio ** 2 * 232).toBeCloseTo(1408 * 1024 ** 2);
+    expect(resolution.configure(settings, display)).toBe(2);
+  });
+
+  it('accounts for separate cloud attachments above CSS resolution', () => {
+    const settings = resolveFrameSettings({ ...request, cloudSharp: false }, 'webgpu');
+    const pixels = display.width * display.height;
+    const resolution = new FrameResolution();
+    expect(resolution.configure(settings, { ...display, targetBudgetBytes: pixels * 260 })).toBe(1);
+    const ratio = resolution.configure(settings, { ...display, targetBudgetBytes: pixels * 400 });
+    expect(pixels * (ratio ** 2 * 140 + 156)).toBeCloseTo(pixels * 400);
+  });
+});

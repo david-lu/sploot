@@ -1,3 +1,4 @@
+import { FrameTextures } from '../src/gpu/frameTextures';
 import * as THREE from 'three';
 import { BRUSHWORK } from '../src/brushstroke';
 import { actorTile, positionSoldierCamera, soldierCamera } from '../src/actorShadows';
@@ -6,6 +7,7 @@ import { SATURATION } from '../src/city';
 import type { BuildingPaint } from '../src/plaster';
 import { SHADOW_UNIFORMS as shade } from '../src/shadowColour';
 import { Lighting } from '../src/takram';
+import type { CloudBake } from '../src/cloudBake';
 import { SEA_BASE, SEA_SIZE, type Cloud } from '../src/world';
 import { SEA_RELIEF } from '../src/puffs';
 import { QUALITY_PRESETS } from '../src/quality';
@@ -36,6 +38,7 @@ import { VOLUMETRIC_MAX_BLUR } from '../../src/volumetric';
 
 function targets(
   device: GPUDevice,
+  textures: FrameTextures,
   width: number,
   height: number,
   cloudWidth: number,
@@ -46,24 +49,24 @@ function targets(
   sceneDraw: SceneDraw,
   fast: boolean
 ) {
-  const size = { width, height };
+  textures.begin(width, height, cloudWidth, cloudHeight);
   const render = GPUTextureUsage.RENDER_ATTACHMENT,
     sample = GPUTextureUsage.TEXTURE_BINDING;
-  const colour = device.createTexture({ size, format: 'rgba16float', sampleCount: 4, usage: render });
-  const depth = device.createTexture({ size, format: 'depth32float', sampleCount: 4, usage: render | sample });
-  const hdr = device.createTexture({ size, format: 'rgba16float', usage: render | sample });
-  const ridge = device.createTexture({ size, format: 'rgba16float', sampleCount: 4, usage: render });
-  const pencilDepth = device.createTexture({ size, format: 'depth32float', usage: render });
-  const ridgeDepth = device.createTexture({ size, format: 'depth24plus', sampleCount: 4, usage: render });
-  const skyline = device.createTexture({ size, format: 'rgba16float', usage: render | sample });
+  const colour = textures.take(device, width, height, 'rgba16float', render, 4);
+  const depth = textures.take(device, width, height, 'depth32float', render | sample, 4);
+  const hdr = textures.take(device, width, height, 'rgba16float', render | sample);
+  const ridge = textures.take(device, width, height, 'rgba16float', render, 4);
+  const pencilDepth = textures.take(device, width, height, 'depth32float', render);
+  const ridgeDepth = textures.take(device, width, height, 'depth24plus', render, 4);
+  const skyline = textures.take(device, width, height, 'rgba16float', render | sample);
   const layer = skyline.createView();
-  const opaque = device.createTexture({ size, format: 'rgba16float', usage: render | sample });
+  const opaque = textures.take(device, width, height, 'rgba16float', render | sample);
   const surface = opaque.createView();
   const depthView = depth.createView();
   const shared = cloudWidth === width && cloudHeight === height
     ? { colour: colour.createView(), data: ridge.createView() }
     : undefined;
-  const cloud = cloudDraw.targets(cloudWidth, cloudHeight, shared, surface, depthView, fast);
+  const cloud = cloudDraw.targets(textures, cloudWidth, cloudHeight, shared, surface, depthView, fast);
   sceneDraw.outpostDabs = cloud.dabs;
   // One slot for two successive passes keeps both within the WebGPU
   // baseline limit of 16 sampled fragment textures.
@@ -76,7 +79,8 @@ function targets(
         { binding: 4, resource: volume },
       ],
     });
-  const post = display.targets(width, height, hdr.createView(), surface, depthView, cloud.pigment, cloud.unpainted);
+  const post = display.targets(textures, width, height, hdr.createView(), surface, depthView, cloud.pigment, cloud.unpainted);
+  textures.end();
   return {
     width,
     height,
@@ -94,11 +98,6 @@ function targets(
     depth: depthView,
     pencilDepth: pencilDepth.createView(),
     hdr: hdr.createView(),
-    destroy() {
-      post.destroy();
-      cloud.destroy();
-      for (const t of [colour, depth, pencilDepth, hdr, ridge, ridgeDepth, skyline, opaque]) t.destroy();
-    },
   };
 }
 
@@ -145,8 +144,19 @@ export class GameRenderer extends Lighting {
   private readonly matrices = Array.from({ length: 7 }, () => new THREE.Matrix4());
   private readonly vp = new THREE.Matrix4();
   private readonly data = new Float32Array(1536);
+  // The four resolved attachments live until the next paint or resize. The
+  // shared multisample buffers are scratch and never read on a cache hit.
+  private readonly paintedInputs = new Float32Array(this.data.length);
+  private paintedField?: GPUBindGroup;
+  private paintedTargets?: ReturnType<Clouds['targets']>;
+  private cloudPaintMatches(targets: ReturnType<Clouds['targets']>, field: GPUBindGroup) {
+    if (this.paintedTargets !== targets || this.paintedField !== field) return false;
+    for (let i = 0; i < this.data.length; i++) if (this.data[i] !== this.paintedInputs[i]) return false;
+    return true;
+  }
   buildings?: BuildingPaint;
   rain?: Record<string, THREE.IUniform>;
+  readonly frameTextures = new FrameTextures();
   private sized?: ReturnType<typeof targets>;
   time = 0;
   private settings = resolveFrameSettings({ quality: QUALITY_PRESETS.High }, 'webgpu');
@@ -161,7 +171,7 @@ export class GameRenderer extends Lighting {
     camera: THREE.PerspectiveCamera,
     sun: THREE.Vector3,
     base: string,
-    clouds: readonly Cloud[]
+    clouds: readonly Cloud[] | CloudBake
   ) {
     super(camera, sun, base, clouds);
     const device = (this.device = renderer.device);
@@ -292,6 +302,9 @@ export class GameRenderer extends Lighting {
         camera.zoom = 5 ** (3 - i);
         camera.updateProjectionMatrix();
       }
+      // bankVisibility samples the wide and baked city depth maps. Also
+      // invalidate for the close city cascade, but never for moving actors.
+      if (i < 2 || i === 6) this.paintedField = undefined;
       this.matrices[i].multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
       this.sceneDraw.collect(i === 6 ? this.cityShadow.scene : this.scene, camera, i);
       if (i >= 3 && i < 6) {
@@ -484,6 +497,7 @@ export class GameRenderer extends Lighting {
     const closeShadow = this.cloudShadows.cityNear!.shadow;
     vec(closeShadow.bias, closeShadow.normalBias, closeShadow.radius, light.shadow.normalBias);
     const baked = this.cityShadow.uniforms;
+    const castersAt = at;
     vec(+this.playerOn, this.soldierMask, +baked.cityBakedOn.value, baked.cityBakedBias.value.x);
     copy(u('skylineTone'), +!!clouds.skyline);
     vec(BRUSHWORK.value, +(paint?.paintConcrete.value ?? false), +(paint?.plantShadows.value ?? false), camera.far);
@@ -495,21 +509,31 @@ export class GameRenderer extends Lighting {
     const ground = u('groundHaze');
     vec(ground.x, ground.y, u('colourWidth'), u('colourStrokeOpacity'));
     const school = this.sceneDraw.schools?.light;
+    const schoolAt = at;
     vec(school?.width ?? 1, school?.sampleCount ?? 0, 1 - Math.exp(-dt / 0.18), +q.fishLight);
     vec(meshFocal, meshHeight, this.transport.sampleIndex, +this.luminous);
     vec(...this.transport.parameters(this.settings.probeRays));
     this.device.queue.writeBuffer(this.frameBuffer, 0, d, 0, at);
     // The puff and resolve passes measure footprints and brush radii in
     // cloud pixels. The world and final composite stay at canvas resolution.
-    if (cloud.width === width && cloud.height === height) return { meshFocal, frame: this.frameGroup };
-    const scale = cloud.height / height;
-    d[screenAt - 1] = cloud.height * projection;
-    d[screenAt] = cloud.width;
-    d[screenAt + 1] = cloud.height;
-    d[foldsAt] *= scale;
-    d[foldsAt + 1] *= scale;
-    this.device.queue.writeBuffer(this.cloudBuffer, 0, d, 0, at);
-    return { meshFocal, frame: this.cloudGroup };
+    const shared = cloud.width === width && cloud.height === height;
+    if (!shared) {
+      const scale = cloud.height / height;
+      d[screenAt - 1] = cloud.height * projection;
+      d[screenAt] = cloud.width;
+      d[screenAt + 1] = cloud.height;
+      d[foldsAt] *= scale;
+      d[foldsAt + 1] *= scale;
+      this.device.queue.writeBuffer(this.cloudBuffer, 0, d, 0, at);
+    }
+    // writeBuffer has snapshotted both frames. Compare actual cloud-pixel
+    // uniforms, omitting only frame.wgsl fields unused by pigment and resolve.
+    d.fill(0, 32 + 2 * 16, 32 + 6 * 16); // player and soldier shadow matrices
+    d[screenAt + 3] = 0;                  // animation time
+    d[castersAt] = d[castersAt + 1] = 0;
+    d.fill(0, schoolAt, schoolAt + 4);
+    d[schoolAt + 6] = 0;                  // stochastic probe index
+    return { meshFocal, frame: shared ? this.frameGroup : this.cloudGroup };
   }
 
   render(dt: number) {
@@ -525,8 +549,7 @@ export class GameRenderer extends Lighting {
       !size || fast !== size.fast || width !== size.width || height !== size.height ||
       cloudWidth !== size.cloud.width || cloudHeight !== size.cloud.height
     ) {
-      size?.destroy();
-      size = targets(device, width, height, cloudWidth, cloudHeight, this.input, this.finish, this.cloudDraw, sceneDraw, fast);
+      size = targets(device, this.frameTextures, width, height, cloudWidth, cloudHeight, this.input, this.finish, this.cloudDraw, sceneDraw, fast);
       this.sized = size;
     }
     this.wisps.uniforms.uRes.value.set(width, height);
@@ -546,7 +569,12 @@ export class GameRenderer extends Lighting {
     if (this.clouds.skyline && !sceneDraw.mask) {
       this.horizon.render(encoder, this.clouds.skyline, size, this.frameGroup, lighting);
     }
-    if (!sceneDraw.mask) this.cloudDraw.paint(encoder, size.cloud, cloudFrame, lighting, meshFocal, detailScale);
+    if (!sceneDraw.mask && !this.cloudPaintMatches(size.cloud, lighting)) {
+      this.cloudDraw.paint(encoder, size.cloud, cloudFrame, lighting, meshFocal, detailScale);
+      this.paintedInputs.set(this.data);
+      this.paintedTargets = size.cloud;
+      this.paintedField = lighting;
+    }
     sceneDraw.collect(this.scene, this.camera);
     const world = encoder.beginRenderPass({
       label: 'World',

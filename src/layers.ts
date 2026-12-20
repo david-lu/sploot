@@ -83,6 +83,8 @@ export interface LayerSplats {
  * something solid), and its depth comes from gl_Position as usual.
  */
 export interface Layer {
+  /** Forget context-owned handles. Recreate them lazily on the next draw. */
+  contextLost?(): void;
   /** Drawn at all (default true). */
   visible?: boolean;
   /**
@@ -298,6 +300,8 @@ export class MeshLayer implements Layer {
     const type = geo.indices instanceof Uint32Array ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT;
     return { vao, bufs, count: geo.indices.length, type };
   }
+
+  contextLost() { this.dispose(); }
 
   dispose() {
     const gl = this.gl;

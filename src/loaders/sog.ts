@@ -24,6 +24,8 @@ export interface SogOptions {
   lod?: number;
   /** Splat budget used to pick a level when `lod` isn't given (default 1.5M). */
   maxSplats?: number;
+  /** Hard limit including the environment. Checked before any WebP decode. */
+  capacity?: number;
   /**
    * Load a streamed SOG's environment (sky and far surroundings), if it has
    * one (default true). Its splats go at the end; see `SplatData.environment`.
@@ -61,7 +63,11 @@ export const isSogUrl = (url: string) => /(^|\/)(lod-)?meta\.json(\?|#|$)/i.test
 export async function loadSogUrl(url: string, opts: SogOptions = {}): Promise<SplatData> {
   const progress = new Progress(opts.onProgress);
   const json = (await (await get(url, opts.signal)).json()) as SogMeta | LodMeta;
-  if (!('filenames' in json)) return loadSog(url, json, progress, opts.signal);
+  if (!('filenames' in json)) {
+    const data = allocate(json.count, opts.capacity);
+    await decodePart(url, json, data, 0, progress, opts.signal);
+    return data;
+  }
 
   const lod = opts.lod ?? pickLevel(json.counts, opts.maxSplats ?? 1.5e6);
   if (lod < 0 || lod >= json.lodLevels) throw new Error(`sploot: no LOD ${lod} (0-${json.lodLevels - 1})`);
@@ -73,20 +79,46 @@ export async function loadSogUrl(url: string, opts: SogOptions = {}): Promise<Sp
   };
   walk(json.tree);
   const base = new URL(url, location.href);
-  const part = async (name: string) => {
-    const u = new URL(name, base).href;
-    const meta = (await (await get(u, opts.signal)).json()) as SogMeta;
-    return loadSog(u, meta, progress, opts.signal);
-  };
-  let env: Promise<SplatData> | null = null;
-  if (json.environment && opts.environment !== false) {
-    // (A bundled `.sog` environment isn't read yet, only the meta.json layout.)
-    if (isSogUrl(json.environment)) env = part(json.environment);
-    else console.warn(`sploot: skipping environment ${json.environment} (only meta.json SOGs load)`);
+  const names = [...files].sort((a, b) => a - b).map(f => json.filenames[f]);
+  const environment = opts.environment !== false && json.environment;
+  if (environment && isSogUrl(environment)) names.push(environment);
+  else if (environment) console.warn(`sploot: skipping environment ${environment} (only meta.json SOGs load)`);
+
+  // Read the small manifests first so every part can decode directly into
+  // its final slice. The sky is last regardless of network completion order.
+  const urls = names.map(name => new URL(name, base).href);
+  const manifests = new Array<SogMeta>(urls.length);
+  const controller = new AbortController();
+  const signal = opts.signal ? AbortSignal.any([opts.signal, controller.signal]) : controller.signal;
+  // Five image decoders per part. Share the three slots with the environment.
+  async function eachPart(job: (index: number) => Promise<void>) {
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(3, urls.length) }, async () => {
+      while (next < urls.length) {
+        signal.throwIfAborted();
+        await job(next++);
+      }
+    }));
+    signal.throwIfAborted();
   }
-  const [parts, sky] = await Promise.all([Promise.all([...files].sort((a, b) => a - b).map((f) => part(json.filenames[f]))), env]);
-  if (!sky) return concat(parts);
-  return { ...concat([...parts, sky]), environment: sky.count };
+  try {
+    await eachPart(async i => {
+      manifests[i] = await (await get(urls[i], signal)).json();
+    });
+    let count = 0;
+    const offsets = manifests.map(part => {
+      if (!Number.isSafeInteger(part.count) || part.count < 0) throw new Error('sploot: invalid SOG part count');
+      const start = count;
+      count += part.count;
+      return start;
+    });
+    const data = allocate(count, opts.capacity);
+    await eachPart(i => decodePart(urls[i], manifests[i], data, offsets[i], progress, signal));
+    if (names.length > files.size) data.environment = manifests[files.size].count;
+    return data;
+  } finally {
+    controller.abort();
+  }
 }
 
 function pickLevel(counts: number[], max: number) {
@@ -94,7 +126,8 @@ function pickLevel(counts: number[], max: number) {
   return counts.length - 1;
 }
 
-async function loadSog(metaUrl: string, meta: SogMeta, progress: Progress, signal?: AbortSignal): Promise<SplatData> {
+async function decodePart(metaUrl: string, meta: SogMeta, data: SplatData, start: number,
+  progress: Progress, signal?: AbortSignal) {
   const base = new URL(metaUrl, location.href);
   const tex = (name: string) => fetchPixels(new URL(name, base).href, progress, signal);
   const [ml, mu, q, s, c] = await Promise.all([
@@ -105,11 +138,12 @@ async function loadSog(metaUrl: string, meta: SogMeta, progress: Progress, signa
     tex(meta.sh0.files[0]),
   ]);
 
-  const n = meta.count;
-  const positions = new Float32Array(n * 3);
-  const scales = new Float32Array(n * 3);
-  const rotations = new Float32Array(n * 4);
-  const colors = new Uint8Array(n * 4);
+  signal?.throwIfAborted();
+  const n = meta.count, end = start + n;
+  const positions = data.positions.subarray(start * 3, end * 3);
+  const scales = data.scales.subarray(start * 3, end * 3);
+  const rotations = data.rotations.subarray(start * 4, end * 4);
+  const colors = data.colors.subarray(start * 4, end * 4);
 
   const { mins, maxs } = meta.means;
   const scaleOf = decoder(meta.scales);
@@ -170,7 +204,6 @@ async function loadSog(metaUrl: string, meta: SogMeta, progress: Progress, signa
     }
     rotations.set(qv, i * 4);
   }
-  return { count: n, positions, scales, rotations, colors };
 }
 
 /** Codebook (SOG v2) or min/max (v1) dequantisation of one byte. */
@@ -184,25 +217,16 @@ function decoder(m: { codebook?: number[]; mins?: number[]; maxs?: number[] }) {
   return (b: number, a: number) => lo[a] + ((hi[a] - lo[a]) * b) / 255;
 }
 
-function concat(parts: SplatData[]): SplatData {
-  if (parts.length === 1) return parts[0];
-  const count = parts.reduce((s, p) => s + p.count, 0);
-  const out: SplatData = {
+function allocate(count: number, capacity = Infinity): SplatData {
+  if (!Number.isSafeInteger(count) || count < 0) throw new Error('sploot: invalid SOG count');
+  if (count > capacity) throw new Error(`sploot: ${count} splats exceed the GPU budget of ${capacity}. Try a coarser level of detail.`);
+  return {
     count,
     positions: new Float32Array(count * 3),
     scales: new Float32Array(count * 3),
     rotations: new Float32Array(count * 4),
     colors: new Uint8Array(count * 4),
   };
-  let o = 0;
-  for (const p of parts) {
-    out.positions.set(p.positions, o * 3);
-    out.scales.set(p.scales, o * 3);
-    out.rotations.set(p.rotations, o * 4);
-    out.colors.set(p.colors, o * 4);
-    o += p.count;
-  }
-  return out;
 }
 
 async function get(url: string, signal?: AbortSignal) {

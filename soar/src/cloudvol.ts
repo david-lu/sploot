@@ -89,8 +89,8 @@ export class CloudField {
   }
   /** The field's uniforms, one set shared by the clouds and their shadows (so they're the same clouds). */
   readonly uniforms: Record<string, THREE.Uniform>;
-  constructor(boxes: readonly Cloud[]) {
-    this.baked = bakeClouds(boxes, !!layout);
+  constructor(boxes: readonly Cloud[] | CloudBake) {
+    this.baked = 'field' in boxes ? boxes : bakeClouds(boxes, !!layout);
     if (this.baked.sea) {
       const t = new THREE.DataTexture(this.baked.sea, SEA_RESOLUTION, SEA_RESOLUTION, THREE.RedFormat);
       t.wrapS = t.wrapT = THREE.RepeatWrapping;
@@ -1005,6 +1005,17 @@ export class CloudsEffect extends Effect {
           // Keep this blend identical to BALL_VERT, including the depth draw.
           puffFocal = THREE.MathUtils.lerp(focal, detailFocal, THREE.MathUtils.smoothstep(front, range.x, range.y));
           if (dist > r * (puffFocal / BALL_LODS[0].px + margin)) continue;
+        }
+        // The displacement coefficients give an outer radius below 1.7r,
+        // and an inner ellipsoid of at least 0.65 radii at full size.
+        // Inside it all facing weights are negative, even after subdivision.
+        // Bristles have separate coverage, so keep their existing selection.
+        if (!brush && dist < FADE_START + r) {
+          if (dist + 1.7 * r < FADE_START - 0.01) continue;
+          if (dist < 0.64 * r && r * puffFocal > 6.1 * Math.max(dist, 1)) {
+            const u = bx / data[p+4], v = by / data[p+5], w = bz / data[p+6];
+            if (u*u + v*v + w*w < 0.64 * 0.64) continue;
+          }
         }
         const px = r * puffFocal / Math.max(front, 30);
         // Use the same displacement bound as frustum culling. Outside this
