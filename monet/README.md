@@ -8,6 +8,8 @@ npm install
 npm run dev          # http://localhost:5180
 ```
 
+To try WebGPU, open [monet with WebGPU](http://localhost:5180/?backend=webgpu) or choose **Rendering → Renderer → WebGPU**. Switching reloads the page. WebGL2 remains the default and fallback. WebGPU sorts the scene, places the character's parts, and draws her skin, outlines, shadow and optional pseudo-splats on the GPU. See [sploot's WebGPU notes](../README.md#webgpu) for the benchmark and shader build.
+
 It uses sploot's source directly: `sploot` is aliased to `../src/index.ts` (in `vite.config.ts` and `tsconfig.json`), so changes to sploot show up here as you make them. `npm run typecheck` checks it.
 
 It's also a page of sploot's demo site, at `/monet/` beside it: the root's `npm run build:demo` builds it too (`vite build monet --mode site`, into `demo-dist/monet/`, its asset paths under that base). Whatever `.gitignore` leaves out of `public/` (the Unity-chan bake, no longer used) is taken back out of that build (`leaveOutIgnored` in `vite.config.ts`), so a build made where it is publishes no more than one made from the repository.

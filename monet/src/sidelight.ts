@@ -1,3 +1,4 @@
+import type { WebGPUPipeline, WebGPUTarget } from 'sploot';
 /**
  * Light from the character's sides, coloured by what's seen beside her, found
  * one of two ways (`sideLight.source`).
@@ -75,19 +76,96 @@ vec3 lightBlend(vec3 b, vec3 s, int mode) {
 /** About how many pixels across the shrunk picture is. */
 const ACROSS = 64;
 
-export class PictureSides {
+class SideSamples {
+  /** The last picture read back (RGBA, its rows bottom first), and its size. */
+  protected img: Uint8Array | null = null;
+  protected w = 0;
+  protected h = 0;
+
+  /**
+   * The picture's colour to one side of her, Gaussian-weighted: `cx`, `cy`
+   * her middle and `half` her half-width, `sigma` the Gaussian's width,
+   * all as shares of the picture's height (x from its left, y from its
+   * top); `side` -1 for her left on the picture, 1 for her right. Centred
+   * a Gaussian's width past her side, the pixels within her half-width of
+   * her middle left out; null if none are on the picture.
+   */
+  side(cx: number, cy: number, half: number, sigma: number, side: -1 | 1): Vec3 | null {
+    return this.patch(cx + side * (half + sigma), cy, sigma, (x) => side * (x - cx) >= half);
+  }
+
+  /**
+   * The picture's colour above her, Gaussian-weighted: `cx`, `top` her
+   * middle across and the top of her head, `sigma` as for `side`. Centred
+   * a Gaussian's width above her head, nothing below it counted.
+   */
+  above(cx: number, top: number, sigma: number): Vec3 | null {
+    return this.patch(cx, top - sigma, sigma, (_x, y) => y <= top);
+  }
+
+  /** The Gaussian-weighted average round (`mx`, `my`), `sigma` wide, of the pixels `keep` keeps (all in shares of the picture's height). */
+  private patch(mx: number, my: number, sigma: number, keep: (x: number, y: number) => boolean): Vec3 | null {
+    const img = this.img, w = this.w, h = this.h;
+    if (!img) return null;
+    // (In the little picture's pixels, its rows bottom first: its height is 1 in those shares.)
+    const s = sigma * h, px0 = mx * h, py0 = (1 - my) * h;
+    const x0 = Math.max(0, Math.floor(px0 - 2.5 * s)), x1 = Math.min(w - 1, Math.ceil(px0 + 2.5 * s));
+    const y0 = Math.max(0, Math.floor(py0 - 2.5 * s)), y1 = Math.min(h - 1, Math.ceil(py0 + 2.5 * s));
+    let r = 0, g = 0, b = 0, sum = 0;
+    for (let y = y0; y <= y1; y++) {
+      const dy = (y + 0.5 - py0) / s, sy = 1 - (y + 0.5) / h;
+      for (let x = x0; x <= x1; x++) {
+        if (!keep((x + 0.5) / h, sy)) continue;
+        const dx = (x + 0.5 - px0) / s, wt = Math.exp(-0.5 * (dx * dx + dy * dy)), o = (y * w + x) * 4;
+        r += wt * img[o]; g += wt * img[o + 1]; b += wt * img[o + 2]; sum += wt;
+      }
+    }
+    return sum > 1e-3 ? [r / sum / 255, g / sum / 255, b / sum / 255] : null;
+  }
+
+}
+
+export class WebGPUSides extends SideSamples {
+  private read?: GPUBuffer;
+
+  capture(p: WebGPUPipeline, image: WebGPUTarget) {
+    const w = ACROSS, h = Math.max(1, Math.round(image.tex.height * w / image.tex.width));
+    const down = p.target('picture lights', w, h, 'rgba8unorm');
+    if (this.read && this.read.mapState !== 'unmapped') return;
+    if (this.read?.size !== w * h * 4) {
+      this.read?.destroy();
+      this.read = p.device.createBuffer({ size: w * h * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    }
+    const read = this.read;
+    p.screen('blit', down, {}, { image: image.view });
+    p.encoder.copyTextureToBuffer({ texture: down.tex }, { buffer: read, bytesPerRow: w * 4 }, [w, h]);
+    // Wait until the renderer has submitted the frame before mapping.
+    queueMicrotask(() => {
+      if (read !== this.read) return;
+      void read.mapAsync(GPUMapMode.READ).then(() => {
+        this.img = new Uint8Array(read.getMappedRange()).slice();
+        read.unmap();
+        this.w = w;
+        this.h = h;
+      }).catch(error => { if (read === this.read) console.warn(error); });
+    });
+  }
+
+  dispose() {
+    this.read?.destroy();
+    this.read = undefined;
+  }
+}
+
+export class PictureSides extends SideSamples {
   private tex: WebGLTexture | null = null;
   private fbo: WebGLFramebuffer;
   private pbo: WebGLBuffer;
   private fence: WebGLSync | null = null;
   private size = { w: 0, h: 0, levels: 0 };
   private pending = { w: 0, h: 0 };
-  /** The last picture read back (RGBA, its rows bottom first), and its size. */
-  private img: Uint8Array | null = null;
-  private w = 0;
-  private h = 0;
-
   constructor(private gl: WebGL2RenderingContext) {
+    super();
     this.fbo = gl.createFramebuffer()!;
     this.pbo = gl.createBuffer()!;
   }
@@ -148,47 +226,6 @@ export class PictureSides {
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
     this.w = w;
     this.h = h;
-  }
-
-  /**
-   * The picture's colour to one side of her, Gaussian-weighted: `cx`, `cy`
-   * her middle and `half` her half-width, `sigma` the Gaussian's width,
-   * all as shares of the picture's height (x from its left, y from its
-   * top); `side` -1 for her left on the picture, 1 for her right. Centred
-   * a Gaussian's width past her side, the pixels within her half-width of
-   * her middle left out; null if none are on the picture.
-   */
-  side(cx: number, cy: number, half: number, sigma: number, side: -1 | 1): Vec3 | null {
-    return this.patch(cx + side * (half + sigma), cy, sigma, (x) => side * (x - cx) >= half);
-  }
-
-  /**
-   * The picture's colour above her, Gaussian-weighted: `cx`, `top` her
-   * middle across and the top of her head, `sigma` as for `side`. Centred
-   * a Gaussian's width above her head, nothing below it counted.
-   */
-  above(cx: number, top: number, sigma: number): Vec3 | null {
-    return this.patch(cx, top - sigma, sigma, (_x, y) => y <= top);
-  }
-
-  /** The Gaussian-weighted average round (`mx`, `my`), `sigma` wide, of the pixels `keep` keeps (all in shares of the picture's height). */
-  private patch(mx: number, my: number, sigma: number, keep: (x: number, y: number) => boolean): Vec3 | null {
-    const img = this.img, w = this.w, h = this.h;
-    if (!img) return null;
-    // (In the little picture's pixels, its rows bottom first: its height is 1 in those shares.)
-    const s = sigma * h, px0 = mx * h, py0 = (1 - my) * h;
-    const x0 = Math.max(0, Math.floor(px0 - 2.5 * s)), x1 = Math.min(w - 1, Math.ceil(px0 + 2.5 * s));
-    const y0 = Math.max(0, Math.floor(py0 - 2.5 * s)), y1 = Math.min(h - 1, Math.ceil(py0 + 2.5 * s));
-    let r = 0, g = 0, b = 0, sum = 0;
-    for (let y = y0; y <= y1; y++) {
-      const dy = (y + 0.5 - py0) / s, sy = 1 - (y + 0.5) / h;
-      for (let x = x0; x <= x1; x++) {
-        if (!keep((x + 0.5) / h, sy)) continue;
-        const dx = (x + 0.5 - px0) / s, wt = Math.exp(-0.5 * (dx * dx + dy * dy)), o = (y * w + x) * 4;
-        r += wt * img[o]; g += wt * img[o + 1]; b += wt * img[o + 2]; sum += wt;
-      }
-    }
-    return sum > 1e-3 ? [r / sum / 255, g / sum / 255, b / sum / 255] : null;
   }
 
   dispose() {

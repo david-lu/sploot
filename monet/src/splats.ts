@@ -571,7 +571,7 @@ function linkFeedback(gl: WebGL2RenderingContext) {
  * ones each time), each with its triangle's position, normal, colour and
  * bones blended at it, a random direction in the surface and a random number.
  */
-function sampleSurface(m: SkinnedModel, count: number) {
+export function sampleSurface(m: SkinnedModel, count: number) {
   const P = m.positions, N = m.normals, I = m.indices, T = I.length / 3;
   const cum = new Float64Array(T);
   let total = 0;

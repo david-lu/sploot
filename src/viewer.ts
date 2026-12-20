@@ -6,6 +6,8 @@ import { loadSplatUrl, parseSplatBuffer } from './loaders';
 import type { Vec3 } from './math';
 import { packAsync, packSplats, type PackedSplats } from './pack';
 import { MAX_RULES, ruleShares } from './rules';
+import { requestWebGPU, type WebGPUBackend } from './webgpu/device';
+import type { WebGPURenderer } from './webgpu/renderer';
 import { StrokeRenderer, type FrameParams } from './renderer';
 import type { Layer } from './layers';
 import { DepthSorter, type NearView } from './sorter';
@@ -57,6 +59,8 @@ const NEAR_VIEW_ANGLE = (20 * Math.PI) / 180;
 const NEAR_VIEW_MARGIN = 0.15;
 
 export interface ViewerOptions {
+  /** Pass await requestWebGPU() to use WebGPU when available. */
+  webgpu?: WebGPUBackend | null;
   /** Budget in bytes for resident splat textures and sorting, excluding screen targets.
    * Defaults to 256 MiB on small devices and 768 MiB otherwise. */
   splatBudgetBytes?: number;
@@ -175,13 +179,10 @@ export interface ViewerOptions {
 }
 
 /**
- * Where the splats are sorted back to front. 'gpu': on the GPU, in the frame
- * (a bitonic sort in shader passes; about 5 ms for a million splats on an
- * M5 Pro, nothing uploaded), so the order is always current, but its
- * time is the frame's. 'cpu': in a worker (a radix sort, then the order is
- * uploaded); slower, but on another core, so frames don't wait for it, and
- * the new order arrives a frame or two later. 'auto': the GPU for up to
- * half a million splats (about 2 ms), the worker above.
+ * 'gpu' sorts in the frame, using radix sort on WebGPU and bitonic sort
+ * on WebGL2. 'cpu' sorts asynchronously in a worker and uploads the new
+ * order a frame or two later. 'auto' uses the GPU, except that WebGL2
+ * switches to the worker above half a million splats.
  */
 export type SortMode = 'auto' | 'gpu' | 'cpu';
 
@@ -264,8 +265,12 @@ export class SplootViewer {
   private contextLost = false;
   private readonly splatLimit: number;
 
-  /** The stroke renderer (for subclasses: layers and overlays draw with its `gl`). */
-  protected renderer: StrokeRenderer;
+  /** Subclasses can use the GL context or the WebGPU renderer's onFrame hook. */
+  protected renderer: StrokeRenderer | WebGPURenderer;
+
+  get backend() {
+    return 'gl' in this.renderer ? 'webgl2' : 'webgpu';
+  }
   private sorter: DepthSorter;
   private data: SplatData | null = null;
   /**
@@ -405,15 +410,17 @@ export class SplootViewer {
     this.background = parseColor(opts.background ?? '#f3ede2');
     this.grain = opts.grain ?? 0.6;
 
-    this.renderer = new StrokeRenderer(this.canvas);
+    this.renderer = opts.webgpu?.create(this.canvas) ?? new StrokeRenderer(this.canvas);
     const small = matchMedia('(pointer: coarse)').matches ||
       ((navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8) <= 4;
     const budget = opts.splatBudgetBytes ?? (small ? 256 : 768) * 1024 ** 2;
     // 32 packed + 32 stroke + 16 visibility + 4 order + 2 detail.
     // Two RG32UI sort buffers can each pad to twice the number of splats.
     this.splatLimit = Math.max(0, Math.floor(budget / (120 * 4096))) * 4096;
-    this.canvas.addEventListener('webglcontextlost', this.loseContext);
-    this.canvas.addEventListener('webglcontextrestored', this.restoreContext);
+    if ('gl' in this.renderer) {
+      this.canvas.addEventListener('webglcontextlost', this.loseContext);
+      this.canvas.addEventListener('webglcontextrestored', this.restoreContext);
+    } else this.watchDevice(this.renderer);
     this.renderer.layers = this.layers;
     if (opts.frontToBack === false) this.renderer.frontToBack = false;
     if (opts.slimVaryings) this.renderer.slimVaryings = true;
@@ -1069,7 +1076,7 @@ export class SplootViewer {
   /**
    * Time each render pass on the GPU (sort, Gaussians, strokes, gap
    * filling…) into `gpuTimes`. Off by default; needs the browser's
-   * EXT_disjoint_timer_query_webgl2 (see `gpuTimingSupported`).
+   * EXT_disjoint_timer_query_webgl2 or WebGPU timestamp queries (see `gpuTimingSupported`).
    */
   get gpuTiming() {
     return this.renderer.timer.enabled;
@@ -1379,7 +1386,7 @@ export class SplootViewer {
     // The GPU sorts both detail sets, even when only one is visible.
     const n = this.drawn?.count ?? 0;
     if (this.sortMode === 'cpu' || !this.renderer.canSortOnGPU(n)) return false;
-    return this.sortMode === 'gpu' || GpuSorter.padded(n) <= GPU_SORT_MAX;
+    return this.backend === 'webgpu' || this.sortMode === 'gpu' || GpuSorter.padded(n) <= GPU_SORT_MAX;
   }
 
   /**
@@ -1451,9 +1458,26 @@ export class SplootViewer {
     for (const layer of this.layers) layer.contextLost?.();
   };
 
-  private restoreContext = () => {
+  private watchDevice(renderer: WebGPURenderer) {
+    void renderer.device.lost.then(async info => {
+      if (this.disposed || this.renderer !== renderer) return;
+      this.contextLost = true;
+      for (const layer of this.layers) layer.contextLost?.();
+      const next = await requestWebGPU();
+      if (!next) throw Error('sploot: lost WebGPU device, reload to retry. ' + info.message);
+      renderer.dispose();
+      const replacement = next.create(this.canvas);
+      if (this.disposed) return replacement.dispose();
+      this.restoreRenderer(replacement);
+      this.watchDevice(replacement);
+    }).catch(error => console.error(error));
+  }
+
+  private restoreContext = () => this.restoreRenderer(new StrokeRenderer(this.canvas));
+
+  private restoreRenderer(renderer: StrokeRenderer | WebGPURenderer) {
     const previous = this.renderer;
-    const renderer = this.renderer = new StrokeRenderer(this.canvas);
+    this.renderer = renderer;
     renderer.layers = this.layers;
     renderer.onChange = () => this.invalidate();
     renderer.frontToBack = previous.frontToBack;
@@ -1477,9 +1501,9 @@ export class SplootViewer {
     this.lastTick = performance.now();
     this.contextRestored();
     this.invalidate();
-  };
+  }
 
-  /** Recreate subclass-owned GL resources from CPU state. */
+  /** Recreate subclass-owned GPU resources from CPU state. */
   protected contextRestored() {}
 
   dispose() {

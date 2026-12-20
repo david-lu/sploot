@@ -23,7 +23,9 @@
     "typecheck": "tsc --noEmit",
     "test:brushes": "node scripts/test-brushes.mjs",
     "test:scenes": "node scripts/test-scenes.mjs",
-    "test:performance": "npm run build && node scripts/test-performance.mjs"
+    "test:performance": "npm run build && node scripts/test-performance.mjs",
+    "shaders:webgpu": "node scripts/compile-webgpu.mjs",
+    "test:webgpu": "npm run build && node scripts/test-webgpu.mjs"
   },
   "keywords": [
     "gaussian-splatting",
@@ -34,7 +36,10 @@
     "brush"
   ],
   "devDependencies": {
+    "@webgpu/glslang": "0.0.15",
+    "@webgpu/types": "0.1.74",
     "ag-psd": "^34.2.8",
+    "naga-wasi-cli": "0.1.0",
     "playwright": "^1.64.1",
     "three": "^0.187.0",
     "typescript": "^7.0.2",

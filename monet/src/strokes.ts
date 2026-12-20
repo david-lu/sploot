@@ -28,7 +28,7 @@ import { CharacterEffects, GRADE_GLSL } from './effects';
 export const BRUSHES = ['pencil', 'ink', 'brush', 'charcoal', 'marker'] as const;
 export type Brush = (typeof BRUSHES)[number];
 /** How much each brush's width varies with pressure. */
-const PRESSURE: Record<Brush, number> = { pencil: 0.5, ink: 0.75, brush: 0.9, charcoal: 0.4, marker: 0 };
+export const PRESSURE: Record<Brush, number> = { pencil: 0.5, ink: 0.75, brush: 0.9, charcoal: 0.4, marker: 0 };
 
 /** Floats per stroke vertex: pos 3, prev 3, next 3, normal 3, bind 3, uv 2, texture 1, colour 3, (side, s, length, kind) 4. */
 const STRIDE = 26;

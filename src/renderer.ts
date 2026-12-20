@@ -75,7 +75,7 @@ const OPAQUE_ALPHA = 254 / 255;
  */
 const STROKE_FEATURES = ['S_PROCEDURAL', 'S_GAUSS', 'S_WATERCOLOR', 'S_CUTOUT', 'S_PENCIL', 'S_SCANNED', 'S_STAMP', 'S_DABS', 'S_DUAL', 'S_FINISH', 'T_CUSTOM', 'M_BLEND',
   'T_ANY', 'T_DOTS', 'T_SQUARES', 'T_LINES', 'T_CHARCOAL', 'T_NOISE', 'M_HALFTONE', 'M_MULTIPLY', 'M_MARKS'];
-function strokeFeatures({ shapes, list, dabs, finish }: BrushTips): string[] {
+export function strokeFeatures({ shapes, list, dabs, finish }: BrushTips): string[] {
   const f = new Set<string>();
   if (dabs) f.add('S_DABS');
   if (finish) f.add('S_FINISH');
@@ -289,7 +289,7 @@ export type CastShadowBlend = typeof CAST_SHADOW_BLENDS[number];
  * character's) aren't touched.
  */
 export interface CastShadow {
-  map: WebGLTexture;
+  map: WebGLTexture | null;
   /** World to the map's clip space, column-major. */
   matrix: Float32Array;
   /** World units the map's depth spans (its far plane less its near), and across it (its width; it's square). */
@@ -2196,7 +2196,7 @@ export class StrokeRenderer {
  * The scene's elongation ranks by elongation (see LayerFrameContext.ranks):
  * from each packed splat's elongation and rank (texel 1's w, two halves).
  */
-function rankTable(data: Uint32Array, count: number): Float32Array {
+export function rankTable(data: Uint32Array, count: number): Float32Array {
   const hi = new Float32Array(RANK_TABLE).fill(-1);
   const scale = RANK_TABLE / Math.log(1000);
   for (let i = 0; i < count; i++) {

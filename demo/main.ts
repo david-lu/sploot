@@ -1,4 +1,4 @@
-import { SplootViewer } from '../src';
+import { requestWebGPU, SplootViewer } from '../src';
 import { sceneSession } from './scene-session';
 import { sampleScenes } from './scenes';
 import { buildCameraUI, viewParam } from './camera-ui';
@@ -23,6 +23,7 @@ const start = startPreset(params.get('preset'));
 
 const viewer = new SplootViewer({
   container: stage,
+  webgpu: params.get('backend') === 'webgpu' ? await requestWebGPU() : null,
   brush: start.brush,
   mode: params.get('mode') === 'splat' ? 'splat' : 'sploot',
 });

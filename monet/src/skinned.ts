@@ -11,10 +11,10 @@
  * centre follows its bone, so a leg can pass behind a trunk while the arm
  * on the near side stays in front of it.
  */
-import type { Layer, LayerDrawContext, LayerFrameContext, LayerSplats, Vec3 } from 'sploot';
+import type { FrameParams, WebGPUModel, Layer, LayerDrawContext, LayerFrameContext, LayerSplats, Vec3 } from 'sploot';
 import { MAX_TEXTURES, type SkinnedModel } from './rig';
-import { Contours, StrokeRenderer, linkProgram, partsOf, type Brush } from './strokes';
-import { PseudoSplats, splatStyle, type PseudoSplatStyle } from './splats';
+import { BRUSHES, PRESSURE, Contours, StrokeRenderer, linkProgram, partsOf, type Brush } from './strokes';
+import { MAX_SPLATS, sampleSurface, PseudoSplats, splatStyle, type PseudoSplatStyle } from './splats';
 import { CharacterEffects, GRADE_GLSL } from './effects';
 import { LIGHT_BLENDS, LIGHT_BLEND_GLSL, type LightBlend } from './sidelight';
 import type { ColorEffect } from 'sploot';
@@ -554,6 +554,7 @@ export class SkinnedLayer implements Layer {
    * splats' size, shape, opacity, colour and so on.
    */
   pseudoSplat: PseudoSplatStyle = splatStyle();
+  private surface?: ReturnType<typeof sampleSurface>;
   private pseudo: PseudoSplats | null = null;
   /** The figure's depth and normals, for the lines and the splats (drawn once a frame, for the pose and view `edgesKey`). */
   private edges: { tex: WebGLTexture; depth: WebGLRenderbuffer; fbo: WebGLFramebuffer; w: number; h: number; ok: boolean } | null = null;
@@ -597,6 +598,7 @@ export class SkinnedLayer implements Layer {
   setModel(model: SkinnedModel) {
     this.disposeGpu();
     this.model = model;
+    this.surface = undefined;
     let lo = Infinity, hi = -Infinity;
     for (let i = 1; i < model.positions.length; i += 3) { lo = Math.min(lo, model.positions[i]); hi = Math.max(hi, model.positions[i]); }
     this.height = hi > lo ? hi - lo : 1;
@@ -665,9 +667,68 @@ export class SkinnedLayer implements Layer {
     const count = this.pseudo.write({
       ctx, model: this.matrix, joints: g.tex, textures: g.textures, cutoffs: g.cutoffs, softs: g.softs, useTex: this.textures, edges: this.edges.tex,
       style: ps, height: this.height, light: this.light, diffuse, shadow, spec, sideDir, sideCol, sideMode,
-      fine: this.fineness(ctx.gl, ctx), grade: this.grade.bind(ctx.gl),
+      fine: this.fineness(ctx), grade: this.grade.bind(ctx.gl),
     });
     return count ? { texture: this.pseudo.texture, count } : null;
+  }
+
+  webgpu(f: FrameParams): WebGPUModel | null {
+    const m = this.model;
+    if (!m?.indices.length) return null;
+    const boil = f.boil?.step ?? null;
+    this.paintStep = ((boil ?? Math.floor(performance.now() * PAINT_FPS / 1000)) % 65521) + 1;
+    const n = m.positions.length / 3;
+    const result: WebGPUModel = {
+      key: m, indices: partIndices.get(m)!, joints: this.joints, parts: this.parts,
+      attributes: [m.positions, m.normals, m.colors, m.bones, m.weights,
+        m.uvs ?? new Float32Array(2 * n), m.textureOf ?? new Float32Array(n).fill(-1), partsOf(m)],
+      textures: (m.textures ?? []).slice(0, MAX_TEXTURES), grade: this.grade.table,
+      uniforms: { ...this.paintUniforms(m, { ...f, boil }), uModel: this.matrix, uView: f.view, uProj: f.proj },
+      shadowSize: this.shadowMatrix ? SHADOW_MAP_SIZE : 0,
+    };
+    const style = this.pseudoSplat;
+    const clamp = (v: number) => Math.min(Math.max(v, 0), 1);
+    const passes = [style.fill, style.outline].flatMap((k, outline) => {
+      if (!k.on || k.amount <= 0) return [];
+      const points = this.surface ??= sampleSurface(m, MAX_SPLATS);
+      const uCount = Math.round(clamp(k.amount) * points.samples.length / 16);
+      if (!uCount) return [];
+      const px = this.fineness(f) * f.height / 1000;
+      return [{
+        uCount, uOutline: outline, uFacing: +(!outline && style.fill.facing === 'camera'),
+        uLit: +(style.shading === 'lit'), uViewInv: invert(f.view), uViewport: [f.width, f.height],
+        uPixel: 2 / (f.proj[5] * f.height), uStep: boil === null ? 0 : boil % 65521 + 1,
+        uBand: Math.max(clamp(style.outline.band), 0.01), uFlow: outline ? 0 : clamp(style.fill.flow),
+        uShape: [Math.max(k.size, 1e-4) * this.height, clamp(k.sizeJitter), Math.max(k.stretch, 1), Math.max(k.lift, 0)],
+        uSizePx: [Math.max(k.minSize, 0.1) * px, Math.max(k.maxSize, 0.1) * px], uOpacity: clamp(k.opacity),
+        uLod: Math.max(Math.log2(Math.max(k.size, 1e-4) * 1024) - 1, 0),
+        uJit: [Math.max(k.brightness, 0), Math.max(k.hue, 0) * Math.PI / 180],
+      }];
+    });
+    if (passes.length) result.pseudo = { ...this.surface!, passes };
+    const o = this.outline;
+    if (o.width <= 0) return result;
+    this.updateContours(f);
+    const fine = this.fineness(f), px = this.pxPerUnit(f);
+    const scale = Math.hypot(this.matrix[4], this.matrix[5], this.matrix[6]) * this.height;
+    const width = Math.max(o.width * f.height / 1000 * fine, 1);
+    const inner = 0.4 + 0.6 * clamp((fine - 0.3) / 0.45);
+    const folds = clamp(o.folds ?? 0);
+    result.lines = {
+      contours: this.contours!, folds: folds > 0,
+      uniforms: {
+        uViewport: [0, 0, f.width, f.height],
+        uA: [width, Math.max(o.gap, 1e-4) * scale, Math.max(o.wobble, 0) * fine * f.height / 1000, Math.max(o.wave, 0) / this.height],
+        uB: [px, width * 6, boil === null ? 0 : (boil % 251) + 1, PRESSURE[o.brush] ?? 0.5],
+        uTol: 0.001 * scale, uReach: Math.max(2 * width, 8, 0.006 * this.height * px),
+        uOuter: clamp(o.outer ?? 0), uInner: inner, uBrush: Math.max(0, BRUSHES.indexOf(o.brush)), uDarken: clamp(o.darken),
+        uBite: [Math.max(this.ragged, 0) * f.height / 1000, clamp(this.raggedLines),
+          this.wobble.textures && boil !== null ? ((boil % 65521) + 1) % 251 : 0],
+        uPix: 2 / (f.proj[5] * f.height), uK: Math.max(width, 1.5),
+        uM: Math.tan(((75 - 45 * folds) * Math.PI) / 360), uStrength: clamp(o.darken) * inner,
+      },
+    };
+    return result;
   }
 
   /** The index buffer is contiguous in part order. Only the colour draws
@@ -837,7 +898,7 @@ export class SkinnedLayer implements Layer {
 
   /** Bind the figure and set its uniforms for this view. */
   private setUniforms(gl: WebGL2RenderingContext, g: NonNullable<SkinnedLayer['gpu']>, model: SkinnedModel,
-    ctx: { view: ArrayLike<number>; proj: ArrayLike<number>; height: number; boil: number | null }) {
+    ctx: Pick<LayerDrawContext, 'view' | 'proj' | 'height' | 'boil'>) {
     this.bindModel(gl, g);
     g.lastPass = undefined;
     if (g.uploaded !== this.version) {
@@ -847,30 +908,56 @@ export class SkinnedLayer implements Layer {
     gl.uniformMatrix4fv(g.u.uModel, false, this.matrix);
     gl.uniformMatrix4fv(g.u.uView, false, ctx.view as Float32Array);
     gl.uniformMatrix4fv(g.u.uProj, false, ctx.proj as Float32Array);
+    const u = this.paintUniforms(model, ctx);
+    gl.uniform1f(g.u.uGradeSize, this.grade.bind(gl));
+    gl.uniform3fv(g.u.uLight, u.uLight);
+    gl.uniform3fv(g.u.uUp, u.uUp);
+    gl.uniform1i(g.u.uFlat, u.uFlat);
+    gl.uniform2fv(g.u.uPaint, u.uPaint);
+    gl.uniform4fv(g.u.uJitter, u.uJitter);
+    gl.uniform3fv(g.u.uDab, u.uDab);
+    gl.uniform1uiv(g.u.uDabStep, u.uDabStep);
+    gl.uniform2fv(g.u.uRough, u.uRough);
+    gl.uniform2fv(g.u.uEdge, u.uEdge);
+    gl.uniform2fv(g.u.uRagged, u.uRagged);
+    gl.uniform2fv(g.u.uTexWobble, u.uTexWobble);
+    gl.uniform1ui(g.u.uStep, u.uStep);
+    gl.uniform1i(g.u.uSmooth, u.uSmooth);
+    gl.uniform1i(g.u.uUseTex, u.uUseTex);
+    gl.uniform3fv(g.u.uDiffuse, u.uDiffuse);
+    gl.uniform3fv(g.u.uShadowCol, u.uShadowCol);
+    gl.uniform4fv(g.u.uSpec, u.uSpec);
+    gl.uniform3fv(g.u.uSideDir, u.uSideDir);
+    gl.uniform4fv(g.u.uSideCol, u.uSideCol);
+    gl.uniform1iv(g.u.uSideMode, u.uSideMode);
+    gl.uniform1i(g.u.uEdgePass, 0);
+    return { diffuse: u.uDiffuse, shadow: u.uShadowCol, spec: u.uSpec, sideDir: u.uSideDir, sideCol: u.uSideCol, sideMode: u.uSideMode };
+  }
+
+  private paintUniforms(model: SkinnedModel, ctx: Pick<LayerDrawContext, 'view' | 'proj' | 'height' | 'boil'>) {
     const [lx, ly, lz] = this.light, l = Math.hypot(lx, ly, lz) || 1;
-    gl.uniform3f(g.u.uLight, lx / l, ly / l, lz / l);
+    const uLight = [lx / l, ly / l, lz / l];
     // The world's up in view space.
     const v = ctx.view, [ux, uy, uz] = this.up;
     const vx = v[0] * ux + v[4] * uy + v[8] * uz, vy = v[1] * ux + v[5] * uy + v[9] * uz, vz = v[2] * ux + v[6] * uy + v[10] * uz;
     const vl = Math.hypot(vx, vy, vz) || 1;
-    gl.uniform3f(g.u.uUp, vx / vl, vy / vl, vz / vl);
-    gl.uniform1f(g.u.uGradeSize, this.grade.bind(gl));
-    gl.uniform1i(g.u.uFlat, model.flat ? 1 : 0);
+    const uUp = [vx / vl, vy / vl, vz / vl];
+    const uFlat = model.flat ? 1 : 0;
     const pt = this.paint, painted = this.shading === 'painted';
-    gl.uniform2fv(g.u.uPaint, pt.flatMap((p) => [Math.max(p.dabs, 1) / this.height, painted ? Math.max(p.amount, 0) : 0]));
-    gl.uniform4fv(g.u.uJitter, pt.flatMap((p) => [Math.max(p.brightness, 0), Math.max(p.saturation, 0), (Math.max(p.hue, 0) * Math.PI) / 180, Math.max(p.warmth, 0)]));
-    gl.uniform3fv(g.u.uDab, pt.flatMap((p) => [Math.max(p.shade, 0), Math.max(p.bristles, 0), Math.max(p.stretch, 0.2)]));
-    gl.uniform1uiv(g.u.uDabStep, pt.map((p) => (p.animated ? this.paintStep : 0)));
+    const uPaint = pt.flatMap((p) => [Math.max(p.dabs, 1) / this.height, painted ? Math.max(p.amount, 0) : 0]);
+    const uJitter = pt.flatMap((p) => [Math.max(p.brightness, 0), Math.max(p.saturation, 0), (Math.max(p.hue, 0) * Math.PI) / 180, Math.max(p.warmth, 0)]);
+    const uDab = pt.flatMap((p) => [Math.max(p.shade, 0), Math.max(p.bristles, 0), Math.max(p.stretch, 0.2)]);
+    const uDabStep = pt.map((p) => (p.animated ? this.paintStep : 0));
     // (Her roundest part, her middle: about an eighth of her height across, as a radius.)
-    const px = this.pxPerUnit(gl, ctx);
-    gl.uniform2f(g.u.uRough, Math.min(Math.max(this.rough, 0), 2), 0.12 * this.height * px);
-    gl.uniform2f(g.u.uEdge, Math.max(this.edge.amount, 0), Math.max(this.edge.waves, 1) / this.height);
-    gl.uniform2f(g.u.uRagged, Math.max(this.ragged, 0) * ctx.height / 1000, px);
+    const px = this.pxPerUnit(ctx);
+    const uRough = [Math.min(Math.max(this.rough, 0), 2), 0.12 * this.height * px];
+    const uEdge = [Math.max(this.edge.amount, 0), Math.max(this.edge.waves, 1) / this.height];
+    const uRagged = [Math.max(this.ragged, 0) * ctx.height / 1000, px];
     const wob = this.wobble.textures;
-    gl.uniform2f(g.u.uTexWobble, wob ? Math.max(this.wobble.amount, 0) : 0, this.wobble.waves / this.height);
-    gl.uniform1ui(g.u.uStep, wob && ctx.boil !== null ? (ctx.boil % 65521) + 1 : 0);
-    gl.uniform1i(g.u.uSmooth, this.shading === 'smooth' ? 1 : 0);
-    gl.uniform1i(g.u.uUseTex, this.textures ? 1 : 0);
+    const uTexWobble = [wob ? Math.max(this.wobble.amount, 0) : 0, this.wobble.waves / this.height];
+    const uStep = wob && ctx.boil !== null ? (ctx.boil % 65521) + 1 : 0;
+    const uSmooth = this.shading === 'smooth' ? 1 : 0;
+    const uUseTex = this.textures ? 1 : 0;
     const col = this.colors, [dr, dg, db] = hex(col.diffuse), [sr, sg, sb] = hex(col.shadow), [hr, hg, hb] = hex(col.specular);
     // The lit side, as bright as asked; the shadow, the base light's colour
     // times its own share of it, raised to the strength (0: none; 1: its colour).
@@ -879,9 +966,6 @@ export class SkinnedLayer implements Layer {
     const diffuse: [number, number, number] = [dr * 1.08 * light, dg * 1.08 * light, db * 1.08 * light];
     const shadow: [number, number, number] = [dark(sr, dr * 1.08), dark(sg, dg * 1.08), dark(sb, db * 1.08)];
     const spec: [number, number, number, number] = [hr, hg, hb, Math.max(col.shine, 0)];
-    gl.uniform3fv(g.u.uDiffuse, diffuse);
-    gl.uniform3fv(g.u.uShadowCol, shadow);
-    gl.uniform4fv(g.u.uSpec, spec);
     // The three lights: their directions into view space, their colours times how bright, how opaque and their blends.
     const sl = this.sideLight, sideDir = new Float32Array(9), sideCol = new Float32Array(12), sideMode = new Int32Array(3);
     for (let i = 0; i < 3; i++) {
@@ -893,11 +977,9 @@ export class SkinnedLayer implements Layer {
       sideDir.set([dx / dl, dy / dl, dz / dl], i * 3);
       sideCol.set([c[0] * k, c[1] * k, c[2] * k, on ? Math.min(Math.max(one.opacity, 0), 1) : 0], i * 4);
     }
-    gl.uniform3fv(g.u.uSideDir, sideDir);
-    gl.uniform4fv(g.u.uSideCol, sideCol);
-    gl.uniform1iv(g.u.uSideMode, sideMode);
-    gl.uniform1i(g.u.uEdgePass, 0);
-    return { diffuse, shadow, spec, sideDir, sideCol, sideMode };
+    return { uLight, uUp, uFlat, uPaint, uJitter, uDab, uDabStep, uRough, uEdge, uRagged,
+      uTexWobble, uStep, uSmooth, uUseTex, uDiffuse: diffuse, uShadowCol: shadow, uSpec: spec,
+      uSideDir: sideDir, uSideCol: sideCol, uSideMode: sideMode };
   }
 
   /** The figure's depth and normals for this pose, view and target (drawn once for them: see drawEdges). */
@@ -926,23 +1008,22 @@ export class SkinnedLayer implements Layer {
    * stands about 0.6 of the picture's height, 1; finer as she's smaller on
    * it (a fixed width would swamp her far off), a little bolder close up.
    */
-  private fineness(gl: WebGL2RenderingContext, ctx: { view: ArrayLike<number>; proj: ArrayLike<number>; height: number }) {
-    const tall = this.height * this.pxPerUnit(gl, ctx);
+  private fineness(ctx: { view: ArrayLike<number>; proj: ArrayLike<number>; height: number }) {
+    const tall = this.height * this.pxPerUnit(ctx);
     return Math.min(Math.max(Math.pow(tall / (0.6 * ctx.height), 0.75), 0.3), 1.25);
   }
 
-  private pxPerUnit(gl: WebGL2RenderingContext, ctx: { view: ArrayLike<number>; proj: ArrayLike<number>; height?: number }) {
+  private pxPerUnit(ctx: { view: ArrayLike<number>; proj: ArrayLike<number>; height: number }) {
     const m = this.matrix, v = ctx.view;
     const scale = Math.hypot(m[4], m[5], m[6]);
     const wx = m[4] * this.mid + m[12], wy = m[5] * this.mid + m[13], wz = m[6] * this.mid + m[14];
     const vz = v[2] * wx + v[6] * wy + v[10] * wz + v[14];
-    // (The picture's height: the context's, else the viewport's.)
-    const h = ctx.height ?? (gl.getParameter(gl.VIEWPORT) as Int32Array)[3];
+    const h = ctx.height;
     return (ctx.proj[5] * h / 2 / Math.max(-vz, 1e-4)) * scale;
   }
 
   /** This frame's contours and creases, found on the mesh as it's posed (for the lines). */
-  private updateContours(ctx: LayerDrawContext) {
+  private updateContours(ctx: Pick<LayerDrawContext, 'view'>) {
     const o = this.outline, m = this.matrix;
     this.contours ??= new Contours(this.model!);
     // The eye in model space.
@@ -968,14 +1049,14 @@ export class SkinnedLayer implements Layer {
     // Pixels a model unit, at the figure's middle; and the gap and tolerance in view units.
     const scale = Math.hypot(m[4], m[5], m[6]);
     const vp = gl.getParameter(gl.VIEWPORT) as Int32Array;
-    const pxPerUnit = this.pxPerUnit(gl, ctx);
+    const pxPerUnit = this.pxPerUnit(ctx);
     // As a drawing's lines are, finer the smaller she's drawn: the width
     // (and wobble) as set when she's 60% of the picture's height, less as
     // she shrinks (as her height to the ¾, to 30%), a little more close up,
     // never under a pixel. And how far out from a contour to look for more
     // of her behind it: a little of her height on the picture, as the
     // smooth contour lies inside the triangles' silhouette by about that.
-    const fine = this.fineness(gl, ctx), tall = this.height * pxPerUnit;
+    const fine = this.fineness(ctx), tall = this.height * pxPerUnit;
     const width = Math.max(line * fine, 1);
     this.strokes.draw(this.contours!, {
       model: m, view: ctx.view as Float32Array, proj: ctx.proj as Float32Array, viewport: vp,

@@ -3,7 +3,7 @@
  * scene, from behind it or through its eyes.
  */
 import { MonetViewer, defaultShadow, type CameraView, type LoadPart, type MoveKind, type ShadowStyle } from './viewer';
-import { CAST_SHADOW_BLENDS, type CastShadowBlend, type ColorEffect } from 'sploot';
+import { requestWebGPU, CAST_SHADOW_BLENDS, type CastShadowBlend, type ColorEffect } from 'sploot';
 import { buildVisualPanel, dockPanel, el, frameRate, isSkyFile, openSections, rememberOpen, startPreset } from '../../demo/visual-panel';
 import { sceneSession } from '../../demo/scene-session';
 import { sampleScenes } from '../../demo/scenes';
@@ -50,6 +50,7 @@ openLink(shared);
 const start = startPreset(params.get('style'));
 const viewer = new MonetViewer({
   container: $('stage'),
+  webgpu: params.get('backend') === 'webgpu' ? await requestWebGPU() : null,
   brush: start.brush,
   view: params.get('view') === 'first' ? 'first' : 'third',
 });

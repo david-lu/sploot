@@ -19,8 +19,8 @@ import { hikerClips } from './humanoid';
 import { ANIMATION_SETS, FEY_MOVES, retargetClips, type ClipPick } from './retarget';
 import type { Clip, SkinnedModel } from './rig';
 import { loadGltf } from './gltf';
-import { VoxelOverlay } from './voxels';
-import { ColourVolume, PictureSides } from './sidelight';
+import { VoxelOverlay, WebGPUVoxels } from './voxels';
+import { ColourVolume, PictureSides, WebGPUSides } from './sidelight';
 import { SHADOW_MAP_SIZE } from './skinned';
 
 /**
@@ -179,7 +179,9 @@ export class MonetViewer extends SplootViewer {
   private collisionShown = false;
   /** Whether the collision being built makes its mesh (see showCollision). */
   private collisionMeshing = false;
-  private overlay: VoxelOverlay;
+  private overlay: VoxelOverlay | null = null;
+  private voxels = new WebGPUVoxels();
+  private gpuSides: WebGPUSides | null = null;
   /** The view the last frame was drawn from. */
   private lastView: Float32Array | null = null;
   /** The character's CPU time in the frames of the last second (its animation and bones): when, and ms. */
@@ -219,7 +221,7 @@ export class MonetViewer extends SplootViewer {
     this.viewMode = opts.view ?? 'third';
     this.physics = new Physics(this.controls);
     this.controls.collide = (from, to) => this.physics.resolve(from, to);
-    this.overlay = new VoxelOverlay(this.renderer.gl);
+    this.setupOverlay();
     this.character.layer.visible = false;
     this.addLayer(this.character.layer);
     this.setZoom();
@@ -416,9 +418,9 @@ export class MonetViewer extends SplootViewer {
     const r = normalize(right), l: Vec3 = [-r[0], -r[1], -r[2]];
     let seen: (Vec3 | null)[];
     if (sl.source === 'picture') {
-      const sides = this.sides, view = this.lastView;
+      const sides = this.gpuSides ?? this.sides, view = this.lastView;
       if (!sides || !view) return;
-      sides.poll();
+      if (sides instanceof PictureSides) sides.poll();
       // Her middle and height on the picture, as shares of its height (x from its left, y from its top).
       const { width, height } = this.canvas, aspect = width / height, proj = this.controls.projection(aspect);
       const onPicture = (p: Vec3): [number, number] | null => {
@@ -494,7 +496,7 @@ export class MonetViewer extends SplootViewer {
     layer.shadowMatrix = matrix;
     const map = layer.shadowMap;
     // (Drawn with the next frame; then it's cast.)
-    if (!map) { this.layerChanged(); return null; }
+    if (!map && this.backend === 'webgl2') { this.layerChanged(); return null; }
     const hex = parseInt(sh.color.slice(1), 16) || 0;
     return {
       map, matrix, depth: far, width: 2 * half,
@@ -789,14 +791,30 @@ export class MonetViewer extends SplootViewer {
     }
   }
 
+  private setupOverlay() {
+    if ('gl' in this.renderer) {
+      this.overlay = new VoxelOverlay(this.renderer.gl);
+      return;
+    }
+    this.voxels.dispose();
+    this.gpuSides?.dispose();
+    this.renderer.onFrame = (p, f, image) => {
+      if (this.snapshotting) return;
+      const sl = this.character.layer.sideLight;
+      if (sl.on && sl.source === 'picture' && this.character.layer.visible)
+        (this.gpuSides ??= new WebGPUSides()).capture(p, image);
+      if (this.collisionShown) return this.voxels.draw(p, f, image, this.collisionGrid, this.controls.up);
+    };
+  }
+
   protected afterDraw() {
     // (The picture for the side lights, before any overlay goes on it.)
     const sl = this.character.layer.sideLight;
-    if (sl.on && sl.source === 'picture' && this.character.layer.visible && !this.snapshotting)
+    if ('gl' in this.renderer && sl.on && sl.source === 'picture' && this.character.layer.visible && !this.snapshotting)
       (this.sides ??= new PictureSides(this.renderer.gl)).capture(this.canvas.width, this.canvas.height);
     if (!this.collisionShown || this.snapshotting || !this.lastView) return;
     const { width, height } = this.canvas;
-    this.overlay.draw(this.lastView, this.controls.projection(width / height), width, height, this.controls.up);
+    this.overlay?.draw(this.lastView, this.controls.projection(width / height), width, height, this.controls.up);
   }
 
   protected splatsChanged() {
@@ -1055,7 +1073,7 @@ export class MonetViewer extends SplootViewer {
     const abort = (this.collisionAbort = new AbortController());
     if (!keep) {
       this.collisionGrid = this.physics.grid = this.nearGrid = null;
-      this.overlay.set(null);
+      this.overlay?.set(null);
     }
     this.collisionSince = performance.now();
     this.collisionError = null;
@@ -1102,7 +1120,7 @@ export class MonetViewer extends SplootViewer {
       this.collisionAbort = null;
       this.collisionGrid = this.physics.grid = grid;
       this.nearGrid = null;
-      this.overlay.set(grid);
+      this.overlay?.set(grid);
       // (A rebuild keeps the height the body was measured at, as does the
       // scene's first build the height measured round the camera, so the
       // view doesn't move as it comes in.)
@@ -1186,13 +1204,15 @@ export class MonetViewer extends SplootViewer {
 
   protected contextRestored() {
     this.sides = null;
-    this.overlay = new VoxelOverlay(this.renderer.gl);
-    this.overlay.set(this.collisionGrid);
+    this.setupOverlay();
+    this.overlay?.set(this.collisionGrid);
   }
 
   dispose() {
     this.collisionAbort?.abort();
-    this.overlay.dispose();
+    this.voxels.dispose();
+    this.gpuSides?.dispose();
+    this.overlay?.dispose();
     this.sides?.dispose();
     super.dispose();
   }

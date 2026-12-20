@@ -1,3 +1,4 @@
+import type { FrameParams, WebGPUPipeline, WebGPUTarget, Vec3 } from 'sploot';
 import type { CollisionGrid } from './collision';
 
 /**
@@ -136,4 +137,39 @@ function link(gl: WebGL2RenderingContext) {
   const u: Record<string, WebGLUniformLocation | null> = {};
   for (const name of ['uView', 'uProj', 'uOrigin', 'uUp', 'uVoxel']) u[name] = gl.getUniformLocation(p, name);
   return { program: p, u };
+}
+
+/** Same packed collision grid and shader as the WebGL overlay. */
+export class WebGPUVoxels {
+  private current?: CollisionGrid;
+  private mesh?: GPUBuffer;
+
+  draw(p: WebGPUPipeline, f: FrameParams, image: WebGPUTarget, grid: CollisionGrid | null, up: Vec3) {
+    if (this.current !== grid) this.dispose();
+    if (!grid?.faces.length) return;
+    if (!this.mesh) {
+      this.mesh = p.device.createBuffer({ size: grid.faces.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+      p.device.queue.writeBuffer(this.mesh, 0, grid.faces as Uint32Array<ArrayBuffer>);
+      this.current = grid;
+    }
+    const target = p.target('collision overlay', f.width, f.height, 'rgba8unorm');
+    p.screen('blit', target, {}, { image: image.view });
+    const depth = p.target('collision depth', f.width, f.height, 'depth24plus');
+    const pass = p.pass([target], true, depth, true);
+    const norm = Math.hypot(...up) || 1;
+    p.render('voxel', [target.tex.format], {
+      uView: f.view, uProj: f.proj, uUp: up.map(x => x / norm), uOrigin: grid.origin, uVoxel: grid.voxel,
+    }, {}, 'over', 'write', [{ arrayStride: 16, stepMode: 'instance', attributes: [
+      { shaderLocation: 1, offset: 0, format: 'uint32x4' },
+    ] }])(pass);
+    pass.setVertexBuffer(0, this.mesh);
+    pass.draw(4, grid.faces.length / 4);
+    pass.end();
+    return target;
+  }
+
+  dispose() {
+    this.mesh?.destroy();
+    this.current = this.mesh = undefined;
+  }
 }

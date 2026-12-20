@@ -1,3 +1,6 @@
+export type { Pipeline as WebGPUPipeline, Target as WebGPUTarget } from './webgpu/pipeline';
+export type { WebGPUModel } from './webgpu/models';
+export { requestWebGPU, type WebGPUBackend } from './webgpu/device';
 export { builtInBrushes, brushHeads, maskModes, textureModes, textures, type BrushPreset, type BrushMask, type MaskMode } from './brushes/catalog';
 export {
   effectTypes,

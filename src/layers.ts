@@ -83,6 +83,8 @@ export interface LayerSplats {
  * something solid), and its depth comes from gl_Position as usual.
  */
 export interface Layer {
+  /** Optional skinned geometry for the WebGPU renderer. */
+  webgpu?(frame: import('./renderer').FrameParams): import('./webgpu/models').WebGPUModel | null;
   /** Forget context-owned handles. Recreate them lazily on the next draw. */
   contextLost?(): void;
   /** Drawn at all (default true). */
@@ -230,6 +232,11 @@ export class MeshLayer implements Layer {
   /** Show or hide part `i`. */
   setPartVisible(i: number, on: boolean) {
     this.parts[i].visible = on;
+  }
+
+  /** CPU geometry and transforms for the WebGPU depth and colour passes. */
+  get meshes(): readonly Pick<MeshPart, 'geometry' | 'matrix' | 'visible'>[] {
+    return this.parts;
   }
 
   get partCount() {

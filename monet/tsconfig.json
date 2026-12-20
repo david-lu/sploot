@@ -9,7 +9,7 @@
     "noUnusedParameters": true,
     "skipLibCheck": true,
     "isolatedModules": true,
-    "types": ["vite/client"],
+    "types": ["vite/client", "@webgpu/types"],
     "paths": { "sploot": ["../src/index.ts"] }
   },
   "include": ["src"]

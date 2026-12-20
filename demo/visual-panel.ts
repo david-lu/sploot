@@ -433,7 +433,7 @@ export function buildVisualPanel(o: VisualPanelOptions) {
   // Where the splats are sorted back to front (kept only when not the
   // viewer's own, Auto unless the page chose; ?sort=gpu / cpu).
   const SORTS: [SortMode, string, string][] = [
-    ['auto', 'Auto', 'The GPU for scenes up to about half a million splats, the worker above'],
+    ['auto', 'Auto', viewer.backend === 'webgpu' ? 'Sort on the GPU at every scene size' : 'The GPU for scenes up to about half a million splats, the worker above'],
     ['gpu', 'GPU', 'Sort on the GPU, in the frame: a few ms for a million splats, and the order is always up to date. It takes that time from drawing, though'],
     ['cpu', 'Worker', 'Sort on another CPU thread, in the background: frames don\'t wait for it, and the new order arrives a frame or two later'],
   ];
@@ -555,7 +555,27 @@ export function buildVisualPanel(o: VisualPanelOptions) {
       detailOn, 'Draw distance')),
     detailRows,
   ];
+  const unavailable = !navigator.gpu || (params.get('backend') === 'webgpu' && viewer.backend !== 'webgpu');
+  const backends = (['webgl2', 'webgpu'] as const).map((backend) => {
+    const button = el('button', { type: 'button', role: 'radio', textContent: backend === 'webgpu' ? 'WebGPU' : 'WebGL2',
+      disabled: backend === 'webgpu' && unavailable });
+    button.setAttribute('aria-checked', String(viewer.backend === backend));
+    button.onclick = () => {
+      if (viewer.backend === backend) return;
+      const url = new URL(location.href);
+      if (backend === 'webgpu') url.searchParams.set('backend', backend);
+      else url.searchParams.delete('backend');
+      location.assign(url);
+    };
+    return button;
+  });
+  // These switches select shader variants compiled on demand by WebGL.
+  if (viewer.backend === 'webgpu') slimVaryings.disabled = textureDerivatives.disabled = true;
   section('Rendering', false, false).append(
+    help(el('div', { className: 'row wide', title: unavailable ? 'WebGPU is unavailable in this browser. Using WebGL2.'
+        : 'Switching renderers reloads the page. Save any edits first. Local files will need reopening.' },
+      el('label', { textContent: 'Renderer' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Renderer' }, ...backends))),
+    el('div', { className: 'hint-line', textContent: unavailable ? 'WebGPU unavailable' : 'Switching reloads the page' }),
     help(el('div', { className: 'row wide', title: 'Render fewer pixels and scale the picture up: much faster on big or high-DPI screens, a little softer. Brush sizes follow, so the painting keeps its look.' },
       el('label', { textContent: 'Resolution' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Resolution' }, ...scaleButtons))),
     scaleNote,

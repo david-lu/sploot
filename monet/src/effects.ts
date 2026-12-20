@@ -28,6 +28,7 @@ const SIZE = 33;
 export class CharacterEffects {
   /** The stack, applied top first (see `set`). Treat as read-only. */
   effects: ColorEffect[] = [];
+  get table() { return this.lut; }
   private lut: Uint8Array | null = null;
   private version = 0;
   private gpu = new WeakMap<WebGL2RenderingContext, { tex: WebGLTexture; version: number }>();

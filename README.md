@@ -10,7 +10,7 @@ Each splat is projected exactly as in a regular 3DGS renderer (3D covariance →
 - **Mixed media**: a list of **brush rules** picks each splat's brush from its 3D elongation, opacity or colour, first match wins, e.g. pencil for splats longer than 10:1, then oil for ones over 5:2 that are more than half opaque, then a default brush for the rest. By default the faintest splats (opacity < 0.2) aren't painted, needles longer than about 19:1 become **pencil** lines, faint ones (opacity < 0.37) grainy **watercolour**, the most needle-like 30% charcoal-grained **dry-brush streaks** (`dry`), the roundest 30% round **blots** (`dab`), and the rest loaded **oil** strokes. Everything a rule looks at is fixed per splat, so a splat keeps its brush as the camera moves.
 - **Opacity and colour from the Gaussian render**: each stroke is as opaque as the plain Gaussian render shows its splat (its opacity times what the surfaces in front of it let through), and takes some of the render's colour there (`sampleColor`). Both come from a few samples of a low-resolution Gaussian render, and both ease from frame to frame over about 90 ms: unsmoothed, splats on or just behind a surface (a forest floor behind trunks, say) tip between hidden and shown as the camera moves, and whole strokes flicker. The viewer draws on for half a second after a change so they settle; snapshots take them as they are. Occlusion is off by default (`occlusion: true` turns it on); `colorSampling: false` turns colour sampling off (see Performance).
 
-It uses WebGL2, sorts back-to-front on the GPU or in a Web Worker, and has one small runtime dependency, [fzstd](https://github.com/101arrowz/fzstd), loaded only to open a version 4 `.spz` (browsers can't decompress zstd themselves).
+It uses WebGL2 by default, with an optional WebGPU renderer. Both can sort back-to-front on the GPU or in a Web Worker. The one small runtime dependency, [fzstd](https://github.com/101arrowz/fzstd), loads only to open a version 4 `.spz`.
 
 ## Quick start
 
@@ -18,6 +18,27 @@ It uses WebGL2, sorts back-to-front on the GPU or in a Web Worker, and has one s
 npm install
 npm run dev
 ```
+
+In both sploot and [monet](monet/), open **Rendering → Renderer → WebGPU** or add `?backend=webgpu` to the URL. Switching reloads the page, so save any edits first. Use localhost or HTTPS. The page falls back to WebGL2 if it can't acquire a WebGPU device.
+
+### WebGPU
+
+```ts
+import { SplootViewer, requestWebGPU } from 'sploot';
+
+const viewer = new SplootViewer({ webgpu: await requestWebGPU() });
+console.log(viewer.backend); // 'webgpu' or 'webgl2'
+```
+
+Request a separate device for each viewer. The renderer and its shaders load on demand. With WebGPU, **Auto** uses a stable GPU radix sort at all scene sizes. **Worker** still runs the CPU sorter. WebGL2's Auto switches to the worker above 524,288 splats, which can give it an advantage in large scenes where a slightly older order is acceptable.
+
+The WebGPU path projects splats and removes invisible strokes with compute shaders. Indirect draws place mesh parts between ranges of strokes without waiting for the GPU to send the order back. It supports `MeshLayer` and monet's skinned character. Custom layers that draw with `ctx.gl` need a `webgpu` implementation or WebGL2. **Slim stroke varyings** and **Per-stroke texture scale** select WebGL2 shader variants and are disabled on WebGPU.
+
+Run `npm run test:webgpu` with Chrome installed for sort, image, device recovery and character checks. Add `-- --benchmark` to stream Ginkgo, Utrecht and Cyborg and time the same turns on both renderers. The benchmark reports uncapped throughput from the median of seven 16-frame batches after warm-up.
+
+The generated WGSL in `src/webgpu/programs.ts` comes from the shared shader sources. After changing GLSL, run `npm run shaders:webgpu` from the repository root with Node 24 or later. The shader compilers are development dependencies.
+
+### Scenes
 
 The demo opens on eggman's Utrecht canal from SuperSplat (streamed, ≈1.5M splats by default), on the canal's wharf, in a look of its own (Impressionist in charcoal, warmed, with a warm haze far off, set when you pick it unless a link brings its own); the scene panel at the top left opens a list with it, a ginkgo grove (SuperSplat, streamed, ≈1.2M splats by default, on the path between the trees), the Calico Tanks trail in Red Rock Canyon, a sunrise on Ko Yao Yai beach, the Roman ruins of Jerash in Jordan (all three also from SuperSplat, streamed) splatmania's Cyborg girl (SuperSplat, one 4.8 MB file, 200k splats) and eggman's Van Gogh sunflowers display in Sydney (SuperSplat, streamed), each with a thumbnail painted by sploot (`public/thumbs/`, rendered at its start view in its opening look and shipped with the demo, so it's there on a first visit; a scene without one gets a picture of how it last looked here), and a place to open your own file or URL. Clicking the name (its logo, the word or its **?**) says what sploot is, with links to the source on GitHub and to david-lu.com; every **?** in the panel opens a popup on what its setting does. You can also drag a `.ply`, `.splat` or `.spz` file onto the picture, or pass `?url=` to load a real capture:
 
