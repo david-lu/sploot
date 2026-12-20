@@ -13,6 +13,7 @@ import { Textures } from './textures';
 import { common, projection, surface, fillGaps } from './frame';
 import { WebGPUTimer } from './timer';
 import { Models } from './models';
+import { programs } from './programs';
 
 const families = { ...layout.long.families, ...layout.round.families };
 const brushSet = [families.oil, families.sweep, families.dry, families.dab, families.splatter].flat();
@@ -47,6 +48,7 @@ export class WebGPURenderer {
   private counting = false;
   private pending: { view: Float32Array; layers: SortLayers } | null = null;
   private ranks: Float32Array = new Float32Array(0);
+  private sortedView: Float32Array | null = null;
   private count = 0;
   private drawCount = 0;
   private seen = false;
@@ -73,8 +75,22 @@ export class WebGPURenderer {
     this.models = new Models(device);
   }
 
-  prepareBrush(brush: BrushSettings) {
-    return this.textures.ready(brushTips(brush).urls);
+  private variants?: Promise<void>;
+
+  // The default path only loads the normal brush programs. While the
+  // optional variants load, the current shader can still paint the frame.
+  private prepareVariants() {
+    if (!this.slimVaryings && this.textureDerivatives) return;
+    return (this.variants ??= import('./variants')
+      .then(({ variants }) => {
+        Object.assign(programs, variants);
+        this.onChange?.();
+      })
+      .catch((error) => console.warn('sploot: using default WebGPU brush shaders', error)));
+  }
+
+  async prepareBrush(brush: BrushSettings) {
+    await Promise.all([this.textures.ready(brushTips(brush).urls), this.prepareVariants()]);
   }
   setSky(s: SkyImage | null) {
     this.textures.sky(s);
@@ -96,14 +112,15 @@ export class WebGPURenderer {
     this.compact = undefined;
     this.sort = null;
     this.pending = null;
+    this.sortedView = null;
     this.count = this.drawCount = count;
     this.ranks = rankTable(packed.data, count);
     this.seen = false;
     this.strokesDrawn = null;
     if (back) for (let i = 0; i < count; i++) if (back[i]) packed.data[i * 8 + 7] |= 0x8000;
+    if (!count) return;
     const t = this.textures;
     const splats = t.write('uSplats', packed.width, packed.height, 'rgba32uint', packed.data);
-    if (!count) return;
     const h = Math.ceil(count / 1024);
     const usage = GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING;
     for (const key of ['uStroke0', 'uStroke1', 'old', 'new'])
@@ -130,6 +147,7 @@ export class WebGPURenderer {
   setOrder(indices: Uint32Array) {
     if (!this.sort) return;
     this.pending = null;
+    this.sortedView = null;
     this.drawCount = Math.min(indices.length, this.count);
     const pairs = new Uint32Array(this.drawCount * 2);
     for (let i = 0; i < this.drawCount; i++) pairs[i * 2] = indices[i];
@@ -199,24 +217,32 @@ export class WebGPURenderer {
     const tips = brushTips(f.brush, f.colorSampling !== false);
     void t.use(tips.urls);
     if (f.volumetric) t.volumetric(f.volumetric.data);
-    const sampling = f.brush.shape !== 'splat' && !!(tips.sample || f.occlusion || f.ao);
+    const sampling = this.drawCount > 0 && f.brush.shape !== 'splat' && !!(tips.sample || f.occlusion || f.ao);
     const gaussMarks = this.gaussiansFrontToBack && this.drawCount >= 65536;
     const ftb = this.frontToBack,
       marks = ftb && this.drawCount >= 65536;
     const models = this.models.prepare(p, this.layers, f, ftb, this.ranks, this.fast);
     const parts = models.parts;
-    const order = this.sort!.order;
-    this.draws.prepare(
-      p.encoder,
-      f,
-      this.drawCount,
-      tips.copies,
-      parts.map((x) => x.depth),
-      this.sortLayered,
-      ftb,
-      gaussMarks,
-      marks
-    );
+    const order = this.drawCount ? this.sort?.order : undefined;
+    // Never trim an old order during translation or a sub-threshold turn.
+    const last = this.sortedView;
+    const trim = !!last && [2, 6, 10, 14].every((i) => last[i] === f.view[i]);
+    const gaussian = sampling || (gaps && f.fill?.backfill);
+    // The interleaved character benefits from more frequent opaque marks.
+    // For plain scenes four passes save full-screen reads and writes.
+    const batches = marks ? (parts.length ? 8 : 4) : 1;
+    if (order)
+      this.draws.prepare(
+        p.encoder,
+        f,
+        this.drawCount,
+        tips.copies,
+        parts.map((x) => x.depth),
+        this.sortLayered,
+        ftb,
+        batches,
+        gaussian ? { order, trim, reverse: this.gaussiansFrontToBack, marks: gaussMarks } : null
+      );
     const values = common(f, this.detail);
     const res: Bindings = {
       ...tex,
@@ -231,33 +257,41 @@ export class WebGPURenderer {
       stroke1: tex.uStroke1,
       history: tex.new,
     };
-    const whole = sampling || (gaps && f.fill?.backfill) ? this.gaussian(f, tips, values, res, gaussMarks) : undefined;
-    p.compute(
-      'project',
-      {
-        ...values,
-        ...projection(f, tips, this.jitterByColour),
-        uCount: this.count,
-        uOcclude: +sampling,
-        uSeenK: this.seen ? Math.min(1, Math.max(0, f.settle ?? 1)) : 1,
-      },
-      res,
-      8,
-      Math.ceil(this.count / 1024)
-    );
-    [tex.old, tex.new] = [tex.new, tex.old];
-    this.seen = sampling;
-    const compact = this.compact!;
-    compact.run(p.encoder, this.drawCount, this.timer);
-    res.order = compact.order;
-    this.draws.strokes(p.encoder, tex.uSplats as GPUTextureView, compact.order, compact.total, parts.length);
+    const whole = order && gaussian ? this.gaussian(f, tips, values, res, gaussMarks) : undefined;
+    if (order) {
+      p.compute(
+        'project',
+        {
+          ...values,
+          ...projection(f, tips, this.jitterByColour),
+          uCount: this.count,
+          uOcclude: +sampling,
+          uSeenK: this.seen ? Math.min(1, Math.max(0, f.settle ?? 1)) : 1,
+        },
+        res,
+        8,
+        Math.ceil(this.count / 1024)
+      );
+      [tex.old, tex.new] = [tex.new, tex.old];
+      this.seen = sampling;
+      const compact = this.compact!;
+      compact.run(p.encoder, this.drawCount, this.timer);
+      res.order = compact.order;
+      this.draws.strokes(p.encoder, tex.uSplats as GPUTextureView, compact.order, compact.total, parts.length);
+    }
     const depth = models.depth ?? (marks ? p.target('opaque marks', f.width, f.height, 'depth24plus') : undefined);
     const mode = ftb ? 'under' : 'over';
     const dabs = tips.dabs || tips.finish || tips.list.some((b) => b.dualBrush);
     const simple = strokeFeatures(tips).every((feature) =>
       ['S_SCANNED', 'T_ANY', 'T_CHARCOAL', 'M_HALFTONE'].includes(feature)
     );
-    const shader = f.brush.shape === 'splat' ? 'splat' : dabs ? 'dabs' : simple ? 'scan' : 'paint';
+    const base = f.brush.shape === 'splat' ? 'splat' : dabs ? 'dabs' : simple ? 'scan' : 'paint';
+    const variant =
+      base +
+      (this.slimVaryings && base !== 'dabs' ? 'Slim' : '') +
+      (!this.textureDerivatives && base !== 'splat' ? 'Pixel' : '');
+    if (!programs[variant]) void this.prepareVariants();
+    const shader = programs[variant] ? variant : base;
     const stroke = {
       ...tips.stroke,
       uBrushSet: brushSet,
@@ -269,7 +303,7 @@ export class WebGPURenderer {
       uViewport: [f.width / 2, f.height / 2],
       uReverse: +ftb,
     };
-    const bind = p.render(shader, [target.tex.format], stroke, res, mode, depth ? 'test' : undefined);
+    const bind = order && p.render(shader, [target.tex.format], stroke, res, mode, depth ? 'test' : undefined);
     for (const [set, own] of models.sets) {
       const ownTips = brushTips(f.brush, false);
       const setup = {
@@ -285,19 +319,22 @@ export class WebGPURenderer {
     const into = surface(target);
     let pass = p.pass([into], !ftb && !gaps, depth, !models.depth);
     for (let i = 0; i < parts.length; i++) {
-      bind(pass);
-      this.draws.draw(pass, 4 + i);
+      if (bind) {
+        bind(pass);
+        this.draws.draw(pass, 4 + i);
+      }
       parts[i].draw(pass);
     }
-    for (let i = 0; i < (marks ? 8 : 1); i++) {
-      if (i && depth) {
-        pass.end();
-        this.mark(depth, into);
-        pass = p.pass([into], true, depth);
+    if (bind)
+      for (let i = 0; i < batches; i++) {
+        if (i && depth) {
+          pass.end();
+          this.mark(depth, into);
+          pass = p.pass([into], true, depth);
+        }
+        bind(pass);
+        this.draws.draw(pass, 4 + parts.length + i);
       }
-      bind(pass);
-      this.draws.draw(pass, 4 + parts.length + i);
-    }
     pass.end();
     return whole;
   }
@@ -312,10 +349,12 @@ export class WebGPURenderer {
     p.begin();
     if (this.pending && this.sort) {
       this.sort.sort(p.encoder, this.pending.view, this.pending.layers, this.timer);
+      this.sortedView = this.pending.view.slice();
       this.pending = null;
     }
     const low = p.target('scene', w, h);
-    const gaps = !!this.sort && (f.fill?.gaps ?? 0) * f.pxScale >= 2;
+    const hasScene = !!this.sort || this.layers.length > 0;
+    const gaps = hasScene && (f.fill?.gaps ?? 0) * f.pxScale >= 2;
     const paper = (under: boolean) =>
       p.screen(
         'paper',
@@ -332,8 +371,8 @@ export class WebGPURenderer {
         t.views,
         under ? 'under' : undefined
       );
-    if (!this.sort || gaps || !this.frontToBack) paper(false);
-    if (this.sort) {
+    if (!hasScene || gaps || !this.frontToBack) paper(false);
+    if (hasScene) {
       const target = gaps ? p.target('paint', w, h, 'rgba16float', true) : low;
       const whole = this.scene(f, target, gaps);
       if (gaps) fillGaps(p, f, target, low, whole);
@@ -357,6 +396,10 @@ export class WebGPURenderer {
 
   pollStrokeCount(now = performance.now()) {
     const c = this.compact;
+    if (!this.drawCount) {
+      this.strokesDrawn = 0;
+      return;
+    }
     if (!c || this.counting || this.counted === this.frame || now - this.lastCount < 250) return;
     this.counted = this.frame;
     this.lastCount = now;
@@ -364,7 +407,7 @@ export class WebGPURenderer {
     void c
       .count()
       .then((n) => {
-        if (c === this.compact && this.countStrokes) this.strokesDrawn = n;
+        if (c === this.compact && this.countStrokes && this.drawCount) this.strokesDrawn = n;
       })
       .catch((e) => {
         if (c === this.compact) console.error(e);

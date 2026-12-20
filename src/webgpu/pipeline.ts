@@ -34,13 +34,20 @@ for (const name of ['blit', 'present'])
 
 export type Blend = 'over' | 'under' | undefined;
 export type Depth = 'mark' | 'test' | 'mesh' | 'write';
-function blend(mode: Blend): GPUBlendState | undefined {
+export function blend(mode: Blend): GPUBlendState | undefined {
   if (!mode) return;
   const component: GPUBlendComponent =
     mode === 'under'
       ? { srcFactor: 'one-minus-dst-alpha', dstFactor: 'one' }
       : { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' };
   return { color: component, alpha: component };
+}
+export function depthStencil(depth: Depth): GPUDepthStencilState {
+  return {
+    format: 'depth24plus',
+    depthWriteEnabled: depth === 'write' || depth === 'mark',
+    depthCompare: depth === 'mark' ? 'always' : depth === 'mesh' ? 'less-equal' : 'less',
+  };
 }
 export type Target = { tex: GPUTexture; view: GPUTextureView };
 export const level = (tex: GPUTexture, mip: number, layer = 0): Target => ({
@@ -217,13 +224,7 @@ export class Pipeline {
                 targets: formats.map((format) => ({ format, blend: blend(mode) })),
               },
         primitive: name === 'voxel' ? { topology: 'triangle-strip' } : undefined,
-        depthStencil: depth
-          ? {
-              format: 'depth24plus',
-              depthWriteEnabled: depth === 'write' || depth === 'mark',
-              depthCompare: depth === 'mark' ? 'always' : depth === 'mesh' ? 'less-equal' : 'less',
-            }
-          : undefined,
+        depthStencil: depth && depthStencil(depth),
       });
       this.renders.set(key, pipeline);
     }

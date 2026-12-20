@@ -569,8 +569,6 @@ export function buildVisualPanel(o: VisualPanelOptions) {
     };
     return button;
   });
-  // These switches select shader variants compiled on demand by WebGL.
-  if (viewer.backend === 'webgpu') slimVaryings.disabled = textureDerivatives.disabled = true;
   section('Rendering', false, false).append(
     help(el('div', { className: 'row wide', title: unavailable ? 'WebGPU is unavailable in this browser. Using WebGL2.'
         : 'Switching renderers reloads the page. Save any edits first. Local files will need reopening.' },

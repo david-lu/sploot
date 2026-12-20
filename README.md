@@ -32,11 +32,13 @@ console.log(viewer.backend); // 'webgpu' or 'webgl2'
 
 Request a separate device for each viewer. The renderer and its shaders load on demand. With WebGPU, **Auto** uses a stable GPU radix sort at all scene sizes. **Worker** still runs the CPU sorter. WebGL2's Auto switches to the worker above 524,288 splats, which can give it an advantage in large scenes where a slightly older order is acceptable.
 
-The WebGPU path projects splats and removes invisible strokes with compute shaders. Indirect draws place mesh parts between ranges of strokes without waiting for the GPU to send the order back. It supports `MeshLayer` and monet's skinned character. Custom layers that draw with `ctx.gl` need a `webgpu` implementation or WebGL2. **Slim stroke varyings** and **Per-stroke texture scale** select WebGL2 shader variants and are disabled on WebGPU.
+The WebGPU path projects splats and removes invisible strokes with compute shaders. Indirect draws place mesh parts between ranges of strokes without waiting for the GPU to send the order back. It supports `MeshLayer` and monet's skinned character. WebGPU loads the alternate shaders for **Slim stroke varyings** and **Per-stroke texture scale** when selected. Brushes with per-dab dynamics always pass their modified colours and sizes to the fragment shader.
+
+For a custom layer, implement `drawWebGPU(part, ctx)` alongside its WebGL2 `draw` method. The renderer calls it for depth and colour, including before any scene has loaded. Use `ctx.depthStencil` and `ctx.targets` in the pipeline descriptor, cache the pipelines per device, pass and `ctx.frontToBack`, and record draws on `ctx.encoder`. See [WebGPULayerDrawContext](src/layers.ts) for clip coordinates. An optional `overWebGPU(ctx)` draws at the nearest part. Layers that only implement WebGL2 drawing still need WebGL2.
 
 Run `npm run test:webgpu` with Chrome installed for sort, image, device recovery and character checks. Add `-- --benchmark` to stream Ginkgo, Utrecht and Cyborg and time the same turns on both renderers. The benchmark reports uncapped throughput from the median of seven 16-frame batches after warm-up.
 
-The generated WGSL in `src/webgpu/programs.ts` comes from the shared shader sources. After changing GLSL, run `npm run shaders:webgpu` from the repository root with Node 24 or later. The shader compilers are development dependencies.
+The generated WGSL in `src/webgpu/programs.ts` and `src/webgpu/variants.ts` comes from the shared shader sources. After changing GLSL, run `npm run shaders:webgpu` from the repository root with Node 24 or later. The shader compilers are development dependencies.
 
 ### Scenes
 

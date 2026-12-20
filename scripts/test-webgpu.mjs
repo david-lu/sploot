@@ -39,6 +39,7 @@ async function check(page, url) {
   const result = await page.evaluate(async () => {
     const { requestWebGPU, SplootViewer, createDemoScene, MeshLayer, boxGeometry } = await import('/dist/sploot.js');
     const { programs } = await import('/src/webgpu/programs.ts');
+    const { variants } = await import('/src/webgpu/variants.ts');
     const { RadixSort } = await import('/src/webgpu/radix.ts');
     const webgpu = await requestWebGPU();
     if (!webgpu) throw Error('WebGPU unavailable in Chrome');
@@ -46,7 +47,7 @@ async function check(page, url) {
     const v = new SplootViewer({ ...options, webgpu });
     const d = v.renderer.device;
     d.pushErrorScope('validation');
-    for (const [name, program] of Object.entries(programs)) {
+    for (const [name, program] of Object.entries({ ...programs, ...variants })) {
       for (const s of ['vertex', 'fragment', 'compute'])
         if (program[s]) {
           const info = await d.createShaderModule({ code: program[s] }).getCompilationInfo();
@@ -96,12 +97,6 @@ async function check(page, url) {
     read.destroy();
     tex.destroy();
 
-    const data = createDemoScene();
-    const ref = new SplootViewer(options);
-    await v.setSplats(data);
-    await ref.setSplats(data);
-    v.countStrokes = true;
-    v.gpuTiming = true;
     async function pixels(viewer) {
       const image = new Image();
       image.src = await viewer.snapshot();
@@ -110,12 +105,70 @@ async function check(page, url) {
       ctx.drawImage(image, 0, 0, 640, 400);
       return ctx.getImageData(0, 0, 640, 400).data;
     }
+    // Exercise a native layer before any splats exist, then between strokes.
+    const module = d.createShaderModule({
+      code: `
+      @vertex fn vs(@builtin(vertex_index) index:u32)->@builtin(position) vec4f {
+        let v=array(vec2f(-.8,-.8),vec2f(.8,-.8),vec2f(0,.8));
+        return vec4f(v[index],.5,1);
+      }
+      @fragment fn fs()->@location(0) vec4f {return vec4f(1,0,0,1);}`,
+    });
+    const pipelines = new Map();
+    const calls = [];
+    const layer = {
+      centers: () => [0, 0, 0, 0, 0, 1],
+      drawWebGPU(part, ctx) {
+        calls.push(ctx.pass + part);
+        const { device, encoder, depthStencil, targets } = ctx;
+        const key = ctx.pass + ctx.frontToBack;
+        if (!pipelines.has(key))
+          pipelines.set(
+            key,
+            device.createRenderPipeline({
+              layout: 'auto',
+              depthStencil,
+              vertex: { module, entryPoint: 'vs' },
+              fragment: targets.length ? { module, entryPoint: 'fs', targets } : undefined,
+            })
+          );
+        encoder.setPipeline(pipelines.get(key));
+        encoder.draw(3);
+      },
+      overWebGPU() {
+        calls.push('over');
+      },
+    };
+    const paper = await pixels(v);
+    v.addLayer(layer);
+    const triangle = await pixels(v);
+    const center = (200 * 640 + 320) * 4;
+    if (triangle[center] < 240 || triangle[center + 1] > 48 || triangle[center + 2] > 48)
+      throw Error('Expected a red triangle before scene load, got ' + triangle.slice(center, center + 4));
+    if (calls.slice(-5).join() !== 'depth0,depth1,over,color1,color0') throw Error('Wrong layer order: ' + calls);
+    const data = createDemoScene();
+    const ref = new SplootViewer(options);
+    await v.setSplats(data);
+    await ref.setSplats(data);
+    v.frontToBack = false;
+    await pixels(v);
+    if (calls.slice(-5).join() !== 'depth0,depth1,color0,color1,over') throw Error('Wrong layer order: ' + calls);
+    v.frontToBack = true;
+    v.removeLayer(layer);
+    v.countStrokes = true;
+    v.gpuTiming = true;
     const delta = async () => {
       const gpu = await pixels(v),
         gl = await pixels(ref);
       return gpu.reduce((sum, c, i) => sum + Math.abs(c - gl[i]), 0) / (640 * 400 * 3);
     };
     const paint = await delta();
+    // Per-dab flow changes the alpha in the vertex shader. Sampling the
+    // original stroke again in the fragment would bring these dabs back.
+    v.setBrush({ shape: 'splatter', rules: [], tip: { flow: 0, count: 2 } });
+    const dry = await pixels(v);
+    if (dry.some((c, i) => Math.abs(c - paper[i]) > 1)) throw Error('Zero-flow dabs left marks on the paper');
+    v.setBrush('impressionist');
     for (const viewer of [ref, v]) {
       viewer.setMode('splat');
       viewer.frontToBack = false;
@@ -124,6 +177,53 @@ async function check(page, url) {
       viewer.addLayer(layer);
     }
     const splat = await delta();
+    const checks = {};
+    // Sort from inside the scene, then pull back without rotating. The
+    // depth order is still valid, but its old eye-plane split no longer is.
+    const home = v.controls.state;
+    for (const viewer of [ref, v]) {
+      viewer.setMode('sploot');
+      viewer.controls.set({ distance: 0.5, yaw: 0.5 });
+    }
+    checks.inside = await delta();
+    for (const viewer of [ref, v]) viewer.controls.set({ distance: home.distance });
+    checks.pulledBack = await delta();
+    for (const viewer of [ref, v]) viewer.controls.set(home);
+    for (const slim of [true, false]) {
+      for (const pixel of [true, false]) {
+        const variant = (slim ? ' Slim' : '') + (pixel ? ' Pixel' : '');
+        for (const viewer of [ref, v]) {
+          viewer.slimVaryings = slim;
+          viewer.textureDerivatives = !pixel;
+          viewer.setMode('splat');
+        }
+        checks['splat' + variant] = await delta();
+        for (const viewer of [ref, v]) {
+          viewer.setMode('sploot');
+          viewer.setBrush('impressionist');
+        }
+        checks['scan' + variant] = await delta();
+        for (const viewer of [ref, v]) viewer.setBrush('watercolor');
+        checks['paint' + variant] = await delta();
+        for (const viewer of [ref, v])
+          viewer.setBrush({
+            shape: 'splatter',
+            tip: { flow: 0.45, count: 2, scatter: 0.2, hueJitter: 0.08, texture: 'charcoal' },
+          });
+        checks['dabs' + variant] = await delta();
+      }
+    }
+    for (const viewer of [ref, v]) {
+      viewer.setBrush('watercolor');
+      viewer.setFill({ gaps: 18, backgroundBlend: 12, enclosedOnly: true, backfill: true });
+      viewer.setAmbientOcclusion({ strength: 0.3, radius: 0.05 });
+    }
+    checks.fill = await delta();
+    for (const viewer of [ref, v]) {
+      viewer.setFill({ gaps: 33, enclosedOnly: false, backgroundBlend: 0, backfill: false });
+      viewer.frontToBack = true;
+    }
+    checks.openFill = await delta();
     ref.dispose();
     v.setMode('sploot');
     v.setBrush('watercolor');
@@ -148,6 +248,7 @@ async function check(page, url) {
       modes,
       paint,
       splat,
+      checks,
       strokes: v.strokesDrawn,
       timed: v.gpuTimingSupported,
       passes: v.gpuTimes?.passes.length,
@@ -162,6 +263,7 @@ async function check(page, url) {
   console.log(result);
   assert.equal(result.backend, 'webgpu');
   assert.ok(result.strokes > 0);
+  for (const [mode, error] of Object.entries(result.checks)) assert.ok(error < 6, mode + ' differs by ' + error);
   assert.ok(!result.timed || result.passes > 0);
   assert.ok(result.paint < 6 && result.splat < 6, 'Mean RGB difference exceeds 6/255');
 }

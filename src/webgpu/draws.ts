@@ -47,13 +47,26 @@ fn packet(i:u32,a:u32,b:u32,copies:u32) {
 fn gaussian(@builtin(global_invocation_id) id:vec3u) {
   let i=id.x;
   let ng=select(1u,4u,(p.flags&4u)!=0u);
-  if(i<ng){packet(i,p.count*i/ng,p.count*(i+1u)/ng,1u);}
+  if(i>=ng){return;}
+  // With a current, unlayered radix order, the high bit of the 31-bit
+  // key separates the splats behind the eye. Trim that entire suffix
+  // before the Gaussian pass spends four vertex invocations on each.
+  var count=p.count;
+  if((p.flags&8u)!=0u){
+    var lo=0u;
+    while(lo<count){
+      let mid=(lo+count)/2u;
+      if(order[mid].y<0x40000000u){lo=mid+1u;}else{count=mid;}
+    }
+  }
+  let start=select(0u,p.count-count,(p.flags&16u)!=0u);
+  packet(i,start+count*i/ng,start+count*(i+1u)/ng,1u);
 }
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) id:vec3u) {
   let i=id.x;
   if(i<p.parts){packet(4u+i,boundary(i),boundary(i+1u),p.copies);}
-  let ns=select(1u,8u,(p.flags&8u)!=0u);
+  let ns=p.flags>>8u;
   if(i>=p.parts && i<p.parts+ns){
     let a=boundary(p.parts);
     let j=i-p.parts;
@@ -100,22 +113,30 @@ export class Draws {
     depths: number[],
     layered: boolean,
     reverse: boolean,
-    gauss: boolean,
-    marks: boolean
+    batches: number,
+    gaussian: { order: GPUBuffer; trim: boolean; reverse: boolean; marks: boolean } | null
   ) {
     const v = f.view;
     this.values.set([-v[2], -v[6], -v[10], -v[14]]);
-    this.integers.set([count, depths.length, copies, +layered + 2 * +reverse + 4 * +gauss + 8 * +marks], 4);
+    const flags =
+      +layered |
+      (+reverse << 1) |
+      (batches << 8) |
+      (gaussian?.marks ? 4 : 0) |
+      (gaussian?.trim && !layered ? 8 : 0) |
+      (gaussian?.reverse ? 16 : 0);
+    this.integers.set([count, depths.length, copies, flags], 4);
     this.values.set(depths, 8);
     this.device.queue.writeBuffer(this.params, 0, this.values);
+    if (!gaussian) return;
     const pass = encoder.beginComputePass({ label: 'gaussian ranges', timestampWrites: this.timer?.stamp('ranges') });
     pass.setPipeline(this.gaussian);
     pass.setBindGroup(
       0,
       this.device.createBindGroup({
         layout: this.gaussian.getBindGroupLayout(0),
-        entries: [this.params, this.ranges, this.packets].map((buffer, i) => ({
-          binding: [0, 3, 4][i],
+        entries: [this.params, gaussian.order, this.ranges, this.packets].map((buffer, i) => ({
+          binding: [0, 2, 3, 4][i],
           resource: { buffer },
         })),
       })

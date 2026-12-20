@@ -42,6 +42,23 @@ export interface LayerDrawContext {
   boil: number | null;
 }
 
+/**
+ * Native WebGPU drawing for a layer. Use depthStencil and targets when
+ * creating the render pipeline. The depth pass has no colour attachment.
+ * In the colour and overlay passes output premultiplied RGBA.
+ *
+ * For a GL clip position p from proj * view, emit
+ * vec4f(p.x, -p.y, (p.z + p.w) * 0.5, p.w) to match the offscreen target.
+ * The viewport already maps depth into the layer range. Leave the pass open.
+ */
+export interface WebGPULayerDrawContext extends Omit<LayerDrawContext, 'gl'> {
+  device: GPUDevice;
+  encoder: GPURenderPassEncoder;
+  frontToBack: boolean;
+  depthStencil: GPUDepthStencilState;
+  targets: GPUColorTargetState[];
+}
+
 /** What a layer is handed before anything of the frame is drawn (see Layer.splats). */
 export interface LayerFrameContext {
   gl: WebGL2RenderingContext;
@@ -83,6 +100,10 @@ export interface LayerSplats {
  * something solid), and its depth comes from gl_Position as usual.
  */
 export interface Layer {
+  /** Native depth and colour draws, interleaved with WebGPU strokes. */
+  drawWebGPU?(part: number, ctx: WebGPULayerDrawContext): void;
+  /** Optional overlay at the nearest part, as for over() on WebGL2. */
+  overWebGPU?(ctx: WebGPULayerDrawContext): void;
   /** Optional skinned geometry for the WebGPU renderer. */
   webgpu?(frame: import('./renderer').FrameParams): import('./webgpu/models').WebGPUModel | null;
   /** Forget context-owned handles. Recreate them lazily on the next draw. */

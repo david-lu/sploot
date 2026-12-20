@@ -97,7 +97,8 @@ export function fillGaps(p: Pipeline, f: FrameParams, paint: Target, out: Target
     mask = layer;
   p.mipmaps(paint.tex);
   if (blend || b.enclosedOnly) {
-    let a = p.target('seeds', w, h, 'rgba16sint'),
+    const seeds = p.target('seeds', w, h, 'rgba16sint');
+    let a = seeds,
       other = p.target('flood', w, h, 'rgba16sint');
     p.screen('gapSeed', a, { uLevel: 2 }, { uLayer: layer });
     const jump = (step: number) => {
@@ -106,6 +107,7 @@ export function fillGaps(p: Pipeline, f: FrameParams, paint: Target, out: Target
     };
     for (let s = 2 ** Math.ceil(Math.log2(Math.max(b.enclosedOnly ? r / 4 : 0, blend / 4, 1))); s >= 1; s /= 2) jump(s);
     jump(1);
+    if (a !== seeds) jump(1); // Match the last refinement of the WebGL flood.
     if (blend) {
       const t = p.target('near', w, h, 'r8unorm');
       p.screen('gapNear', t, { uR: blend / 4 }, { uSeeds: a.view });

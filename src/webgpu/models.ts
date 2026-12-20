@@ -1,8 +1,8 @@
-import { MAX_LAYER_PARTS, MeshLayer, type MeshGeometry, type Layer } from '../layers';
+import { MAX_LAYER_PARTS, MeshLayer, type MeshGeometry, type Layer, type WebGPULayerDrawContext } from '../layers';
 import type { FrameParams } from '../renderer';
 import { Pseudo } from './pseudo';
 import { Textures } from './textures';
-import type { Pipeline, Target, Uniforms } from './pipeline';
+import { blend, depthStencil, type Pipeline, type Target, type Uniforms } from './pipeline';
 
 /** Immutable geometry is cached by key. Only the pose and changed contours
  * need to be streamed when a skinned layer moves. */
@@ -96,7 +96,11 @@ class Geometry {
         usage: (index ? GPUBufferUsage.INDEX : GPUBufferUsage.VERTEX) | GPUBufferUsage.COPY_DST,
       });
     }
-    this.d.queue.writeBuffer(b, 0, a as Uint16Array<ArrayBuffer> | Float32Array<ArrayBuffer> | Uint32Array<ArrayBuffer>);
+    this.d.queue.writeBuffer(
+      b,
+      0,
+      a as Uint16Array<ArrayBuffer> | Float32Array<ArrayBuffer> | Uint32Array<ArrayBuffer>
+    );
     return b;
   }
 
@@ -193,6 +197,16 @@ class Mesh {
   }
 }
 
+function partDepths(layer: Layer, view: Float32Array, limit: number) {
+  const c = layer.centers(),
+    near = layer.nearer?.();
+  const length = Math.min(Math.floor(c.length / 3), limit);
+  return Array.from(
+    { length },
+    (_, i) => -view[2] * c[3 * i] - view[6] * c[3 * i + 1] - view[10] * c[3 * i + 2] - view[14] - (near?.[i] ?? 0)
+  );
+}
+
 export class Models {
   private warned = new WeakSet<Layer>();
   private meshes = new Map<MeshGeometry, Mesh>();
@@ -212,6 +226,53 @@ export class Models {
       }
     for (const [id, layer] of layers.entries()) {
       if (layer.visible === false || parts.length >= MAX_LAYER_PARTS) continue;
+      if (layer.drawWebGPU) {
+        const depths = partDepths(layer, v, MAX_LAYER_PARTS - parts.length);
+        if (!depths.length) continue;
+        const nearest = depths.indexOf(Math.min(...depths));
+        const clear = !depth;
+        depth ??= p.target('layer depth', w, h, 'depth24plus');
+        const pre = p.pass([], false, depth, clear);
+        const draw = (encoder: GPURenderPassEncoder, pass: WebGPULayerDrawContext['pass'], part: number) => {
+          const ctx: WebGPULayerDrawContext = {
+            device: this.device,
+            encoder,
+            pass,
+            frontToBack: ftb,
+            width: w,
+            height: h,
+            view: v,
+            proj: f.proj,
+            boil: f.boil?.step ?? null,
+            depthStencil: depthStencil(pass === 'depth' ? 'write' : 'mesh'),
+            targets: pass === 'depth' ? [] : [{ format: 'rgba16float', blend: blend(mode) }],
+          };
+          encoder.setViewport(0, 0, w, h, 0.5, 1);
+          try {
+            if (pass === 'over') layer.overWebGPU?.(ctx);
+            else layer.drawWebGPU!(part, ctx);
+          } catch (error) {
+            console.error('sploot: a WebGPU layer failed to draw', error);
+          } finally {
+            encoder.setViewport(0, 0, w, h, 0, 1);
+            encoder.setScissorRect(0, 0, w, h);
+          }
+        };
+        depths.forEach((z, i) => {
+          draw(pre, 'depth', i);
+          const overlay = i === nearest && layer.overWebGPU;
+          parts.push({
+            depth: z,
+            draw(pass) {
+              if (overlay && ftb) draw(pass, 'over', i);
+              draw(pass, 'color', i);
+              if (overlay && !ftb) draw(pass, 'over', i);
+            },
+          });
+        });
+        pre.end();
+        continue;
+      }
       if (layer instanceof MeshLayer) {
         const clear = !depth;
         depth ??= p.target('layer depth', w, h, 'depth24plus');
@@ -247,7 +308,7 @@ export class Models {
       if (!layer.webgpu) {
         if (!this.warned.has(layer)) {
           this.warned.add(layer);
-          console.warn('sploot: skipping a WebGL-only layer. Implement Layer.webgpu or select WebGL2.', layer);
+          console.warn('sploot: skipping a WebGL-only layer. Implement Layer.drawWebGPU or select WebGL2.', layer);
         }
         continue;
       }
@@ -296,12 +357,7 @@ export class Models {
       pass.drawIndexed(count);
       pass.end();
       const bind = p.render('skin', ['rgba16float'], values, res, mode, 'mesh', skin);
-      const centers = layer.centers(),
-        near = layer.nearer?.();
-      const depths = list.map(
-        (_, i) =>
-          -v[2] * centers[3 * i] - v[6] * centers[3 * i + 1] - v[10] * centers[3 * i + 2] - v[14] - (near?.[i] ?? 0)
-      );
+      const depths = partDepths(layer, v, list.length);
       const nearest = depths.indexOf(Math.min(...depths));
       const own: { draw?: (pass: GPURenderPassEncoder) => void } = {};
       if (m.pseudo) {
