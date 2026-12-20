@@ -7,8 +7,9 @@ import { CityShadow } from './cityShadow';
 import { SURFACE_DEPTH_GLSL, SURFACE_NORMAL_GLSL } from './cloudDepth';
 import { BlendFunction, BloomEffect, Effect, EffectAttribute, EffectComposer, EffectPass, Pass, RenderPass, SMAAEffect } from 'postprocessing';
 import { AerialPerspectiveEffect, PrecomputedTexturesLoader, SkyLightProbe, SunDirectionalLight } from '@takram/three-atmosphere';
-import { Ellipsoid } from '@takram/three-geospatial';
+import { Ellipsoid, EXRTextureLoader } from '@takram/three-geospatial';
 import type { Cloud } from './world';
+import type { CloudBake } from './cloudBake';
 import type { SchoolLight } from './fishLight';
 import type { Look } from './looks';
 import { CloudField, CloudShadowEffect, CloudsEffect } from './cloudvol';
@@ -361,7 +362,7 @@ export class Lighting {
   readonly painted = new PaintedSky();
 
   constructor(readonly camera: THREE.PerspectiveCamera, readonly sunDir: THREE.Vector3,
-              base: string, clouds: readonly Cloud[], private readonly gl?: THREE.WebGLRenderer,
+              base: string, clouds: readonly Cloud[] | CloudBake, private readonly gl?: THREE.WebGLRenderer,
               city?: CityShadow) {
     // The world on the equator at 0° longitude, ALTITUDE up: x north, y up, z east.
     const origin = new THREE.Vector3(Ellipsoid.WGS84.radii.x + ALTITUDE, 0, 0);
@@ -371,8 +372,25 @@ export class Lighting {
     this.aerial = new AerialPerspectiveEffect(camera, { sky: true, sun: true, moon: true, correctGeometricError: false });
     paintTheSky(this.aerial);
     this.atmosphere = new Promise<void>((resolve, reject) => {
+      // The WebGPU sky is painted. Its sun and sky probes only sample
+      // these two 2D tables. WebGL's aerial pass also needs the 3D volumes.
+      if (!gl) {
+        const loader = new EXRTextureLoader();
+        let remaining = 2;
+        const ready = (texture: THREE.DataTexture) => {
+          texture.type = THREE.HalfFloatType;
+          texture.minFilter = texture.magFilter = THREE.LinearFilter;
+          if (--remaining === 0) {
+            this.ready = true;
+            resolve();
+          }
+        };
+        this.sunCalc.transmittanceTexture = loader.load(`${base}takram/transmittance.exr`, ready, undefined, reject);
+        this.skyCalc.irradianceTexture = loader.load(`${base}takram/irradiance.exr`, ready, undefined, reject);
+        return;
+      }
       const loader = new PrecomputedTexturesLoader({ format: 'exr' });
-      if (gl) loader.setType(gl);
+      loader.setType(gl);
       const textures = loader.load(`${base}takram`, () => { this.ready = true; resolve(); }, undefined, reject);
       for (const e of [this.aerial, this.sunCalc, this.skyCalc]) Object.assign(e, textures);
       this.sunCalc.transmittanceTexture = textures.transmittanceTexture;
@@ -550,7 +568,11 @@ export class Lighting {
     const target = Math.pow(2, s.compensation) * (s.auto ? 8 * Math.pow(1.2 / Math.max(this.groundIrradiance, 1e-5), 0.6) : s.manual);
     // (A jump of more than a stop or so is a change of look, not of light: taken at once, not adapted to.)
     const k = 1 - Math.exp(-dt * s.speed);
-    this.exposure = Math.exp(Math.log(this.exposure) + (Math.log(target) - Math.log(this.exposure)) * (this.fresh || Math.abs(Math.log2(target / this.exposure)) > 1.2 ? 1 : k));
+    // End the asymptotic tail below 1/500 of a stop. Otherwise even a
+    // stationary camera keeps changing every exposure-scaled cloud colour.
+    const stops = Math.abs(Math.log2(target / this.exposure));
+    this.exposure = this.fresh || stops > 1.2 || (k > 0 && stops < 0.002)
+      ? target : Math.exp(Math.log(this.exposure) + (Math.log(target) - Math.log(this.exposure)) * k);
     this.fresh = false;
     if (this.gl) this.gl.toneMappingExposure = this.exposure;
     this.tone.exposure = this.exposure;
@@ -702,7 +724,7 @@ export class Picture extends Lighting {
   // her shadow starts at her feet even under a low sun.)
   private readonly playerCam = new THREE.OrthographicCamera(-PLAYER_REACH, PLAYER_REACH, PLAYER_REACH, -PLAYER_REACH, PLAYER_NEAR, PLAYER_FAR);
 
-  constructor(private renderer: THREE.WebGLRenderer, private scene: THREE.Scene, camera: THREE.PerspectiveCamera, sunDir: THREE.Vector3, base: string, clouds: readonly Cloud[]) {
+  constructor(private renderer: THREE.WebGLRenderer, private scene: THREE.Scene, camera: THREE.PerspectiveCamera, sunDir: THREE.Vector3, base: string, clouds: readonly Cloud[] | CloudBake) {
     const city = new CityShadow(renderer);
     super(camera, sunDir, base, clouds, renderer, city);
     this.cityShadow = city;

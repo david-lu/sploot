@@ -3,8 +3,11 @@
 A wingsuit game set in a city rising through painted clouds. Three.js manages the world, rigs and animation. The [Soar renderer](engine/README.md) draws the city and movement park with WebGPU, with WebGL available as a fallback.
 
 ```bash
+# Start from the repository root. The game imports shared code and types from Monet.
+npm ci
+npm ci --prefix monet
+npm ci --prefix soar
 cd soar
-npm install
 npm run dev          # http://localhost:5181
 ```
 
@@ -41,6 +44,7 @@ Run `npm run test:webgpu` with Chrome installed, or set `CHROME_PATH` to a Chrom
 
 - `npm run test:webgpu -- --native --high` measures the live Chrome animation loop at 3024 × 1964 pixels on High. Omit `--high` to test Low. It verifies the preset, checks the canvas dimensions throughout, counts rendered frames, and waits for GPU completion at the end of each sample. The five samples cover spawn, both cloud views, calling Walrus, and a missile trail with an explosion while mounted. It prints the mean FPS, 95th percentile frame interval, peak interval, number above 25 ms and final GPU wait. Timings vary with hardware, power source and display refresh rate.
 - `npm run test:webgpu -- --compare` checks 17 matched views at 1280 × 720 on each of Medium and High, including both sun directions at several times of day. It measures absolute RGB channel differences against live WebGL frames with matched exposure. It requires a preset mean below 2 and each view below 4 on a 0–255 scale. This measures image agreement only for these cameras and settings.
+- `npm run test:webgpu -- --throughput` checks stationary paint reuse, edits, shadow and field invalidation, render target reuse, pause and resume. It reports GPU-drained batches for stationary and moving views at 1280 × 720 on Medium.
 - `npm run test:webgpu -- --benchmark` compares High at 1920 × 1080 with adaptive sharpness off. The three scene timings include simulation and rendering, waiting for GPU completion after each four-frame batch. The reported scene p95 describes the batch averages. The Walrus, mount and missile checks wait after every frame so that brief stalls stay visible. The missile test triggers an explosion and animates a smoke trail in front of the camera.
 
 ### Movement park
@@ -806,3 +810,7 @@ Select a preset to adopt the new lighting and mist.
   of that light along the view, while skylight continues to fill the mist. Distance haze
   samples the sky along the camera ray without the sun disc. The sky already
   contains atmospheric scattering, so only mist crossed by the view is added over open sky.
+
+### Raster memory
+
+The city and the WebGPU park cap full-size attachments at a logical budget of 1408 MiB on desktop and 160 MiB on touch layouts. The city retains its 540,000 pixel mobile limit. Shadow maps, model buffers and the cloud volumes have separate costs. The limit preserves the requested sharpness when a smaller viewport fits again. In a debug session, `soar.picture.frameTextures` on WebGPU reports current logical bytes and cumulative texture allocations.

@@ -1,3 +1,5 @@
+import { runJob } from './job';
+import { packingSource, packSplats, type PackedSplats } from './pack';
 import type { SplatData } from './types';
 
 /**
@@ -842,13 +844,27 @@ function compact(data: SplatData, labels: Uint8Array): { data: SplatData; backLa
     for (let i = data.count - env; i < data.count; i++) if (labels[i]) kept++;
     out.environment = kept;
   }
+  // A scene with no drops only needs layer labels and four bulk copies.
+  // Preserve independent output buffers even when the entire input survives.
+  if (n === data.count) {
+    out.positions.set(data.positions.subarray(0, n * 3));
+    out.scales.set(data.scales.subarray(0, n * 3));
+    out.rotations.set(data.rotations.subarray(0, n * 4));
+    out.colors.set(data.colors.subarray(0, n * 4));
+    for (let i = 0; i < n; i++) backLayer[i] = labels[i] === 1 ? 1 : 0;
+    return { data: out, backLayer };
+  }
   let j = 0;
   for (let i = 0; i < data.count; i++) {
     if (!labels[i]) continue;
-    out.positions.set(data.positions.subarray(i * 3, i * 3 + 3), j * 3);
-    out.scales.set(data.scales.subarray(i * 3, i * 3 + 3), j * 3);
-    out.rotations.set(data.rotations.subarray(i * 4, i * 4 + 4), j * 4);
-    out.colors.set(data.colors.subarray(i * 4, i * 4 + 4), j * 4);
+    for (let k = 0; k < 3; k++) {
+      out.positions[j * 3 + k] = data.positions[i * 3 + k];
+      out.scales[j * 3 + k] = data.scales[i * 3 + k];
+    }
+    for (let k = 0; k < 4; k++) {
+      out.rotations[j * 4 + k] = data.rotations[i * 4 + k];
+      out.colors[j * 4 + k] = data.colors[i * 4 + k];
+    }
     backLayer[j] = labels[i] === 1 ? 1 : 0;
     j++;
   }
@@ -856,31 +872,31 @@ function compact(data: SplatData, labels: Uint8Array): { data: SplatData; backLa
 }
 
 /** Run the cleanup in a Web Worker (falls back to the main thread if workers are unavailable). */
-export async function cleanupSplats(data: SplatData, options: Partial<CleanupOptions> = {}): Promise<CleanupResult> {
+export async function cleanupSplats(data: SplatData, options: Partial<CleanupOptions> = {}, signal?: AbortSignal): Promise<CleanupResult> {
+  return prepareCleanup(data, options, signal, false);
+}
+
+/** Pack in the same job when this is the final set, avoiding another clone of the scene. */
+export async function prepareCleanup(data: SplatData, options: Partial<CleanupOptions>, signal: AbortSignal | undefined,
+  pack: boolean): Promise<CleanupResult & { packed?: PackedSplats }> {
+  signal?.throwIfAborted();
   const opts = { ...defaultCleanup, ...options };
-  let res: { labels: Uint8Array; stats: CleanupStats };
   if (typeof Worker === 'undefined') {
-    res = classify(data.positions, data.colors, data.scales, data.rotations, data.count, data.environment ?? 0, opts);
-  } else {
-    const src = `const classify = ${classify.toString()};
-      self.onmessage = (e) => {
-        const { positions, colors, scales, rotations, count, env, opts } = e.data;
-        const r = classify(positions, colors, scales, rotations, count, env, opts);
-        self.postMessage(r, [r.labels.buffer]);
-      };`;
-    const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
-    const worker = new Worker(url);
-    try {
-      res = await new Promise((resolve, reject) => {
-        worker.onmessage = (e) => resolve(e.data);
-        worker.onerror = (e) => reject(new Error(`sploot: cleanup failed: ${e.message}`));
-        worker.postMessage({ positions: data.positions, colors: data.colors, scales: data.scales, rotations: data.rotations, count: data.count, env: data.environment ?? 0, opts });
-      });
-    } finally {
-      worker.terminate();
-      URL.revokeObjectURL(url);
-    }
+    const { labels, stats } = classify(data.positions, data.colors, data.scales, data.rotations, data.count, data.environment ?? 0, opts);
+    const kept = compact(data, labels);
+    return { ...kept, stats, packed: pack ? packSplats(kept.data) : undefined };
   }
-  const { data: kept, backLayer } = compact(data, res.labels);
-  return { data: kept, backLayer, stats: res.stats };
+  return runJob(`const classify = ${classify.toString()};
+    const compact = ${compact.toString()};
+    ${pack ? packingSource() : ''}
+    self.onmessage = ({data: input}) => {
+      const { positions, colors, scales, rotations, count, environment, opts } = input;
+      const { labels, stats } = classify(positions, colors, scales, rotations, count, environment ?? 0, opts);
+      const { data, backLayer } = compact(input, labels);
+      const packed = input.pack ? packSplats(data) : undefined;
+      const transfer = [data.positions.buffer, data.colors.buffer, data.scales.buffer, data.rotations.buffer, backLayer.buffer];
+      if (packed) transfer.push(packed.data.buffer);
+      self.postMessage({ data, backLayer, stats, packed }, transfer);
+    };`, { positions: data.positions, colors: data.colors, scales: data.scales, rotations: data.rotations,
+      count: data.count, environment: data.environment, opts, pack }, signal);
 }

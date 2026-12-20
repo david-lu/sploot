@@ -1,3 +1,4 @@
+import type { FrameTextures } from './frameTextures';
 import { SMAAImageLoader } from 'postprocessing';
 import { paintKernel } from '../takram';
 import { bind } from '../../engine/device';
@@ -86,6 +87,7 @@ export class Finish {
   }
 
   targets(
+    textures: FrameTextures,
     width: number,
     height: number,
     hdr: GPUTextureView,
@@ -94,16 +96,8 @@ export class Finish {
     cloud: GPUTextureView,
     raw: GPUTextureView
   ) {
-    const owned: GPUTexture[] = [];
-    const make = (w: number, h: number, format: GPUTextureFormat = 'rgba16float') => {
-      const t = this.device.createTexture({
-        size: [w, h],
-        format,
-        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
-      });
-      owned.push(t);
-      return t.createView();
-    };
+    const make = (w: number, h: number, format: GPUTextureFormat = 'rgba16float') =>
+      textures.take(this.device, w, h, format, GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING).createView();
     const edges = make(width, height, 'rg8unorm'),
       weights = make(width, height, 'rgba8unorm');
     const input = (source: GPUTextureView, auxiliary = raw) =>
@@ -186,6 +180,6 @@ export class Finish {
       }
       draw('finish', paint ? finalHdr : finalTemp, screen);
     };
-    return { render, destroy: () => owned.forEach((t) => t.destroy()) };
+    return { render };
   }
 }

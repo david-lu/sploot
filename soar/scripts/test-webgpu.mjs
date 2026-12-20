@@ -30,6 +30,8 @@ async function open(path, hideGPU = false, viewport = { width: width + 300, heig
     if (message.type() === 'error' && !url.endsWith('/favicon.ico')) errors.push([url, message.text()]);
   });
   await page.addInitScript((hide) => {
+    // Dev imports alone can fill the default 250-entry resource timing buffer.
+    performance.setResourceTimingBufferSize(4096);
     if (hide) Object.defineProperty(navigator, 'gpu', { value: undefined });
     const raf = requestAnimationFrame.bind(window);
     window.requestAnimationFrame = (callback) => {
@@ -46,6 +48,10 @@ async function startCity(query, expected, hideGPU, quality, w, h) {
   const page = await open('/?debug=1' + query, hideGPU, { width: w + 300, height: h });
   await page.waitForFunction(() => window.tick && window.soar && !document.querySelector('#loading'));
   const actual = await page.evaluate(() => soar.renderer.domElement.dataset.renderer);
+  const tables = await page.evaluate(() => performance.getEntriesByType('resource')
+    .map(entry => new URL(entry.name).pathname.split('/').pop()).filter(name => name.endsWith('.exr')));
+  if (expected === 'webgpu') assert.deepEqual(tables.sort(), ['irradiance.exr', 'transmittance.exr']);
+  else assert.ok(tables.length >= 4, 'WebGL requires the scattering tables, got ' + tables.join(', '));
   assert.equal(actual, expected, 'Unexpected backend. Check browser adapter availability and shader validation.');
   await page.evaluate((quality) => {
     const element = (label) => document.querySelector('[aria-label="' + label + '"]');
@@ -832,10 +838,70 @@ async function nativeScreen(high) {
 
 // Fixed simulation ticks with explicit GPU completion. Separate this from
 // visual checks so the same script can time an older checkout unchanged.
+async function checkReuse(page) {
+  const stats = await page.evaluate(async () => {
+    const p = soar.picture;
+    const paint = p.cloudDraw.paint.bind(p.cloudDraw);
+    const render = p.render.bind(p);
+    let paints = 0, frames = 0;
+    p.cloudDraw.paint = (...args) => { paints++; return paint(...args); };
+    p.render = dt => { frames++; return render(dt); };
+    window.counts = () => ({ paints, frames });
+    advance(45);
+    paints = frames = 0;
+    advance(12);
+    const stationary = counts();
+    p.clouds.foldWash.value += .05;
+    advance(1);
+    const edit = paints;
+    p.clouds.foldWash.value -= .05;
+    advance(1);
+    p.shadowsStale = true;
+    advance(1);
+    const shadow = paints;
+    const { field } = p.clouds;
+    field.puffs.needsUpdate = true;
+    advance(1);
+    const rebake = paints;
+    const textures = p.frameTextures;
+    const bytes = textures.bytes;
+    const count = textures.allocations;
+    select('Quality preset', 'Ultra');
+    advance(1);
+    const created = textures.allocations - count;
+    select('Quality preset', 'Medium');
+    advance(1);
+    await drain();
+    return { stationary, edit, shadow, rebake, bytes, created };
+  });
+  assert.deepEqual(stats.stationary, { paints: 0, frames: 12 });
+  assert.deepEqual([stats.edit, stats.shadow, stats.rebake], [1, 3, 4]);
+  assert.ok(stats.created >= 3 && stats.created < 12, JSON.stringify(stats));
+  assert.ok(stats.bytes <= 232 * 1280 * 720);
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#paused.show');
+  const held = await page.evaluate(() => {
+    advance(30);
+    const before = counts().frames;
+    advance(120);
+    return counts().frames - before;
+  });
+  assert.equal(held, 0, 'Stable pause should submit no frames');
+  await page.keyboard.press('Escape');
+  const resumed = await page.evaluate(() => {
+    const before = counts().frames;
+    advance(2);
+    return counts().frames - before;
+  });
+  assert.equal(resumed, 2);
+  console.log('Cloud reuse, invalidation, pause and resume passed', stats);
+}
+
 async function throughput() {
   const luminous = process.argv.includes('--luminous');
   const page = await startCity('&renderer=webgpu' + (luminous ? '&lighting=luminous' : ''), 'webgpu', false, 'Medium', 1280, 720);
   if (luminous) assert.ok(await page.evaluate(() => soar.picture.luminous));
+  await checkReuse(page);
   for (const [name, y, heading] of [['Spawn', null, null], ['Above', 674, 35], ['Within', 19, 210]]) {
     const times = await page.evaluate(async ([y, heading]) => {
       if (y !== null) soar.goTo({
@@ -845,6 +911,7 @@ async function throughput() {
       await drain();
       const canvas = soar.renderer.domElement;
       if (canvas.width !== 1280 || canvas.height !== 720) throw Error('Expected 1280 × 720');
+      const before = counts();
       const samples = [];
       for (let i = 0; i < 7; i++) {
         const start = performance.now();
@@ -852,9 +919,33 @@ async function throughput() {
         await drain();
         samples.push((performance.now() - start) / 24);
       }
+      if (counts().paints !== before.paints || counts().frames - before.frames !== 168)
+        throw Error('Stationary view redrew clouds or failed to draw the game');
       return samples.sort((a, b) => a - b);
     }, [y, heading]);
     console.log(name, 'ms/frame', times[3].toFixed(3), 'batches', times.map(t => t.toFixed(3)).join(' '));
+  }
+  for (const [y, heading] of [[674, 35], [19, 210]]) {
+    const moving = await page.evaluate(async ([y, heading]) => {
+      const samples = [], triangles = [];
+      const before = counts().paints;
+      for (let i = 0; i < 30; i++) {
+        const start = performance.now();
+        for (let j = 0; j < 4; j++) {
+          const t = (4 * i + j) / 60, angle = heading + 24 * t;
+          soar.goTo({ pos: [-118 + 25*t, y - 3*t, -170 + 19*t], heading: angle, noclip: true,
+            vel: [0,0,0], camera: { orbit: [angle, 10, 1] } });
+          advance(1);
+          triangles.push(soar.picture.clouds.ballLods.reduce((sum, { geo }) =>
+            sum + geo.instanceCount * geo.index.count / 3, 0));
+        }
+        await drain();
+        samples.push((performance.now() - start) / 4);
+      }
+      if (counts().paints - before !== 120) throw Error('A moving frame used stale paint');
+      return { medianMs: +samples.sort((a,b) => a-b)[15].toFixed(2), triangles: triangles.sort((a,b) => a-b)[60] };
+    }, [y, heading]);
+    console.log('Moving', y, moving);
   }
   await page.close();
   assert.deepEqual(errors, []);

@@ -1184,6 +1184,12 @@ export class MonetViewer extends SplootViewer {
     this.loadChanged();
   }
 
+  protected contextRestored() {
+    this.sides = null;
+    this.overlay = new VoxelOverlay(this.renderer.gl);
+    this.overlay.set(this.collisionGrid);
+  }
+
   dispose() {
     this.collisionAbort?.abort();
     this.overlay.dispose();

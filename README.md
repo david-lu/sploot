@@ -401,7 +401,7 @@ For more speed, raise `thinning` toward 1, set `simplify` when loading, or lower
 
 ### Deploying the demo to Vercel
 
-`vercel.json` builds the demo (`npm run build:demo`) and serves `demo-dist/`, so importing the repository into Vercel (or running `vercel` here) needs no settings. The same build puts [monet](monet/) beside it, at `/monet/` (linked from the demo's About), without what monet's `.gitignore` leaves out of the repository. Scenes and skies load from their own hosts at run time; the site itself is static.
+`vercel.json` builds the demo (`npm run build:demo`) and serves `demo-dist/`, so importing the repository into Vercel (or running `vercel` here) needs no settings. The same build puts [monet](monet/) beside it, at `/monet/` (linked from the demo's About), without what monet's `.gitignore` leaves out of the repository. The game builds alongside it at `/soar/`. Scenes and skies load from their own hosts at run time; the site itself is static.
 
 ## Credits
 
@@ -412,3 +412,17 @@ The charcoal texture is cut from Léon-Augustin Lhermitte's charcoal drawing [Th
 The 20 example skies are CC0 HDRIs from [Poly Haven](https://polyhaven.com/hdris), mostly its pure-sky ones (Kloofendal, Qwantani, Kloppenheim, Sunflowers, Belfast Sunset and others, plus Venice Sunset and Kiara 1 Dawn), loaded from Poly Haven's CDN.
 
 The pencil marks are from [Hand drawn grunge pencil strikethrough lines, charcoal underlines, scribble and strokes](https://www.magnific.com/free-vector/hand-drawn-grunge-pencil-strikethrough-lines-charcoal-underlines-scribble-strokes_197876285.htm) by redgreystock on Magnific (free licence, with attribution).
+
+### Performance checks
+
+From the repository root, run `npm run test:performance` to exercise the built library in Chromium.
+Use `npm run test:performance -- --benchmark` for hardware Chrome timings on a seeded 1.2 million splat scene
+and a 480,000 splat scene with distance detail. Compare runs on the same machine at the same display size.
+The browser checks verify camera fitting, the final detail weights, bounded SOG decoding, sorting through
+a turn, packed worker output, and a forced WebGL context loss and restore.
+
+`splatBudgetBytes` limits the viewer's resident splat and sort textures. It defaults to 256 MiB on
+coarse-pointer or low-memory devices and 768 MiB elsewhere. The limit also respects maximum texture size.
+Check `viewer.gpuMaxSplats` before selecting an explicit SOG level. Screen targets, the sky and CPU copies
+are additional costs. Custom layers that own GL resources can implement `contextLost()` and recreate
+their buffers on the next draw.

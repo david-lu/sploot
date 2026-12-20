@@ -39,6 +39,19 @@ export interface Display {
   deviceRatio: number;
   maxDimension: number;
   mobile: boolean;
+  /** Logical bytes for raster attachments. Shadow maps and scene data are separate. */
+  targetBudgetBytes?: number;
+}
+
+// Includes bloom and postprocessing. Matching sizes share two 4x RGBA16F
+// attachments. Round up slightly for mip dimensions and narrow viewports.
+export function targetBudgetRatio(width: number, height: number, nativeClouds: boolean, bytes: number) {
+  const perPixel = bytes / Math.max(1, width * height);
+  const shared = Math.sqrt(perPixel / 232);
+  if (nativeClouds || shared <= 1) return shared;
+  // Only the world grows past CSS resolution. Never cross the discontinuity
+  // at 1x unless the budget also covers the separate cloud attachments.
+  return Math.sqrt(Math.max(1, (perPixel - 156) / 140));
 }
 
 /** Only pacing varies between resizes and edits. A temporary viewport or
@@ -48,9 +61,12 @@ export class FrameResolution {
   limit = 1;
   ratio = 1;
 
-  configure({ sharpness, adaptive }: Pick<FrameSettings, 'sharpness' | 'adaptive'>, display: Display) {
+  configure({ sharpness, adaptive, nativeClouds = false }: Pick<FrameSettings, 'sharpness' | 'adaptive'> &
+    { nativeClouds?: boolean }, display: Display) {
     const { width, height, deviceRatio, maxDimension, mobile } = display;
-    const budget = mobile ? mobileRatio(width, height) : 2;
+    const bytes = display.targetBudgetBytes ?? (mobile ? 160 : 1408) * 1024 ** 2;
+    const budget = Math.min(mobile ? mobileRatio(width, height) : 2,
+      targetBudgetRatio(width, height, nativeClouds, bytes));
     const limit = fitRatio(width, height, Math.min(sharpness, deviceRatio, budget), maxDimension);
     if (limit !== this.limit || adaptive !== !!this.pace) {
       this.limit = this.ratio = limit;

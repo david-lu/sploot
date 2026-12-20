@@ -1,3 +1,4 @@
+import { targetBudgetRatio } from '../src/frameSettings';
 import * as T from 'three';
 import feyUrl from '../../monet/public/characters/fey.glb?url';
 import airUrl from '../../monet/public/animations/air.glb?url';
@@ -41,10 +42,12 @@ async function start() {
   }
   const scene = new T.Scene(), camera = new T.PerspectiveCamera(53, 1, 0.05, 380);
   const chase = new ChaseCamera();
-  const park = coursePicture(renderer, scene, camera);
+  const parkReady = coursePicture(renderer, scene, camera);
   let resized = false;
   function resize() {
-    const ratio = Math.min(layout ? 1.25 : gpu ? 2 : 1.75, devicePixelRatio);
+    const limit = gpu ? Math.min(gpu.device.limits.maxTextureDimension2D / Math.max(innerWidth, innerHeight),
+      targetBudgetRatio(innerWidth, innerHeight, false, (layout ? 160 : 1408) * 1024 ** 2)) : 1.75;
+    const ratio = Math.min(layout ? 1.25 : 2, devicePixelRatio, limit);
     renderer.setDrawingBufferSize(innerWidth, innerHeight, ratio);
     camera.aspect = innerWidth / innerHeight;
     camera.updateProjectionMatrix();
@@ -57,6 +60,7 @@ async function start() {
   const model = fey.load(feyUrl, animationsUrl, leapUrl, airUrl, import.meta.env.BASE_URL + 'animations/moves.glb');
   // Prepare wind and action sounds during loading so the first input only starts playback.
   sound.prepare();
+  const park = await parkReady;
   await Promise.all([CitySolid.ready, park.ready, model]);
   // The basic WebGL fallback has no city uniforms. Keep the original
   // charcoal materials registered with the native renderer.
