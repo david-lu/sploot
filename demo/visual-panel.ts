@@ -24,6 +24,7 @@ import {
 } from '../src';
 import { percent, scrubNumber, type ScrubNumber } from './scrub-number';
 import { ruleEditor } from './rule-editor';
+import { setPreviewBackend } from './brush-picker';
 import { buildEffectsUI } from './effects-ui';
 import { buildVolumetricUI } from './volumetric-ui';
 import { diff, merge, readSettings, settingsJson } from './share';
@@ -130,6 +131,7 @@ const groups: { title: string; sliders: Slider[] }[] = [
  */
 export function buildVisualPanel(o: VisualPanelOptions) {
   const { viewer, params } = o;
+  setPreviewBackend(viewer.backend);
   const brushSections: HTMLDetailsElement[] = [];
 
   const section: Section = (title, openByDefault, brush) => {

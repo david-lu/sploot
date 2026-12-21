@@ -56,6 +56,7 @@ const ribbon: GPUVertexBufferLayout[] = [
   },
 ];
 const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+type LayerStrokes = { draw?: (pass: GPURenderPassEncoder) => void };
 type Part = { depth: number; draw(pass: GPURenderPassEncoder): void };
 
 class Geometry {
@@ -211,10 +212,12 @@ export class Models {
   private warned = new WeakSet<Layer>();
   private meshes = new Map<MeshGeometry, Mesh>();
   private cache = new Map<Layer, Geometry>();
+  private customSets = new Map<Layer, Pseudo>();
   constructor(private device: GPUDevice) {}
   prepare(p: Pipeline, layers: Layer[], f: FrameParams, ftb: boolean, ranks: Float32Array, fast: boolean) {
-    const sets = new Map<Pseudo, { draw?: (pass: GPURenderPassEncoder) => void }>();
+    const sets = new Map<Pseudo, LayerStrokes>();
     const parts: Part[] = [];
+    const unplaced: LayerStrokes[] = [];
     const used = new Set<MeshGeometry>();
     const { width: w, height: h, view: v } = f;
     const mode = ftb ? 'under' : 'over';
@@ -224,10 +227,37 @@ export class Models {
         g.dispose();
         this.cache.delete(layer);
       }
+    for (const [layer, set] of this.customSets)
+      if (!layers.includes(layer)) {
+        set.dispose();
+        this.customSets.delete(layer);
+      }
     for (const [id, layer] of layers.entries()) {
       if (layer.visible === false || parts.length >= MAX_LAYER_PARTS) continue;
-      if (layer.drawWebGPU) {
+      if (layer.drawWebGPU || layer.splatsWebGPU || layer.overWebGPU) {
+        const own: LayerStrokes = {};
         const depths = partDepths(layer, v, MAX_LAYER_PARTS - parts.length);
+        try {
+          const packed = layer.splatsWebGPU?.({
+            device: this.device,
+            encoder: p.encoder,
+            ranks,
+            view: v,
+            proj: f.proj,
+            width: w,
+            height: h,
+            boil: f.boil?.step ?? null,
+          });
+          if (packed && packed.count > 0) {
+            let set = this.customSets.get(layer);
+            if (!set) this.customSets.set(layer, (set = new Pseudo(this.device)));
+            set.use(p, f, packed, fast);
+            sets.set(set, own);
+            if (!depths.length) unplaced.push(own);
+          }
+        } catch (error) {
+          console.error('sploot: a WebGPU layer failed to make its splats', error);
+        }
         if (!depths.length) continue;
         const nearest = depths.indexOf(Math.min(...depths));
         const clear = !depth;
@@ -250,7 +280,8 @@ export class Models {
           encoder.setViewport(0, 0, w, h, 0.5, 1);
           try {
             if (pass === 'over') layer.overWebGPU?.(ctx);
-            else layer.drawWebGPU!(part, ctx);
+            else if (pass === 'depth' && layer.drawDepthWebGPU) layer.drawDepthWebGPU(depths.length, ctx);
+            else layer.drawWebGPU?.(part, ctx);
           } catch (error) {
             console.error('sploot: a WebGPU layer failed to draw', error);
           } finally {
@@ -259,13 +290,15 @@ export class Models {
           }
         };
         depths.forEach((z, i) => {
-          draw(pre, 'depth', i);
+          if (!layer.drawDepthWebGPU || i === 0) draw(pre, 'depth', i);
           const overlay = i === nearest && layer.overWebGPU;
           parts.push({
             depth: z,
             draw(pass) {
               if (overlay && ftb) draw(pass, 'over', i);
-              draw(pass, 'color', i);
+              if (i === nearest && ftb) own.draw?.(pass);
+              if (layer.drawWebGPU) draw(pass, 'color', i);
+              if (i === nearest && !ftb) own.draw?.(pass);
               if (overlay && !ftb) draw(pass, 'over', i);
             },
           });
@@ -323,7 +356,7 @@ export class Models {
       const list = m.parts.slice(0, MAX_LAYER_PARTS - parts.length);
       const count = list.reduce((n, x) => n + x.count, 0);
       if (!count) continue;
-      if (f.castShadow && m.shadowSize) {
+      if (f.castShadow && !f.castShadow.map && m.shadowSize) {
         const size = m.shadowSize;
         const color = p.target(
             'shadow map',
@@ -359,7 +392,7 @@ export class Models {
       const bind = p.render('skin', ['rgba16float'], values, res, mode, 'mesh', skin);
       const depths = partDepths(layer, v, list.length);
       const nearest = depths.indexOf(Math.min(...depths));
-      const own: { draw?: (pass: GPURenderPassEncoder) => void } = {};
+      const own: LayerStrokes = {};
       if (m.pseudo) {
         const set = (geo.pseudo ??= new Pseudo(this.device, m.pseudo));
         set.generate(p, f, m.pseudo, values, { ...res, uEdges: edges.view }, ranks, fast);
@@ -400,11 +433,13 @@ export class Models {
         this.meshes.delete(g);
       }
     parts.sort((a, b) => (ftb ? a.depth - b.depth : b.depth - a.depth));
-    return { parts, depth, shadow, sets };
+    return { parts, depth, shadow, sets, unplaced };
   }
   dispose() {
     for (const g of this.cache.values()) g.dispose();
     for (const m of this.meshes.values()) m.dispose();
+    for (const set of this.customSets.values()) set.dispose();
+    this.customSets.clear();
     this.cache.clear();
     this.meshes.clear();
   }

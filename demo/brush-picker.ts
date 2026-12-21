@@ -1,4 +1,4 @@
-import { SplootViewer, brushHeads, builtInBrushes, type BrushPreset, type BrushShape, type BrushTip, type SplatData } from '../src';
+import { requestWebGPU, SplootViewer, brushHeads, builtInBrushes, type BrushPreset, type BrushShape, type BrushTip, type SplatData } from '../src';
 
 // Preview images, rendered by the real renderer.
 const previews = new WeakMap<BrushPreset, string>();
@@ -65,17 +65,32 @@ function nonePreview() {
 
 // One off-screen viewer serves all the tiles and the live preview. Serialise
 // renders because snapshot waits for masks, sorting and shader compilation.
+// The panel chooses its actual backend after any startup fallback. The
+// preview owns a separate device so its idle timer can dispose it safely.
+let backend: SplootViewer['backend'] = 'webgl2';
+export function setPreviewBackend(selected: SplootViewer['backend']) {
+  backend = selected;
+}
 let renderer: Promise<SplootViewer> | undefined;
 let queue = Promise.resolve();
 async function previewViewer() {
+  const webgpu = backend === 'webgpu' ? await requestWebGPU() : null;
   const host = document.createElement('div');
   Object.assign(host.style, { position: 'fixed', left: '-10000px', top: '0', width: `${PREVIEW_W}px`, height: `${PREVIEW_H}px` });
   document.body.append(host);
-  const viewer = new SplootViewer({ container: host, pixelRatio: 2, grain: 0.15, up: [0, 1, 0] });
-  viewer.setBackground('#fffdf9', 0.15);
-  await viewer.setSplats(previewSplats(), { fit: false });
-  viewer.controls.set({ target: [0, 0, 0], distance: 1.25, yaw: 0, pitch: 0 });
-  return viewer;
+  let viewer: SplootViewer | undefined;
+  try {
+    viewer = new SplootViewer({ webgpu, container: host, pixelRatio: 2, grain: 0.15, up: [0, 1, 0] });
+    viewer.setBackground('#fffdf9', 0.15);
+    await viewer.setSplats(previewSplats(), { fit: false });
+    viewer.controls.set({ target: [0, 0, 0], distance: 1.25, yaw: 0, pitch: 0 });
+    return viewer;
+  } catch (error) {
+    viewer?.dispose();
+    host.remove();
+    renderer = undefined;
+    throw error;
+  }
 }
 
 let latest = 0;

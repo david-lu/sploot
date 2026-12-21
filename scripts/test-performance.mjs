@@ -84,7 +84,7 @@ try {
     const refused = await loadSogUrl(location.origin + '/lod-meta.json', { capacity: 7 })
       .then(() => false, e => /exceed the GPU budget/.test(e.message));
     if (!refused) throw Error('SOG capacity ignored the environment');
-    const sog = await loadSogUrl(location.origin + '/lod-meta.json');
+    const sog = await loadSogUrl(location.origin + '/lod-meta.json', { device: null });
     window.fetch = original;
     const ordered = sog.positions.every((x, i, a) => i % 3 || i === 0 || x > a[i-3]);
 

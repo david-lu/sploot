@@ -79,6 +79,19 @@ export interface LayerFrameContext {
   ranks: Float32Array;
 }
 
+/** Commands recorded here run before the renderer sorts the layer's splats.
+ * End any passes you open, and leave the encoder for the viewer to submit. */
+export interface WebGPULayerFrameContext extends Omit<LayerFrameContext, 'gl'> {
+  device: GPUDevice;
+  encoder: GPUCommandEncoder;
+}
+
+/** A layer-owned rgba32uint texture in packSplats layout, with TEXTURE_BINDING. */
+export interface WebGPULayerSplats {
+  texture: GPUTexture;
+  count: number;
+}
+
 /** Entries in LayerFrameContext.ranks. */
 export const RANK_TABLE = 64;
 
@@ -102,6 +115,10 @@ export interface LayerSplats {
 export interface Layer {
   /** Native depth and colour draws, interleaved with WebGPU strokes. */
   drawWebGPU?(part: number, ctx: WebGPULayerDrawContext): void;
+  /** Optional single depth draw for the first count parts on WebGPU. */
+  drawDepthWebGPU?(count: number, ctx: WebGPULayerDrawContext): void;
+  /** Supply native packed splats, sorted and painted like Layer.splats. */
+  splatsWebGPU?(ctx: WebGPULayerFrameContext): WebGPULayerSplats | null;
   /** Optional overlay at the nearest part, as for over() on WebGL2. */
   overWebGPU?(ctx: WebGPULayerDrawContext): void;
   /** Optional skinned geometry for the WebGPU renderer. */
@@ -122,8 +139,8 @@ export interface Layer {
    * whose strokes would otherwise cover the front of the foot).
    */
   nearer?(): ArrayLike<number>;
-  /** Draw part `part`'s triangles. */
-  draw(part: number, ctx: LayerDrawContext): void;
+  /** Draw this part on WebGL2. Omit for WebGPU-only layers. */
+  draw?(part: number, ctx: LayerDrawContext): void;
   /**
    * Optional single depth submission for parts 0 through count - 1.
    * The renderer may truncate the layer at MAX_LAYER_PARTS. Colour
@@ -151,7 +168,7 @@ export interface Layer {
    * Premultiplied colour, blended as the parts are.
    */
   over?(ctx: LayerDrawContext): void;
-  /** Free GL resources (called by the viewer when the layer is removed or the viewer disposed). */
+  /** Free layer-owned resources (called by the viewer when the layer is removed or the viewer disposed). */
   dispose?(): void;
 }
 

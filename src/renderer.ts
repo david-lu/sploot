@@ -289,7 +289,15 @@ export type CastShadowBlend = typeof CAST_SHADOW_BLENDS[number];
  * character's) aren't touched.
  */
 export interface CastShadow {
-  map: WebGLTexture | null;
+  /**
+   * A WebGL depth texture or a single-sample GPUTexture created on viewer.gpuDevice
+   * with TEXTURE_BINDING. WebGPU accepts depth or red-channel depth in [0, 1].
+   * Null selects the built-in skinned caster on WebGPU.
+   */
+  map: WebGLTexture | GPUTexture | null;
+  /** External WebGPU textures default to WebGPU clip coordinates (depth 0..1, top row first).
+   * Select 'webgl' when reusing the renderer's GL projection and bottom-up row order. */
+  clipSpace?: 'webgpu' | 'webgl';
   /** World to the map's clip space, column-major. */
   matrix: Float32Array;
   /** World units the map's depth spans (its far plane less its near), and across it (its width; it's square). */
@@ -1443,7 +1451,7 @@ export class StrokeRenderer {
           // Placement always takes a contiguous prefix even when the
           // frame's part budget runs out partway through this layer.
           if (p.part === 0) p.layer.drawDepth(depthCounts.get(p.layer)!, ctx);
-        } else p.layer.draw(p.part, ctx);
+        } else p.layer.draw?.(p.part, ctx);
       } catch (e) {
         console.error('sploot: a layer failed to draw', e);
       }
@@ -1462,7 +1470,7 @@ export class StrokeRenderer {
     if (!this.layers.length) return out;
     const v = f.view, ax = -v[2], ay = -v[6], az = -v[10], aw = -v[14];
     for (const layer of this.layers) {
-      if (layer.visible === false) continue;
+      if (layer.visible === false || !(layer.draw || layer.splats || layer.over)) continue;
       const c = layer.centers(), near = layer.nearer?.();
       for (let i = 0; i + 2 < c.length && out.length < MAX_LAYER_PARTS; i += 3) {
         const d = ax * c[i] + ay * c[i + 1] + az * c[i + 2] + aw - (near?.[i / 3] ?? 0);
@@ -1993,7 +2001,7 @@ export class StrokeRenderer {
   /** Sets the cast shadow's uniforms and binds its map (see castShadowGlsl); off unless `on` (the scene's splats, not a layer's). */
   private bindCastShadow(f: FrameParams, u: Record<string, WebGLUniformLocation | null>, on: boolean) {
     const gl = this.gl;
-    const c = on ? f.castShadow : null;
+    const c = on && f.castShadow?.map && !('createView' in f.castShadow.map) ? f.castShadow : null;
     // (Its own unit, always: a sampler left on unit 0 would clash with the splats' integer texture there.)
     gl.activeTexture(gl.TEXTURE0 + CAST_SHADOW_UNIT);
     gl.bindTexture(gl.TEXTURE_2D, c ? c.map : null);

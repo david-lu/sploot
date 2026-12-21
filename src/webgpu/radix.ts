@@ -202,6 +202,18 @@ export class RadixSort {
       step('scatter', groups, { 2: src, 3: dst, 4: hist, 6: digit });
     }
   }
+  /** A layer can alternate packed textures without rebuilding the sort. */
+  setTexture(texture: GPUTextureView) {
+    const first = this.steps[0];
+    first.group = this.device.createBindGroup({
+      layout: first.pipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: texture },
+        { binding: 1, resource: { buffer: this.camera } },
+        { binding: 3, resource: { buffer: this.order } },
+      ],
+    });
+  }
   sort(encoder: GPUCommandEncoder, v: Float32Array, layers: SortLayers, timer?: WebGPUTimer) {
     const c = layers?.center;
     const near = c ? -v[2] * c[0] - v[6] * c[1] - v[10] * c[2] - v[14] - layers!.coreRadius : 0;

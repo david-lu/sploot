@@ -19,7 +19,7 @@ async function run(root, fn) {
   const errors = new Set();
   page.on('pageerror', (e) => errors.add(e.message));
   page.on('console', (e) => {
-    if (e.type() === 'error' && /WebGPU|WGSL/.test(e.text())) errors.add(e.text().slice(0, 600));
+    if (e.type() === 'error' && /WebGPU|WGSL|Brush preview failed/.test(e.text())) errors.add(e.text().slice(0, 600));
   });
   try {
     await server.listen();
@@ -29,6 +29,215 @@ async function run(root, fn) {
     await page.close();
     await server.close();
   }
+}
+
+async function blockWebGL(page) {
+  await page.addInitScript(() => {
+    window.webglCalls = 0;
+    for (const canvas of [HTMLCanvasElement, OffscreenCanvas]) {
+      const get = canvas.prototype.getContext;
+      canvas.prototype.getContext = function (kind, ...args) {
+        if (kind.includes('webgl')) {
+          window.webglCalls++;
+          return null;
+        }
+        return get.call(this, kind, ...args);
+      };
+    }
+  });
+}
+
+async function native(page, url) {
+  await blockWebGL(page);
+  await page.route('**/fixture.html', (r) =>
+    r.fulfill({ contentType: 'text/html', body: '<style>html,body{margin:0;width:640px;height:400px}</style>' })
+  );
+  // 3x2 lossless WebP with data in low and zero alpha pixels and an unaligned row.
+  const bytes = Buffer.from(
+    'UklGRlIAAABXRUJQVlA4TEYAAAAvAkAAEC9Alo003XgIh/P+SK9BJEBC57CDbDYXEmTbZCa73xWvdAY1bRswHZDK/y2txAHy+IK2ZesOBWkbsLh7ghbR//hc',
+    'base64'
+  );
+  const codebook = Array.from({ length: 256 }, (_, i) => (i / 255 - 0.5) / 0.28209479177387814);
+  const meta = {
+    version: 2,
+    count: 6,
+    means: { mins: [-1, -1, -1], maxs: [1, 1, 1], files: ['a.webp', 'b.webp'] },
+    scales: { files: ['s.webp'], mins: [-3, -3, -3], maxs: [-3, -3, -3] },
+    quats: { files: ['q.webp'] },
+    sh0: { files: ['c.webp'], codebook },
+  };
+  await page.route('**/fixture/*.webp', (r) => r.fulfill({ contentType: 'image/webp', body: bytes }));
+  const quats = Buffer.from('UklGRh4AAABXRUJQVlA4TBEAAAAvAkAAEAdQwAIWsPyBiOh/AAA=', 'base64');
+  await page.route('**/fixture/q.webp', (r) => r.fulfill({ contentType: 'image/webp', body: quats }));
+  await page.route('**/fixture/meta.json', (r) => r.fulfill({ json: meta }));
+  await page.route('**/fixture/lod-meta.json', (r) =>
+    r.fulfill({
+      json: {
+        lodLevels: 1,
+        counts: [6],
+        filenames: ['meta.json'],
+        tree: { lods: { 0: { file: 0, offset: 0, count: 6 } } },
+      },
+    })
+  );
+  await page.goto(url + 'fixture.html');
+  const result = await page.evaluate(async () => {
+    const { requestWebGPU, SplootViewer, loadSogUrl, createDemoScene, packSplats } = await import('/dist/sploot.js');
+    const v = new SplootViewer({ webgpu: await requestWebGPU(), grain: 0 });
+    const d = v.gpuDevice;
+    d.pushErrorScope('validation');
+    const url = location.origin + '/fixture/meta.json';
+    const { livePreview, setPreviewBackend } = await import('/demo/brush-picker.ts');
+    setPreviewBackend(v.backend);
+    const preview = document.body.appendChild(new Image());
+    livePreview(preview, 'oil', {});
+    const standalone = await loadSogUrl(url);
+    const loaded = await v.load(new URL('lod-meta.json', url).href, { cleanup: false });
+    if (!loaded.rotations.every(Number.isFinite)) throw Error('Invalid SOG quaternions');
+    await v.snapshot();
+    await v.setSplats(createDemoScene());
+    v.setBrush('impressionist');
+    const pixels = async () => {
+      const image = new Image();
+      image.src = await v.snapshot();
+      await image.decode();
+      const ctx = new OffscreenCanvas(640, 400).getContext('2d');
+      ctx.drawImage(image, 0, 0, 640, 400);
+      return ctx.getImageData(0, 0, 640, 400).data;
+    };
+    const delta = (x, y) => x.reduce((s, c, i) => s + Math.abs(c - y[i]), 0) / (640 * 400 * 3);
+    const original = await pixels();
+    const depth = d.createTexture({
+      size: [8, 8],
+      format: 'depth24plus',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    const encoder = d.createCommandEncoder();
+    encoder
+      .beginRenderPass({
+        colorAttachments: [],
+        depthStencilAttachment: {
+          view: depth.createView(),
+          depthClearValue: 0.2,
+          depthLoadOp: 'clear',
+          depthStoreOp: 'store',
+        },
+      })
+      .end();
+    d.queue.submit([encoder.finish()]);
+    const matrix = new Float32Array([0.01, 0, 0, 0, 0, 0.01, 0, 0, 0, 0, 0.01, 0, 0, 0, 0.5, 1]);
+    const shadow = {
+      map: depth,
+      matrix,
+      depth: 4,
+      width: 200,
+      color: [0, 0, 0],
+      strength: 1,
+      softness: 0,
+      reach: 10,
+      blend: 'multiply',
+    };
+    v.castShadow = shadow;
+    const dark = await pixels();
+    const red = d.createTexture({
+      size: [8, 8],
+      format: 'r8unorm',
+      usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    d.queue.writeTexture({ texture: red }, new Uint8Array(64).fill(51), { bytesPerRow: 8 }, [8, 8]);
+    v.castShadow = { ...shadow, map: red };
+    const redPixels = await pixels();
+    d.queue.writeTexture({ texture: red }, new Uint8Array(64).fill(255), { bytesPerRow: 8 }, [8, 8]);
+    const clear = await pixels();
+    if (delta(original, dark) < 2 || delta(dark, redPixels) > 1 || delta(original, clear) > 1)
+      throw Error(
+        'External shadow map mismatch: ' + [delta(original, dark), delta(dark, redPixels), delta(original, clear)]
+      );
+    // A texture stored in GL row order with GL clip depths should produce
+    // the same shadow as its WebGPU equivalent.
+    const glMatrix = new Float32Array([0.01, 0, 0, 0, 0, -0.01, 0, 0, 0, 0, 0.02, 0, 0, 0, 0, 1]);
+    v.castShadow = { ...shadow, matrix: glMatrix, clipSpace: 'webgl' };
+    if (delta(dark, await pixels()) > 1) throw Error('Incorrect shadow clip coordinates');
+    v.castShadow = null;
+    depth.destroy();
+    red.destroy();
+    // Supply a WebGPU-only layer with no GL draw callback. Both buffers
+    // contain the same data so changing the source must preserve the image.
+    v.setMode('splat');
+    v.controls.set({ distance: 9, yaw: 0, pitch: 0, target: [0, 0, 0] });
+    const base = await pixels();
+    const count = 2;
+    const packed = packSplats({
+      count,
+      positions: new Float32Array([0, 0, 0, 0, 0, 0.1]),
+      rotations: new Float32Array([1, 0, 0, 0, 1, 0, 0, 0]),
+      scales: new Float32Array([1, 1, 1, 1, 1, 1]),
+      colors: new Uint8Array([255, 0, 0, 255, 0, 0, 255, 255]),
+    });
+    const textures = [0, 1].map(() =>
+      d.createTexture({
+        size: [packed.width, packed.height],
+        format: 'rgba32uint',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC,
+      })
+    );
+    d.queue.writeTexture({ texture: textures[0] }, packed.data, { bytesPerRow: packed.width * 16 }, [
+      packed.width,
+      packed.height,
+    ]);
+    let next = 0;
+    const calls = [];
+    const layer = {
+      centers: () => [0, 0, 0, 0, 0, 0.1],
+      nearer: () => [100, 100],
+      splatsWebGPU(ctx) {
+        if (ctx.device !== d || ctx.ranks.length !== 64) throw Error('Wrong layer resources');
+        if (next)
+          ctx.encoder.copyTextureToTexture({ texture: textures[0] }, { texture: textures[1] }, [
+            packed.width,
+            packed.height,
+          ]);
+        calls.push('prepare');
+        return { texture: textures[next], count };
+      },
+      drawDepthWebGPU(n, ctx) {
+        calls.push(ctx.pass + n);
+      },
+      drawWebGPU(i, ctx) {
+        calls.push(ctx.pass + i);
+      },
+      overWebGPU(ctx) {
+        calls.push(ctx.pass);
+      },
+    };
+    v.addLayer(layer);
+    const front = await pixels();
+    if (delta(front, base) < 1 || calls.slice(-5).join() !== 'prepare,depth2,over,color1,color0')
+      throw Error('Missing front-to-back custom splats: ' + [delta(front, base), calls]);
+    next = 1;
+    v.frontToBack = false;
+    const back = await pixels();
+    if (delta(front, back) > 1 || calls.slice(-5).join() !== 'prepare,depth2,color0,color1,over')
+      throw Error('Missing back-to-front custom splats: ' + [delta(front, back), calls]);
+    layer.centers = () => [];
+    if (delta(back, await pixels()) > 1) throw Error('Unplaced splats disappeared');
+    v.removeLayer(layer);
+    if (delta(base, await pixels()) > 1) throw Error('Custom layer remained after removal');
+    textures.forEach((t) => t.destroy());
+    for (let i = 0; i < 240 && !preview.src; i++) await new Promise((r) => setTimeout(r, 16));
+    await preview.decode();
+    if (preview.naturalWidth < 200) throw Error('Missing WebGPU brush preview');
+
+    const err = await d.popErrorScope();
+    if (err) throw Error(err.message);
+    v.dispose();
+    return { standalone: Array.from(standalone.colors), viewer: Array.from(loaded.colors), calls: window.webglCalls };
+  });
+  const expected = [120, 4, 239, 1, 53, 22, 123, 3, 132, 120, 89, 252, 42, 17, 91, 0, 0, 255, 1, 255, 224, 51, 156, 54];
+  assert.deepEqual(result.standalone, expected);
+  assert.deepEqual(result.viewer, expected);
+  assert.equal(result.calls, 0);
+  console.log('Native WebGPU with WebGL disabled passed');
 }
 
 async function check(page, url) {
@@ -253,9 +462,21 @@ async function check(page, url) {
       timed: v.gpuTimingSupported,
       passes: v.gpuTimes?.passes.length,
     };
+    v.castShadow = {
+      map: d.createTexture({ size: [1, 1], format: 'r8unorm', usage: GPUTextureUsage.TEXTURE_BINDING }),
+      matrix: v.controls.view(),
+      depth: 1,
+      width: 1,
+      color: [0, 0, 0],
+      strength: 0,
+      reach: 0,
+      softness: 0,
+      blend: 'multiply',
+    };
     d.destroy();
     for (let i = 0; i < 180 && v.renderer.device === d; i++) await new Promise((r) => setTimeout(r, 16));
-    if (v.renderer.device === d) throw Error('WebGPU device was not replaced');
+    if (v.gpuDevice === d) throw Error('WebGPU device was not replaced');
+    if (v.castShadow) throw Error('Lost device retained a stale shadow map');
     await pixels(v);
     v.dispose();
     return output;
@@ -269,6 +490,7 @@ async function check(page, url) {
 }
 
 async function character(page, url) {
+  await blockWebGL(page);
   await page.route('**/fixture.html', (r) =>
     r.fulfill({ contentType: 'text/html', body: '<style>html,body{margin:0;width:640px;height:400px}</style>' })
   );
@@ -317,11 +539,13 @@ async function character(page, url) {
     },
     '/@fs/' + new URL('../src/index.ts', import.meta.url).pathname
   );
+  assert.equal(await page.evaluate(() => window.webglCalls), 0);
   console.log('Monet', result);
   assert.ok(result.visible && result.parts > 0 && result.samples === 18000);
 }
 
 async function benchmark(page, url, scene, backend) {
+  if (backend === 'webgpu') await blockWebGL(page);
   const monet = scene === 'ginkgo';
   await page.goto(url + '?scene=' + scene + '&backend=' + backend, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(
@@ -384,9 +608,11 @@ async function benchmark(page, url, scene, backend) {
   });
   console.log(scene, result);
   assert.equal(result.backend, backend);
+  if (backend === 'webgpu') assert.equal(await page.evaluate(() => window.webglCalls), 0);
 }
 
 try {
+  await run('.', native);
   await run('.', check);
   await run('monet', character);
   if (process.argv.includes('--benchmark'))

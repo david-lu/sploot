@@ -1,3 +1,4 @@
+import { shadowMatrix } from './shadow';
 import type { BrushTips } from '../brushes/packing';
 import { SHAPES } from '../brushes/packing';
 import { ruleBoxes } from '../rules';
@@ -26,7 +27,7 @@ export function common(f: FrameParams, detail: boolean): Uniforms {
     values.uSeeEnd = [Math.max(1 - s.stop / (Math.hypot(...to) || 1), 0), clamp(s.opacity)];
   }
   if (c && c.depth > 0 && c.width > 0 && c.strength > 0) {
-    values.uShadowMat = c.matrix;
+    values.uShadowMat = c.map instanceof GPUTexture && c.clipSpace !== 'webgl' ? shadowMatrix(c.matrix) : c.matrix;
     values.uShadowColor = [...c.color, clamp(c.strength)];
     values.uShadowB = [c.depth, c.width, Math.max(c.bias || 0, 0), Math.max(0, CAST_SHADOW_BLENDS.indexOf(c.blend))];
     values.uShadowC = [

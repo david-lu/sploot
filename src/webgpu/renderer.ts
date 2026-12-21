@@ -1,5 +1,5 @@
 import type { PackedSplats } from '../pack';
-import type { Layer } from '../layers';
+import { RANK_TABLE, type Layer } from '../layers';
 import { rankTable, strokeFeatures, type FrameParams } from '../renderer';
 import type { BrushSettings } from '../types';
 import type { SkyImage } from '../sky';
@@ -13,6 +13,7 @@ import { Textures } from './textures';
 import { common, projection, surface, fillGaps } from './frame';
 import { WebGPUTimer } from './timer';
 import { Models } from './models';
+import { externalShadow } from './shadow';
 import { programs } from './programs';
 
 const families = { ...layout.long.families, ...layout.round.families };
@@ -47,7 +48,7 @@ export class WebGPURenderer {
   private lastCount = -Infinity;
   private counting = false;
   private pending: { view: Float32Array; layers: SortLayers } | null = null;
-  private ranks: Float32Array = new Float32Array(0);
+  private ranks: Float32Array = new Float32Array(RANK_TABLE);
   private sortedView: Float32Array | null = null;
   private count = 0;
   private drawCount = 0;
@@ -243,12 +244,14 @@ export class WebGPURenderer {
         batches,
         gaussian ? { order, trim, reverse: this.gaussiansFrontToBack, marks: gaussMarks } : null
       );
-    const values = common(f, this.detail);
+    const map = f.castShadow?.map;
+    const shadow = map instanceof GPUTexture ? externalShadow(p, map) : models.shadow;
+    const values = common(f.castShadow && !shadow ? { ...f, castShadow: null } : f, this.detail);
     const res: Bindings = {
       ...tex,
       order,
       ranges: this.draws.ranges,
-      uShadowMap: models.shadow ?? tex.blank,
+      uShadowMap: shadow ?? tex.blank,
       uDepth: tex.blank,
       uGauss: tex.blank,
       uAO: tex.blank,
@@ -279,7 +282,9 @@ export class WebGPURenderer {
       res.order = compact.order;
       this.draws.strokes(p.encoder, tex.uSplats as GPUTextureView, compact.order, compact.total, parts.length);
     }
-    const depth = models.depth ?? (marks ? p.target('opaque marks', f.width, f.height, 'depth24plus') : undefined);
+    const depth =
+      models.depth ??
+      (marks || models.unplaced.length ? p.target('opaque marks', f.width, f.height, 'depth24plus') : undefined);
     const mode = ftb ? 'under' : 'over';
     const dabs = tips.dabs || tips.finish || tips.list.some((b) => b.dualBrush);
     const simple = strokeFeatures(tips).every((feature) =>
@@ -335,6 +340,7 @@ export class WebGPURenderer {
         bind(pass);
         this.draws.draw(pass, 4 + parts.length + i);
       }
+    for (const own of models.unplaced) own.draw?.(pass);
     pass.end();
     return whole;
   }
@@ -354,6 +360,7 @@ export class WebGPURenderer {
     }
     const low = p.target('scene', w, h);
     const hasScene = !!this.sort || this.layers.length > 0;
+    if (!hasScene) this.models.dispose();
     const gaps = hasScene && (f.fill?.gaps ?? 0) * f.pxScale >= 2;
     const paper = (under: boolean) =>
       p.screen(

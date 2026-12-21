@@ -1,3 +1,5 @@
+import type { WebGPULayerSplats } from '../layers';
+import { TEX_WIDTH } from '../pack';
 import type { FrameParams } from '../renderer';
 import type { WebGPUModel } from './models';
 import type { Bindings, Pipeline, Uniforms } from './pipeline';
@@ -6,8 +8,8 @@ import { Textures } from './textures';
 
 type Samples = NonNullable<WebGPUModel['pseudo']>;
 
-/** The character has its own sorted set of splats. Its surface points
- * follow the same bones as the triangles and sample their depth prepass. */
+/** A layer's independently sorted strokes. The skinned character generates
+ * its own packed texture, while native layers lend us theirs for the frame. */
 export class Pseudo {
   private t: Textures;
   private buffers: GPUBuffer[] = [];
@@ -15,10 +17,11 @@ export class Pseudo {
   private ranges: GPUBuffer;
   private seen = false;
   private count = 0;
+  private source?: GPUTexture;
 
   constructor(
     private d: GPUDevice,
-    points: Samples
+    points?: Samples
   ) {
     const t = (this.t = new Textures(d, () => {}, false));
     const upload = (data: Float32Array | Uint32Array) => {
@@ -27,10 +30,52 @@ export class Pseudo {
       this.buffers.push(b);
       return b;
     };
-    t.views.samples = upload(points.samples);
-    t.views.weights = upload(points.weights);
-    t.views.bones = upload(new Uint32Array(points.bones));
+    if (points) {
+      t.views.samples = upload(points.samples);
+      t.views.weights = upload(points.weights);
+      t.views.bones = upload(new Uint32Array(points.bones));
+    }
     this.ranges = upload(new Uint32Array(2));
+  }
+
+  private prepare(n: number, fast: boolean, source?: GPUTexture) {
+    const t = this.t,
+      tex = t.views;
+    if (n !== this.count) {
+      this.sort?.dispose();
+      const h = Math.ceil(n / 1024);
+      const usage = GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING;
+      if (source) tex.packed = source.createView();
+      else t.put('packed', TEX_WIDTH, h, 'rgba32uint', 1, 1, '2d', usage);
+      for (const key of ['uStroke0', 'uStroke1', 'old', 'new'])
+        t.put(key, 1024, h, key.startsWith('u') ? 'rgba32uint' : 'rg32uint', 1, 1, '2d', usage);
+      this.sort = new RadixSort(this.d, n, tex.packed as GPUTextureView, fast);
+      this.d.queue.writeBuffer(this.ranges, 0, new Uint32Array([0, n]));
+      this.count = n;
+      this.seen = false;
+    } else if (source && this.source !== source) {
+      tex.packed = source.createView();
+      this.sort!.setTexture(tex.packed);
+    }
+    this.source = source;
+  }
+
+  use(p: Pipeline, f: FrameParams, { texture, count }: WebGPULayerSplats, fast: boolean) {
+    if (
+      texture.format !== 'rgba32uint' ||
+      texture.width !== TEX_WIDTH ||
+      texture.dimension !== '2d' ||
+      texture.depthOrArrayLayers !== 1 ||
+      texture.sampleCount !== 1 ||
+      !(texture.usage & GPUTextureUsage.TEXTURE_BINDING) ||
+      !Number.isSafeInteger(count) ||
+      count <= 0 ||
+      count > (texture.height * TEX_WIDTH) / 2 ||
+      count * 8 > this.d.limits.maxStorageBufferBindingSize
+    )
+      throw Error('sploot: invalid packed WebGPU layer texture or splat count');
+    this.prepare(count, fast, texture);
+    this.sort!.sort(p.encoder, f.view, null, p.timer);
   }
 
   generate(
@@ -45,18 +90,7 @@ export class Pseudo {
     const t = this.t,
       tex = t.views;
     const n = points.passes.reduce((s, x) => s + x.uCount, 0);
-    if (n !== this.count) {
-      this.sort?.dispose();
-      const h = Math.ceil(n / 1024);
-      const usage = GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING;
-      t.put('packed', 2048, h, 'rgba32uint', 1, 1, '2d', usage);
-      for (const key of ['uStroke0', 'uStroke1', 'old', 'new'])
-        t.put(key, 1024, h, key.startsWith('u') ? 'rgba32uint' : 'rg32uint', 1, 1, '2d', usage);
-      this.sort = new RadixSort(this.d, n, tex.packed as GPUTextureView, fast);
-      this.d.queue.writeBuffer(this.ranges, 0, new Uint32Array([0, n]));
-      this.count = n;
-      this.seen = false;
-    }
+    this.prepare(n, fast);
     let base = 0;
     for (const pass of points.passes) {
       p.compute(

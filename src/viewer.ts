@@ -271,6 +271,10 @@ export class SplootViewer {
   get backend() {
     return 'gl' in this.renderer ? 'webgl2' : 'webgpu';
   }
+  /** Borrow this viewer's device for textures and custom draws. It changes after device loss. */
+  get gpuDevice(): GPUDevice | null {
+    return 'device' in this.renderer ? this.renderer.device : null;
+  }
   private sorter: DepthSorter;
   private data: SplatData | null = null;
   /**
@@ -504,7 +508,7 @@ export class SplootViewer {
   async load(src: string | Blob | ArrayBuffer, opts: LoadOptions = {}): Promise<SplatData> {
     return this.replaceScene({ ...opts, cleanup: opts.cleanup ?? true }, async signal => {
       if (typeof src === 'string') return loadSplatUrl(src, opts.onProgress, signal,
-        { ...opts, capacity: this.gpuMaxSplats, maxSplats: Math.min(opts.maxSplats ?? 1.5e6, this.gpuMaxSplats) });
+        { ...opts, device: this.gpuDevice, capacity: this.gpuMaxSplats, maxSplats: Math.min(opts.maxSplats ?? 1.5e6, this.gpuMaxSplats) });
       if (src instanceof ArrayBuffer) return parseSplatBuffer(src);
       return parseSplatBuffer(await src.arrayBuffer(), (src as File).name ?? '');
     });
@@ -935,7 +939,7 @@ export class SplootViewer {
     this.layerChanged();
   }
 
-  /** Stop drawing `layer`, and free its GL resources. */
+  /** Stop drawing `layer`, and free its resources. */
   removeLayer(layer: Layer) {
     const i = this.layers.indexOf(layer);
     if (i < 0) return;
@@ -1463,6 +1467,8 @@ export class SplootViewer {
       if (this.disposed || this.renderer !== renderer) return;
       this.contextLost = true;
       for (const layer of this.layers) layer.contextLost?.();
+      // Textures from the previous device cannot be bound after recovery.
+      if (this.castShadow?.map instanceof GPUTexture) this.castShadow = null;
       const next = await requestWebGPU();
       if (!next) throw Error('sploot: lost WebGPU device, reload to retry. ' + info.message);
       renderer.dispose();

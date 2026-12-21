@@ -17,6 +17,8 @@ import type { SplatData } from '../types';
  * base colour.
  */
 export interface SogOptions {
+  /** Reuse a WebGPU device to unpack WebP pixels. Omit for automatic selection, null for WebGL2. */
+  device?: GPUDevice | null;
   /**
    * Level of detail for a streamed SOG: 0 is the finest. By default the finest
    * level with at most `maxSplats` splats.
@@ -61,11 +63,30 @@ interface LodMeta {
 export const isSogUrl = (url: string) => /(^|\/)(lod-)?meta\.json(\?|#|$)/i.test(url);
 
 export async function loadSogUrl(url: string, opts: SogOptions = {}): Promise<SplatData> {
+  opts.signal?.throwIfAborted();
+  // A viewer lends us its device. Standalone loads share one device across
+  // all chunks of this scene and release it as soon as the load finishes.
+  let device = opts.device;
+  if (device === undefined && typeof navigator !== 'undefined' && navigator.gpu) {
+    try {
+      device = await (await navigator.gpu.requestAdapter())?.requestDevice();
+    } catch {
+      // A browser may expose navigator.gpu without a usable adapter.
+    }
+  }
+  try {
+    return await loadScene(url, opts, device);
+  } finally {
+    if (!opts.device) device?.destroy();
+  }
+}
+
+async function loadScene(url: string, opts: SogOptions, device?: GPUDevice | null): Promise<SplatData> {
   const progress = new Progress(opts.onProgress);
   const json = (await (await get(url, opts.signal)).json()) as SogMeta | LodMeta;
   if (!('filenames' in json)) {
     const data = allocate(json.count, opts.capacity);
-    await decodePart(url, json, data, 0, progress, opts.signal);
+    await decodePart(url, json, data, 0, progress, device, opts.signal);
     return data;
   }
 
@@ -113,7 +134,7 @@ export async function loadSogUrl(url: string, opts: SogOptions = {}): Promise<Sp
       return start;
     });
     const data = allocate(count, opts.capacity);
-    await eachPart(i => decodePart(urls[i], manifests[i], data, offsets[i], progress, signal));
+    await eachPart(i => decodePart(urls[i], manifests[i], data, offsets[i], progress, device, signal));
     if (names.length > files.size) data.environment = manifests[files.size].count;
     return data;
   } finally {
@@ -127,9 +148,9 @@ function pickLevel(counts: number[], max: number) {
 }
 
 async function decodePart(metaUrl: string, meta: SogMeta, data: SplatData, start: number,
-  progress: Progress, signal?: AbortSignal) {
+  progress: Progress, device?: GPUDevice | null, signal?: AbortSignal) {
   const base = new URL(metaUrl, location.href);
-  const tex = (name: string) => fetchPixels(new URL(name, base).href, progress, signal);
+  const tex = (name: string) => fetchPixels(new URL(name, base).href, progress, device, signal);
   const [ml, mu, q, s, c] = await Promise.all([
     tex(meta.means.files[0]),
     tex(meta.means.files[1]),
@@ -252,7 +273,7 @@ class Progress {
   }
 }
 
-async function fetchPixels(url: string, progress: Progress, signal?: AbortSignal): Promise<Uint8Array> {
+async function fetchPixels(url: string, progress: Progress, device?: GPUDevice | null, signal?: AbortSignal): Promise<Uint8Array> {
   const res = await get(url, signal);
   const total = Number(res.headers.get('content-length')) || 0;
   let blob: Blob;
@@ -273,17 +294,47 @@ async function fetchPixels(url: string, progress: Progress, signal?: AbortSignal
   }
   const bmp = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
   try {
-    return readPixels(bmp);
+    signal?.throwIfAborted();
+    return device ? await gpuPixels(device, bmp) : glPixels(bmp);
   } finally {
     bmp.close();
   }
 }
 
-// A 2D canvas stores premultiplied colour, which would wreck the colour of
-// faint splats (opacity lives in the alpha channel), so pixels are read back
-// through WebGL with premultiplication and colour conversion off.
+// SOG stores data in all four channels, even when alpha is zero. Copy the
+// unpremultiplied bitmap directly, avoiding the rounding of a 2D canvas.
+async function gpuPixels(device: GPUDevice, bmp: ImageBitmap): Promise<Uint8Array> {
+  const { width, height } = bmp;
+  const row = width * 4;
+  const bytesPerRow = Math.ceil(row / 256) * 256;
+  const size = bytesPerRow * height;
+  if (Math.max(width, height) > device.limits.maxTextureDimension2D || size > device.limits.maxBufferSize)
+    throw Error('sploot: SOG texture exceeds the WebGPU device limits');
+  const texture = device.createTexture({
+    size: [width, height], format: 'rgba8unorm',
+    usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+  });
+  const buffer = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  try {
+    device.queue.copyExternalImageToTexture({ source: bmp }, { texture, premultipliedAlpha: false }, [width, height]);
+    const encoder = device.createCommandEncoder();
+    encoder.copyTextureToBuffer({ texture }, { buffer, bytesPerRow }, [width, height]);
+    device.queue.submit([encoder.finish()]);
+    await buffer.mapAsync(GPUMapMode.READ);
+    const padded = new Uint8Array(buffer.getMappedRange());
+    if (row === bytesPerRow) return padded.slice();
+    const bytes = new Uint8Array(row * height);
+    for (let y = 0; y < height; ++y) bytes.set(padded.subarray(y * bytesPerRow, y * bytesPerRow + row), y * row);
+    return bytes;
+  } finally {
+    buffer.destroy();
+    texture.destroy();
+  }
+}
+
+// Keep the same unpremultiplied byte layout in the WebGL2 viewer.
 let glCache: WebGL2RenderingContext | null = null;
-function readPixels(bmp: ImageBitmap): Uint8Array {
+function glPixels(bmp: ImageBitmap): Uint8Array {
   const gl = (glCache ??= new OffscreenCanvas(1, 1).getContext('webgl2') as WebGL2RenderingContext | null);
   if (!gl) throw new Error('sploot: WebGL2 is needed to decode SOG textures');
   const tex = gl.createTexture();
