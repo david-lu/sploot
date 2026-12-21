@@ -56,6 +56,7 @@ export class WebGPURenderer {
   private drawCount = 0;
   private seen = false;
   private covarianceRows = 0;
+  private gaussianKey?: (number | Uint8Array | undefined)[];
   private swap = 0;
   private frame = 0;
 
@@ -104,13 +105,16 @@ export class WebGPURenderer {
     this.textures.lutSize = lut ? size : 0;
   }
   setDetailSplats(ids: Uint16Array | null) {
+    this.gaussianKey = undefined;
     this.detail = !!ids;
     this.textures.detail('uDetail', ids);
   }
   setDetailWeights(w: Float32Array) {
+    this.gaussianKey = undefined;
     this.textures.detail('uDetailW', w);
   }
   setSplats(packed: PackedSplats, count: number, back?: Uint8Array | null) {
+    this.gaussianKey = undefined;
     this.dabs?.dispose();
     this.dabs = undefined;
     this.sort?.dispose();
@@ -148,10 +152,12 @@ export class WebGPURenderer {
     return n > 0 && n <= this.maxSplats;
   }
   sortOnGPU(view: Float32Array, layers: SortLayers) {
+    this.gaussianKey = undefined;
     this.pending = { view, layers };
     this.drawCount = this.count;
   }
   setOrder(indices: Uint32Array) {
+    this.gaussianKey = undefined;
     if (!this.sort) return;
     this.pending = null;
     this.sortedView = null;
@@ -170,7 +176,29 @@ export class WebGPURenderer {
     pass.end();
   }
 
-  private gaussian(f: FrameParams, tips: BrushTips, values: Uniforms, res: Bindings, marks: boolean, underpaint: boolean) {
+  // Stroke animation and occlusion history change without affecting the
+  // Gaussian image. Snapshot the matrix values since callers may mutate
+  // them in place. A live shadow map can change even with a fixed camera.
+  private reuseGaussians(f: FrameParams, tips: BrushTips, underpaint: boolean) {
+    const prev = this.gaussianKey;
+    if (f.castShadow || f.seeThrough) {
+      this.gaussianKey = undefined;
+      return false;
+    }
+    const b = f.brush;
+    const key = [
+      ...f.view, ...f.proj, f.width, f.height, f.pxScale,
+      tips.tip[0], tips.tip[1], Math.max(b.minWidth, b.maxWidth), b.maxLength,
+      f.volumetric?.data, f.volumetric?.scale, +underpaint, +this.gaussiansFrontToBack, +this.sortLayered,
+    ];
+    this.gaussianKey = key;
+    return !!prev && key.every((x, i) => x === prev[i]);
+  }
+
+  private gaussian(
+    f: FrameParams, tips: BrushTips, values: Uniforms, res: Bindings,
+    marks: boolean, underpaint: boolean, reuse: boolean
+  ) {
     const p = this.p;
     const w = Math.max(1, Math.round(f.width / f.pxScale / 2)),
       h = Math.max(1, Math.round(f.height / f.pxScale / 2));
@@ -187,36 +215,39 @@ export class WebGPURenderer {
       this.covarianceRows = rows;
     }
     res.uCovariance = this.textures.views.uCovariance;
-    res.uCentres = res.history;
-    res.gaussianExtra = this.compact!.order;
-    const scale = w / f.width;
-    const exact = h / f.height === scale && Number.isInteger(Math.log2(scale));
-    p.compute('ellipses', {
-      ...values,
-      uCount: this.count,
-      uFullFocal: [(f.proj[0] * f.width) / 2, (f.proj[5] * f.height) / 2],
-      uFocal: [(f.proj[0] * w) / 2, (f.proj[5] * h) / 2],
-      uExactScale: exact ? scale : 0,
-      uBlur: 1,
-      uThickness: tips.tip[0],
-      uLength: tips.tip[1],
-      uMaxWidth: Math.max(b.minWidth, b.maxWidth) * k,
-      uMaxLength: b.maxLength * k,
-    }, res, 8, rows);
-    const bind = p.render(
-      underpaint ? 'gaussWhole' : 'gauss',
-      targets.map((t) => t.tex.format),
-      { uDrawCount: this.drawCount, uReverse: +this.gaussiansFrontToBack, uViewport: [w, h] },
-      res,
-      this.gaussiansFrontToBack ? 'under' : 'over',
-      depth ? 'test' : undefined
-    );
-    for (let i = 0; i < (depth ? 4 : 1); i++) {
-      if (i && depth) this.mark(depth, targets[1]);
-      const pass = p.pass(targets, i > 0, depth, i === 0);
-      bind(pass);
-      this.draws.draw(pass, i);
-      pass.end();
+    if (!reuse) {
+      res.uCentres = res.history;
+      res.gaussianExtra = this.compact!.order;
+      const scale = w / f.width;
+      const exact = h / f.height === scale && Number.isInteger(Math.log2(scale));
+      p.compute('ellipses', {
+        ...values,
+        uCount: this.count,
+        uFullFocal: [(f.proj[0] * f.width) / 2, (f.proj[5] * f.height) / 2],
+        uFocal: [(f.proj[0] * w) / 2, (f.proj[5] * h) / 2],
+        uExactScale: exact ? scale : 0,
+        uViewport: [w, h],
+        uBlur: 1,
+        uThickness: tips.tip[0],
+        uLength: tips.tip[1],
+        uMaxWidth: Math.max(b.minWidth, b.maxWidth) * k,
+        uMaxLength: b.maxLength * k,
+      }, res, 8, rows);
+      const bind = p.render(
+        underpaint ? 'gaussWhole' : 'gauss',
+        targets.map((t) => t.tex.format),
+        { uDrawCount: this.drawCount, uReverse: +this.gaussiansFrontToBack, uViewport: [w, h] },
+        res,
+        this.gaussiansFrontToBack ? 'under' : 'over',
+        depth ? 'test' : undefined
+      );
+      for (let i = 0; i < (depth ? 4 : 1); i++) {
+        if (i && depth) this.mark(depth, targets[1]);
+        const pass = p.pass(targets, i > 0, depth, i === 0);
+        bind(pass);
+        this.draws.draw(pass, i);
+        pass.end();
+      }
     }
     res.uDepth = targets[0].view;
     res.uGauss = targets[1].view;
@@ -251,6 +282,9 @@ export class WebGPURenderer {
     const trim = !!last && [2, 6, 10, 14].every((i) => last[i] === f.view[i]);
     const underpaint = gaps && !!f.fill?.backfill;
     const gaussian = sampling || underpaint;
+    // Unused targets are released on submit, so reuse only consecutive frames.
+    if (!order || !gaussian) this.gaussianKey = undefined;
+    const reuse = !!order && gaussian && this.reuseGaussians(f, tips, underpaint);
     // The interleaved character benefits from more frequent opaque marks.
     // For plain scenes four passes save full-screen reads and writes.
     const batches = marks ? (parts.length ? 8 : 4) : 1;
@@ -264,7 +298,7 @@ export class WebGPURenderer {
         this.sortLayered,
         ftb,
         batches,
-        gaussian ? { order, live: this.sort!.live, trim, reverse: this.gaussiansFrontToBack, marks: gaussMarks } : null
+        gaussian && !reuse ? { order, live: this.sort!.live, trim, reverse: this.gaussiansFrontToBack, marks: gaussMarks } : null
       );
     const map = f.castShadow?.map;
     const shadow = map instanceof GPUTexture ? externalShadow(p, map) : models.shadow;
@@ -282,7 +316,7 @@ export class WebGPURenderer {
       stroke1: tex.uStroke1,
       history: tex.new,
     };
-    const whole = order && gaussian ? this.gaussian(f, tips, values, res, gaussMarks, underpaint) : undefined;
+    const whole = order && gaussian ? this.gaussian(f, tips, values, res, gaussMarks, underpaint, reuse) : undefined;
     if (order) {
       p.compute(
         gaussian ? 'projectShared' : 'project',

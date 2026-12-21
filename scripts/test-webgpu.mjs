@@ -438,8 +438,29 @@ async function check(page, url) {
     const sharp = await pixels(v);
     if (v.renderer.p.targets.has('whole')) throw Error('Unused underpaint target');
     checks.charcoal = await delta();
+    // Stationary repaints can reuse the Gaussian pass. A translation
+    // changes its projection even without triggering a new depth sort.
+    const pipeline = v.renderer.p;
+    const compute = pipeline.compute;
+    let projections = 0;
+    pipeline.compute = function (name, ...args) {
+      if (name === 'ellipses') projections++;
+      return compute.call(this, name, ...args);
+    };
+    const repeat = await pixels(v);
+    if (projections || repeat.some((c, i) => Math.abs(c - sharp[i]) > 1))
+      throw Error('Stationary Gaussian reuse failed');
+    v.controls.set({ distance: home.distance * 0.8 });
+    const closer = await pixels(v);
+    if (!projections || !closer.some((c, i) => Math.abs(c - sharp[i]) > 8))
+      throw Error('Camera movement left the Gaussian image stale');
+    v.controls.set(home);
+    await pixels(v);
+    projections = 0;
     v.setVolumetric({ enabled: true, range: 10, keys: [key(0, 0), key(0.8, 0), key(1, 1)] });
     const full = await pixels(v);
+    pipeline.compute = compute;
+    if (!projections) throw Error('Volumetric change left the Gaussian image stale');
     if (full.some((c, i) => Math.abs(c - sharp[i]) > 1)) throw Error('Sharp scan changed stroke coverage');
     for (const viewer of [ref, v]) {
       viewer.setVolumetric({ enabled: true, range: 4.45, keys: [key(0, 0.12), key(1, 0.06)] });

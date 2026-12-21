@@ -96,7 +96,11 @@ export function fillGaps(p: Pipeline, f: FrameParams, paint: Target, out: Target
   const layer = paint.view;
   let near = layer,
     mask = layer;
-  p.mipmaps(paint.tex);
+  const radius = r * clamp(b.spread ?? 1, 0.25, 3);
+  // The two tent filters sample log2(radius) with trilinear filtering.
+  // Enclosure uses level 2. Background blending can search farther out.
+  const last = blend ? paint.tex.mipLevelCount - 1 : Math.max(2, Math.ceil(Math.log2(Math.max(r, radius))));
+  p.mipmaps(paint.tex, last);
   if (blend || b.enclosedOnly) {
     const seeds = p.target('seeds', w, h, 'rgba16sint');
     let a = seeds,
@@ -133,8 +137,8 @@ export function fillGaps(p: Pipeline, f: FrameParams, paint: Target, out: Target
       uEnclosed: +!!b.enclosedOnly,
       uGap: r,
       uSoft: clamp(b.softness ?? 0),
-      uR: r * clamp(b.spread ?? 1, 0.25, 3),
-      uMaxLevel: paint.tex.mipLevelCount - 1,
+      uR: radius,
+      uMaxLevel: Math.min(last, paint.tex.mipLevelCount - 1),
       uOpacity: clamp(b.opacity ?? 1),
       uTexture: clamp(b.texture ?? 0),
       uPx: f.pxScale,

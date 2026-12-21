@@ -43,7 +43,14 @@ ${ellipse}
   vec2 radii = min(3.0 * sqrt(vec2(l1, l2)), vec2(1024.0));
   imageStore(axesOut, pixel, floatBitsToUint(vec4(major, radii)));
   imageStore(colorOut, pixel, floatBitsToUint(vec4(vColor,alpha)));
-  imageStore(centreOut, pixel, uvec4(floatBitsToUint(clip.xy/clip.w),0u,0u));
+  vec2 centre = clip.xy / clip.w;
+  imageStore(centreOut, pixel, uvec4(floatBitsToUint(centre),0u,0u));
+  // Each rotated axis can extend by at most its radius in either
+  // direction. Leave a pixel for rounding at the viewport boundary.
+  // Keep the projection and its rounding intact above, but leave the
+  // draw token zero so all four vertices skip their attribute fetches.
+  vec2 limit = vec2(1.0) + (radii.x + radii.y + 1.0) * 2.0 / uViewport;
+  if (any(greaterThan(abs(centre), limit))) return;
   extra[i] = uvec2(floatBitsToUint(whole),uint(vBack));
 }`;
   const vertex = `

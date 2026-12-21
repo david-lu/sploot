@@ -260,9 +260,9 @@ export class Pipeline {
     pass.end();
   }
 
-  mipmaps(tex: GPUTexture) {
+  mipmaps(tex: GPUTexture, last = tex.mipLevelCount - 1) {
     for (let layer = 0; layer < tex.depthOrArrayLayers; layer++)
-      for (let m = 1; m < tex.mipLevelCount; m++)
+      for (let m = 1; m <= last && m < tex.mipLevelCount; m++)
         this.screen('blit', level(tex, m, layer), {}, { image: level(tex, m - 1, layer).view });
   }
 
