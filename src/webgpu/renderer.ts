@@ -9,6 +9,7 @@ import { RadixSort, type SortLayers } from './radix';
 import { Pipeline, type Bindings, type Target, type Uniforms } from './pipeline';
 import { Compact } from './compact';
 import { Draws } from './draws';
+import { Dabs } from './dabs';
 import { Textures } from './textures';
 import { common, projection, surface, fillGaps } from './frame';
 import { WebGPUTimer } from './timer';
@@ -21,6 +22,7 @@ const brushSet = [families.oil, families.sweep, families.dry, families.dab, fami
 const pencilSet = [layout.pencil.families.line, layout.pencil.families.scratch].flat();
 
 export class WebGPURenderer {
+  private dabs?: Dabs;
   readonly context: GPUCanvasContext;
   readonly maxSplats: number;
   readonly maxSkyWidth = 4096;
@@ -53,6 +55,7 @@ export class WebGPURenderer {
   private count = 0;
   private drawCount = 0;
   private seen = false;
+  private covarianceRows = 0;
   private swap = 0;
   private frame = 0;
 
@@ -108,6 +111,8 @@ export class WebGPURenderer {
     this.textures.detail('uDetailW', w);
   }
   setSplats(packed: PackedSplats, count: number, back?: Uint8Array | null) {
+    this.dabs?.dispose();
+    this.dabs = undefined;
     this.sort?.dispose();
     this.compact?.dispose();
     this.compact = undefined;
@@ -126,13 +131,14 @@ export class WebGPURenderer {
     const usage = GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING;
     for (const key of ['uStroke0', 'uStroke1', 'old', 'new'])
       t.put(key, 1024, h, key.startsWith('u') ? 'rgba32uint' : 'rg32uint', 1, 1, '2d', usage);
-    this.sort = new RadixSort(this.device, count, splats.createView(), this.fast);
+    this.sort = new RadixSort(this.device, count, splats.createView(), this.fast, true);
     this.compact = new Compact(
       this.device,
       count,
       this.draws.params,
       this.sort.order,
-      t.views.uStroke1 as GPUTextureView
+      t.views.uStroke1 as GPUTextureView,
+      this.sort.live
     );
     const order = new Uint32Array(count * 2);
     for (let i = 0; i < count; i++) order[i * 2] = i;
@@ -149,6 +155,7 @@ export class WebGPURenderer {
     if (!this.sort) return;
     this.pending = null;
     this.sortedView = null;
+    this.sort.restoreCount();
     this.drawCount = Math.min(indices.length, this.count);
     const pairs = new Uint32Array(this.drawCount * 2);
     for (let i = 0; i < this.drawCount; i++) pairs[i * 2] = indices[i];
@@ -163,29 +170,43 @@ export class WebGPURenderer {
     pass.end();
   }
 
-  private gaussian(f: FrameParams, tips: BrushTips, values: Uniforms, res: Bindings, marks: boolean) {
+  private gaussian(f: FrameParams, tips: BrushTips, values: Uniforms, res: Bindings, marks: boolean, underpaint: boolean) {
     const p = this.p;
     const w = Math.max(1, Math.round(f.width / f.pxScale / 2)),
       h = Math.max(1, Math.round(f.height / f.pxScale / 2));
-    const targets = ['moments', 'colour', 'whole'].map((name) => p.target(name, w, h));
+    const targets = [p.target('moments', w, h), p.target('colour', w, h)];
+    // Only gap underpainting samples the unfaded Gaussian image.
+    if (underpaint) targets.push(p.target('whole', w, h));
     const depth = marks ? p.target('gaussian marks', w, h, 'depth24plus') : undefined;
     const k = (f.pxScale * w) / f.width,
       b = f.brush;
+    const rows = Math.ceil(this.count / 1024);
+    if (rows !== this.covarianceRows) {
+      this.textures.put('uCovariance', 1024, rows, 'rgba32uint', 1, 1, '2d',
+        GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING);
+      this.covarianceRows = rows;
+    }
+    res.uCovariance = this.textures.views.uCovariance;
+    res.uCentres = res.history;
+    res.gaussianExtra = this.compact!.order;
+    const scale = w / f.width;
+    const exact = h / f.height === scale && Number.isInteger(Math.log2(scale));
+    p.compute('ellipses', {
+      ...values,
+      uCount: this.count,
+      uFullFocal: [(f.proj[0] * f.width) / 2, (f.proj[5] * f.height) / 2],
+      uFocal: [(f.proj[0] * w) / 2, (f.proj[5] * h) / 2],
+      uExactScale: exact ? scale : 0,
+      uBlur: 1,
+      uThickness: tips.tip[0],
+      uLength: tips.tip[1],
+      uMaxWidth: Math.max(b.minWidth, b.maxWidth) * k,
+      uMaxLength: b.maxLength * k,
+    }, res, 8, rows);
     const bind = p.render(
-      'gauss',
+      underpaint ? 'gaussWhole' : 'gauss',
       targets.map((t) => t.tex.format),
-      {
-        ...values,
-        uFocal: [(f.proj[0] * w) / 2, (f.proj[5] * h) / 2],
-        uViewport: [w, h],
-        uDrawCount: this.drawCount,
-        uBlur: 1,
-        uThickness: tips.tip[0],
-        uLength: tips.tip[1],
-        uMaxWidth: Math.max(b.minWidth, b.maxWidth) * k,
-        uMaxLength: b.maxLength * k,
-        uReverse: +this.gaussiansFrontToBack,
-      },
+      { uDrawCount: this.drawCount, uReverse: +this.gaussiansFrontToBack, uViewport: [w, h] },
       res,
       this.gaussiansFrontToBack ? 'under' : 'over',
       depth ? 'test' : undefined
@@ -208,7 +229,7 @@ export class WebGPURenderer {
       res.uAO = b.view;
       values.uAOStrength = Math.min(1, f.ao.strength);
     }
-    return targets[2].view;
+    return targets[2]?.view;
   }
 
   private scene(f: FrameParams, target: Target, gaps: boolean) {
@@ -228,7 +249,8 @@ export class WebGPURenderer {
     // Never trim an old order during translation or a sub-threshold turn.
     const last = this.sortedView;
     const trim = !!last && [2, 6, 10, 14].every((i) => last[i] === f.view[i]);
-    const gaussian = sampling || (gaps && f.fill?.backfill);
+    const underpaint = gaps && !!f.fill?.backfill;
+    const gaussian = sampling || underpaint;
     // The interleaved character benefits from more frequent opaque marks.
     // For plain scenes four passes save full-screen reads and writes.
     const batches = marks ? (parts.length ? 8 : 4) : 1;
@@ -242,7 +264,7 @@ export class WebGPURenderer {
         this.sortLayered,
         ftb,
         batches,
-        gaussian ? { order, trim, reverse: this.gaussiansFrontToBack, marks: gaussMarks } : null
+        gaussian ? { order, live: this.sort!.live, trim, reverse: this.gaussiansFrontToBack, marks: gaussMarks } : null
       );
     const map = f.castShadow?.map;
     const shadow = map instanceof GPUTexture ? externalShadow(p, map) : models.shadow;
@@ -260,10 +282,10 @@ export class WebGPURenderer {
       stroke1: tex.uStroke1,
       history: tex.new,
     };
-    const whole = order && gaussian ? this.gaussian(f, tips, values, res, gaussMarks) : undefined;
+    const whole = order && gaussian ? this.gaussian(f, tips, values, res, gaussMarks, underpaint) : undefined;
     if (order) {
       p.compute(
-        'project',
+        gaussian ? 'projectShared' : 'project',
         {
           ...values,
           ...projection(f, tips, this.jitterByColour),
@@ -278,7 +300,7 @@ export class WebGPURenderer {
       [tex.old, tex.new] = [tex.new, tex.old];
       this.seen = sampling;
       const compact = this.compact!;
-      compact.run(p.encoder, this.drawCount, this.timer);
+      compact.run(p.encoder, this.drawCount, this.timer, this.sort!.culled ? this.sort!.indirect : undefined);
       res.order = compact.order;
       this.draws.strokes(p.encoder, tex.uSplats as GPUTextureView, compact.order, compact.total, parts.length);
     }
@@ -296,7 +318,9 @@ export class WebGPURenderer {
       (this.slimVaryings && base !== 'dabs' ? 'Slim' : '') +
       (!this.textureDerivatives && base !== 'splat' ? 'Pixel' : '');
     if (!programs[variant]) void this.prepareVariants();
-    const shader = programs[variant] ? variant : base;
+    // A custom frame may omit the blur flag. Keep full sampling in that case.
+    const sharp = !f.volumetric || f.volumetric.blur === false;
+    const shader = variant === 'scan' && sharp ? 'scanSharp' : programs[variant] ? variant : base;
     const stroke = {
       ...tips.stroke,
       uBrushSet: brushSet,
@@ -308,6 +332,19 @@ export class WebGPURenderer {
       uViewport: [f.width / 2, f.height / 2],
       uReverse: +ftb,
     };
+    res.dabIDs = res.order;
+    if (order && base === 'dabs' && tips.copies > 1 && tips.copies <= 16 && this.count <= 0x10000000) {
+      const compact = this.compact!;
+      this.dabs ??= new Dabs(
+        this.device,
+        this.sort!,
+        compact.order,
+        this.draws.ranges,
+        this.draws.packets,
+        compact.total
+      );
+      this.dabs.run(p, stroke, res, 4, parts.length + batches);
+    }
     const bind = order && p.render(shader, [target.tex.format], stroke, res, mode, depth ? 'test' : undefined);
     for (const [set, own] of models.sets) {
       const ownTips = brushTips(f.brush, false);
@@ -357,6 +394,11 @@ export class WebGPURenderer {
       this.sort.sort(p.encoder, this.pending.view, this.pending.layers, this.timer);
       this.sortedView = this.pending.view.slice();
       this.pending = null;
+    } else if (this.sort?.culled && this.sortedView && [2, 6, 10, 14].some(i => this.sortedView![i] !== f.view[i])) {
+      // Translation and sub-threshold turns normally reuse the previous order.
+      // Restore its missing suffix once, using the original axis to keep ties,
+      // until the next actual resort supplies a new eye plane.
+      this.sort.sort(p.encoder, this.sortedView, null, this.timer, false);
     }
     const low = p.target('scene', w, h);
     const hasScene = !!this.sort || this.layers.length > 0;
@@ -424,6 +466,8 @@ export class WebGPURenderer {
       });
   }
   dispose() {
+    this.dabs?.dispose();
+    this.dabs = undefined;
     this.sort?.dispose();
     this.compact?.dispose();
     this.compact = undefined;

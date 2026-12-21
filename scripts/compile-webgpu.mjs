@@ -1,3 +1,5 @@
+import { dabPlan, dabVertex } from './webgpu-dabs.mjs';
+import { projectionSources } from './webgpu-projection.mjs';
 // Generate WGSL offline. The browser never ships a compiler. Both renderers
 // use the same brush equations, rules, scan sampling and character paint.
 import { readFileSync, writeFileSync, mkdtempSync, rmSync, mkdirSync } from 'node:fs';
@@ -88,6 +90,10 @@ function program(label, sources, defines = []) {
       .replace(/unpack8/g, 'unpackColor8')
       .replace(/^#version.*|^precision .*;|\/\/.*$/gm, '')
       .replace(/\b(highp|mediump|lowp)\s+/g, '');
+    if (stage === 'vertex' && defines.includes('S_DABS')) {
+      resources += bind('dabIDs', 'readonly buffer Dabs { uint dabIDs[]; }');
+      src = dabVertex(src);
+    }
     if (defines.includes('S_DABS')) {
       // Dabs can change colour, opacity, size and seed at each step. Retain
       // these values instead of reading the original splat in the fragment.
@@ -99,7 +105,24 @@ function program(label, sources, defines = []) {
         .replace(/\bvBlur\b/g, 'vStrength.y')
         .replace(/\bvGain\b/g, 'vStrength.z');
     }
-    if (label === 'pseudo') {
+    if (label === 'gauss' && stage === 'vertex')
+      resources += bind('gaussianExtra', 'readonly buffer Extra { uvec2 extra[]; }');
+    if (label === 'dabPlan') {
+      resources +=
+        bind('order', 'readonly buffer Sort { uvec2 order[]; }') +
+        bind('visibleCount', 'readonly buffer Visible { uint visibleCount; }') +
+        bind('plans', 'buffer Plans { uvec2 plans[]; }') +
+        bind('offsets', 'buffer Offsets { uint offsets[]; }');
+    } else if (label === 'ellipses') {
+      const image = (name, target, format = 'rgba32ui') =>
+        bind(name, 'writeonly uniform uimage2D ' + target).replace('layout(', 'layout(' + format + ',');
+      resources +=
+        image('stroke0', 'axesOut') +
+        image('stroke1', 'colorOut') +
+        image('history', 'centreOut', 'rg32ui') +
+        image('uCovariance', 'covOut') +
+        bind('gaussianExtra', 'buffer Extra { uvec2 extra[]; }');
+    } else if (label === 'pseudo') {
       // Transform feedback becomes one compute invocation per surface sample.
       resources +=
         bind('samples', 'readonly buffer Points { float point[]; }') +
@@ -238,7 +261,13 @@ const programs = {};
 const full = (name) => (programs[name] = program(name, { fragment: sploot[name + 'Frag'] }));
 try {
   programs.project = program('project', { compute: sploot.projectFrag });
-  programs.gauss = program('gauss', { vertex: sploot.occludeVert, fragment: sploot.occludeFrag });
+  programs.dabPlan = program('dabPlan', { compute: dabPlan(sploot.strokeVert) });
+  const shared = projectionSources(sploot);
+  programs.ellipses = program('ellipses', { compute: shared.prepare });
+  const gaussian = { vertex: shared.vertex, fragment: sploot.occludeFrag };
+  programs.gauss = program('gauss', gaussian, ['OMIT_UNDERPAINT']);
+  programs.gaussWhole = program('gauss', gaussian);
+  programs.projectShared = program('projectShared', { compute: shared.projection });
   const styles = [
     'S_PROCEDURAL',
     'S_GAUSS',
@@ -273,7 +302,12 @@ try {
         if (slim) flags.push('V_SLIM');
         if (!pixel && base !== 'splat') flags.push('T_DERIV');
         const target = slim || pixel ? variants : programs;
-        target[name] = program(name, { vertex: sploot.strokeVert, fragment: sploot.strokeFrag }, flags);
+        const sources = { vertex: sploot.strokeVert, fragment: sploot.strokeFrag };
+        if (name === 'scan') {
+          flags.push('SKIP_UNUSED_HALFTONE');
+          programs.scanSharp = program('scanSharp', sources, [...flags, 'SCAN_SHARP']);
+        }
+        target[name] = program(name, sources, flags);
       }
     }
   }

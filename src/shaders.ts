@@ -1256,9 +1256,15 @@ vec4 scanned() {
   vec2 uv = vec2((h & 0x100000u) != 0u ? -u : u, (h & 0x200000u) != 0u ? -v : v) * 0.5 + 0.5;
   // Blurred: a coarser mip, about vBlur px a texel; past the scan's edge
   // (its border texels have ink at coarse mips) faded out over the blur.
+#ifdef SCAN_SHARP
+  const float bias = 0.0;
+#else
   float bias = log2(1.0 + vBlur);
+#endif
   float ink = vStyle >= 9 ? texture(uRoundBrush, vec3(uv, layer), bias).r : texture(uLongBrush, vec3(uv, layer), bias).r;
+#ifndef SCAN_SHARP
   if (vBlur > 0.0) ink *= outsideFade(vec2(u, v));
+#endif
   float a = vColor.a * ink;
   if (a < 1.0 / 255.0) discard;
   return vec4(vColor.rgb * a, a);
@@ -1498,7 +1504,15 @@ vec4 textured(vec4 col) {
   vec2 q = vec2(c * p.x + s * p.y, -s * p.x + c * p.y) / pitch + start;
   vec2 qx = dFdx(q), qy = dFdy(q);
 #endif
+#ifdef SKIP_UNUSED_HALFTONE
+  // Both factors are flat across a stroke. At either endpoint the
+  // threshold contributes zero, so omit the charcoal lookup but keep
+  // the same coverage, derivatives and rounding in the blend below.
+  float t = 0.5;
+  if (!(mode == 0 && (big == 0.0 || soft == 0.5))) t = textureAt(q, qx, qy, kind);
+#else
   float t = textureAt(q, qx, qy, kind);
+#endif
   if (pattern.x > 0.5) t = 1.0 - t;
   if (pattern.y != 0.0 || pattern.z != 0.0) t = clamp((t - 0.5) * exp2(3.0 * pattern.z) + 0.5 - pattern.y, 0.0, 1.0);
   // Everything here changes gradually with the stroke's size and opacity,
@@ -1659,6 +1673,10 @@ vec4 paint() {
 }
 
 void main() {
+#ifdef SCAN_SHARP
+  // Only scanned tips, with neither volumetric blur nor dab effects.
+  fragColor = textured(paint());
+#else
 #ifdef V_SLIM
   unpackStroke();
 #endif
@@ -1687,6 +1705,7 @@ void main() {
   }
 #endif
   fragColor = textured(c);
+#endif
 }
 `;
 
@@ -1938,13 +1957,17 @@ in vec3 vColor;
 flat in int vBack;
 layout(location = 0) out vec4 oDepth;
 layout(location = 1) out vec4 oColor;
+#ifndef OMIT_UNDERPAINT
 layout(location = 2) out vec4 oWhole;
+#endif
 void main() {
   float g = exp(-0.5 * dot(vUV, vUV));
   float w = vAlpha * g;
   float ww = vWhole * g;
   if (ww < 1.0 / 255.0) discard;
+#ifndef OMIT_UNDERPAINT
   oWhole = vec4(ww * vColor, ww);
+#endif
   // The back layer (sky, background) hides nothing, but is part of the picture.
   // Moments of inverse depth: what's far away sits near 0, so a sliver of
   // distant sky behind a near surface barely moves them (in plain depth it

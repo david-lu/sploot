@@ -4,6 +4,7 @@ import type { FrameParams } from '../renderer';
 import type { WebGPUModel } from './models';
 import type { Bindings, Pipeline, Uniforms } from './pipeline';
 import { RadixSort } from './radix';
+import { Dabs } from './dabs';
 import { Textures } from './textures';
 
 type Samples = NonNullable<WebGPUModel['pseudo']>;
@@ -14,6 +15,7 @@ export class Pseudo {
   private t: Textures;
   private buffers: GPUBuffer[] = [];
   private sort?: RadixSort;
+  private dabs?: Dabs;
   private ranges: GPUBuffer;
   private seen = false;
   private count = 0;
@@ -42,6 +44,8 @@ export class Pseudo {
     const t = this.t,
       tex = t.views;
     if (n !== this.count) {
+      this.dabs?.dispose();
+      this.dabs = undefined;
       this.sort?.dispose();
       const h = Math.ceil(n / 1024);
       const usage = GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING;
@@ -109,6 +113,7 @@ export class Pseudo {
     const res = {
       ...surface,
       order: this.sort!.order,
+      dabIDs: this.sort!.order,
       ranges: this.ranges,
       uSplats: t.packed,
       uStroke0: t.uStroke0,
@@ -127,22 +132,29 @@ export class Pseudo {
     );
     this.seen = true;
     [t.new, t.old] = [t.old, t.new];
-    const bind = p.render(
-      shader,
-      ['rgba16float'],
-      { ...stroke, uDrawCount: this.count },
-      res,
-      ftb ? 'under' : 'over',
-      'test'
-    );
+    const uniforms = { ...stroke, uDrawCount: this.count };
+    const copies = Number(stroke.uCopies);
+    const useStream = shader.startsWith('dabs') && copies > 1 && copies <= 16 && this.count <= 0x10000000;
+    const stream = useStream
+      ? (this.dabs ??= new Dabs(this.d, this.sort!, this.sort!.order, this.ranges))
+      : undefined;
+    if (stream) stream.run(p, uniforms, res, 0, 1);
+    else if (this.dabs) {
+      this.d.queue.writeBuffer(this.ranges, 0, new Uint32Array([0, this.count]));
+      this.dabs.dispose();
+      this.dabs = undefined;
+    }
+    const bind = p.render(shader, ['rgba16float'], uniforms, res, ftb ? 'under' : 'over', 'test');
     return (pass: GPURenderPassEncoder, indices: GPUBuffer) => {
       bind(pass);
       pass.setIndexBuffer(indices, 'uint16');
-      pass.drawIndexed(768, Math.ceil((this.count * Number(stroke.uCopies)) / 128));
+      if (stream) pass.drawIndexedIndirect(stream.packets, 0);
+      else pass.drawIndexed(768, Math.ceil((this.count * copies) / 128));
     };
   }
 
   dispose() {
+    this.dabs?.dispose();
     this.sort?.dispose();
     this.t.dispose();
     for (const b of this.buffers) b.destroy();

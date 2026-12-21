@@ -246,7 +246,7 @@ async function check(page, url) {
   );
   await page.goto(url + 'fixture.html');
   const result = await page.evaluate(async () => {
-    const { requestWebGPU, SplootViewer, createDemoScene, MeshLayer, boxGeometry } = await import('/dist/sploot.js');
+    const { requestWebGPU, SplootViewer, createDemoScene, MeshLayer, boxGeometry, brushPresets } = await import('/dist/sploot.js');
     const { programs } = await import('/src/webgpu/programs.ts');
     const { variants } = await import('/src/webgpu/variants.ts');
     const { RadixSort } = await import('/src/webgpu/radix.ts');
@@ -416,12 +416,37 @@ async function check(page, url) {
         checks['paint' + variant] = await delta();
         for (const viewer of [ref, v])
           viewer.setBrush({
-            shape: 'splatter',
+            shape: 'splatter', rules: [],
             tip: { flow: 0.45, count: 2, scatter: 0.2, hueJitter: 0.08, texture: 'charcoal' },
           });
         checks['dabs' + variant] = await delta();
       }
     }
+    for (const name of Object.keys(brushPresets)) {
+      for (const viewer of [ref, v]) viewer.setBrush(name);
+      checks[name] = await delta();
+    }
+    // Force the full scan shader with blur beyond the scene. It should
+    // agree with the sharp shader wherever the actual blur is zero.
+    const key = (position, blur) => ({ position, opacity: 1, tint: null, blur });
+    for (const viewer of [ref, v]) {
+      viewer.setBrush('impressionist');
+      viewer.setBrush({ shape: 'splatter', rules: [], tip: { texture: 'charcoal', textureMode: 'halftone' } });
+      viewer.setVolumetric({ enabled: false });
+      viewer.setFill({ gaps: 18, backfill: false });
+    }
+    const sharp = await pixels(v);
+    if (v.renderer.p.targets.has('whole')) throw Error('Unused underpaint target');
+    checks.charcoal = await delta();
+    v.setVolumetric({ enabled: true, range: 10, keys: [key(0, 0), key(0.8, 0), key(1, 1)] });
+    const full = await pixels(v);
+    if (full.some((c, i) => Math.abs(c - sharp[i]) > 1)) throw Error('Sharp scan changed stroke coverage');
+    for (const viewer of [ref, v]) {
+      viewer.setVolumetric({ enabled: true, range: 4.45, keys: [key(0, 0.12), key(1, 0.06)] });
+      viewer.setFill({ backfill: true });
+    }
+    checks.blurredCharcoal = await delta();
+    if (!v.renderer.p.targets.has('whole')) throw Error('Missing underpaint target');
     for (const viewer of [ref, v]) {
       viewer.setBrush('watercolor');
       viewer.setFill({ gaps: 18, backgroundBlend: 12, enclosedOnly: true, backfill: true });
@@ -433,6 +458,7 @@ async function check(page, url) {
       viewer.frontToBack = true;
     }
     checks.openFill = await delta();
+    if (v.renderer.p.targets.has('whole')) throw Error('Stale underpaint target');
     ref.dispose();
     v.setMode('sploot');
     v.setBrush('watercolor');
@@ -440,7 +466,7 @@ async function check(page, url) {
     v.setAmbientOcclusion({ strength: 0.3, radius: 0.05 });
     v.gaussiansFrontToBack = false;
     await pixels(v);
-    v.setBrush({ tip: { count: 2, dualBrush: true, spacing: 0.6 } });
+    v.setBrush({ rules: [], tip: { count: 2, dualBrush: true, spacing: 0.6 } });
     v.sortMode = 'cpu';
     await pixels(v);
     await v.setDetail({ enabled: true });
