@@ -373,9 +373,13 @@ well as triangle counts before replacing the game asset.
    At the silhouette, ease displaced vertices back toward the puff's
    projected ellipse. Reduce fine noise more than the broad rolls and
    leave the facing surface at full relief. The wash picks up pigment
-   just inside the same rim that supplies its colour. Let individual
-   marks taper out from there. In **Apricot sky**, check a bright crest
-   against a darker bank at both the preset bleed width and 65%.
+   just inside the same rim that supplies its colour. On silhouettes and
+   overlaps, sample a broad sweep and a finer tip from the brush texture.
+   Vary the marks slowly along the rim and quickly across it. Where a
+   pixel blends distant layers, fade the bristles back to the pigment
+   painted on each puff so a slow pan keeps the marks steady.
+   In **Apricot sky**, check a bright crest against a darker bank at both
+   the preset bleed width and 65%.
 
    The composite checks coverage and depth across each 8 × 8 tile and its
    eight neighbours. It can skip a filter only when the entire sampling

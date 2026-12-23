@@ -1575,6 +1575,18 @@
       camera.lookAt(3500, 1280, 0);
       picture.playerAt(...camera.position.toArray(), false);
       const plain = bankPaint(0), stroked = bankPaint(1);
+      // Keep the pigment painted on each puff identical. Resizing only
+      // the contour brush should change both the sky rim and opaque joins.
+      const puffs = picture.clouds.puffSettings, brush = puffs.edgeBrush;
+      puffs.edgeBrush = brush.clone();
+      let fineRim;
+      try {
+        brush.value.x *= 0.5;
+        fineRim = bankPaint(1);
+      } finally {
+        brush.value.copy(puffs.edgeBrush.value);
+        puffs.edgeBrush = brush;
+      }
       const narrow = bankPaint(1, 0, 0), varied = bankPaint(1, 0, preset.cloudBleed, 1);
       const tapered = bankPaint(1, 0, preset.cloudBleed, 0, 1);
       const depth = new Uint16Array(w * h * 4);
@@ -1583,6 +1595,7 @@
       const panned = bankPaint(1);
       camera.clearViewOffset();
       let marks = 0, strong = 0, drift = 0, thinner = 0, gaps = 0, jitter = 0;
+      let skyBristles = 0, joinBristles = 0;
       for (let y = 16; y < h - 16; y++) for (let x = 16; x < w - 16; x++) {
         const i = 4 * (y * w + x);
         const change = Math.abs(luma(stroked, i) - luma(plain, i));
@@ -1590,6 +1603,10 @@
         let opaque = true;
         for (let dy = -10; dy <= 10 && opaque; ++dy) for (let dx = -10; dx <= 10; ++dx) {
           if (depth[i + 4 * (dy * w + dx) + 3] !== full) { opaque = false; break; }
+        }
+        if (Math.abs(luma(fineRim, i) - luma(stroked, i)) > 2) {
+          if (opaque) joinBristles++;
+          else if (depth[i + 3] !== full) skyBristles++;
         }
         if (!opaque) continue;
         marks++;
@@ -1603,6 +1620,8 @@
       output.textContent += `${name} overlap strokes  ${stable ? 'PASS' : 'FAIL'}  ${strong}/${marks} strong marks, ${drift} changed after pan\n`;
       const controls = thinner > 50 && gaps > 50 && jitter > 50;
       output.textContent += `${name} overlap controls  ${controls ? 'PASS' : 'FAIL'}  width, dry gaps and jitter ${thinner}/${gaps}/${jitter}\n`;
+      const bristles = skyBristles > 10 && joinBristles > 10;
+      output.textContent += `${name} contour texture  ${bristles ? 'PASS' : 'FAIL'}  ${skyBristles} sky, ${joinBristles} overlap marks resized\n`;
 
       // Look across the small puff toward the bank 2.4 km behind it. The
       // resolved depth crosses that gap as samples change hands. A whole
