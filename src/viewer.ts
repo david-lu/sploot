@@ -293,6 +293,7 @@ export class SplootViewer {
   private detailInc = new Uint8Array(0);
   private detailOrdered: Uint8Array | null = null;
   private detailRadius = 0;
+  private lastDetail: { eye: number[]; at: number; band: number; gpu: boolean; ordered: Uint8Array | null } | null = null;
   private raw: SplatData | null = null;
   private envShown = true;
   private layered = false;
@@ -724,6 +725,7 @@ export class SplootViewer {
     this.controls.bounds = prepared.packed.bounds ?? null;
     this.drawn = drawn;
     this.detail = detail ? detail.chunks : null;
+    this.lastDetail = null;
     this.detailW = new Float32Array(detail ? detail.chunks.count * 2 : 0);
     this.detailInc = new Uint8Array(detail ? detail.chunks.count * 2 : 0);
     this.detailOrdered = null;
@@ -1468,8 +1470,15 @@ export class SplootViewer {
     const o = this.detailOpts;
     const at = o.distance * this.detailRadius, band = Math.max(o.band, 0.01) * at;
     const gpu = this.sortsOnGPU;
-    if (!this.contextLost && (detailWeights(chunks, eye, at, band, this.detailW, gpu ? null : this.detailOrdered) || force))
+    // Redraws for brush edits, fades and animation can keep the same eye.
+    // A new worker order can change which set must stay opaque even then.
+    const ordered = gpu ? null : this.detailOrdered;
+    const last = this.lastDetail;
+    if (!force && last && last.at === at && last.band === band && last.gpu === gpu && last.ordered === ordered &&
+        last.eye[0] === eye[0] && last.eye[1] === eye[1] && last.eye[2] === eye[2]) return false;
+    if (!this.contextLost && (detailWeights(chunks, eye, at, band, this.detailW, ordered) || force))
       this.renderer.setDetailWeights(this.detailW);
+    this.lastDetail = { eye, at, band, gpu, ordered };
     // The GPU always sorts both copies. On CPU, compare with the last
     // requested sets even when only the switch distance or band changed.
     return !gpu && detailInclude(chunks, eye, at, band, 0.1 * at, this.detailInc);

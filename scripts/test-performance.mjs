@@ -19,7 +19,7 @@ try {
   await page.goto(server.resolvedUrls.local[0] + 'fixture.html');
   const result = await page.evaluate(async benchmark => {
     const {
-      SplootViewer, cleanupSplats, parseSplat, packSplats, loadSogUrl,
+      SplootViewer, cleanupSplats, parseSplat, packSplats, loadSogUrl, buildDetail,
       RANK_TABLE, simplifySplats, elongationRanks, ruleShares,
     } = await import('/dist/sploot.js');
     const { detailWeights } = await import('/src/detail.ts');
@@ -134,6 +134,19 @@ try {
     if (clipped.ids.join() !== '3,2,0,5,6' || clipped.behind !== 1) throw Error('Layer clipping or hidden tail changed');
     sorter.dispose();
 
+    // Dense and sparse grids both number regions in encounter order.
+    // Points beyond the near extent belong to the edge cells and extend
+    // their boxes. The top bit marks the far set even for region zero.
+    const close = parseSplat(cube(3)), distant = parseSplat(cube(2));
+    close.positions.set([1,0,0, 0,0,0, 1,0,0]);
+    distant.positions.set([-2,0,0, 3,0,0]);
+    for (const cells of [20, 1000000]) {
+      const { chunks } = buildDetail(close, null, distant, null, cells);
+      if (chunks.count !== 2 || chunks.splat.join() !== '0,1,0,32769,32768' ||
+          chunks.min.join() !== '1,0,0,-2,0,0' || chunks.max.join() !== '3,0,0,0,0,0')
+        throw Error('Distance detail changed the region IDs or boxes');
+    }
+
     // A stationary camera can still need a different CPU order. Switch a
     // one-cell scene from entirely far to entirely near, then back again.
     viewer.sortMode = 'cpu';
@@ -153,6 +166,18 @@ try {
     detailOrders.push(await order());
     await viewer.setDetail({ distance: .25 });
     detailOrders.push(await order());
+    // Changing the band alone brings the near set into view. Switching
+    // back from GPU sorting must use the new inclusion mask on the CPU.
+    await viewer.setDetail({ distance: .75 });
+    if ((await order()).join() !== '1') throw Error('Expected only the far set');
+    await viewer.setDetail({ band: .8 });
+    if ((await order()).length !== 2 || !(viewer.detailW[0] > 0 && viewer.detailW[0] < 1))
+      throw Error('A stationary camera ignored the new detail band');
+    viewer.sortMode = 'gpu';
+    await viewer.setDetail({ distance: 2, band: .1 });
+    await viewer.snapshot();
+    viewer.sortMode = 'cpu';
+    if ((await order()).join() !== '0') throw Error('Stale detail mask after switching sort modes');
     await viewer.setDetail({ enabled: false });
 
     // Near data still fits when there is no room for a second copy.

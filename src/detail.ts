@@ -83,40 +83,42 @@ export function buildDetail(
   const positions = new Float32Array(total * 3);
   positions.set(near.positions.subarray(0, n * 3));
   positions.set(far.positions.subarray(0, m * 3), n * 3);
+  const splat = new Uint16Array(total);
   // Cells: coarser until there are few enough.
   for (;;) {
     const dims = [0, 1, 2].map((a) => Math.max(1, Math.ceil((hi[a] - lo[a]) / size)));
-    const cellOf = (i: number) => {
-      let k = 0;
-      for (let a = 2; a >= 0; a--) {
-        const c = Math.min(dims[a] - 1, Math.max(0, Math.floor((positions[i * 3 + a] - lo[a]) / size)));
-        k = k * dims[a] + c;
-      }
-      return k;
-    };
-    const index = new Map<number, number>();
-    const splat = new Uint16Array(total);
+    const cell = (v: number, a: number) => Math.min(dims[a] - 1, Math.max(0, Math.floor((v - lo[a]) / size)));
+    // The default 20³ grid fits in 16 KiB. Store region IDs plus one,
+    // leaving zero for an empty cell. A sparse fallback keeps arbitrary
+    // caller-supplied grids bounded and groups non-finite coordinates.
+    const volume = dims[0] * dims[1] * dims[2];
+    const grid = volume <= MAX_CHUNKS ? new Uint16Array(volume) : null;
+    const sparse = new Map<number, number>();
     let count = 0;
     let overflow = false;
     for (let i = 0; i < total; i++) {
-      const cell = cellOf(i);
-      let c = index.get(cell);
-      if (c === undefined) {
+      const x = positions[i * 3], y = positions[i * 3 + 1], z = positions[i * 3 + 2];
+      const key = (cell(z, 2) * dims[1] + cell(y, 1)) * dims[0] + cell(x, 0);
+      let id = grid?.[key] ?? sparse.get(key);
+      if (!id) {
         if (count >= MAX_CHUNKS) { overflow = true; break; }
-        c = count++;
-        index.set(cell, c);
+        id = ++count;
+        if (grid && Number.isFinite(key)) grid[key] = id;
+        else sparse.set(key, id);
       }
-      splat[i] = c | (i >= n ? 0x8000 : 0);
+      splat[i] = (id - 1) | (i >= n ? 0x8000 : 0);
     }
     if (overflow) { size *= 1.5; continue; }
     const min = new Float32Array(count * 3).fill(Infinity), max = new Float32Array(count * 3).fill(-Infinity);
     for (let i = 0; i < total; i++) {
-      const c = splat[i] & 0x7fff;
-      for (let a = 0; a < 3; a++) {
-        const p = positions[i * 3 + a];
-        if (p < min[c * 3 + a]) min[c * 3 + a] = p;
-        if (p > max[c * 3 + a]) max[c * 3 + a] = p;
-      }
+      const j = (splat[i] & 0x7fff) * 3;
+      const x = positions[i * 3], y = positions[i * 3 + 1], z = positions[i * 3 + 2];
+      if (x < min[j]) min[j] = x;
+      if (y < min[j + 1]) min[j + 1] = y;
+      if (z < min[j + 2]) min[j + 2] = z;
+      if (x > max[j]) max[j] = x;
+      if (y > max[j + 1]) max[j + 1] = y;
+      if (z > max[j + 2]) max[j + 2] = z;
     }
     const data: SplatData = {
       count: total,
@@ -159,11 +161,17 @@ export function detailWeights(chunks: DetailChunks, eye: ArrayLike<number>, at: 
   let changed = false;
   const b = Math.max(band, 1e-6);
   for (let c = 0; c < chunks.count; c++) {
-    const d = boxDistance(chunks, c, eye);
-    // Compare at upload precision. Sub-threshold steps must accumulate all the way to 0 or 1.
-    const single = ordered && ordered[2 * c] !== ordered[2 * c + 1];
-    const near = single ? ordered[2 * c] : Math.fround(1 - smoothstep(at, at + b, d));
-    const far = single ? ordered[2 * c + 1] : Math.fround(smoothstep(at - b, at, d));
+    let near: number, far: number;
+    if (ordered && ordered[2 * c] !== ordered[2 * c + 1]) {
+      near = ordered[2 * c];
+      far = ordered[2 * c + 1];
+    } else {
+      // One set is always opaque. Only evaluate the other set's fade
+      // inside its transition band, comparing at upload precision.
+      const d = boxDistance(chunks, c, eye);
+      near = d <= at ? 1 : d >= at + b ? 0 : Math.fround(1 - smoothstep(at, at + b, d));
+      far = d >= at ? 1 : d <= at - b ? 0 : Math.fround(smoothstep(at - b, at, d));
+    }
     if (out[2 * c] !== near || out[2 * c + 1] !== far) changed = true;
     out[2 * c] = near;
     out[2 * c + 1] = far;
@@ -190,14 +198,16 @@ export function detailInclude(chunks: DetailChunks, eye: ArrayLike<number>, at: 
   return changed;
 }
 
-function boxDistance(chunks: DetailChunks, c: number, eye: ArrayLike<number>) {
-  let s = 0;
-  for (let a = 0; a < 3; a++) {
-    const lo = chunks.min[c * 3 + a], hi = chunks.max[c * 3 + a], p = eye[a];
-    const d = p < lo ? lo - p : p > hi ? p - hi : 0;
-    s += d * d;
-  }
-  return Math.sqrt(s);
+function axisDistance(p: number, lo: number, hi: number) {
+  return p < lo ? lo - p : p > hi ? p - hi : 0;
+}
+
+function boxDistance({ min, max }: DetailChunks, c: number, eye: ArrayLike<number>) {
+  const i = c * 3;
+  const x = axisDistance(eye[0], min[i], max[i]);
+  const y = axisDistance(eye[1], min[i + 1], max[i + 1]);
+  const z = axisDistance(eye[2], min[i + 2], max[i + 2]);
+  return Math.sqrt(x * x + y * y + z * z);
 }
 
 const smoothstep = (a: number, b: number, x: number) => {
