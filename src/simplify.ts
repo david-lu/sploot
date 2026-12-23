@@ -75,6 +75,38 @@ export interface SimplifyResult {
   stats: SimplifyStats;
 }
 
+/**
+ * Once the cluster buffer fills, blur consecutive bands of whole cells.
+ * For keys in [a,b), all 27 neighbours are in three ranges offset by
+ * ±stride² in x, padded by one cell in y and z. Budget for all three
+ * ranges even if every integer key is populated.
+ */
+export function* smoothingWindows(keys: Float64Array, order: Uint32Array, stride: number, maxKeys: number) {
+  const lower = (key: number) => {
+    let lo = 0, hi = order.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (keys[order[mid]] < key) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  const pad = stride + 1;
+  const span = Math.floor(maxKeys / 3) - 2 * pad;
+  for (let start = 0; start < order.length;) {
+    const key = keys[order[start]];
+    const stop = lower(key + span);
+    if (stop <= start) { start++; continue; } // non-finite position
+    const ranges: [number, number][] = [];
+    for (let x = -1; x <= 1; x++) {
+      const base = key + x * stride * stride;
+      ranges.push([lower(base - pad), lower(base + span + pad)]);
+    }
+    yield { start, stop, ranges };
+    start = stop;
+  }
+}
+
 interface Arrays {
   positions: Float32Array;
   scales: Float32Array;
@@ -138,6 +170,32 @@ function sortByCell(keys: Float64Array, weight: Float32Array, order: Uint32Array
   }
 }
 
+/** Blur the splats in one cell against their compact lists of colour clusters. */
+function smoothCell(
+  order: Uint32Array, start: number, end: number, P: Float32Array, C: Uint8Array, out: Uint8Array,
+  ranges: Uint32Array, used: number, cs: Float64Array, stol2: number, inv2s2: number,
+) {
+  for (let t = start; t < end; t++) {
+    const i = order[t];
+    const r = C[i * 4], g = C[i * 4 + 1], b = C[i * 4 + 2];
+    const x = P[i * 3], y = P[i * 3 + 1], z = P[i * 3 + 2];
+    let W = 0, sr = 0, sg = 0, sb = 0;
+    for (let j = 0; j < used; j += 2) {
+      for (let k = ranges[j]; k < ranges[j + 1]; k++) {
+        const o = k * 7;
+        const mr = cs[o + 4], mg = cs[o + 5], mb = cs[o + 6];
+        const distance = (r - mr) ** 2 + (g - mg) ** 2 + (b - mb) ** 2;
+        if (distance >= stol2) continue;
+        const cd = distance / stol2;
+        const d2 = (x - cs[o + 1]) ** 2 + (y - cs[o + 2]) ** 2 + (z - cs[o + 3]) ** 2;
+        const w = cs[o] * Math.exp(-d2 * inv2s2) * (1 - cd) * (1 - cd);
+        W += w; sr += w * mr; sg += w * mg; sb += w * mb;
+      }
+    }
+    if (W > 0) { out[i * 4] = Math.round(sr / W); out[i * 4 + 1] = Math.round(sg / W); out[i * 4 + 2] = Math.round(sb / W); }
+  }
+}
+
 function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms: number } {
   const t0 = performance.now();
   const { positions: P, scales: S, rotations: Q, rank: RK, back, count: n } = inp;
@@ -166,13 +224,18 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
     out[3] = 2 * (x * y - w * z); out[4] = 1 - 2 * (x * x + z * z); out[5] = 2 * (y * z + w * x);
     out[6] = 2 * (x * z + w * y); out[7] = 2 * (y * z - w * x); out[8] = 1 - 2 * (x * x + y * y);
   };
+  const stol2 = ((opts.smoothTolerance ?? opts.colorTolerance) * 255) ** 2;
+  // Zero tolerance leaves every colour unchanged. Keep computing the
+  // reported cell size, but don't build a grid just to copy a scene.
+  const smooth = opts.smoothColor > 0 && stol2 > 0;
+  const gridCount = opts.amount > 0 || smooth ? n : 0;
   // Only orientation-aware merging needs per-splat axes and elongations.
   const oriented = opts.amount > 0 && opts.respectOrientation;
   const axis = new Float32Array(oriented ? n * 3 : 0);
   const elong = new Float32Array(oriented ? n : 0);
-  const weight = new Float32Array(n);
+  const weight = new Float32Array(gridCount);
   const Rm = new Float64Array(9);
-  for (let i = 0; i < n; i++) {
+  for (let i = 0; i < gridCount; i++) {
     const s0 = Math.abs(S[i * 3]), s1 = Math.abs(S[i * 3 + 1]), s2 = Math.abs(S[i * 3 + 2]);
     if (oriented) {
       rot(i, Rm);
@@ -188,9 +251,9 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
   // Cell keys: (level, layer, ix, iy, iz). Level = distance octave beyond R.
   // Splats sorted by cell, heaviest first within one.
   const K = 1 << 14, H = K >> 1;
-  const keys = new Float64Array(n);
-  const order = new Uint32Array(n);
-  const temp = new Uint32Array(n);
+  const keys = new Float64Array(gridCount);
+  const order = new Uint32Array(gridCount);
+  const temp = new Uint32Array(gridCount);
   let sortedSize: number | undefined;
   const sortCells = (size: number) => {
     if (sortedSize === size) return;
@@ -386,88 +449,95 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
   // compared with each splat's own colour, so an orange letter never pulls
   // in the green around it however long a chain of similar colours links
   // them. Brushes don't matter here: only colour changes.
-  if (opts.smoothColor > 0) {
+  if (smooth) {
     const size = cellFor(opts.smoothColor);
-    const stol2 = ((opts.smoothTolerance ?? opts.colorTolerance) * 255) ** 2;
     sortCells(size);
     // Clusters, cell by cell (in sorted order): sums of weight, w·position, w·colour.
     const cap = Math.min(n, 1 << 22);
     const cs = new Float64Array(cap * 7);
-    const cellKeys = new Float64Array(n);
+    const cellKeys = new Float64Array(cap);
     const firstCluster = temp; // reuse the sort buffer until the next sort
     let cells = 0, nc = 0;
     const tight2 = stol2 / 4;
-    let start = 0;
-    while (start < n) {
-      let end = start + 1;
-      while (end < n && keys[order[end]] === keys[order[start]]) end++;
-      const first = nc;
-      for (let t = start; t < end; t++) {
-        const i = order[t];
-        const r = C[i * 4], g = C[i * 4 + 1], b = C[i * 4 + 2];
-        let best = -1, bestD = Infinity;
-        for (let k = first; k < nc; k++) {
-          const W = cs[k * 7];
-          const d = (r - cs[k * 7 + 4] / W) ** 2 + (g - cs[k * 7 + 5] / W) ** 2 + (b - cs[k * 7 + 6] / W) ** 2;
-          if (d < bestD) { bestD = d; best = k; }
+    const collect = (start: number, stop: number) => {
+      while (start < stop) {
+        let end = start + 1;
+        while (end < stop && keys[order[end]] === keys[order[start]]) end++;
+        if (nc + Math.min(end - start, MAXG) > cap) return false;
+        const first = nc;
+        for (let t = start; t < end; t++) {
+          const i = order[t];
+          const r = C[i * 4], g = C[i * 4 + 1], b = C[i * 4 + 2];
+          let best = first, bestD = Infinity;
+          for (let k = first; k < nc; k++) {
+            const W = cs[k * 7];
+            const d = (r - cs[k * 7 + 4] / W) ** 2 + (g - cs[k * 7 + 5] / W) ** 2 + (b - cs[k * 7 + 6] / W) ** 2;
+            if (d < bestD) { bestD = d; best = k; }
+          }
+          if (nc === first || (bestD > tight2 && nc - first < MAXG)) best = nc++;
+          const w = weight[i], o = best * 7;
+          cs[o] += w;
+          cs[o + 1] += w * P[i * 3]; cs[o + 2] += w * P[i * 3 + 1]; cs[o + 3] += w * P[i * 3 + 2];
+          cs[o + 4] += w * r; cs[o + 5] += w * g; cs[o + 6] += w * b;
         }
-        if (best < 0 || (bestD > tight2 && nc - first < MAXG && nc < cap)) best = nc++;
-        const w = weight[i], o = best * 7;
-        cs[o] += w;
-        cs[o + 1] += w * P[i * 3]; cs[o + 2] += w * P[i * 3 + 1]; cs[o + 3] += w * P[i * 3 + 2];
-        cs[o + 4] += w * r; cs[o + 5] += w * g; cs[o + 6] += w * b;
+        cellKeys[cells] = keys[order[start]];
+        firstCluster[cells++] = first;
+        start = end;
       }
-      cellKeys[cells] = keys[order[start]];
-      firstCluster[cells++] = first;
-      start = end;
-    }
-    // A cluster's mean position and colour are shared by all its neighbours.
-    for (let k = 0; k < nc; k++) {
-      const o = k * 7;
-      for (let j = 1; j <= 6; j++) cs[o + j] /= cs[o];
-    }
+      return true;
+    };
     // Each 3×3×3 neighbourhood is nine ranges of three consecutive z
     // keys. Walking the cells in key order lets each range advance only
     // forward, and every splat in a cell shares the resulting ranges.
     const cursors = new Uint32Array(9);
     const ranges = new Uint32Array(18);
-    const out = new Uint8Array(C);
-    let t = 0;
-    for (let c = 0; c < cells; c++) {
-      const key = cellKeys[c];
-      let row = 0, used = 0;
-      for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) {
-        const middle = key + (x * K + y) * K;
-        let lo = cursors[row];
-        while (lo < cells && cellKeys[lo] < middle - 1) lo++;
-        cursors[row++] = lo;
-        let hi = lo;
-        while (hi < cells && cellKeys[hi] <= middle + 1) hi++;
-        if (hi === lo) continue;
-        ranges[used++] = firstCluster[lo];
-        ranges[used++] = hi < cells ? firstCluster[hi] : nc;
+    const out = opts.amount > 0 ? new Uint8Array(n * 4) : oC;
+    out.set(C.subarray(0, out.length));
+    const blur = (t: number, stop: number) => {
+      // A cluster's mean position and colour are shared by all its neighbours.
+      for (let k = 0; k < nc; k++) {
+        const o = k * 7;
+        for (let j = 1; j <= 6; j++) cs[o + j] /= cs[o];
       }
-      const level = Math.floor(key / (2 * K * K * K));
-      const sigma = 0.6 * size * (1 << level);
-      const inv2s2 = 1 / (2 * sigma * sigma);
-      do {
-        const i = order[t++];
-        const r = C[i * 4], g = C[i * 4 + 1], b = C[i * 4 + 2];
-        const x = P[i * 3], y = P[i * 3 + 1], z = P[i * 3 + 2];
-        let W = 0, sr = 0, sg = 0, sb = 0;
-        for (let j = 0; j < used; j += 2) {
-          for (let k = ranges[j]; k < ranges[j + 1]; k++) {
-            const o = k * 7;
-            const mr = cs[o + 4], mg = cs[o + 5], mb = cs[o + 6];
-            const cd = ((r - mr) ** 2 + (g - mg) ** 2 + (b - mb) ** 2) / stol2;
-            if (cd >= 1) continue;
-            const d2 = (x - cs[o + 1]) ** 2 + (y - cs[o + 2]) ** 2 + (z - cs[o + 3]) ** 2;
-            const w = cs[o] * Math.exp(-d2 * inv2s2) * (1 - cd) * (1 - cd);
-            W += w; sr += w * mr; sg += w * mg; sb += w * mb;
-          }
+      cursors.fill(0);
+      let c = 0;
+      while (c < cells && cellKeys[c] < keys[order[t]]) c++;
+      for (; c < cells && t < stop; c++) {
+        const key = cellKeys[c];
+        let row = 0, used = 0;
+        for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) {
+          const middle = key + (x * K + y) * K;
+          let lo = cursors[row];
+          while (lo < cells && cellKeys[lo] < middle - 1) lo++;
+          cursors[row++] = lo;
+          let hi = lo;
+          while (hi < cells && cellKeys[hi] <= middle + 1) hi++;
+          if (hi === lo) continue;
+          ranges[used++] = firstCluster[lo];
+          ranges[used++] = hi < cells ? firstCluster[hi] : nc;
         }
-        if (W > 0) { out[i * 4] = Math.round(sr / W); out[i * 4 + 1] = Math.round(sg / W); out[i * 4 + 2] = Math.round(sb / W); }
-      } while (t < n && keys[order[t]] === key);
+        const level = Math.floor(key / (2 * K * K * K));
+        const sigma = 0.6 * size * (1 << level);
+        const inv2s2 = 1 / (2 * sigma * sigma);
+        const start = t++;
+        while (t < stop && keys[order[t]] === key) t++;
+        smoothCell(order, start, t, P, C, out, ranges, used, cs, stol2, inv2s2);
+      }
+    };
+
+    if (collect(0, n)) {
+      blur(0, n);
+    } else {
+      // Keep the same memory ceiling even for scenes with millions of
+      // distinct cells. Neighbours read the original colours throughout.
+      for (const batch of smoothingWindows(keys, order, K, Math.floor(cap / MAXG))) {
+        cs.fill(0, 0, nc * 7);
+        cells = nc = 0;
+        for (const [a, b] of batch.ranges) {
+          if (!collect(a, b)) throw Error('sploot: smoothing window exceeded cluster capacity');
+        }
+        blur(batch.start, batch.stop);
+      }
     }
     C = out;
   }
@@ -477,7 +547,15 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
     sortCells(cell);
     cluster(mergeGroup, copy);
   } else {
-    for (let i = 0; i < n; i++) copy(i);
+    // Smoothing preserves order. Copy the active prefix in bulk and
+    // keep the output independent of any larger input or cached sky.
+    oP.set(P.subarray(0, oP.length));
+    oS.set(S.subarray(0, oS.length));
+    oQ.set(Q.subarray(0, oQ.length));
+    if (C !== oC) oC.set(C.subarray(0, oC.length));
+    oR.set(RK.subarray(0, n));
+    if (oB && back) oB.set(back.subarray(0, n));
+    m = n;
   }
 
   return {

@@ -90,12 +90,49 @@ try {
     // in the back layer keep their input order and colours.
     const tiles = parseSplat(cube(8192));
     const layers = new Uint8Array(tiles.count);
+    // Exercise the overflow path's neighbourhoods at a small stride.
+    // Repeated keys must stay together and every output gets all 27 taps.
+    const { smoothingWindows } = await import('/src/simplify.ts');
+    const stride = 16, maxKeys = 123;
+    const sampleKeys = Float64Array.from({ length: 2048 }, (_, i) => (2047 - i) >> 1);
+    const indices = Uint32Array.from(sampleKeys, (_, i) => 2047 - i);
+    let next = 0;
+    for (const { start, stop, ranges } of smoothingWindows(sampleKeys, indices, stride, maxKeys)) {
+      const at = i => sampleKeys[indices[i]];
+      if (start !== next || stop <= start || (start && at(start) === at(start - 1))) throw Error('Split smoothing cell');
+      const covered = new Set();
+      for (const [lo, hi] of ranges) for (let i = lo; i < hi; i++) covered.add(at(i));
+      if (covered.size > maxKeys) throw Error('Too many smoothing cells');
+      for (let i = start; i < stop; i++) for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++)
+        for (let z = -1; z <= 1; z++) {
+          const key = at(i) + x * stride * stride + y * stride + z;
+          if (key >= 0 && key <= 1023 && !covered.has(key)) throw Error('Missing neighbour across smoothing windows');
+        }
+      next = stop;
+    }
+    if (next !== indices.length) throw Error('Dropped smoothing cells');
     tiles.scales.fill(.001);
     for (let i = 0; i < tiles.count; i++) {
       const k = i % 4;
       tiles.positions.set([0,0,k === 0 ? -.00001 : 0], 3 * i);
       tiles.colors.set([[0,20,80,40][k],0,0,255], 4 * i);
       layers[i] = Number(k >= 2);
+    }
+    // A foreground view may have larger backing arrays. With smoothing
+    // alone it still gets an independent, exact-size result in input order.
+    const prefix = { ...tiles, count: 4, elongationRank: Float32Array.of(.4, .3, .2, .1, 1) };
+    for (const smoothTolerance of [0, .15]) {
+      const out = await simplifySplats(prefix, layers, { smoothColor: .5, smoothTolerance, amount: 0 });
+      if (out.data.count !== 4 || out.backLayer.join() !== '0,0,1,1' || !(out.stats.cell > 0))
+        throw Error('Smoothing lost the active prefix or the cell size');
+      const red = out.data.colors.filter((_, i) => i % 4 === 0);
+      if (red.join() !== (smoothTolerance ? '7,13,80,40' : '0,20,80,40')) throw Error('Wrong smoothed prefix');
+      for (const [key, size] of Object.entries({ positions: 3, scales: 3, rotations: 4, elongationRank: 1, colors: 4 })) {
+        const values = out.data[key];
+        if (values.length !== size * 4 || values.buffer === prefix[key].buffer ||
+            ((!smoothTolerance || key !== 'colors') && values.some((x, i) => x !== prefix[key][i])))
+          throw Error('Smoothing changed the active array for ' + key);
+      }
     }
     const tilesOut = await simplifySplats(tiles, layers, { smoothColor: .5, smoothTolerance: .15, amount: .5, colorTolerance: 0 });
     if (tilesOut.data.count !== 4 || tilesOut.backLayer.join() !== '0,0,1,1' ||
