@@ -128,10 +128,13 @@ export function parsePly(buffer: ArrayBuffer): SplatData {
   const dc = [get('f_dc_0'), get('f_dc_1'), get('f_dc_2')];
   const rgb = [get('red'), get('green'), get('blue')];
   const op = get('opacity');
-  const sc = [get('scale_0'), get('scale_1'), get('scale_2')];
+  const sx = get('scale_0'), sy = get('scale_1'), sz = get('scale_2');
   const rot = [get('rot_0'), get('rot_1'), get('rot_2'), get('rot_3')];
-  const hasScale = sc.every(Boolean);
+  const hasScale = sx && sy && sz;
   const hasRot = rot.every(Boolean);
+  // Any finite float32 or integer quaternion fits safely when squared
+  // in float64. Keep the scaled norm for double-precision PLY properties.
+  const doubleRot = rot.some(r => r?.type === 'double' || r?.type === 'float64');
 
   const positions = new Float32Array(count * 3);
   const scales = new Float32Array(count * 3);
@@ -139,6 +142,27 @@ export function parsePly(buffer: ArrayBuffer): SplatData {
   const colors = new Uint8Array(count * 4);
 
   const clamp255 = (v: number) => (v < 0 ? 0 : v > 255 ? 255 : Math.round(v));
+
+  // Plain RGB point clouds usually store positions as float32 and colours
+  // as bytes. Read those directly, respecting property order and padding.
+  if (!hasScale && !hasRot && !op && !dc.some(Boolean) &&
+      [px, py, pz].every(p => p.type === 'float' || p.type === 'float32') &&
+      rgb.every(p => p?.type === 'uchar' || p?.type === 'uint8')) {
+    const [r, g, b] = rgb.map(p => p!.offset);
+    for (let i = 0; i < count; i++) {
+      const o = i * stride;
+      positions[i * 3 + 0] = view.getFloat32(o + px.offset, le);
+      positions[i * 3 + 1] = view.getFloat32(o + py.offset, le);
+      positions[i * 3 + 2] = view.getFloat32(o + pz.offset, le);
+      colors[i * 4 + 0] = view.getUint8(o + r);
+      colors[i * 4 + 1] = view.getUint8(o + g);
+      colors[i * 4 + 2] = view.getUint8(o + b);
+      colors[i * 4 + 3] = 255;
+      rotations[i * 4] = 1;
+    }
+    fillPointCloudScales(positions, scales, count);
+    return { count, positions, scales, rotations, colors };
+  }
 
   for (let i = 0; i < count; i++) {
     const o = i * stride;
@@ -162,17 +186,17 @@ export function parsePly(buffer: ArrayBuffer): SplatData {
     colors[i * 4 + 3] = op ? clamp255(255 / (1 + Math.exp(-op.read(o + op.offset)))) : 255;
 
     if (hasScale) {
-      for (let c = 0; c < 3; c++) scales[i * 3 + c] = Math.exp(sc[c]!.read(o + sc[c]!.offset));
-    } else {
-      scales[i * 3 + 0] = scales[i * 3 + 1] = scales[i * 3 + 2] = NaN; // filled below
+      scales[i * 3 + 0] = Math.exp(sx.read(o + sx.offset));
+      scales[i * 3 + 1] = Math.exp(sy.read(o + sy.offset));
+      scales[i * 3 + 2] = Math.exp(sz.read(o + sz.offset));
     }
 
     if (hasRot) {
-      let w = rot[0]!.read(o + rot[0]!.offset);
-      let x = rot[1]!.read(o + rot[1]!.offset);
-      let y = rot[2]!.read(o + rot[2]!.offset);
-      let z = rot[3]!.read(o + rot[3]!.offset);
-      const n = Math.hypot(w, x, y, z) || 1;
+      const w = rot[0]!.read(o + rot[0]!.offset);
+      const x = rot[1]!.read(o + rot[1]!.offset);
+      const y = rot[2]!.read(o + rot[2]!.offset);
+      const z = rot[3]!.read(o + rot[3]!.offset);
+      const n = (doubleRot ? Math.hypot(w, x, y, z) : Math.sqrt(w * w + x * x + y * y + z * z)) || 1;
       rotations[i * 4 + 0] = w / n;
       rotations[i * 4 + 1] = x / n;
       rotations[i * 4 + 2] = y / n;
@@ -197,6 +221,7 @@ export function parsePly(buffer: ArrayBuffer): SplatData {
  */
 function parseCompressed(chunkView: DataView, chunk: Element, view: DataView, vertex: Element, le: boolean): SplatData {
   const count = vertex.count;
+  if (chunk.count < Math.ceil(count / 256)) throw new Error('sploot: compressed PLY has fewer chunks than its splats need');
   const cp = (name: string) => chunk.props.find((p) => p.name === name && (p.type === 'float' || p.type === 'float32'))?.offset ?? -1;
   const ranges = ['min_x', 'min_y', 'min_z', 'max_x', 'max_y', 'max_z',
     'min_scale_x', 'min_scale_y', 'min_scale_z', 'max_scale_x', 'max_scale_y', 'max_scale_z',
@@ -217,12 +242,10 @@ function parseCompressed(chunkView: DataView, chunk: Element, view: DataView, ve
   const range = new Float32Array(18);
   const clamp255 = (v: number) => (v < 0 ? 0 : v > 255 ? 255 : Math.round(v));
   const SQRT1_2 = Math.SQRT1_2;
-  const q = [0, 0, 0, 0];
 
   for (let i = 0; i < count; i++) {
     if ((i & 255) === 0) {
       const c = i >>> 8;
-      if (c >= chunk.count) throw new Error('sploot: compressed PLY has fewer chunks than its splats need');
       const base = c * chunk.stride;
       for (let k = 0; k < 18; k++) range[k] = ranges[k] >= 0 ? chunkView.getFloat32(base + ranges[k], le) : 0;
     }
@@ -257,12 +280,11 @@ function parseCompressed(chunkView: DataView, chunk: Element, view: DataView, ve
     const m = Math.sqrt(Math.max(0, 1 - (a * a + b * b + d * d)));
     const largest = rot >>> 30;
     // In w, x, y, z order (rot_0..rot_3) as PlayCanvas packs them, the same as ours.
-    let j = 0;
-    for (let k = 0; k < 4; k++) q[k] = k === largest ? m : [a, b, d][j++];
-    rotations[i * 4 + 0] = q[0];
-    rotations[i * 4 + 1] = q[1];
-    rotations[i * 4 + 2] = q[2];
-    rotations[i * 4 + 3] = q[3];
+    // Insert m in its original slot without allocating a tuple per vertex.
+    rotations[i * 4 + 0] = largest === 0 ? m : a;
+    rotations[i * 4 + 1] = largest === 0 ? a : largest === 1 ? m : b;
+    rotations[i * 4 + 2] = largest === 2 ? m : largest < 2 ? b : d;
+    rotations[i * 4 + 3] = largest === 3 ? m : d;
   }
   return { count, positions, scales, rotations, colors };
 }
