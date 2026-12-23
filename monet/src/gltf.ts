@@ -15,24 +15,30 @@ import { decompose, type Clip, type Joint, type SkinnedModel, type Track } from 
 type Gltf = any;
 
 interface GltfOptions {
+  signal?: AbortSignal;
   /** Set to false to skip texture decoding when only the rig and geometry are needed. */
   images?: boolean;
   /** Keep root motion for these clips instead of walking on the spot. */
   travels?: string[];
 }
 
-export async function fetchGltf(url: string): Promise<ArrayBuffer> {
-  const res = await fetch(url);
+async function fetchAsset(url: string, signal?: AbortSignal) {
+  const res = await fetch(url, { signal });
   if (!res.ok) throw new Error(`monet: ${url}: ${res.status}`);
-  return res.arrayBuffer();
+  return res;
+}
+
+export async function fetchGltf(url: string, signal?: AbortSignal): Promise<ArrayBuffer> {
+  return (await fetchAsset(url, signal)).arrayBuffer();
 }
 
 export async function loadGltf(url: string, options?: GltfOptions): Promise<SkinnedModel> {
-  return parseGltf(await fetchGltf(url), url, options);
+  return parseGltf(await fetchGltf(url, options?.signal), url, options);
 }
 
 /** Parse a shared buffer. The original URL resolves any external buffers or images. */
-export async function parseGltf(data: ArrayBuffer, url: string, { images: wanted = true, travels = [] }: GltfOptions = {}): Promise<SkinnedModel> {
+export async function parseGltf(data: ArrayBuffer, url: string, { images: wanted = true, travels = [], signal }: GltfOptions = {}): Promise<SkinnedModel> {
+  signal?.throwIfAborted();
   const bytes = new Uint8Array(data);
   let json: Gltf;
   const buffers: Uint8Array<ArrayBuffer>[] = [];
@@ -52,21 +58,43 @@ export async function parseGltf(data: ArrayBuffer, url: string, { images: wanted
   for (let i = 0; i < (json.buffers ?? []).length; i++) {
     const uri = json.buffers[i].uri;
     if (!uri) continue;  // the GLB's own
-    const r = await fetch(new URL(uri, new URL(url, location.href)).href);
-    buffers[i] = new Uint8Array(await r.arrayBuffer());
+    buffers[i] = new Uint8Array(await fetchGltf(new URL(uri, new URL(url, location.href)).href, signal));
+    signal?.throwIfAborted();
   }
-  // The images, decoded (in the file, or beside it).
-  const images = await Promise.all((wanted ? json.images ?? [] : []).map(async (im: any) => {
-    let blob: Blob;
-    if (im.bufferView !== undefined) {
-      const v = json.bufferViews[im.bufferView], b = buffers[v.buffer];
-      blob = new Blob([b.subarray(v.byteOffset ?? 0, (v.byteOffset ?? 0) + v.byteLength)], { type: im.mimeType ?? 'image/png' });
-    } else {
-      blob = await (await fetch(new URL(im.uri, new URL(url, location.href)).href)).blob();
-    }
-    return createImageBitmap(blob);
-  }));
-  return build(json, buffers, images, travels);
+  if (!wanted || !json.images?.length) return build(json, buffers, [], travels);
+
+  // One bad image cancels its siblings. Only images used by the finished
+  // model pass to the caller, even if construction throws after decoding.
+  const batch = new AbortController();
+  const decoding = signal ? AbortSignal.any([signal, batch.signal]) : batch.signal;
+  const owned = new Set<ImageBitmap>();
+  decoding.addEventListener('abort', () => {
+    for (const image of owned) image.close();
+  }, { once: true });
+  try {
+    const images = await Promise.all(json.images.map(async (im: any) => {
+      let blob: Blob;
+      if (im.bufferView !== undefined) {
+        const v = json.bufferViews[im.bufferView], b = buffers[v.buffer];
+        blob = new Blob([b.subarray(v.byteOffset ?? 0, (v.byteOffset ?? 0) + v.byteLength)], { type: im.mimeType ?? 'image/png' });
+      } else {
+        const res = await fetchAsset(new URL(im.uri, new URL(url, location.href)).href, decoding);
+        blob = await res.blob();
+        decoding.throwIfAborted();
+      }
+      // createImageBitmap cannot itself be cancelled.
+      const image = await createImageBitmap(blob);
+      if (decoding.aborted) { image.close(); decoding.throwIfAborted(); }
+      owned.add(image);
+      return image;
+    }));
+    decoding.throwIfAborted();
+    const model = build(json, buffers, images, travels);
+    for (const texture of model.textures ?? []) owned.delete(texture.image);
+    return model;
+  } finally {
+    batch.abort();
+  }
 }
 
 const littleEndian = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
