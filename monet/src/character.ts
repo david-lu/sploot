@@ -461,17 +461,13 @@ export class Character {
     });
 
     // Moved: anything changed by more than a hair (a figure standing still costs no redraws).
-    const all = new Float32Array(this.skin.length + 16);
-    all.set(this.skin);
-    all.set(matrix, this.skin.length);
-    const prev = this.lastSkin;
-    let moved = !prev || prev.length !== all.length;
-    if (!moved) {
-      for (let i = 0; i < this.skin.length && !moved; i++) moved = Math.abs(all[i] - prev![i]) > 1e-5;
-      for (let i = this.skin.length; i < all.length && !moved; i++) moved = Math.abs(all[i] - prev![i]) > H * 1e-5;
-    }
+    let moved = !this.lastSkin;
+    const prev = this.lastSkin ??= new Float32Array(this.skin.length + 16);
+    for (let i = 0; i < this.skin.length && !moved; i++) moved = Math.abs(this.skin[i] - prev[i]) > 1e-5;
+    for (let i = 0; i < 16 && !moved; i++) moved = Math.abs(matrix[i] - prev[this.skin.length + i]) > H * 1e-5;
     if (!moved) return false;
-    this.lastSkin = all;
+    prev.set(this.skin);
+    prev.set(matrix, this.skin.length);
     this.layer.setPose(this.skin, matrix);
     return true;
   }

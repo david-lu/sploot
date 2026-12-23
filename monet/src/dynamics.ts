@@ -35,7 +35,7 @@
  * a leg swinging into it).
  */
 import { buildCloth, type ClothGrid } from './cloth';
-import { invert, mul, slotMatrices, type SkinnedModel } from './rig';
+import { invert, mulInto, slotMatrices, type SkinnedModel } from './rig';
 
 export const dynamicsKnobs = {
   on: true,
@@ -106,6 +106,8 @@ export class Dynamics {
   private goal: Float32Array;
   private ends = new Float32Array(0);
   private orig = new Float32Array(0);
+  private readonly inverseJoint = new Float32Array(16);
+  private readonly localJoint = new Float32Array(16);
   private ready = false;
   private depth = new Float32Array(0);
   /** The figure's height at rest (its highest joint), model units. */
@@ -341,12 +343,14 @@ export class Dynamics {
     // Where the animation puts each point, and the capsules, in the world (and where they were last frame).
     this.goal0.set(goal);
     this.ends0.set(ends);
-    for (let i = 0; i < gs; i++) xform(M, O, this.joint[i] * 16, 12, goal, i * 3);
-    for (let i = gs; i < n; i++) xform(M, this.gridGoal, 0, (i - gs) * 3, goal, i * 3);
+    for (let i = 0; i < gs; i++) xform(M, 0, O, this.joint[i] * 16 + 12, goal, i * 3);
+    for (let i = gs; i < n; i++) xform(M, 0, this.gridGoal, (i - gs) * 3, goal, i * 3);
+    const point = [0, 0, 0];
     this.caps.forEach((c, k) => {
-      const a = jointPoint(O, c.a, c.oa), b = jointPoint(O, c.b, c.ob);
-      xformP(M, a, ends, k * 6);
-      xformP(M, b, ends, k * 6 + 3);
+      xform(O, c.a * 16, c.oa, 0, point, 0);
+      xform(M, 0, point, 0, ends, k * 6);
+      xform(O, c.b * 16, c.ob, 0, point, 0);
+      xform(M, 0, point, 0, ends, k * 6 + 3);
     });
 
     // Fresh, or moved further than a stride in a frame (put somewhere else): from the animation.
@@ -484,8 +488,8 @@ export class Dynamics {
         for (let c = 0; c < 3; c++) off[o + c] = inv[c] * dx + inv[4 + c] * dy + inv[8 + c] * dz;
       }
     }
-    this.aimJoints(world, M, O);
-    this.frameGrid(M);
+    this.aimJoints(world, inv, O);
+    this.frameGrid(inv);
   }
 
   /** Whether the point at p[o..] is further from capsule k than it reaches, and `w` more (it can't touch it). */
@@ -615,11 +619,11 @@ export class Dynamics {
    * its frame (down its column, across its row) is from where the animation
    * puts it to where it's shown.
    */
-  private frameGrid(M: Float32Array) {
+  private frameGrid(inv: Float32Array) {
     const G = this.grid;
     if (!G) return;
-    const inv = invert(M), gs = this.chains, sh = this.gridShown, fg = [0, 0, 0, 0, 0, 0, 0, 0, 0], fs = [0, 0, 0, 0, 0, 0, 0, 0, 0];
-    for (let i = 0; i < G.count; i++) xform(inv, this.shown, 0, (gs + i) * 3, sh, i * 3);
+    const gs = this.chains, sh = this.gridShown, fg = [0, 0, 0, 0, 0, 0, 0, 0, 0], fs = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+    for (let i = 0; i < G.count; i++) xform(inv, 0, this.shown, (gs + i) * 3, sh, i * 3);
     const D = new Float32Array(16), q = [0, 0, 0, 0];
     D[15] = 1;
     for (let i = 0; i < G.count; i++) {
@@ -637,26 +641,28 @@ export class Dynamics {
   }
 
   /** Each chain's joints turned to point along it. */
-  private aimJoints(world: Float32Array, M: Float32Array, O: Float32Array) {
+  private aimJoints(world: Float32Array, inv: Float32Array, O: Float32Array) {
     const n = this.chains, pos = this.shown;
-    // (Parents first: a joint's place follows from the one above, turned already.)
-    const inv = invert(M);
-    const q = [0, 0, 0, 0], a = [0, 0, 0], b = [0, 0, 0], p = [0, 0, 0];
+    const inverse = this.inverseJoint, local = this.localJoint;
+    const q = [0, 0, 0, 0], a = [0, 0, 0], b = [0, 0, 0];
+    // Parents first. A joint follows its parent's new turn, using its
+    // original local transform from the animation.
     for (let i = 0; i < n; i++) {
-      const j = this.joint[i], u = this.above[i];
+      const jo = this.joint[i] * 16, u = this.above[i];
       if (u >= 0) {
         const pj = this.joint[u] * 16;
-        const m = mul(world.subarray(pj, pj + 16), mul(invert(O.subarray(pj, pj + 16)), O.subarray(j * 16, j * 16 + 16)));
-        world.set(m, j * 16);
+        invert(O, inverse, pj);
+        mulInto(local, 0, inverse, 0, O, jo);
+        mulInto(world, jo, world, pj, local, 0);
       }
       const t = this.aim[i];
       if (t < 0) continue;
-      // (Where the animation would put the point aimed at, and where it is.)
-      const jo = j * 16, to = this.joint[t] * 16;
-      const rel = apply(invert(O.subarray(jo, jo + 16)), [O[to + 12], O[to + 13], O[to + 14]]);
-      const at = apply(world.subarray(jo, jo + 16), rel);
-      xformP(inv, [pos[t * 3], pos[t * 3 + 1], pos[t * 3 + 2]], p, 0);
-      for (let c = 0; c < 3; c++) { a[c] = at[c] - world[jo + 12 + c]; b[c] = p[c] - world[jo + 12 + c]; }
+      // Where the animation would put the point aimed at, and where it is.
+      invert(O, inverse, jo);
+      xform(inverse, 0, O, this.joint[t] * 16 + 12, a, 0);
+      xform(world, jo, a, 0, a, 0);
+      xform(inv, 0, pos, t * 3, b, 0);
+      for (let c = 0; c < 3; c++) { a[c] -= world[jo + 12 + c]; b[c] -= world[jo + 12 + c]; }
       if (!fromTo(a, b, q)) continue;
       for (let col = 0; col < 3; col++) rotate(q, world, jo + col * 4);
     }
@@ -705,17 +711,10 @@ function segSegAt(p: Float32Array, a0: number, a1: number, e: Float32Array, b: n
 function clamp01(x: number) {
   return x < 0 ? 0 : x > 1 ? 1 : x;
 }
-function jointPoint(world: Float32Array, j: number, o: number[]) {
-  return apply(world.subarray(j * 16, j * 16 + 16), o);
-}
-/** `M` times the point at `src[so..so+2]` (column-major), into `out[oo..]`. */
-function xform(M: ArrayLike<number>, src: ArrayLike<number>, base: number, so: number, out: Float32Array, oo: number) {
-  const x = src[base + so], y = src[base + so + 1], z = src[base + so + 2];
-  for (let c = 0; c < 3; c++) out[oo + c] = M[c] * x + M[4 + c] * y + M[8 + c] * z + M[12 + c];
-}
-function xformP(M: ArrayLike<number>, p: ArrayLike<number>, out: Float32Array | number[], oo: number) {
-  const x = p[0], y = p[1], z = p[2];
-  for (let c = 0; c < 3; c++) out[oo + c] = M[c] * x + M[4 + c] * y + M[8 + c] * z + M[12 + c];
+/** Transform one point, allowing the input and output to coincide. */
+function xform(m: ArrayLike<number>, mo: number, src: ArrayLike<number>, so: number, out: Float32Array | number[], oo: number) {
+  const x = src[so], y = src[so + 1], z = src[so + 2];
+  for (let c = 0; c < 3; c++) out[oo + c] = m[mo + c] * x + m[mo + 4 + c] * y + m[mo + 8 + c] * z + m[mo + 12 + c];
 }
 function dist3(a: Float32Array, ao: number, b: Float32Array, bo: number) {
   return Math.hypot(a[ao] - b[bo], a[ao + 1] - b[bo + 1], a[ao + 2] - b[bo + 2]);
@@ -758,12 +757,6 @@ function frameAt(G: ClothGrid, Q: Float32Array, i: number, out: number[]) {
   out[3] = ax; out[4] = ay; out[5] = az;
   out[6] = dy * az - dz * ay; out[7] = dz * ax - dx * az; out[8] = dx * ay - dy * ax;
   return 2;
-}
-/** a × b into out[o..o+15] (column-major), a from a[ao..], b from b[bo..] (neither out). */
-function mulInto(out: Float32Array, o: number, a: ArrayLike<number>, ao: number, b: ArrayLike<number>, bo: number) {
-  for (let c = 0; c < 4; c++)
-    for (let r = 0; r < 4; r++)
-      out[o + c * 4 + r] = a[ao + r] * b[bo + c * 4] + a[ao + 4 + r] * b[bo + c * 4 + 1] + a[ao + 8 + r] * b[bo + c * 4 + 2] + a[ao + 12 + r] * b[bo + c * 4 + 3];
 }
 /** Point `i`'s normal in `Q` (the grid's places): down its column across its row, unit, into `out` (false if it has no way across). */
 function gridNormal(G: ClothGrid, Q: ArrayLike<number>, i: number, out: number[]) {

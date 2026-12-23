@@ -224,15 +224,20 @@ export function composeInto(m: Float32Array, t: ArrayLike<number>, r: ArrayLike<
   return m;
 }
 
-/** out[o..] = a[ao..] × b[bo..] (out may be a or b's array, at another offset; not the same matrix). */
+/** out[o..] = a[ao..] × b[bo..] (column-major). The output may replace either whole input matrix. */
 export function mulInto(out: Float32Array, o: number, a: ArrayLike<number>, ao: number, b: ArrayLike<number>, bo: number) {
-  const r = new Float32Array(16);
-  for (let c = 0; c < 4; c++) {
-    for (let rr = 0; rr < 4; rr++) {
-      r[c * 4 + rr] = a[ao + rr] * b[bo + c * 4] + a[ao + 4 + rr] * b[bo + c * 4 + 1] + a[ao + 8 + rr] * b[bo + c * 4 + 2] + a[ao + 12 + rr] * b[bo + c * 4 + 3];
-    }
+  // Read the left matrix once, and each right column before overwriting it.
+  const a00 = a[ao], a01 = a[ao + 1], a02 = a[ao + 2], a03 = a[ao + 3];
+  const a10 = a[ao + 4], a11 = a[ao + 5], a12 = a[ao + 6], a13 = a[ao + 7];
+  const a20 = a[ao + 8], a21 = a[ao + 9], a22 = a[ao + 10], a23 = a[ao + 11];
+  const a30 = a[ao + 12], a31 = a[ao + 13], a32 = a[ao + 14], a33 = a[ao + 15];
+  for (let c = 0; c < 4; c++, bo += 4, o += 4) {
+    const x = b[bo], y = b[bo + 1], z = b[bo + 2], w = b[bo + 3];
+    out[o] = a00 * x + a10 * y + a20 * z + a30 * w;
+    out[o + 1] = a01 * x + a11 * y + a21 * z + a31 * w;
+    out[o + 2] = a02 * x + a12 * y + a22 * z + a32 * w;
+    out[o + 3] = a03 * x + a13 * y + a23 * z + a33 * w;
   }
-  out.set(r, o);
   return out;
 }
 
@@ -240,15 +245,17 @@ export function mul(a: ArrayLike<number>, b: ArrayLike<number>) {
   return mulInto(new Float32Array(16), 0, a, 0, b, 0);
 }
 
-export function invert(m: ArrayLike<number>): Float32Array {
-  const a = m, out = new Float32Array(16);
-  const a00 = a[0], a01 = a[1], a02 = a[2], a03 = a[3], a10 = a[4], a11 = a[5], a12 = a[6], a13 = a[7];
-  const a20 = a[8], a21 = a[9], a22 = a[10], a23 = a[11], a30 = a[12], a31 = a[13], a32 = a[14], a33 = a[15];
+/** Invert the matrix at offset o. Singular matrices produce a zero matrix. */
+export function invert(a: ArrayLike<number>, out: Float32Array = new Float32Array(16), o = 0): Float32Array {
+  const a00 = a[o], a01 = a[o + 1], a02 = a[o + 2], a03 = a[o + 3];
+  const a10 = a[o + 4], a11 = a[o + 5], a12 = a[o + 6], a13 = a[o + 7];
+  const a20 = a[o + 8], a21 = a[o + 9], a22 = a[o + 10], a23 = a[o + 11];
+  const a30 = a[o + 12], a31 = a[o + 13], a32 = a[o + 14], a33 = a[o + 15];
   const b00 = a00 * a11 - a01 * a10, b01 = a00 * a12 - a02 * a10, b02 = a00 * a13 - a03 * a10, b03 = a01 * a12 - a02 * a11;
   const b04 = a01 * a13 - a03 * a11, b05 = a02 * a13 - a03 * a12, b06 = a20 * a31 - a21 * a30, b07 = a20 * a32 - a22 * a30;
   const b08 = a20 * a33 - a23 * a30, b09 = a21 * a32 - a22 * a31, b10 = a21 * a33 - a23 * a31, b11 = a22 * a33 - a23 * a32;
   let det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
-  if (!det) return out;
+  if (!det) return out.fill(0, 0, 16);
   det = 1 / det;
   out[0] = (a11 * b11 - a12 * b10 + a13 * b09) * det; out[1] = (a02 * b10 - a01 * b11 - a03 * b09) * det;
   out[2] = (a31 * b05 - a32 * b04 + a33 * b03) * det; out[3] = (a22 * b04 - a21 * b05 - a23 * b03) * det;
