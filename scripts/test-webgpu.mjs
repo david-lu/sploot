@@ -415,7 +415,7 @@ async function check(page, url) {
 
     // Non-power-of-two tail, negative depths, ties across workgroups and
     // back-layer splats on both sides of the exclusion plane.
-    const n = 23005,
+    const n = 70005,
       h = Math.ceil(n / 1024);
     const b = new Uint32Array(h * 8192),
       f = new Float32Array(b.buffer);
@@ -681,16 +681,26 @@ async function check(page, url) {
     }
     const splat = await delta();
     const checks = {};
-    // Sort from inside the scene, then pull back without rotating. The
-    // depth order is still valid, but its old eye-plane split no longer is.
+    // Sort from inside the scene, then pull back without rotating. One
+    // complete order must cover both views, including newly visible splats.
     const home = v.controls.state;
+    const order = v.renderer.sort;
+    const sort = order.sort;
+    let sorts = 0;
+    order.sort = function (...args) { sorts++; return sort.apply(this, args); };
     for (const viewer of [ref, v]) {
       viewer.setMode('sploot');
       viewer.controls.set({ distance: 0.5, yaw: 0.5 });
     }
     checks.inside = await delta();
+    sorts = 0;
     for (const viewer of [ref, v]) viewer.controls.set({ distance: home.distance });
     checks.pulledBack = await delta();
+    if (sorts) throw Error('Pulling back rebuilt a valid depth order');
+    v.controls.set({ yaw: .5005 });
+    await pixels(v);
+    if (sorts !== 1) throw Error('Small turns must update the depth order immediately');
+    order.sort = sort;
     for (const viewer of [ref, v]) viewer.controls.set(home);
     for (const slim of [true, false]) {
       for (const pixel of [true, false]) {

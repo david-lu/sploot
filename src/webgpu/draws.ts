@@ -17,7 +17,6 @@ struct Params {
 @group(0) @binding(4) var<storage,read_write> args:array<u32>;
 @group(0) @binding(5) var<storage,read> visible:u32;
 
-@group(0) @binding(6) var<storage,read> live:vec2u;
 fn boundary(part:u32)->u32 {
   if(part==0u){return 0u;}
   let depth=p.depth[(part-1u)/4u][(part-1u)%4u];
@@ -52,7 +51,7 @@ fn gaussian(@builtin(global_invocation_id) id:vec3u) {
   // With a current, unlayered radix order, the high bit of the 31-bit
   // key separates the splats behind the eye. Trim that entire suffix
   // before the Gaussian pass spends four vertex invocations on each.
-  var count=min(p.count,live.x);
+  var count=p.count;
   if((p.flags&8u)!=0u){
     var lo=0u;
     while(lo<count){
@@ -115,7 +114,7 @@ export class Draws {
     layered: boolean,
     reverse: boolean,
     batches: number,
-    gaussian: { order: GPUBuffer; live: GPUBuffer; trim: boolean; reverse: boolean; marks: boolean } | null
+    gaussian: { order: GPUBuffer; trim: boolean; reverse: boolean; marks: boolean } | null
   ) {
     const v = f.view;
     this.values.set([-v[2], -v[6], -v[10], -v[14]]);
@@ -136,8 +135,8 @@ export class Draws {
       0,
       this.device.createBindGroup({
         layout: this.gaussian.getBindGroupLayout(0),
-        entries: [this.params, gaussian.order, this.ranges, this.packets, gaussian.live].map((buffer, i) => ({
-          binding: [0, 2, 3, 4, 6][i],
+        entries: [this.params, gaussian.order, this.ranges, this.packets].map((buffer, i) => ({
+          binding: [0, 2, 3, 4][i],
           resource: { buffer },
         })),
       })

@@ -132,6 +132,14 @@ try {
       sorter.sort(new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]), { tx: 1, ty: 1, margin: .5 });
     });
     if (clipped.ids.join() !== '3,2,0,5,6' || clipped.behind !== 1) throw Error('Layer clipping or hidden tail changed');
+    // A distant outlier used to determine the precision of the entire
+    // worker order. The two close depths below collapsed into one bucket.
+    sorter.setPositions(Float32Array.of(0,0,-1, 0,0,-1.001, 0,0,-1e9, 0,0,-1, 0,0,2), 5);
+    const depths = await new Promise(resolve => {
+      sorter.onSorted = ids => resolve(ids);
+      sorter.sort(Float32Array.of(1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1));
+    });
+    if (depths.join() !== '2,1,0,3,4') throw Error('A distant splat reordered nearby paint');
     sorter.dispose();
 
     // Dense and sparse grids both number regions in encounter order.

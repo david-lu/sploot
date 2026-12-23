@@ -296,7 +296,6 @@ export class SplootViewer {
   private lastDetail: { eye: number[]; at: number; band: number; gpu: boolean; ordered: Uint8Array | null } | null = null;
   private raw: SplatData | null = null;
   private envShown = true;
-  private layered = false;
   // One pending replacement. Edits can rebuild the visible scene while it loads.
   private pending?: LoadOptions;
   private sceneAbort?: AbortController;
@@ -732,7 +731,6 @@ export class SplootViewer {
     this.detailInc = new Uint8Array(detail ? detail.chunks.count * 2 : 0);
     this.detailOrdered = null;
     this.detailRadius = detail ? detail.chunks.radius : 1;
-    this.layered = !!drawnBack;
     if (this.detail) {
       // Weights for where the camera is now (from then on, each frame).
       this.updateDetail(this.viewMatrix(), true);
@@ -1512,8 +1510,8 @@ export class SplootViewer {
 
   /**
    * Splats are ordered by planar view depth, which only depends on the view
-   * direction, so panning and zooming never need a re-sort. With a back
-   * layer, which splats go in it also depends on where the camera is.
+   * direction. Translating the camera adds the same offset to every depth,
+   * including the back layer's cut plane. Visibility is resolved at draw time.
    */
   private needsSort(v: Float32Array, near: (NearView & { at: [number, number, number] }) | null) {
     const l = this.lastSortView;
@@ -1528,12 +1526,9 @@ export class SplootViewer {
       if (v[0] * l[0] + v[4] * l[4] + v[8] * l[8] < 0.99996 || near.margin !== ln.margin) return true;
       if (Math.hypot(near.at[0] - ln.at[0], near.at[1] - ln.at[1], near.at[2] - ln.at[2]) > ln.margin / 3) return true;
     }
-    // Re-sort after ~0.5° of turning. The sort runs in a worker and only the
-    // latest request is queued, so while the camera moves it just keeps
-    // sorting back to back; small, frequent reorders flicker far less than
-    // occasional big ones.
-    if (v[2] * l[2] + v[6] * l[6] + v[10] * l[10] < 0.99996) return true;
-    return this.layered && Math.abs(v[14] - l[14]) > this.controls.distance * 0.005;
+    // Don't accumulate a turn and then swap a whole group of strokes.
+    // The worker coalesces pending requests while a sort is running.
+    return v[2] !== l[2] || v[6] !== l[6] || v[10] !== l[10];
   }
 
   private loseContext = (event: Event) => {

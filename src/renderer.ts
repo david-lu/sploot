@@ -558,7 +558,7 @@ export class StrokeRenderer {
     if (!gl) throw new Error('sploot: WebGL2 is not available');
     this.gl = gl;
     this.maxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
-    // (The sort last: it runs only when the view has turned enough.)
+    // (The sort last: it runs only when the view direction changes.)
     this.timer = new GpuTimer(gl, ['gaussians', 'ao', 'stroke setup', 'layer split', 'layer splats', 'paper', 'strokes', 'layers', 'gaps', 'grade', 'to canvas', 'sort', 'order upload']);
     this.project = link(gl, projectVert, projectFrag);
     this.parallelCompile = gl.getExtension('KHR_parallel_shader_compile');
