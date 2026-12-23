@@ -553,6 +553,25 @@ async function check(page, url) {
             throw Error(brush + ' draw order popped or failed to settle: ' + [first, swap, next, end]);
           if (red(await frame(-.005)) < 180) throw Error('Snapshot retained the old paint');
         }
+
+        // A sideways step of 0.04 pixels used to take the projected seed
+        // through zero, swinging an entire tip around its stationary centre.
+        await scene(.04, .04, .16);
+        for (const brush of ['watercolor', 'impressionist']) {
+          test.setBrush(brush);
+          test.setEffects(null);
+          const slide = x => {
+            test.controls.set({ yaw: 0, distance: 1, target: [x, -.35238, 0] });
+            return pixels(test);
+          };
+          const left = await slide(.42386), right = await slide(.42406);
+          let diff = 0, total = 0;
+          for (let j = 0; j < left.length; j += 4) {
+            diff += Math.abs(left[j] - right[j]);
+            total += left[j] + right[j];
+          }
+          if (!total || diff > .04 * total) throw Error(brush + ' spun during a sideways step');
+        }
         test.setMode('splat');
         await scene(.01, .01, .01);
         const near = red(await frame(0, 0, .021));

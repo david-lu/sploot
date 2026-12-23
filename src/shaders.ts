@@ -636,17 +636,18 @@ void main() {
     return;
   }
 
-  // Give each brush a fixed direction in the splat's own shape. Its
-  // covariance favours long axes and leaves round marks free to vary.
-  vec3 rw = vec3(rnd(i, 0u), rnd(i, 1u), rnd(i, 2u)) * 2.0 - 1.0;
-  vec2 anchor = (T * (Vrk * rw)).xy;
+  // A fixed seed on the painting. Projecting a 3D direction instead
+  // could shrink it to zero as the eye moved past, whipping the stroke
+  // around and changing its width. The projected ellipse still steers
+  // the tip towards its long axis below.
+  vec2 anchor = vec2(rnd(i, 0u), rnd(i, 1u)) * 2.0 - 1.0;
   vec2 rd = dot(anchor, anchor) > 1e-30 ? normalize(anchor) : vec2(1.0, 0.0);
   float aniso = smoothstep(1.15, 1.8, sqrt(l1 / l2));
 
   if (style == 4) {
     // Watercolour splotch: the splat's own ellipse, spread a little wider.
     float spread = uTip[slot].x * 1.15 * exp2(jit.x * (rnd(i, 4u) * 2.0 - 1.0) * 0.5);
-    major = followAxis(rd, major, aniso * 0.85);
+    major = followAxis(rd, major, aniso * 0.90);
     float wa = uTip[slot].z + (rnd(i, 3u) * 2.0 - 1.0) * jit.y;
     major = vec2(cos(wa) * major.x - sin(wa) * major.y, sin(wa) * major.x + cos(wa) * major.y);
     minor = vec2(-major.y, major.x);
@@ -684,7 +685,7 @@ void main() {
       rd = followAxis(rd, along, 0.75 * edge * (1.0 - aniso));
     }
   }
-  vec2 dir = followAxis(rd, major, aniso * 0.85);
+  vec2 dir = followAxis(rd, major, aniso * 0.90);
 
   // The crosshatch brush lays round splats' strokes at 45° on screen.
   vec2 hatchDir = vec2(0.70710678);
