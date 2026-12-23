@@ -836,6 +836,8 @@ function compact(data: SplatData, labels: Uint8Array): { data: SplatData; backLa
     rotations: new Float32Array(n * 4),
     colors: new Uint8Array(n * 4),
   };
+  const ranks = data.elongationRank;
+  if (ranks && ranks.length >= data.count) out.elongationRank = new Float32Array(n);
   const backLayer = new Uint8Array(n);
   // The environment stays at the end; count what's kept of it.
   const env = data.environment ?? 0;
@@ -851,6 +853,7 @@ function compact(data: SplatData, labels: Uint8Array): { data: SplatData; backLa
     out.scales.set(data.scales.subarray(0, n * 3));
     out.rotations.set(data.rotations.subarray(0, n * 4));
     out.colors.set(data.colors.subarray(0, n * 4));
+    if (out.elongationRank) out.elongationRank.set(ranks!.subarray(0, n));
     for (let i = 0; i < n; i++) backLayer[i] = labels[i] === 1 ? 1 : 0;
     return { data: out, backLayer };
   }
@@ -865,6 +868,7 @@ function compact(data: SplatData, labels: Uint8Array): { data: SplatData; backLa
       out.rotations[j * 4 + k] = data.rotations[i * 4 + k];
       out.colors[j * 4 + k] = data.colors[i * 4 + k];
     }
+    if (out.elongationRank) out.elongationRank[j] = ranks![i];
     backLayer[j] = labels[i] === 1 ? 1 : 0;
     j++;
   }
@@ -895,8 +899,9 @@ export async function prepareCleanup(data: SplatData, options: Partial<CleanupOp
       const { data, backLayer } = compact(input, labels);
       const packed = input.pack ? packSplats(data) : undefined;
       const transfer = [data.positions.buffer, data.colors.buffer, data.scales.buffer, data.rotations.buffer, backLayer.buffer];
+      if (data.elongationRank) transfer.push(data.elongationRank.buffer);
       if (packed) transfer.push(packed.data.buffer);
       self.postMessage({ data, backLayer, stats, packed }, transfer);
     };`, { positions: data.positions, colors: data.colors, scales: data.scales, rotations: data.rotations,
-      count: data.count, environment: data.environment, opts, pack }, signal);
+      count: data.count, environment: data.environment, elongationRank: data.elongationRank, opts, pack }, signal);
 }

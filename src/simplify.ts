@@ -1,5 +1,5 @@
-import { runJob } from './job';
-import { elongationRanks, packingSource } from './pack';
+import { buildDetail } from './detail';
+import { elongationRanks, packSplats } from './pack';
 import type { SplatData } from './types';
 
 /**
@@ -98,11 +98,10 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
 
   // Robust centre and radius.
   const step = Math.max(1, Math.floor(n / 50000));
+  const sample = new Float64Array(Math.ceil(n / step));
   const med = (f: (i: number) => number) => {
-    const a: number[] = [];
-    for (let i = 0; i < n; i += step) a.push(f(i));
-    a.sort((x, y) => x - y);
-    return a[a.length >> 1] ?? 0;
+    for (let i = 0; i < sample.length; i++) sample[i] = f(i * step);
+    return sample.sort()[sample.length >> 1] ?? 0;
   };
   const cx = med((i) => P[i * 3]), cy = med((i) => P[i * 3 + 1]), cz = med((i) => P[i * 3 + 2]);
   const R = med((i) => Math.hypot(P[i * 3] - cx, P[i * 3 + 1] - cy, P[i * 3 + 2] - cz)) || 1;
@@ -162,10 +161,15 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
   const A = new Float64Array(9), V = new Float64Array(9);
 
   const copy = (i: number) => {
-    oP.set(P.subarray(i * 3, i * 3 + 3), m * 3);
-    oS.set(S.subarray(i * 3, i * 3 + 3), m * 3);
-    oQ.set(Q.subarray(i * 4, i * 4 + 4), m * 4);
-    oC.set(C.subarray(i * 4, i * 4 + 4), m * 4);
+    // Most cells can be singletons. Avoid four temporary views per copy.
+    for (let k = 0; k < 3; k++) {
+      oP[m * 3 + k] = P[i * 3 + k];
+      oS[m * 3 + k] = S[i * 3 + k];
+    }
+    for (let k = 0; k < 4; k++) {
+      oQ[m * 4 + k] = Q[i * 4 + k];
+      oC[m * 4 + k] = C[i * 4 + k];
+    }
     oR[m] = RK[i];
     if (oB && back) oB[m] = back[i];
     m++;
@@ -406,47 +410,20 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
   }
 
   return {
-    positions: oP.slice(0, m * 3),
-    scales: oS.slice(0, m * 3),
-    rotations: oQ.slice(0, m * 4),
-    colors: oC.slice(0, m * 4),
-    rank: oR.slice(0, m),
-    back: oB ? oB.slice(0, m) : null,
+    positions: m === n ? oP : oP.slice(0, m * 3),
+    scales: m === n ? oS : oS.slice(0, m * 3),
+    rotations: m === n ? oQ : oQ.slice(0, m * 4),
+    colors: m === n ? oC : oC.slice(0, m * 4),
+    rank: m === n ? oR : oR.slice(0, m),
+    back: oB && m !== n ? oB.slice(0, m) : oB,
     count: m,
     cell,
     ms: Math.round(performance.now() - t0),
   };
 }
 
-/** Merge nearby similar splats (in a Web Worker when available). */
-export async function simplifySplats(
-  data: SplatData,
-  backLayer: Uint8Array | null = null,
-  options: Partial<SimplifyOptions> = {},
-  signal?: AbortSignal,
-): Promise<SimplifyResult> {
-  signal?.throwIfAborted();
-  const opts = { ...defaultSimplify, ...options };
-  const rank = data.elongationRank && data.elongationRank.length >= data.count ? data.elongationRank : null;
-  const input = {
-    positions: data.positions, scales: data.scales, rotations: data.rotations, colors: data.colors,
-    rank, back: backLayer, count: data.count,
-  };
-  let out: ReturnType<typeof merge>;
-  if (typeof Worker === 'undefined') {
-    out = merge({ ...input, rank: rank ?? elongationRanks(data) }, opts);
-  } else {
-    const src = `${packingSource()}
-      const merge = ${merge.toString()};
-      self.onmessage = (e) => {
-        e.data.input.rank ??= elongationRanks(e.data.input);
-        const r = merge(e.data.input, e.data.opts);
-        const t = [r.positions.buffer, r.scales.buffer, r.rotations.buffer, r.colors.buffer, r.rank.buffer];
-        if (r.back) t.push(r.back.buffer);
-        self.postMessage(r, t);
-      };`;
-    out = await runJob(src, { input, opts }, signal);
-  }
+function simplify(data: SplatData, back: Uint8Array | null, options: Partial<SimplifyOptions>): SimplifyResult {
+  const out = merge({ ...data, back, rank: ranks(data) }, { ...defaultSimplify, ...options });
   return {
     data: {
       count: out.count, positions: out.positions, scales: out.scales, rotations: out.rotations, colors: out.colors,
@@ -455,4 +432,35 @@ export async function simplifySplats(
     backLayer: out.back,
     stats: { input: data.count, output: out.count, cell: out.cell, ms: out.ms },
   };
+}
+
+function ranks(data: SplatData) {
+  return data.elongationRank && data.elongationRank.length >= data.count ? data.elongationRank : elongationRanks(data);
+}
+
+export interface ProcessingJob {
+  input: SplatData;
+  backLayer: Uint8Array | null;
+  opts: Partial<SimplifyOptions> | null;
+  detail?: { coarseness: number; capacity: number };
+  pack: boolean;
+}
+
+/** Keep merging, far-copy creation, grid construction and packing in one job.
+ * The potentially much larger combined scene never needs a second clone. */
+export function processSplats(job: ProcessingJob) {
+  const simplified = job.opts ? simplify(job.input, job.backLayer, job.opts) : null;
+  const near = simplified ? simplified.data : job.input;
+  const back = simplified ? simplified.backLayer : job.backLayer;
+  let detail: ReturnType<typeof buildDetail> | null = null;
+  if (job.detail && near.count && near.count < job.detail.capacity) {
+    // Both copies use the original brush ranks. Re-ranking after concatenation
+    // changes the brushes even on nearby splats that weren't merged.
+    const ranked = { ...near, elongationRank: ranks(near) };
+    const far = simplify(ranked, back, { amount: job.detail.coarseness });
+    if (near.count + far.data.count <= job.detail.capacity)
+      detail = buildDetail(ranked, back, far.data, far.backLayer);
+  }
+  const packed = job.pack ? packSplats(detail?.data ?? near) : undefined;
+  return { simplified, detail, packed };
 }

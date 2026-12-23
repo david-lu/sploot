@@ -233,8 +233,21 @@ export function ruleEditor(viewer: SplootViewer) {
   }
 
   /** Each rule's share of the splats, and what's left for the default brush. */
-  function refreshShares() {
-    const shares = viewer.ruleShares();
+  let counting: AbortController | undefined;
+  async function refreshShares() {
+    counting?.abort();
+    counting = new AbortController();
+    const { signal } = counting;
+    showShares(null);
+    try {
+      const shares = await viewer.ruleSharesAsync(signal);
+      if (!signal.aborted) showShares(shares);
+    } catch (error) {
+      if (!signal.aborted) console.warn('Could not count brush rules', error);
+    }
+  }
+
+  function showShares(shares: number[] | null) {
     for (const s of list.querySelectorAll<HTMLElement>('.rule-share')) {
       const v = shares?.[Number(s.dataset.rule)];
       s.textContent = v === undefined ? '' : pct(v);

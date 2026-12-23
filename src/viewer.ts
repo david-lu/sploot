@@ -1,17 +1,20 @@
 import { prepareCleanup, type CleanupOptions, type CleanupStats } from './cleanup';
 import { bakeEffectsLUT, effectPresets, isIdentity, upgradeEffects, type ColorEffect } from './grade';
 import { OrbitControls } from './controls';
-import { simplifySplats, type SimplifyOptions, type SimplifyStats } from './simplify';
+import { prepareSplats } from './processing';
+import type { SimplifyOptions, SimplifyStats } from './simplify';
 import { decodeScene, loadSplatUrl, type SogOptions } from './loaders';
 import type { Vec3 } from './math';
 import { packAsync, packSplats, type PackedSplats } from './pack';
 import { MAX_RULES, ruleShares } from './rules';
+import RulesWorker from './rules-worker?worker&inline';
+import { runJob } from './job';
 import { requestWebGPU, type WebGPUBackend } from './webgpu/device';
 import type { WebGPURenderer } from './webgpu/renderer';
 import { StrokeRenderer, type FrameParams } from './renderer';
 import type { Layer } from './layers';
 import { DepthSorter, type NearView } from './sorter';
-import { buildDetail, defaultDetail, detailInclude, detailWeights, type DetailChunks, type DetailOptions } from './detail';
+import { type buildDetail, defaultDetail, detailInclude, detailWeights, type DetailChunks, type DetailOptions } from './detail';
 import { GPU_SORT_MAX, GpuSorter } from './gpusort';
 import { defaultSky, loadSky, skyRayMatrix, type SkyOptions } from './sky';
 import { bakeVolumetric, cloneVolumetric, defaultVolumetric, type Volumetric } from './volumetric';
@@ -576,6 +579,20 @@ export class SplootViewer {
     return this.data ? ruleShares(this.data, this.brush.rules.slice(0, MAX_RULES)) : null;
   }
 
+  /** As ruleShares, counting large scenes off the UI thread. */
+  async ruleSharesAsync(signal?: AbortSignal): Promise<number[] | null> {
+    signal?.throwIfAborted();
+    if (!this.data) return null;
+    const { count, scales, colors, elongationRank } = this.data;
+    const rules = this.brush.rules.slice(0, MAX_RULES);
+    if (count < 32768 || typeof Worker === 'undefined' || rules.every(r => r.off)) return ruleShares(this.data, rules);
+    // Exclude positions, rotations and custom brush textures from the clone.
+    return runJob<number[]>(() => new RulesWorker(), {
+      scene: { count, scales, colors, elongationRank },
+      rules: rules.map(({ brush, when, off }) => ({ brush, when, off })),
+    }, signal);
+  }
+
   /** Re-run cleanup on the current scene with new options (or `false` to show it raw). */
   async setCleanup(cleanup: Partial<CleanupOptions> | boolean) {
     this.cleanupOpt = cleanup;
@@ -660,23 +677,26 @@ export class SplootViewer {
       if (back && !back.includes(1)) back = null;
     }
     let simplifyStats: SimplifyStats | null = null;
-    if (merge) {
-      // No amount here means no merging (smoothing alone), as it means off.
-      const res = await simplifySplats(data, back, { amount: 0, ...so }, signal);
-      signal.throwIfAborted();
-      simplifyStats = res.stats;
-      data = res.data;
-      back = res.backLayer;
-    }
-    // Distance detail: a coarser copy for far off, both bucketed into regions.
     let detail: ReturnType<typeof buildDetail> | null = null;
-    if (this.detailOpts.enabled && data.count > 0) {
-      const far = await simplifySplats(data, back, { amount: this.detailOpts.coarseness }, signal);
+    if (merge || (this.detailOpts.enabled && data.count)) {
+      const result = await prepareSplats({
+        input: data, backLayer: back, pack: true,
+        // Smoothing alone must not turn on the default merge amount.
+        opts: merge ? { amount: 0, ...so } : null,
+        detail: this.detailOpts.enabled ? { coarseness: this.detailOpts.coarseness, capacity: this.gpuMaxSplats } : undefined,
+      }, signal);
       signal.throwIfAborted();
-      if (data.count + far.data.count <= this.gpuMaxSplats) detail = buildDetail(data, back, far.data, far.backLayer);
-      else console.warn('sploot: distance detail is off for this scene: with its far copy, it is more splats than this GPU can draw');
+      if (result.simplified) {
+        data = result.simplified.data;
+        back = result.simplified.backLayer;
+        simplifyStats = result.simplified.stats;
+      }
+      detail = result.detail;
+      packed = result.packed;
+      if (this.detailOpts.enabled && data.count && !detail)
+        console.warn('sploot: distance detail is off for this scene: with its far copy, it is more splats than this GPU can draw');
     }
-    packed ??= await packAsync(detail?.data ?? data, signal);
+    packed ??= await packAsync(data, signal);
     return { raw, data, back, detail, cleaned, stats, simplifyStats, packed, jitter: (so.smoothColor ?? 0) > 0 };
   }
 

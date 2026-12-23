@@ -47,7 +47,7 @@ function createPacking(TEX_WIDTH: number, COV_SCALE: number) {
   const MAX_LOG_ELONG = Math.log(1000);
 
   /** Elongation: largest / middle axis (needles high, discs and balls ~1). */
-  function elongations(s: SplatData) {
+  function elongations(s: Pick<SplatData, 'count' | 'scales'>) {
     const elong = new Float32Array(s.count);
     for (let i = 0; i < s.count; i++) {
       const s0 = Math.abs(s.scales[i * 3]), s1 = Math.abs(s.scales[i * 3 + 1]), s2 = Math.abs(s.scales[i * 3 + 2]);
@@ -64,7 +64,7 @@ function createPacking(TEX_WIDTH: number, COV_SCALE: number) {
    * roundest 30%" means the same thing for every capture. The CDF comes from
    * a log histogram.
    */
-  function elongationRanks(s: SplatData, elong = elongations(s)): Float32Array {
+  function elongationRanks(s: Pick<SplatData, 'count' | 'scales'>, elong = elongations(s)): Float32Array {
     const hist = new Uint32Array(RANK_BINS);
     const bin = (e: number) => Math.min(RANK_BINS - 1, Math.floor((Math.log(e) / MAX_LOG_ELONG) * RANK_BINS));
     for (let i = 0; i < s.count; i++) hist[bin(elong[i])]++;

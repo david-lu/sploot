@@ -1,3 +1,4 @@
+import { elongationRanks } from './pack';
 import type { SplatData } from './types';
 
 /**
@@ -71,10 +72,10 @@ export function buildDetail(
   // The bulk of the scene: per axis, its 2nd to 98th percentiles (from a sample).
   const lo = [0, 0, 0], hi = [0, 0, 0];
   const step = Math.max(1, Math.floor(n / 20000));
+  const v = new Float32Array(Math.ceil(n / step));
   for (let a = 0; a < 3; a++) {
-    const v: number[] = [];
-    for (let i = 0; i < n; i += step) v.push(near.positions[i * 3 + a]);
-    v.sort((x, y) => x - y);
+    for (let i = 0; i < v.length; i++) v[i] = near.positions[i * step * 3 + a];
+    v.sort();
     lo[a] = v[Math.floor(v.length * 0.02)] ?? 0;
     hi[a] = v[Math.min(v.length - 1, Math.floor(v.length * 0.98))] ?? 0;
   }
@@ -123,7 +124,7 @@ export function buildDetail(
       scales: join(near.scales, far.scales, n * 3, m * 3),
       rotations: join(near.rotations, far.rotations, n * 4, m * 4),
       colors: join(near.colors, far.colors, n * 4, m * 4),
-      elongationRank: near.elongationRank && far.elongationRank ? join(near.elongationRank, far.elongationRank, n, m) : undefined,
+      elongationRank: join(near.elongationRank ?? elongationRanks(near), far.elongationRank ?? elongationRanks(far), n, m),
       environment: near.environment,
     };
     let back: Uint8Array | null = null;

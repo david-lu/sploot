@@ -77,13 +77,15 @@ export function ruleBoxes(rules: BrushRule[]): RuleBox[] {
   return boxes;
 }
 
-const elongCache = new WeakMap<SplatData, { elong: Float32Array; rank: Float32Array }>();
+export type RuleData = Pick<SplatData, 'count' | 'scales' | 'colors' | 'elongationRank'>;
+const elongCache = new WeakMap<RuleData, { elong: Float32Array; rank: Float32Array }>();
 
 /**
  * The share of splats each rule paints (rules earlier in the list take
  * theirs first), then the share left for the default brush.
  */
-export function ruleShares(data: SplatData, rules: BrushRule[]): number[] {
+export function ruleShares(data: RuleData, rules: BrushRule[]): number[] {
+  if (!data.count || rules.every(r => r.off)) return [...rules.map(() => 0), data.count ? 1 : 0];
   let e = elongCache.get(data);
   if (!e) {
     const elong = elongations(data);

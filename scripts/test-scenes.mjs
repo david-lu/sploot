@@ -107,6 +107,30 @@ async function check(page, base) {
     assert.deepEqual(await colour(), [245, 30, 30]);
   }
 
+  // Finish an obsolete rule count after the next edit has updated the
+  // panel. Older results must never overwrite newer percentages.
+  assert.equal(await page.evaluate(async () => {
+    const v = window.viewer;
+    const original = v.ruleSharesAsync;
+    let finish, signal;
+    v.ruleSharesAsync = s => {
+      v.ruleSharesAsync = original;
+      signal = s;
+      return new Promise(resolve => { finish = resolve; });
+    };
+    const toggle = () => document.querySelector('.rule-on').click();
+    const added = !document.querySelector('.rule-on');
+    if (added) document.querySelector('.rules + .inline button').click();
+    else toggle();
+    toggle();
+    await Promise.resolve();
+    const fields = () => [...document.querySelectorAll('.rule-share')].map(node => node.textContent);
+    const latest = fields();
+    finish(latest.map(() => .43));
+    await Promise.resolve();
+    return signal.aborted && latest.includes('100%') && fields().join() === latest.join();
+  }), true);
+
   // Standalone callers can abort even a non-cancellable file read.
   assert.deepEqual(await page.evaluate(async bytes => {
     const v = window.viewer;

@@ -47,8 +47,8 @@ export { packSplats, elongationRanks, TEX_WIDTH, COV_SCALE, type PackedSplats } 
 export { conditionGroups, ruleShares, COLOR_CHANNELS, MAX_RULES, MAX_RULE_GROUPS } from './rules';
 export { parsePly, parseSplat, parseSpz, parseSplatFile, parseSplatBuffer, loadSplatUrl, loadSogUrl, type SogOptions } from './loaders';
 export { createDemoScene } from './procedural';
+export { simplifySplats } from './processing';
 export {
-  simplifySplats,
   defaultSimplify,
   type SimplifyOptions,
   type SimplifyResult,

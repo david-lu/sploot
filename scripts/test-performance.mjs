@@ -18,7 +18,7 @@ try {
     body: '<style>html,body{margin:0;height:100%}</style>' }));
   await page.goto(server.resolvedUrls.local[0] + 'fixture.html');
   const result = await page.evaluate(async benchmark => {
-    const { SplootViewer, cleanupSplats, parseSplat, packSplats, loadSogUrl, RANK_TABLE } = await import('/dist/sploot.js');
+    const { SplootViewer, cleanupSplats, parseSplat, packSplats, loadSogUrl, RANK_TABLE, simplifySplats, elongationRanks } = await import('/dist/sploot.js');
     const { detailWeights } = await import('/src/detail.ts');
     const { DepthSorter } = await import('/src/sorter.ts');
     function cube(n) {
@@ -44,9 +44,12 @@ try {
     for (let i = 1; i <= 1600; i++) {
       if (detailWeights(chunks, [1 + i / 3200,0,0], 1, .5, weights)) sent = [...weights];
     }
+    d.elongationRank = Float32Array.of(.1, .2, .3, .4, .5, .6);
     d.environment = 2;
     d.colors[7] = d.colors[19] = 0;
     const cleaned = await cleanupSplats(d, { minOpacity: .1, background: false, floaters: 'keep', bleed: 0 });
+    if (![0, 2, 3, 5].every((j, i) => cleaned.data.elongationRank?.[i] === d.elongationRank[j]))
+      throw Error('Cleanup discarded or reordered the supplied brush ranks');
     const check = { count: cleaned.data.count, environment: cleaned.data.environment,
       original: d.positions.length, points: [...cleaned.data.positions] };
 
@@ -83,6 +86,18 @@ try {
     await viewer.setDetail({ distance: .25 });
     detailOrders.push(await order());
     await viewer.setDetail({ enabled: false });
+
+    // Near data still fits when there is no room for a second copy.
+    const limit = viewer.splatLimit;
+    viewer.splatLimit = 1;
+    await viewer.setDetail({ enabled: true });
+    if (viewer.detailFarCount || viewer.drawn !== single || (await order())[0] !== 0)
+      throw Error('Failed to keep the near scene within budget');
+    viewer.splatLimit = limit;
+    const build = viewer.setDetail({ coarseness: .8 });
+    await viewer.setDetail({ enabled: false });
+    await build;
+    if (viewer.detailFarCount || viewer.drawn !== single) throw Error('Cancelled far copy was published');
 
     // Roll swaps the long and short edges of the frustum without changing
     // depth. Capture immediately, before the next animation frame.
@@ -198,6 +213,42 @@ try {
     const decoded = await viewer.load(buffer, { cleanup: false });
     if (buffer.byteLength !== 40000 * 32 || !decoded.positions.every((x, i) => x === input.positions[i]))
       throw Error('Worker detached or misread the caller’s buffer');
+    // The editor can abandon one count and start another. Use the same
+    // thresholds, colour rules and first-match priority as the synchronous API.
+    const cancel = new AbortController();
+    const obsolete = viewer.ruleSharesAsync(cancel.signal).catch(e => e.name);
+    cancel.abort();
+    if (await obsolete !== 'AbortError') throw Error('Rule count did not stop');
+    const oldRules = viewer.brush.rules;
+    viewer.setBrush({ rules: [
+      { brush: 'pencil', when: [{ on: 'color', hue: { min: 300, max: 30 } }] },
+      { brush: 'dab', when: [{ on: 'rank', op: '<', value: .5 }, { or: true, on: 'ratio', op: '>', value: 2.5 }] },
+      { brush: 'dry', off: true, when: [] },
+    ] });
+    const matchShares = async () => {
+      const actual = await viewer.ruleSharesAsync();
+      if (JSON.stringify(actual) !== JSON.stringify(viewer.ruleShares())) throw Error('Inconsistent brush shares');
+    };
+    await matchShares();
+    viewer.setBrush({ rules: oldRules });
+
+    // Standalone simplification and the combined worker should agree on
+    // the far copy. Nearby splats retain their original ranks throughout.
+    const rank = elongationRanks(decoded);
+    const far = await simplifySplats(decoded, null, { amount: .6 });
+    await viewer.setDetail({ enabled: true, coarseness: .6 });
+    const both = viewer.drawn.elongationRank;
+    if (viewer.detailFarCount !== far.data.count || !rank.every((v, i) => v === both?.[i]) ||
+        !far.data.elongationRank.every((v, i) => v === both[rank.length + i]))
+      throw Error('Detail changed brush ranks');
+    await viewer.setSimplify({ amount: .6 });
+    if (!viewer.detailFarCount || viewer.splatCount !== far.data.count ||
+        !far.data.positions.every((v, i) => viewer.data.positions[i] === v))
+      throw Error('Combined simplification changed the near scene');
+    await matchShares();
+    await viewer.setDetail({ enabled: false });
+    if (decoded.positions.length !== 120000 || decoded.elongationRank) throw Error('Changed caller-owned data');
+
     const metrics = {};
     if (benchmark) {
       const source = cube(1200000);
@@ -211,9 +262,22 @@ try {
       metrics.loadMs = Math.round(performance.now() - start);
       await new Promise(r => setTimeout(r, 100));
       metrics.longestTaskMs = Math.max(0, ...tasks);
-      observer.disconnect();
+      await new Promise(r => setTimeout(r, 0));
+      tasks.length = 0;
+      const rulesStart = performance.now();
+      await viewer.ruleSharesAsync();
+      metrics.rulesMs = Math.round(performance.now() - rulesStart);
+      await new Promise(r => setTimeout(r, 100));
+      metrics.rulesLongestTaskMs = Math.max(0, ...tasks);
       await viewer.load(source.slice(0, 480000 * 32), { cleanup: false });
+      await new Promise(r => setTimeout(r, 100));
+      tasks.length = 0;
+      const detailStart = performance.now();
       await viewer.setDetail({ enabled: true });
+      metrics.detailMs = Math.round(performance.now() - detailStart);
+      await new Promise(r => setTimeout(r, 100));
+      metrics.detailLongestTaskMs = Math.max(0, ...tasks);
+      observer.disconnect();
       metrics.combined = viewer.drawn.count;
       metrics.autoGPU = viewer.sortsOnGPU;
       viewer.sortMode = 'gpu';

@@ -530,17 +530,26 @@ export function buildVisualPanel(o: VisualPanelOptions) {
     } catch { /* private mode */ }
   };
   const detailNote = el('div', { className: 'hint' });
+  let buildingDetail = 0;
   const showDetailNote = () => {
     const far = viewer.detailFarCount, near = viewer.splatCount;
-    detailNote.textContent = detail.enabled && far ? `Far copy: ${far.toLocaleString()} splats for the scene's ${near.toLocaleString()}` : '';
+    if (!detail.enabled || !near) detailNote.textContent = '';
+    else if (buildingDetail) detailNote.textContent = 'Making the far copy…';
+    else if (far) detailNote.textContent = `Far copy: ${far.toLocaleString()} splats for the scene's ${near.toLocaleString()}`;
+    else detailNote.textContent = 'The far copy exceeds this GPU’s limit. Try a coarser level or increase Far coarseness.';
   };
   const applyDetail = async (o: Partial<DetailOptions>) => {
     Object.assign(detail, o);
     keepDetail();
     detailRows.classList.toggle('inactive', !detail.enabled);
-    if (detail.enabled && ('enabled' in o || 'coarseness' in o)) detailNote.textContent = 'Making the far copy…';
-    await viewer.setDetail(o);
-    showDetailNote();
+    const building = detail.enabled && ('enabled' in o || 'coarseness' in o);
+    if (building) { buildingDetail++; showDetailNote(); }
+    try {
+      await viewer.setDetail(o);
+    } finally {
+      if (building) buildingDetail--;
+      showDetailNote();
+    }
   };
   const detailOn = el('input', { type: 'checkbox', checked: detail.enabled });
   detailOn.onchange = () => void applyDetail({ enabled: detailOn.checked });
