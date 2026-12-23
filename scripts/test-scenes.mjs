@@ -22,14 +22,14 @@ try {
       await server.listen();
       if (root === 'monet') await checkMoves(page, server.resolvedUrls.local[0]);
       await check(page, 'http://127.0.0.1:' + server.httpServer.address().port);
-      // Both demos open the canal with its own saved look. Re-randomising
-      // every stroke six times a second made the whole picture jump.
+      // The canal's starting look should hide strokes behind walls and
+      // keep the same stroke directions between camera moves.
       if (root === '.') await page.evaluate(async () => {
         const { sampleScenes } = await import('/demo/scenes.ts');
         const { decodeLook } = await import('/demo/share.ts');
         const canal = sampleScenes('').find(s => s.id === 'utrecht');
         const saved = await decodeLook(canal.look);
-        if (!saved || saved.look?.animation) throw Error('Expected a stable Utrecht starting look');
+        if (saved?.look?.animation || !saved?.render?.occlusion) throw Error('Expected a stable Utrecht starting look');
       });
       console.log(root === '.' ? 'Sploot' : 'Monet', 'scene lifecycle passed');
     } finally {
