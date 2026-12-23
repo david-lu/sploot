@@ -3,12 +3,36 @@ import { Character } from '../../monet/src/character';
 import { parseGltf } from '../../monet/src/gltf';
 import { HERO_HEIGHT } from '../../monet/src/locomotion';
 import { ANIMATION_SETS, retargetClips } from '../../monet/src/retarget';
+import { invert, mulInto } from '../../monet/src/rig';
 import { Flyer } from '../src/flight';
 import { useCharacter } from './character';
 import { DT, empty, keys } from './helpers';
 
 vi.mock('sploot', () => import('../../src/index'));
 const soar = useCharacter();
+
+it('multiplies packed joint matrices in place without changing adjacent joints', () => {
+  const parent = [0,2,0,0, -1,0,0,0, 0,0,1,0, 3,4,5,1];
+  const child = [1,0,0,0, 0,1,0,0, 0,0,1,0, 6,7,8,1];
+  const world = [0,2,0,0, -1,0,0,0, 0,0,1,0, -4,16,13,1];
+  for (const out of [0, 16, 32]) {
+    const packed = new Float32Array([...parent, ...child, ...child]);
+    const expected = packed.slice();
+    expected.set(world, out);
+    mulInto(packed, out, packed, 0, packed, 16);
+    expect(packed).toEqual(expected);
+  }
+});
+
+it('clears the previous inverse when a joint matrix is singular', () => {
+  const packed = new Float32Array(32);
+  packed.set([1,0,0,0, 0,1,0,0, 0,0,1,0, 3,4,5,1], 16);
+  const inverse = new Float32Array(16);
+  invert(packed, inverse, 16);
+  expect([...inverse.slice(12)]).toEqual([-3, -4, -5, 1]);
+  invert(packed, inverse, 0);
+  expect(inverse).toEqual(new Float32Array(16));
+});
 
 it('poses Fey consistently through crouching, sprinting, jumping and sliding in both renderers', async () => {
   const fs = await import(/* @vite-ignore */ 'node:fs' as string);
