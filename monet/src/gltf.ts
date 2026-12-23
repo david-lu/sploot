@@ -35,7 +35,7 @@ export async function loadGltf(url: string, options?: GltfOptions): Promise<Skin
 export async function parseGltf(data: ArrayBuffer, url: string, { images: wanted = true, travels = [] }: GltfOptions = {}): Promise<SkinnedModel> {
   const bytes = new Uint8Array(data);
   let json: Gltf;
-  const buffers: Uint8Array[] = [];
+  const buffers: Uint8Array<ArrayBuffer>[] = [];
   if (new TextDecoder().decode(bytes.subarray(0, 4)) === 'glTF') {
     const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     let at = 12;
@@ -60,7 +60,7 @@ export async function parseGltf(data: ArrayBuffer, url: string, { images: wanted
     let blob: Blob;
     if (im.bufferView !== undefined) {
       const v = json.bufferViews[im.bufferView], b = buffers[v.buffer];
-      blob = new Blob([b.slice(v.byteOffset ?? 0, (v.byteOffset ?? 0) + v.byteLength)], { type: im.mimeType ?? 'image/png' });
+      blob = new Blob([b.subarray(v.byteOffset ?? 0, (v.byteOffset ?? 0) + v.byteLength)], { type: im.mimeType ?? 'image/png' });
     } else {
       blob = await (await fetch(new URL(im.uri, new URL(url, location.href)).href)).blob();
     }
@@ -69,15 +69,22 @@ export async function parseGltf(data: ArrayBuffer, url: string, { images: wanted
   return build(json, buffers, images, travels);
 }
 
+const littleEndian = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 const COUNT: Record<string, number> = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 };
 
 /** An accessor's numbers, as floats (normalised integers scaled to 0-1). */
 function read(g: Gltf, buffers: Uint8Array[], index: number): { data: Float32Array; size: number } {
   const a = g.accessors[index], size = COUNT[a.type];
-  const out = new Float32Array(a.count * size);
-  if (a.bufferView === undefined) return { data: out, size };
+  const length = a.count * size;
+  if (a.bufferView === undefined) return { data: new Float32Array(length), size };
   const v = g.bufferViews[a.bufferView], buf = buffers[v.buffer];
-  const dv = new DataView(buf.buffer, buf.byteOffset + (v.byteOffset ?? 0) + (a.byteOffset ?? 0));
+  const offset = buf.byteOffset + (v.byteOffset ?? 0) + (a.byteOffset ?? 0);
+  // Copy packed floats in bulk. Animation tracks can be edited in place,
+  // so each read still owns its data even when accessors share a buffer.
+  if (littleEndian && a.componentType === 5126 && offset % 4 === 0 && (!v.byteStride || v.byteStride === 4 * size))
+    return { data: new Float32Array(buf.buffer, offset, length).slice(), size };
+  const out = new Float32Array(length);
+  const dv = new DataView(buf.buffer, offset);
   const bytes = { 5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4 }[a.componentType as 5126]!;
   const stride = v.byteStride || bytes * size;
   const norm = a.normalized;
@@ -150,6 +157,11 @@ function build(g: Gltf, buffers: Uint8Array[], images: ImageBitmap[] = [], trave
     if (node.mesh === undefined || !jointOf.has(n)) return;
     const skin = node.skin !== undefined ? g.skins[node.skin] : null;
     const ibms = skin?.inverseBindMatrices !== undefined ? read(g, buffers, skin.inverseBindMatrices).data : null;
+    // Resolve slots in first-use order. A joint can influence thousands
+    // of vertices across primitives, but its bind matrix only needs one copy.
+    const skinSlots: number[] = [];
+    const bone = (j: number) => skinSlots[j] ??= slot(jointOf.get(skin.joints[j]) ?? 0,
+      ibms ? ibms.slice(j * 16, j * 16 + 16) : null, `skin${node.skin}:${j}`);
     for (const prim of g.meshes[node.mesh].primitives) {
       if ((prim.mode ?? 4) !== 4) continue;
       const at = prim.attributes;
@@ -159,6 +171,9 @@ function build(g: Gltf, buffers: Uint8Array[], images: ImageBitmap[] = [], trave
       const CO = at.COLOR_0 !== undefined ? read(g, buffers, at.COLOR_0) : null;
       const mat = prim.material !== undefined ? g.materials[prim.material] : null;
       const f: number[] = mat?.pbrMetallicRoughness?.baseColorFactor ?? [0.8, 0.8, 0.8, 1];
+      // Base colours are linear. Convert a uniform material just once.
+      const color = (x: number) => Math.pow(x, 1 / 2.2);
+      const red = color(f[0]), green = color(f[1]), blue = color(f[2]);
       const tex = textureFor(mat);
       const UV = tex >= 0 && at.TEXCOORD_0 !== undefined ? read(g, buffers, at.TEXCOORD_0).data : null;
       const JN = skin && at.JOINTS_0 !== undefined ? read(g, buffers, at.JOINTS_0).data : null;
@@ -167,9 +182,10 @@ function build(g: Gltf, buffers: Uint8Array[], images: ImageBitmap[] = [], trave
       for (let i = 0; i < count; i++) {
         pos.push(P[i * 3], P[i * 3 + 1], P[i * 3 + 2]);
         if (N) nrm.push(N[i * 3], N[i * 3 + 1], N[i * 3 + 2]); else nrm.push(0, 0, 0);
-        const c = CO ? [CO.data[i * CO.size], CO.data[i * CO.size + 1], CO.data[i * CO.size + 2]] : [1, 1, 1];
-        // (Base colours are linear; the picture isn't: brought to sRGB-ish.)
-        col.push(...c.map((x, k) => Math.pow(x * f[k], 1 / 2.2)));
+        if (CO) {
+          const j = i * CO.size;
+          col.push(color(CO.data[j] * f[0]), color(CO.data[j + 1] * f[1]), color(CO.data[j + 2] * f[2]));
+        } else col.push(red, green, blue);
         uvs.push(UV ? UV[i * 2] : 0, UV ? UV[i * 2 + 1] : 0);
         texOf.push(UV ? tex : -1);
         if (JN && WT) {
@@ -177,7 +193,7 @@ function build(g: Gltf, buffers: Uint8Array[], images: ImageBitmap[] = [], trave
           for (let k = 0; k < 4; k++) total += WT[i * 4 + k];
           for (let k = 0; k < 4; k++) {
             const j = JN[i * 4 + k], w = WT[i * 4 + k] / (total || 1);
-            bones.push(w > 0 ? slot(jointOf.get(skin.joints[j]) ?? 0, ibms ? ibms.slice(j * 16, j * 16 + 16) : null, `skin${node.skin}:${j}`) : 0);
+            bones.push(w > 0 ? bone(j) : 0);
             wts.push(w);
           }
         } else {

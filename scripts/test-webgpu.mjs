@@ -685,6 +685,39 @@ async function character(page, url) {
     r.fulfill({ contentType: 'text/html', body: '<style>html,body{margin:0;width:640px;height:400px}</style>' })
   );
   await page.goto(url + 'fixture.html');
+  // Two skins use the same mesh and joint indices in opposite orders.
+  // A second animation shares a packed accessor with a walk edited in place.
+  await page.evaluate(async () => {
+    const { parseGltf } = await import('/src/gltf.ts');
+    const bytes = new Uint8Array(132);
+    new Float32Array(bytes.buffer, 0, 12).set([0,0,0,99, 1,0,0,99, 0,1,0,99]);
+    for (let i = 0; i < 3; i++) {
+      bytes.set([1,0,0,0, 3,1,0,0, 255,128,0,255], 48 + 12 * i);
+    }
+    new Float32Array(bytes.buffer, 84).set([0,1,2, 0,0,0, 1,0,0, 2,0,0]);
+    const g = {
+      asset: { version: '2.0' }, scenes: [{ nodes: [0,3] }],
+      nodes: [{ mesh: 0, skin: 0, children: [1,2] }, {}, {}, { mesh: 0, skin: 1 }],
+      skins: [{ joints: [1,2] }, { joints: [2,1] }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0, JOINTS_0: 1, WEIGHTS_0: 2, COLOR_0: 3 }, material: 0 }] }],
+      materials: [{ pbrMetallicRoughness: { baseColorFactor: [.5,1,1,1] } }],
+      buffers: [{ byteLength: bytes.length, uri: 'data:application/octet-stream;base64,' + btoa(String.fromCharCode(...bytes)) }],
+      bufferViews: [{ buffer: 0, byteLength: 48, byteStride: 16 },
+        { buffer: 0, byteOffset: 48, byteLength: 36, byteStride: 12 }, { buffer: 0, byteOffset: 84, byteLength: 48 }],
+      accessors: [[0,0,5126,'VEC3'], [1,0,5121,'VEC4'], [1,4,5121,'VEC4'], [1,8,5121,'VEC4'],
+        [2,0,5126,'SCALAR'], [2,12,5126,'VEC3']].map(([bufferView, byteOffset, componentType, type], i) =>
+        ({ bufferView, byteOffset, componentType, type, count: 3, normalized: i === 2 || i === 3 })),
+      animations: ['walk','travel'].map(name => ({ name, samplers: [{ input: 4, output: 5 }],
+        channels: [{ sampler: 0, target: { node: 0, path: 'translation' } }] })),
+    };
+    const model = await parseGltf(new TextEncoder().encode(JSON.stringify(g)).buffer, location.href, { travels: ['travel'] });
+    if (model.slots.map(slot => slot.joint).join() !== '0,2,1,3,1,2' || model.bones[0] !== 1 || model.bones[12] !== 4)
+      throw Error('Joint slots changed order or crossed skins');
+    if (model.positions[3] !== 1 || model.weights[0] !== .75 || model.colors[0] !== Math.fround(.5 ** (1 / 2.2)))
+      throw Error('Interleaved glTF attributes changed');
+    if (model.clips[0].tracks[0].values[6] !== 0 || model.clips[1].tracks[0].values[6] !== 2)
+      throw Error('Shared animation accessors leaked root motion edits');
+  });
   const result = await page.evaluate(
     async (index) => {
       const { requestWebGPU, SplootViewer, createDemoScene } = await import(index);
