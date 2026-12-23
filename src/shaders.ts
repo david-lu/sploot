@@ -1776,12 +1776,38 @@ uniform float uLutSize;
 uniform int uUseLut;
 uniform sampler2D uPrev;
 uniform float uFade;
+uniform int uMoving;
+uniform highp sampler2D uDepth;
+uniform mat4 uReproject;
 in vec2 vUV;
 out vec4 fragColor;
 void main() {
   vec4 c = texture(uScene, vUV);
   if (uUseLut == 1) c.rgb = texture(uLut, c.rgb * ((uLutSize - 1.0) / uLutSize) + 0.5 / uLutSize).rgb;
-  if (uFade > 0.0) c = mix(c, texture(uPrev, vUV), uFade);
+  if (uFade > 0.0 && uMoving == 1) {
+    vec4 m = texture(uDepth, vUV);
+    float invZ = m.a > 0.01 ? m.r / m.a : 0.0;
+    vec3 p = (uReproject * vec4(vUV * 2.0 - 1.0, 1.0, invZ)).xyz;
+    vec2 at = p.xy * (0.5 / max(p.z, 0.001)) + 0.5;
+    // Depth estimates near silhouettes are approximate. Reject fast
+    // motion and newly exposed edges instead of leaving a trail.
+    vec2 size = vec2(textureSize(uPrev, 0));
+    vec2 delta = (at - vUV) * size;
+    float weight = uFade * (1.0 - smoothstep(0.75, 4.0, length(delta)));
+    vec2 xy = at * size - 0.5;
+    if (weight > 0.0 && abs(p.z - 1.0) < 0.05 && all(greaterThanEqual(xy, vec2(0.0))) && all(lessThan(xy, size - 1.0))) {
+      // Ease only colours outside the previous pixel's neighbourhood.
+      // Leave a couple of levels for grain and rounding. Repeatedly
+      // blending a filtered sample would soften the brush texture.
+      ivec2 q = ivec2(xy);
+      vec3 a = texelFetch(uPrev, q, 0).rgb;
+      vec3 b = texelFetch(uPrev, q + ivec2(1, 0), 0).rgb;
+      vec3 d = texelFetch(uPrev, q + ivec2(0, 1), 0).rgb;
+      vec3 e = texelFetch(uPrev, q + ivec2(1, 1), 0).rgb;
+      vec3 lo = min(min(a, b), min(d, e)), hi = max(max(a, b), max(d, e));
+      c.rgb = mix(c.rgb, clamp(c.rgb, lo - 2.0/255.0, hi + 2.0/255.0), weight);
+    }
+  } else if (uFade > 0.0) c = mix(c, texture(uPrev, vUV), uFade);
   fragColor = c;
 }
 `;

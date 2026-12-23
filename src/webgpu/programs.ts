@@ -16205,13 +16205,15 @@ fn main(@location(2) vUV: vec2<f32>, @location(6) vSize: vec2<f32>, @location(3)
 `,
 },
 grade: {
-  fields: {"uLutSize":[0,1,"f"],"uUseLut":[4,1,"i"],"uFade":[8,1,"f"]},
-  bindings: {"uScene":1,"uSceneSampler":2,"uLut":3,"uLutSampler":4,"uPrev":5,"uPrevSampler":6}, words: 12,
+  fields: {"uLutSize":[0,1,"f"],"uUseLut":[4,1,"i"],"uFade":[8,1,"f"],"uMoving":[12,1,"i"],"uReproject":[16,4,"f"]},
+  bindings: {"uScene":1,"uSceneSampler":2,"uLut":3,"uLutSampler":4,"uPrev":5,"uPrevSampler":6,"uDepth":7,"uDepthSampler":8}, words: 32,
   fragment: `diagnostic(off, derivative_uniformity);
 struct Params {
     puLutSize: vec4<f32>,
     puUseLut: vec4<i32>,
     puFade: vec4<f32>,
+    puMoving: vec4<i32>,
+    puReproject: mat4x4<f32>,
 }
 
 @group(0) @binding(1)
@@ -16225,6 +16227,10 @@ var<uniform> unnamed: Params;
 var tuLut: texture_3d<f32>;
 @group(0) @binding(4)
 var suLut: sampler;
+@group(0) @binding(7)
+var tuDepth: texture_2d<f32>;
+@group(0) @binding(8)
+var suDepth: sampler;
 @group(0) @binding(5)
 var tuPrev: texture_2d<f32>;
 @group(0) @binding(6)
@@ -16233,31 +16239,150 @@ var<private> fragColor: vec4<f32>;
 
 fn main_1() {
     var c: vec4<f32>;
+    var m: vec4<f32>;
+    var invZ: f32;
+    var local: f32;
+    var p: vec3<f32>;
+    var at: vec2<f32>;
+    var size: vec2<f32>;
+    var delta: vec2<f32>;
+    var weight: f32;
+    var xy: vec2<f32>;
+    var q: vec2<i32>;
+    var a: vec3<f32>;
+    var b: vec3<f32>;
+    var d: vec3<f32>;
+    var e: vec3<f32>;
+    var lo: vec3<f32>;
+    var hi: vec3<f32>;
+    var phi_84_: bool;
+    var phi_184_: bool;
+    var phi_192_: bool;
+    var phi_201_: bool;
 
-    let _e17 = vUV_1;
-    let _e18 = textureSample(tuScene, suScene, _e17);
-    c = _e18;
-    let _e21 = unnamed.puUseLut[0u];
-    if (_e21 == 1i) {
-        let _e23 = c;
-        let _e27 = unnamed.puLutSize[0u];
-        let _e31 = unnamed.puLutSize[0u];
-        let _e36 = unnamed.puLutSize[0u];
-        let _e40 = textureSample(tuLut, suLut, ((_e23.xyz * ((_e27 - 1f) / _e31)) + vec3((0.5f / _e36))));
-        let _e41 = _e40.xyz;
-        let _e42 = c;
-        c = vec4<f32>(_e41.x, _e41.y, _e41.z, _e42.w);
+    let _e50 = vUV_1;
+    let _e51 = textureSample(tuScene, suScene, _e50);
+    c = _e51;
+    let _e54 = unnamed.puUseLut[0u];
+    if (_e54 == 1i) {
+        let _e56 = c;
+        let _e60 = unnamed.puLutSize[0u];
+        let _e64 = unnamed.puLutSize[0u];
+        let _e69 = unnamed.puLutSize[0u];
+        let _e73 = textureSample(tuLut, suLut, ((_e56.xyz * ((_e60 - 1f) / _e64)) + vec3((0.5f / _e69))));
+        let _e74 = _e73.xyz;
+        let _e75 = c;
+        c = vec4<f32>(_e74.x, _e74.y, _e74.z, _e75.w);
     }
-    let _e50 = unnamed.puFade[0u];
-    if (_e50 > 0f) {
-        let _e52 = c;
-        let _e53 = vUV_1;
-        let _e54 = textureSample(tuPrev, suPrev, _e53);
-        let _e57 = unnamed.puFade[0u];
-        c = mix(_e52, _e54, vec4(_e57));
+    let _e83 = unnamed.puFade[0u];
+    let _e84 = (_e83 > 0f);
+    phi_84_ = _e84;
+    if _e84 {
+        let _e87 = unnamed.puMoving[0u];
+        phi_84_ = (_e87 == 1i);
     }
-    let _e60 = c;
-    fragColor = _e60;
+    let _e90 = phi_84_;
+    if _e90 {
+        let _e91 = vUV_1;
+        let _e92 = textureSample(tuDepth, suDepth, _e91);
+        m = _e92;
+        let _e94 = m[3u];
+        if (_e94 > 0.01f) {
+            let _e97 = m[0u];
+            let _e99 = m[3u];
+            local = (_e97 / _e99);
+        } else {
+            local = 0f;
+        }
+        let _e101 = local;
+        invZ = _e101;
+        let _e103 = unnamed.puReproject;
+        let _e104 = vUV_1;
+        let _e107 = ((_e104 * 2f) - vec2(1f));
+        let _e108 = invZ;
+        p = (_e103 * vec4<f32>(_e107.x, _e107.y, 1f, _e108)).xyz;
+        let _e114 = p;
+        let _e117 = p[2u];
+        at = ((_e114.xy * (0.5f / max(_e117, 0.001f))) + vec2(0.5f));
+        let _e123 = textureDimensions(tuPrev, 0i);
+        size = vec2<f32>(vec2<i32>(_e123));
+        let _e126 = at;
+        let _e127 = vUV_1;
+        let _e129 = size;
+        delta = ((_e126 - _e127) * _e129);
+        let _e133 = unnamed.puFade[0u];
+        let _e134 = delta;
+        weight = (_e133 * (1f - smoothstep(0.75f, 4f, length(_e134))));
+        let _e139 = at;
+        let _e140 = size;
+        xy = ((_e139 * _e140) - vec2(0.5f));
+        let _e144 = weight;
+        let _e145 = (_e144 > 0f);
+        phi_184_ = _e145;
+        if _e145 {
+            let _e147 = p[2u];
+            phi_184_ = (abs((_e147 - 1f)) < 0.05f);
+        }
+        let _e152 = phi_184_;
+        phi_192_ = _e152;
+        if _e152 {
+            let _e153 = xy;
+            phi_192_ = all((_e153 >= vec2<f32>(0f, 0f)));
+        }
+        let _e157 = phi_192_;
+        phi_201_ = _e157;
+        if _e157 {
+            let _e158 = xy;
+            let _e159 = size;
+            phi_201_ = all((_e158 < (_e159 - vec2(1f))));
+        }
+        let _e165 = phi_201_;
+        if _e165 {
+            let _e166 = xy;
+            q = vec2<i32>(_e166);
+            let _e168 = q;
+            let _e169 = textureLoad(tuPrev, _e168, 0i);
+            a = _e169.xyz;
+            let _e171 = q;
+            let _e173 = textureLoad(tuPrev, (_e171 + vec2<i32>(1i, 0i)), 0i);
+            b = _e173.xyz;
+            let _e175 = q;
+            let _e177 = textureLoad(tuPrev, (_e175 + vec2<i32>(0i, 1i)), 0i);
+            d = _e177.xyz;
+            let _e179 = q;
+            let _e181 = textureLoad(tuPrev, (_e179 + vec2<i32>(1i, 1i)), 0i);
+            e = _e181.xyz;
+            let _e183 = a;
+            let _e184 = b;
+            let _e186 = d;
+            let _e187 = e;
+            lo = min(min(_e183, _e184), min(_e186, _e187));
+            let _e190 = a;
+            let _e191 = b;
+            let _e193 = d;
+            let _e194 = e;
+            hi = max(max(_e190, _e191), max(_e193, _e194));
+            let _e197 = c;
+            let _e199 = c;
+            let _e201 = lo;
+            let _e204 = hi;
+            let _e208 = weight;
+            let _e210 = mix(_e197.xyz, clamp(_e199.xyz, (_e201 - vec3(0.007843138f)), (_e204 + vec3(0.007843138f))), vec3(_e208));
+            let _e211 = c;
+            c = vec4<f32>(_e210.x, _e210.y, _e210.z, _e211.w);
+        }
+    } else {
+        let _e219 = unnamed.puFade[0u];
+        if (_e219 > 0f) {
+            let _e221 = c;
+            let _e222 = vUV_1;
+            let _e223 = textureSample(tuPrev, suPrev, _e222);
+            let _e226 = unnamed.puFade[0u];
+            c = mix(_e221, _e223, vec4(_e226));
+        }
+    }
+    let _e229 = c;
+    fragColor = _e229;
     return;
 }
 

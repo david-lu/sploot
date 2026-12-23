@@ -527,6 +527,32 @@ async function check(page, url) {
         if (!before || after < .75 * before || distant > 0) throw Error('Blurred stroke popped out');
         test.setVolumetric({ enabled: false });
 
+        // Two overlapping patches trade places during a small orbit. The
+        // centre should change gradually, then catch up to the new order.
+        cancelAnimationFrame(test.raf);
+        const patch = (yaw) => {
+          test.controls.set({ yaw, distance: 1, target: [0, 0, 0] });
+          test.draw(time += 1000 / 60, false);
+          ctx.drawImage(test.canvas, 316, 196, 8, 8, 0, 0, 8, 8);
+          const data = ctx.getImageData(0, 0, 8, 8).data;
+          let sum = 0;
+          for (let j = 0; j < data.length; j += 4) sum += data[j];
+          return sum / 64;
+        };
+        for (const brush of ['watercolor', 'impressionist']) {
+          test.setBrush(brush);
+          await test.renderer.prepareBrush(test.brush);
+          await test.setSplats({
+            count: 2, positions: Float32Array.of(-.01, 0, 0, .01, 0, 0), scales: new Float32Array(6).fill(.087),
+            rotations: Float32Array.of(1, 0, 0, 0, 1, 0, 0, 0), colors: Uint8Array.of(255, 20, 20, 255, 20, 20, 255, 255),
+          }, { fit: false });
+          const first = patch(-.005), swap = patch(.005), next = patch(.005);
+          let end;
+          for (let i = 0; i < 12; i++) end = patch(.005);
+          if (first - end < 120 || first - swap > .45 * (first - end) || !(first > swap && swap > next && next > end))
+            throw Error(brush + ' draw order popped or failed to settle: ' + [first, swap, next, end]);
+          if (red(await frame(-.005)) < 180) throw Error('Snapshot retained the old paint');
+        }
         test.setMode('splat');
         await scene(.01, .01, .01);
         const near = red(await frame(0, 0, .021));
