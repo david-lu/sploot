@@ -194,12 +194,7 @@ async function decodePart(metaUrl: string, meta: SogMeta, data: SplatData, start
   const colors = data.colors.subarray(start * 4, end * 4);
 
   const { mins, maxs } = meta.means;
-  const scaleOf = decoder(meta.scales);
-  const dcOf = decoder(meta.sh0);
-  const SH_C0 = 0.28209479177387814;
-  // v1 has no version field and min/max ranges instead of codebooks.
-  const version = meta.version ?? (meta.sh0.codebook ? 2 : 1);
-  const sh0Lo = meta.sh0.mins ?? [0, 0, 0, 0], sh0Hi = meta.sh0.maxs ?? [0, 0, 0, 0];
+  const { scale, rgb, alpha, version } = decodeTables(meta);
   const R2 = Math.SQRT2;
   const qv = [0, 0, 0, 0];
   const abc = [0, 0, 0];
@@ -219,20 +214,10 @@ async function decodePart(metaUrl: string, meta: SogMeta, data: SplatData, start
       const t = ((mu[p + a] << 8) | ml[p + a]) / 65535;
       const v = mins[a] + (maxs[a] - mins[a]) * t;
       positions[i * 3 + a] = Math.sign(v) * (Math.exp(Math.abs(v)) - 1);
-      scales[i * 3 + a] = Math.exp(scaleOf(s[p + a], a));
-      const dc = 0.5 + SH_C0 * dcOf(c[p + a], a);
-      colors[p + a] = dc <= 0 ? 0 : dc >= 1 ? 255 : Math.round(dc * 255);
+      scales[i * 3 + a] = scale[256 * a + s[p + a]];
+      colors[p + a] = rgb[256 * a + c[p + a]];
     }
-    if (version >= 3) {
-      // Opacity (1.25·byte/255)², up to 1.5625 for splats merged into one when
-      // the scene was decimated. Over 1 is shown as 1.
-      const o = (1.25 * c[p + 3]) / 255;
-      colors[p + 3] = Math.min(255, Math.round(o * o * 255));
-    } else if (version === 1) {
-      // A logit, quantised between sh0's 4th min and max.
-      const l = sh0Lo[3] + ((sh0Hi[3] - sh0Lo[3]) * c[p + 3]) / 255;
-      colors[p + 3] = Math.round(255 / (1 + Math.exp(-l)));
-    } else colors[p + 3] = c[p + 3];
+    colors[p + 3] = alpha[c[p + 3]];
 
     if (version >= 3) {
       // A 24-bit exponential map: p = (b − 128)/127, rotation by |p|·π about p.
@@ -258,8 +243,42 @@ async function decodePart(metaUrl: string, meta: SogMeta, data: SplatData, start
       abc[2] = z;
       for (let j = 0, k = 0; j < 4; j++) qv[j] = j === mode ? d : abc[k++];
     }
-    rotations.set(qv, i * 4);
+    rotations[p] = qv[0];
+    rotations[p + 1] = qv[1];
+    rotations[p + 2] = qv[2];
+    rotations[p + 3] = qv[3];
   }
+}
+
+/** Each byte has only 256 possible values. Store the final float32 or
+ * rounded colour once per part, with separate ranges for each v1 axis. */
+function decodeTables(meta: SogMeta) {
+  const scaleOf = decoder(meta.scales);
+  const dcOf = decoder(meta.sh0);
+  const SH_C0 = 0.28209479177387814;
+  // v1 has no version field and min/max ranges instead of codebooks.
+  const version = meta.version ?? (meta.sh0.codebook ? 2 : 1);
+  const sh0Lo = meta.sh0.mins ?? [0, 0, 0, 0], sh0Hi = meta.sh0.maxs ?? [0, 0, 0, 0];
+  const scale = new Float32Array(3 * 256);
+  const rgb = new Uint8Array(3 * 256);
+  const alpha = new Uint8Array(256);
+  for (let b = 0; b < 256; b++) {
+    for (let a = 0; a < 3; a++) {
+      scale[256 * a + b] = Math.exp(scaleOf(b, a));
+      const dc = 0.5 + SH_C0 * dcOf(b, a);
+      rgb[256 * a + b] = dc <= 0 ? 0 : dc >= 1 ? 255 : Math.round(dc * 255);
+    }
+    if (version >= 3) {
+      // Squared opacity can exceed 1 for merged splats.
+      const o = (1.25 * b) / 255;
+      alpha[b] = Math.min(255, Math.round(o * o * 255));
+    } else if (version === 1) {
+      // A logit, quantised between sh0's 4th min and max.
+      const l = sh0Lo[3] + ((sh0Hi[3] - sh0Lo[3]) * b) / 255;
+      alpha[b] = Math.round(255 / (1 + Math.exp(-l)));
+    } else alpha[b] = b;
+  }
+  return { scale, rgb, alpha, version };
 }
 
 /** Codebook (SOG v2) or min/max (v1) dequantisation of one byte. */
@@ -300,6 +319,9 @@ class Progress {
   constructor(parts: number, private cb?: (loaded: number, total: number) => void) {
     this.unknown = parts * 5;
   }
+  get enabled() {
+    return !!this.cb;
+  }
   size(bytes: number) {
     this.total += bytes;
     this.unknown--;
@@ -315,7 +337,8 @@ async function fetchPixels(url: string, progress: Progress, device?: GPUDevice |
   const total = res.headers.has('content-encoding') ? 0 : Number(res.headers.get('content-length')) || 0;
   if (total) progress.size(total);
   let blob: Blob;
-  if (res.body) {
+  // Let the browser own the response bytes unless we need chunk progress.
+  if (res.body && progress.enabled) {
     const reader = res.body.getReader();
     const chunks: Uint8Array[] = [];
     for (;;) {
@@ -378,21 +401,31 @@ async function gpuPixels(device: GPUDevice, bmp: ImageBitmap): Promise<Uint8Arra
 // Keep the same unpremultiplied byte layout in the WebGL2 viewer.
 let glCache: WebGL2RenderingContext | null = null;
 function glPixels(bmp: ImageBitmap): Uint8Array {
+  // A lost offscreen context can outlive the viewer that first used it.
+  // readPixels silently leaves the output full of zeros on that context.
+  if (glCache?.isContextLost()) glCache = null;
   const gl = (glCache ??= new OffscreenCanvas(1, 1).getContext('webgl2') as WebGL2RenderingContext | null);
   if (!gl) throw new Error('sploot: WebGL2 is needed to decode SOG textures');
+  if (Math.max(bmp.width, bmp.height) > gl.getParameter(gl.MAX_TEXTURE_SIZE))
+    throw new Error('sploot: SOG texture exceeds the WebGL2 device limits');
   const tex = gl.createTexture();
   const fbo = gl.createFramebuffer();
-  gl.bindTexture(gl.TEXTURE_2D, tex);
-  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-  gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
-  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, bmp);
-  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
-  const out = new Uint8Array(bmp.width * bmp.height * 4);
-  gl.readPixels(0, 0, bmp.width, bmp.height, gl.RGBA, gl.UNSIGNED_BYTE, out);
-  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-  gl.deleteFramebuffer(fbo);
-  gl.deleteTexture(tex);
-  return out;
+  try {
+    if (!tex || !fbo) throw new Error('sploot: could not allocate SOG texture');
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, bmp);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    const out = new Uint8Array(bmp.width * bmp.height * 4);
+    gl.readPixels(0, 0, bmp.width, bmp.height, gl.RGBA, gl.UNSIGNED_BYTE, out);
+    if (gl.isContextLost() || gl.getError() !== gl.NO_ERROR) throw new Error('sploot: could not read SOG texture');
+    return out;
+  } finally {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.deleteFramebuffer(fbo);
+    gl.deleteTexture(tex);
+  }
 }
