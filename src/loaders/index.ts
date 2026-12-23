@@ -39,21 +39,36 @@ export async function loadSplatUrl(
   if (isSogUrl(url)) return loadSogUrl(url, { ...sog, onProgress, signal });
   const res = await fetch(url, { signal, mode: 'cors' });
   if (!res.ok) throw new Error(`sploot: ${res.status} loading ${url}`);
-  const total = Number(res.headers.get('content-length')) || 0;
   if (!res.body || !onProgress) return decodeScene(await res.arrayBuffer(), url, signal, true);
 
-  const reader = res.body.getReader();
+  // Fetch delivers decoded bytes. An encoded content length describes
+  // the transfer, so it cannot size the destination or the progress bar.
+  const length = res.headers.has('content-encoding') ? 0 : Number(res.headers.get('content-length'));
+  const total = Number.isSafeInteger(length) && length > 0 ? length : 0;
   const chunks: Uint8Array[] = [];
+  let out: Uint8Array<ArrayBuffer> | undefined;
   let loaded = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    signal?.throwIfAborted();
-    if (done) break;
-    chunks.push(value);
-    loaded += value.byteLength;
-    // A gzipped response's length is its compressed size, and passes; from there it's not known.
-    onProgress(loaded, loaded > total ? 0 : total);
-  }
+  // pipeTo cancels the source and releases the lock on abort or a
+  // thrown progress callback, including while waiting for the next chunk.
+  await res.body.pipeTo(new WritableStream({
+    write(value) {
+      if (!value.byteLength) return;
+      // Copy into the final buffer as bytes arrive. Bound the speculative
+      // allocation for untrusted lengths without limiting scene size.
+      if (!loaded && total >= value.byteLength && total <= 256 * 1024 * 1024) out = new Uint8Array(total);
+      if (out && loaded + value.byteLength > total) {
+        // A proxy may have sent the compressed length without exposing
+        // Content-Encoding. Keep the prefix and resume with ordinary chunks.
+        chunks.push(out.subarray(0, loaded));
+        out = undefined;
+      }
+      if (out) out.set(value, loaded);
+      else chunks.push(value);
+      loaded += value.byteLength;
+      onProgress(loaded, loaded > total ? 0 : total);
+    },
+  }), { signal });
+  if (out) return decodeScene(loaded === total ? out.buffer : out.buffer.slice(0, loaded), url, signal, true);
   const all = new Uint8Array(loaded);
   let o = 0;
   for (const c of chunks) {
