@@ -267,5 +267,43 @@ async function check(page, base) {
   });
   assert.deepEqual(await pose(), home);
 
+  // Many chunks can arrive before the next paint. The card should
+  // show the latest value and never paint over a subsequent failure.
+  await page.evaluate(() => {
+    const fetch = window.fetch;
+    window.fetch = async (url, opts) => {
+      if (!String(url).endsWith('/burst.splat')) return fetch(url, opts);
+      window.fetch = fetch;
+      const body = new ReadableStream({
+        start(controller) { window.download = controller; },
+      });
+      return new Response(body, { headers: { 'Content-Length': '4096' } });
+    };
+  });
+  await card.click();
+  await page.locator('.scene-url').fill(base + '/burst.splat');
+  await page.locator('.scene-url').press('Enter');
+  await page.waitForFunction(() => !!window.download);
+  const burst = await page.evaluate(async () => {
+    const detail = document.querySelector('#loading .loading-detail, #loading .load-row .detail');
+    let changes = 0;
+    const observer = new MutationObserver(records => { changes += records.length; });
+    observer.observe(detail, { childList: true });
+    for (let i = 0; i < 64; i++) window.download.enqueue(new Uint8Array(32));
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    observer.disconnect();
+    const text = detail.textContent;
+    window.download.enqueue(new Uint8Array(32));
+    await Promise.resolve();
+    window.download.error(new Error('download interrupted'));
+    return { text, changes };
+  });
+  assert.match(burst.text, /50%/);
+  assert.ok(burst.changes < 64, 'Painted every chunk in the burst');
+  await page.waitForFunction(() => document.querySelector('#loading').textContent.includes('download interrupted'));
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.match(await page.locator('#loading').textContent(), /download interrupted/);
+  assert.equal(await card.textContent(), 'lod-meta.json');
+
   assert.deepEqual(errors, []);
 }
