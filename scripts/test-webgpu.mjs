@@ -718,6 +718,27 @@ async function character(page, url) {
     if (model.clips[0].tracks[0].values[6] !== 0 || model.clips[1].tracks[0].values[6] !== 2)
       throw Error('Shared animation accessors leaked root motion edits');
   });
+  // In a tie the first influence owns the vertex for dynamics, but the
+  // lowest slot owns the triangle for draw order. Alternate two parts to
+  // catch weights leaking between triangles, with enough to keep both.
+  await page.evaluate(async () => {
+    const { Dynamics } = await import('/src/dynamics.ts');
+    const { SkinnedLayer } = await import('/src/skinned.ts');
+    const identity = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
+    const joints = ['hair_test', 'other', 'head'].map(name => ({ name, parent: -1 }));
+    const model = {
+      joints, slots: joints.map((_, joint) => ({ joint, ibm: new Float32Array(identity) })),
+      positions: new Float32Array([0,0,0, 2,0,0, 1,3,0, 10,0,0, 12,0,0, 11,3,0]),
+      bones: new Uint16Array(Array(6).fill([2,1,0,0]).flat()),
+      weights: new Float32Array(Array(3).fill([.5,.5,0,0]).concat(Array(3).fill([.75,.25,0,0])).flat()),
+      indices: new Uint32Array(Array(8).fill([0,1,2,3,4,5]).flat()),
+    };
+    const layer = new SkinnedLayer();
+    layer.setModel(model);
+    if (layer.partBones().map(p => p.slot).join() !== '1,2') throw Error('Incorrect triangle ownership');
+    const dynamics = new Dynamics(model, new Float32Array(Array(3).fill(identity).flat()), false);
+    if (dynamics.caps[0]?.oa.join() !== '6,1,0') throw Error('Incorrect head centre for tied weights');
+  });
   const result = await page.evaluate(
     async (index) => {
       const { requestWebGPU, SplootViewer, createDemoScene } = await import(index);

@@ -150,7 +150,6 @@ export class Dynamics {
   constructor(model: SkinnedModel, restWorld: Float32Array, cloth = true) {
     this.model = model;
     const J = model.joints;
-    const restSkin = slotMatrices(model, restWorld, new Float32Array(model.slots.length * 16));
     const at = (j: number) => [restWorld[j * 16 + 12], restWorld[j * 16 + 13], restWorld[j * 16 + 14]];
     for (let j = 0; j < J.length; j++) this.size = Math.max(this.size, restWorld[j * 16 + 13]);
     this.joint = this.above = this.aim = new Int32Array(0);
@@ -158,24 +157,32 @@ export class Dynamics {
     this.length = this.near = new Float32Array(0);
     this.pos = this.prev = this.goal = new Float32Array(0);
     this.count = 0;
-    if (!J.some((j) => /^(hair|cloth)_/.test(j.name))) return;
+    if (!J.some((j) => j.name.startsWith('hair_') || (cloth && j.name.startsWith('cloth_')))) return;
 
-    // The mesh at rest, each vertex with the joint that carries most of it.
+    // Group rest positions by their strongest joint once. Keep mesh order
+    // within each group so the head centre sums in the same order.
+    const restSkin = slotMatrices(model, restWorld, new Float32Array(model.slots.length * 16));
     const P = model.positions, B = model.bones, W = model.weights, nv = P.length / 3;
-    const vert = new Float32Array(nv * 3), owner = new Int32Array(nv);
+    const vert = new Float32Array(nv * 3);
+    const offsets: number[][] = J.map(() => []);
     for (let v = 0; v < nv; v++) {
-      let best = 0;
+      let best = 0, owner = 0;
       for (let k = 0; k < 4; k++) {
         const wt = W[v * 4 + k];
         if (!wt) continue;
         const o = B[v * 4 + k] * 16, s = restSkin;
         for (let c = 0; c < 3; c++) vert[v * 3 + c] += wt * (s[o + c] * P[v * 3] + s[o + 4 + c] * P[v * 3 + 1] + s[o + 8 + c] * P[v * 3 + 2] + s[o + 12 + c]);
-        if (wt > best) { best = wt; owner[v] = model.slots[B[v * 4 + k]].joint; }
+        if (wt > best) { best = wt; owner = model.slots[B[v * 4 + k]].joint; }
       }
+      offsets[owner].push(v * 3);
     }
-    const vertsOf = (joints: Set<number>) => { const out: number[][] = []; for (let v = 0; v < nv; v++) if (joints.has(owner[v])) out.push([vert[v * 3], vert[v * 3 + 1], vert[v * 3 + 2]]); return out; };
+    const distances = (joint: number, a: number[], b: number[]) => {
+      const group = offsets[joint], ds = new Float64Array(group.length);
+      for (let i = 0; i < group.length; i++) ds[i] = segDist(vert, a, b, group[i]);
+      return ds.sort();
+    };
     const scratch = new Float64Array(4);
-    const quantile = (xs: number[], q: number) => (xs.length ? xs.sort((a, b) => a - b)[Math.floor(q * (xs.length - 1))] : 0);
+    const quantile = (xs: Float64Array, q: number) => xs.length ? xs[Math.floor(q * (xs.length - 1))] : 0;
     const local = (j: number, p: number[]) => { const m = invert(restWorld.subarray(j * 16, j * 16 + 16)); return apply(m, p); };
 
     // The body: capsules round the bones, as thick as the mesh most of its vertices are outside of; the head a ball.
@@ -188,17 +195,17 @@ export class Dynamics {
       // (The trunk is flat, front to back, so a little thinner than most of its
       // mesh; the limbs are round. Cloth is kept off a limb's outside, as wide
       // as nearly all of it.)
-      const ds = vertsOf(new Set([ja])).map((p) => segDist(p, A, Bp));
+      const ds = distances(ja, A, Bp);
       const r = quantile(ds, TRUNK.has(a) ? 0.35 : 0.6), rv = TRUNK.has(a) ? r : quantile(ds, 0.9), reach = TRUNK.has(a) ? r : quantile(ds, 1);
       if (r > 0) this.caps.push({ a: ja, oa: [0, 0, 0], b: jb, ob: [0, 0, 0], r, rv, reach });
       if (r > 0 && LEGS.has(a)) legWidth = Math.min(legWidth, 2 * r);
     }
     const head = index.get('head');
     if (head !== undefined) {
-      const vs = vertsOf(new Set([head]));
+      const vs = offsets[head];
       if (vs.length) {
-        const c = [0, 1, 2].map((k) => vs.reduce((s, p) => s + p[k], 0) / vs.length);
-        const r = quantile(vs.map((p) => Math.hypot(...sub(p, c))), 0.4);
+        const c = [0, 1, 2].map((k) => vs.reduce((s, o) => s + vert[o + k], 0) / vs.length);
+        const r = quantile(distances(head, c, c), 0.4);
         const o = local(head, c);
         this.caps.push({ a: head, oa: o, b: head, ob: o, r, rv: r, reach: r });
       }
@@ -230,7 +237,7 @@ export class Dynamics {
     pts.forEach((j, i) => {
       if (this.cloth[i]) return;
       const up = this.above[i] >= 0 ? at(J[j].parent) : at(j), down = this.above[i] >= 0 ? at(j) : this.aim[i] >= 0 ? at(pts[this.aim[i]]) : at(j);
-      thick[i] = 0.25 * quantile(vertsOf(new Set([j])).map((p) => segDist(p, up, down)), 0.5);
+      thick[i] = 0.25 * quantile(distances(j, up, down), 0.5);
     });
     for (let i = 0; i < n; i++) if (!thick[i] && this.above[i] >= 0 && !this.cloth[i]) thick[i] = thick[this.above[i]];
 
@@ -669,10 +676,12 @@ function sub(a: number[], b: number[]) {
 function apply(m: ArrayLike<number>, p: number[]) {
   return [0, 1, 2].map((c) => m[c] * p[0] + m[4 + c] * p[1] + m[8 + c] * p[2] + m[12 + c]);
 }
-function segDist(p: number[], a: number[], b: number[]) {
-  const ab = sub(b, a), ap = sub(p, a), bb = ab[0] ** 2 + ab[1] ** 2 + ab[2] ** 2;
-  const t = bb > 0 ? Math.min(Math.max((ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / bb, 0), 1) : 0;
-  return Math.hypot(ap[0] - ab[0] * t, ap[1] - ab[1] * t, ap[2] - ab[2] * t);
+function segDist(p: ArrayLike<number>, a: number[], b: number[], offset = 0) {
+  const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+  const x = p[offset] - a[0], y = p[offset + 1] - a[1], z = p[offset + 2] - a[2];
+  const bb = dx * dx + dy * dy + dz * dz;
+  const t = bb > 0 ? Math.min(Math.max((x * dx + y * dy + z * dz) / bb, 0), 1) : 0;
+  return Math.hypot(x - dx * t, y - dy * t, z - dz * t);
 }
 /** The distance between segments a0-a1 and b0-b1 (and in `out`, where on a: 0-1, and the vector from b's nearest point to a's). */
 function segSeg(a0: number[], a1: number[], b0: number[], b1: number[], out: Float64Array) {
