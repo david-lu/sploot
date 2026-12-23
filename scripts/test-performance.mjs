@@ -215,12 +215,56 @@ try {
     if (progress.at(-1)?.[0] !== total || progress.at(-1)?.[1] !== total ||
         progress.some(([bytes, t], i) => (t && t !== total) || bytes < (progress[i-1]?.[0] ?? 0)))
       throw Error('SOG download reported a partial or decreasing total');
+    // The sky is shared by both levels. Only the coarser level fits with it.
+    // Keep the original counts for labels and fetch each chosen manifest once.
+    const reads = [];
+    const index = { counts: [2, 1], lodLevels: 2, filenames: files.slice(0, 3), environment: '7/meta.json',
+      tree: { children: [{ lods: { 0: { file: 0 }, 1: { file: 2 } } }, { lods: { 0: { file: 1 } } }] } };
+    const fetchPart = window.fetch;
+    window.fetch = async url => {
+      if (url.endsWith('lod-meta.json')) return Response.json(index);
+      if (url.endsWith('meta.json')) reads.push(Number(url.split('/').at(-2)));
+      return fetchPart(url);
+    };
+    const capped = { device: null, capacity: 2 };
+    const fit = await loadSogUrl('/lod-meta.json', { ...capped, lod(counts, suggested, environment) {
+      if (counts.join() !== '2,1' || suggested !== 1 || environment !== 1) throw Error('Wrong SOG level suggestion');
+      return suggested;
+    } });
+    if (fit.count !== 2 || fit.environment !== 1 || reads.sort().join() !== '2,7')
+      throw Error('SOG read the wrong manifests for its budget');
+    const automatic = await loadSogUrl('/lod-meta.json', capped);
+    if (automatic.count !== 2 || automatic.environment !== 1) throw Error('SOG omitted the sky to fit');
+    reads.length = 0;
+    const noSky = await loadSogUrl('/lod-meta.json', { ...capped, environment: false });
+    if (noSky.count !== 2 || noSky.environment || reads.sort().join() !== '0,1') throw Error('SOG reserved a disabled sky');
+    const tooFine = await loadSogUrl('/lod-meta.json', { ...capped, lod: 0 }).catch(e => e.message);
+    if (!/exceed the GPU budget/.test(tooFine)) throw Error('SOG ignored an explicit level');
+
+    index.tree.children[0].lods[1].file = 23;
+    const badPart = await loadSogUrl('/lod-meta.json', capped).catch(e => e.message);
+    if (!/invalid SOG part reference/.test(badPart)) throw Error('SOG accepted a missing manifest reference');
+
+    // When one texture fails, the other four requests must be cancelled.
+    // The caller still owns its signal and can use it for another attempt.
+    const caller = new AbortController(), siblings = [];
+    window.fetch = async (url, { signal }) => {
+      if (url.endsWith('meta.json')) return fetchPart(url);
+      if (url.endsWith('b.png')) return new Response(null, { status: 404 });
+      siblings.push(signal);
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    };
+    const failure = await loadSogUrl('/0/meta.json', { device: null, signal: caller.signal }).catch(e => e.message);
+    if (!/404/.test(failure) || siblings.length !== 4 || !siblings.every(s => s.aborted) || caller.signal.aborted)
+      throw Error('Failed SOG did not cancel its own texture requests');
+
     window.fetch = async url => url.endsWith('meta.json') ? Response.json({
       count: 2, means: { files: ['a.png','b.png'] }, quats: { files: ['q.png'] },
       scales: { files: ['s.png'] }, sh0: { files: ['c.png'] },
     }) : new Response(tex);
     const short = await loadSogUrl('/short/meta.json', { device: null }).catch(error => error.message);
     if (!/fewer pixels/.test(short)) throw Error('Short SOG texture was accepted');
+
     window.fetch = original;
     const ordered = sog.positions.every((x, i, a) => i % 3 || i === 0 || x > a[i-3]);
 

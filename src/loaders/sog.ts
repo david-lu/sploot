@@ -22,9 +22,11 @@ export interface SogOptions {
   /**
    * Level of detail for a streamed SOG: 0 is the finest. By default the finest
    * level with at most `maxSplats` splats. A selector can inspect the
-   * manifest and choose a level without fetching it a second time.
+   * manifest and choose a level without fetching it a second time. Counts
+   * exclude the environment. The suggestion reserves space for it within
+   * `capacity`, and the selector receives its count as a third argument.
    */
-  lod?: number | ((counts: readonly number[], suggested: number) => number);
+  lod?: number | ((counts: readonly number[], suggested: number, environment: number) => number);
   /** Splat budget used to pick a level when `lod` isn't given (default 1.5M). */
   maxSplats?: number;
   /** Hard limit including the environment. Checked before any WebP decode. */
@@ -75,28 +77,52 @@ export async function loadSogUrl(url: string, opts: SogOptions = {}): Promise<Sp
       // A browser may expose navigator.gpu without a usable adapter.
     }
   }
+  // A failed texture must also stop its siblings in a standalone SOG.
+  // Only cancel our own work, never the caller's signal.
+  const controller = new AbortController();
+  const signal = opts.signal ? AbortSignal.any([opts.signal, controller.signal]) : controller.signal;
   try {
-    return await loadScene(url, opts, device);
+    signal.throwIfAborted();
+    return await loadScene(url, opts, signal, device);
   } finally {
+    controller.abort();
     if (!opts.device) device?.destroy();
   }
 }
 
-async function loadScene(url: string, opts: SogOptions, device?: GPUDevice | null): Promise<SplatData> {
-  const json = (await (await get(url, opts.signal)).json()) as SogMeta | LodMeta;
-  opts.signal?.throwIfAborted();
+async function loadScene(url: string, opts: SogOptions, signal: AbortSignal, device?: GPUDevice | null): Promise<SplatData> {
+  const json = (await (await get(url, signal)).json()) as SogMeta | LodMeta;
+  signal.throwIfAborted();
   if (!('filenames' in json)) {
     const progress = new Progress(1, opts.onProgress);
     const data = allocate(json.count, opts.capacity);
-    await decodePart(url, json, data, 0, progress, device, opts.signal);
+    await decodePart(url, json, data, 0, progress, device, signal);
     return data;
   }
 
   if (!Array.isArray(json.counts) || !json.counts.length || !json.counts.every(n => Number.isSafeInteger(n) && n >= 0))
     throw new Error('sploot: invalid SOG level counts');
-  const suggested = pickLevel(json.counts, Math.min(opts.maxSplats ?? 1.5e6, opts.capacity ?? Infinity));
-  const lod = typeof opts.lod === 'function' ? opts.lod(json.counts, suggested) : opts.lod ?? suggested;
-  if (!Number.isInteger(lod) || lod < 0 || lod >= json.lodLevels) throw new Error(`sploot: no LOD ${lod} (0-${json.lodLevels - 1})`);
+  const base = new URL(url, location.href);
+  const environment = opts.environment !== false && json.environment;
+  const skyUrl = environment && isSogUrl(environment) ? new URL(environment, base).href : null;
+  if (environment && !skyUrl) console.warn(`sploot: skipping environment ${environment} (only meta.json SOGs load)`);
+
+  async function manifest(part: string) {
+    const meta: SogMeta = await (await get(part, signal)).json();
+    signal.throwIfAborted();
+    if (!Number.isSafeInteger(meta.count) || meta.count < 0) throw new Error('sploot: invalid SOG part count');
+    return meta;
+  }
+
+  // The sky is shared by all levels. Read its count before choosing a
+  // level only when needed. Explicit levels can still fetch in parallel.
+  const needSkyCount = typeof opts.lod === 'function' || (opts.lod == null && opts.capacity != null);
+  const sky = skyUrl && needSkyCount ? await manifest(skyUrl) : null;
+  const reserved = sky?.count ?? 0;
+  const suggested = pickLevel(json.counts, Math.min(opts.maxSplats ?? 1.5e6, (opts.capacity ?? Infinity) - reserved));
+  const lod = typeof opts.lod === 'function' ? opts.lod(json.counts, suggested, reserved) : opts.lod ?? suggested;
+  if (!Number.isInteger(lod) || lod < 0 || lod >= json.lodLevels || lod >= json.counts.length)
+    throw new Error(`sploot: no LOD ${lod} (0-${json.counts.length - 1})`);
   const files = new Set<number>();
   const walk = (n: LodNode) => {
     const l = n.lods?.[lod];
@@ -104,18 +130,16 @@ async function loadScene(url: string, opts: SogOptions, device?: GPUDevice | nul
     n.children?.forEach(walk);
   };
   walk(json.tree);
-  const base = new URL(url, location.href);
-  const names = [...files].sort((a, b) => a - b).map(f => json.filenames[f]);
-  const environment = opts.environment !== false && json.environment;
-  if (environment && isSogUrl(environment)) names.push(environment);
-  else if (environment) console.warn(`sploot: skipping environment ${environment} (only meta.json SOGs load)`);
+  const urls = [...files].sort((a, b) => a - b).map(f => {
+    const name = json.filenames[f];
+    if (!Number.isInteger(f) || typeof name !== 'string' || !name) throw new Error('sploot: invalid SOG part reference');
+    return new URL(name, base).href;
+  });
+  if (skyUrl) urls.push(skyUrl);
 
   // Read the small manifests first so every part can decode directly into
   // its final slice. The sky is last regardless of network completion order.
-  const urls = names.map(name => new URL(name, base).href);
   const manifests = new Array<SogMeta>(urls.length);
-  const controller = new AbortController();
-  const signal = opts.signal ? AbortSignal.any([opts.signal, controller.signal]) : controller.signal;
   // Five image decoders per part. Share the three slots with the environment.
   async function eachPart(job: (index: number) => Promise<void>) {
     let next = 0;
@@ -127,25 +151,20 @@ async function loadScene(url: string, opts: SogOptions, device?: GPUDevice | nul
     }));
     signal.throwIfAborted();
   }
-  try {
-    await eachPart(async i => {
-      manifests[i] = await (await get(urls[i], signal)).json();
-    });
-    let count = 0;
-    const offsets = manifests.map(part => {
-      if (!Number.isSafeInteger(part.count) || part.count < 0) throw new Error('sploot: invalid SOG part count');
-      const start = count;
-      count += part.count;
-      return start;
-    });
-    const data = allocate(count, opts.capacity);
-    const progress = new Progress(manifests.length, opts.onProgress);
-    await eachPart(i => decodePart(urls[i], manifests[i], data, offsets[i], progress, device, signal));
-    if (names.length > files.size) data.environment = manifests[files.size].count;
-    return data;
-  } finally {
-    controller.abort();
-  }
+  await eachPart(async i => {
+    manifests[i] = sky && i === files.size ? sky : await manifest(urls[i]);
+  });
+  let count = 0;
+  const offsets = manifests.map(part => {
+    const start = count;
+    count += part.count;
+    return start;
+  });
+  const data = allocate(count, opts.capacity);
+  const progress = new Progress(manifests.length, opts.onProgress);
+  await eachPart(i => decodePart(urls[i], manifests[i], data, offsets[i], progress, device, signal));
+  if (skyUrl) data.environment = manifests[files.size].count;
+  return data;
 }
 
 function pickLevel(counts: number[], max: number) {

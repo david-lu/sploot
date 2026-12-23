@@ -105,8 +105,8 @@ export function sceneSession(options: Options) {
       const processing = processingOptions(staged);
       await viewer.load(source.src, {
         ...processing, fit: false, up: down ? [0, -1, 0] : [0, 1, 0], signal,
-        lod(counts, suggested) {
-          const max = viewer.gpuMaxSplats;
+        lod(counts, suggested, environment) {
+          const max = viewer.gpuMaxSplats - environment;
           const requested = scene.lod ?? initial?.lod ?? -1;
           scene.lod = counts[requested] <= max ? requested : suggested;
           scene.levels = counts.map((count, i) => ({ count, auto: i === suggested, tooMany: count > max }));
