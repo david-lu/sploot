@@ -123,11 +123,7 @@ async function blockWebGL(page) {
   });
 }
 
-async function native(page, url) {
-  await blockWebGL(page);
-  await page.route('**/fixture.html', (r) =>
-    r.fulfill({ contentType: 'text/html', body: '<style>html,body{margin:0;width:640px;height:400px}</style>' })
-  );
+async function serveSog(page) {
   // 3x2 lossless WebP with data in low and zero alpha pixels and an unaligned row.
   const bytes = Buffer.from(
     'UklGRlIAAABXRUJQVlA4TEYAAAAvAkAAEC9Alo003XgIh/P+SK9BJEBC57CDbDYXEmTbZCa73xWvdAY1bRswHZDK/y2txAHy+IK2ZesOBWkbsLh7ghbR//hc',
@@ -142,9 +138,9 @@ async function native(page, url) {
     quats: { files: ['q.webp'] },
     sh0: { files: ['c.webp'], codebook },
   };
-  await page.route('**/fixture/*.webp', (r) => r.fulfill({ contentType: 'image/webp', body: bytes }));
+  await page.route('**/fixture/**/*.webp', (r) => r.fulfill({ contentType: 'image/webp', body: bytes }));
   const quats = Buffer.from('UklGRh4AAABXRUJQVlA4TBEAAAAvAkAAEAdQwAIWsPyBiOh/AAA=', 'base64');
-  await page.route('**/fixture/q.webp', (r) => r.fulfill({ contentType: 'image/webp', body: quats }));
+  await page.route('**/fixture/**/q.webp', (r) => r.fulfill({ contentType: 'image/webp', body: quats }));
   await page.route('**/fixture/meta.json', (r) => r.fulfill({ json: meta }));
   await page.route('**/fixture/lod-meta.json', (r) =>
     r.fulfill({
@@ -156,6 +152,22 @@ async function native(page, url) {
       },
     })
   );
+  await page.route('**/fixture/v1/meta.json', r => r.fulfill({ json: {
+    ...meta, version: 1,
+    scales: { files: ['s.webp'], mins: [-3, -2, -1], maxs: [0, 1, 2] },
+    sh0: { files: ['c.webp'], mins: [-1, 0, 1, -5], maxs: [0, 1, 2, 5] },
+  } }));
+  await page.route('**/fixture/v3/meta.json', r => r.fulfill({ json: {
+    ...meta, version: 3, scales: { files: ['s.webp'], codebook },
+  } }));
+}
+
+async function native(page, url) {
+  await blockWebGL(page);
+  await page.route('**/fixture.html', (r) =>
+    r.fulfill({ contentType: 'text/html', body: '<style>html,body{margin:0;width:640px;height:400px}</style>' })
+  );
+  await serveSog(page);
   await page.goto(url + 'fixture.html');
   const result = await page.evaluate(async () => {
     const { requestWebGPU, SplootViewer, loadSogUrl, createDemoScene, packSplats } = await import('/dist/sploot.js');
@@ -169,6 +181,22 @@ async function native(page, url) {
     livePreview(preview, 'oil', {});
     const standalone = await loadSogUrl(url);
     const loaded = await v.load(new URL('lod-meta.json', url).href, { cleanup: false });
+    const v1 = await loadSogUrl(new URL('v1/meta.json', url).href, { device: d });
+    const v3 = await loadSogUrl(new URL('v3/meta.json', url).href, { device: d });
+    const clamp = x => Math.max(0, Math.min(255, Math.round(x * 255)));
+    const c0 = 0.28209479177387814;
+    for (let i = 0; i < loaded.count; i++) {
+      for (let a = 0; a < 3; a++) {
+        const x = loaded.colors[4 * i + a] / 255;
+        if (v1.scales[3 * i + a] !== Math.fround(Math.exp(a - 3 + 3 * x)) ||
+            v1.colors[4 * i + a] !== clamp(.5 + c0 * (a - 1 + x))) throw Error('SOG v1 channel range mismatch');
+        if (v3.scales[3 * i + a] !== Math.fround(Math.exp(Math.fround((x - .5) / c0))) ||
+            v3.colors[4 * i + a] !== loaded.colors[4 * i + a]) throw Error('SOG v3 codebook mismatch');
+      }
+      const alpha = loaded.colors[4 * i + 3] / 255;
+      if (v1.colors[4 * i + 3] !== clamp(1 / (1 + Math.exp(5 - 10 * alpha))) ||
+          v3.colors[4 * i + 3] !== clamp((1.25 * alpha) ** 2)) throw Error('SOG opacity mismatch');
+    }
     if (!loaded.rotations.every(Number.isFinite)) throw Error('Invalid SOG quaternions');
     await v.snapshot();
     await v.setSplats(createDemoScene());
@@ -321,6 +349,28 @@ async function check(page, url) {
     r.fulfill({ contentType: 'text/html', body: '<style>html,body{margin:0;width:640px;height:400px}</style>' })
   );
   await page.goto(url + 'fixture.html');
+  await serveSog(page);
+  await page.evaluate(async () => {
+    // The offscreen WebGL reader is cached independently of a viewer.
+    // Losing its context must not turn the next texture into zero bytes.
+    const { loadSogUrl } = await import('/dist/sploot.js');
+    const get = OffscreenCanvas.prototype.getContext;
+    let gl;
+    OffscreenCanvas.prototype.getContext = function (kind, ...args) {
+      const ctx = get.call(this, kind, ...args);
+      if (kind === 'webgl2') gl = ctx;
+      return ctx;
+    };
+    const load = () => loadSogUrl('/fixture/meta.json', { device: null });
+    const before = await load().finally(() => { OffscreenCanvas.prototype.getContext = get; });
+    const lost = new Promise(resolve => gl.canvas.addEventListener('webglcontextlost', resolve, { once: true }));
+    gl.getExtension('WEBGL_lose_context').loseContext();
+    await lost;
+    const after = await load();
+    for (const key of ['positions', 'rotations', 'scales', 'colors']) {
+      if (!before[key].every((v, i) => v === after[key][i])) throw Error('SOG changed after context loss: ' + key);
+    }
+  });
   const result = await page.evaluate(async () => {
     const { requestWebGPU, SplootViewer, createDemoScene, MeshLayer, boxGeometry, brushPresets } = await import('/dist/sploot.js');
     const { programs } = await import('/src/webgpu/programs.ts');
