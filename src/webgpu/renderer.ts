@@ -369,7 +369,7 @@ export class WebGPURenderer {
     for (const [set, own] of models.sets) {
       const ownTips = brushTips(f.brush, false);
       const setup = {
-        ...common({ ...f, castShadow: null }, false),
+        ...common({ ...f, castShadow: null, backCore: undefined }, false),
         ...projection(f, ownTips, this.jitterByColour),
         uDepthSize: values.uDepthSize,
         uOcclude: +sampling,

@@ -1321,6 +1321,7 @@ export class SplootViewer {
     this.renderer.render({
       view,
       proj,
+      backCore: this.sortLayers ? [...this.sortLayers.center, this.sortLayers.coreRadius] : undefined,
       width,
       height,
       brush: this.mode === 'splat' ? { ...this.brush, ...SPLAT_BRUSH } : this.brush,

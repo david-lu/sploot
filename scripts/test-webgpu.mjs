@@ -501,6 +501,25 @@ async function check(page, url) {
         await scene(.63, .63, .63);
         const inside = red(await frame(0, 4.799), 632), outside = red(await frame(0, 4.801), 632);
         if (inside < 15 || Math.abs(inside - outside) > 3) throw Error('Visible edge of large splat disappeared');
+
+        // Six dark points define the core. A white environment patch at
+        // its near edge used to vanish in one frame when the sort changed.
+        await test.setSplats({
+          count: 7, environment: 1,
+          positions: Float32Array.of(-1, 0, 0, 1, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, -2, 0, 0, 2, .7, 0, 1),
+          scales: new Float32Array(21).fill(.002).fill(.12, 18),
+          rotations: Float32Array.from({ length: 28 }, (_, i) => +(i % 4 === 0)),
+          colors: Uint8Array.from({ length: 28 }, (_, i) => i >= 24 || i % 4 === 3 ? 255 : 0),
+        }, { fit: false, cleanup: { bleed: 0, floaters: 'keep' } });
+        const peak = async (yaw) => {
+          test.controls.set({ yaw, distance: 4, target: [0, 0, 0] });
+          const img = await pixels(test);
+          let max = 0;
+          for (let j = 0; j < img.length; j += 4) max = Math.max(max, img[j]);
+          return max;
+        };
+        const bright = await peak(-.15), fading = await peak(-.05), gone = await peak(.03);
+        if (bright < 200 || fading < 70 || fading > 190 || gone > 5) throw Error('Background patch popped out');
       } finally {
         test.dispose();
         test.canvas.remove();

@@ -59,6 +59,17 @@ float detailWeight(uint i) {
   uint k = (e & 0x7fffu) * 2u + (e >> 15);
   return texelFetch(uDetailW, ivec2(int(k & 4095u), int(k >> 12)), 0).r;
 }
+
+// Ease out the near side of the sky before the sorter cuts it away.
+// Measure from the core so zooming out can't widen the transition.
+// Evaluate for this view, even between sorts, in both drawing passes.
+uniform vec4 uBackCore;
+float backFade(uint flags, vec3 p) {
+  if ((flags & 0x8000u) == 0u || uBackCore.w <= 0.0) return 1.0;
+  vec3 toCore = uBackCore.xyz - p;
+  float margin = (mat3(uView) * toCore).z + uBackCore.w;
+  return smoothstep(0.0, 0.06 * max(length(toCore), uBackCore.w), margin);
+}
 `;
 
 const castShadowGlsl = /* glsl */ `
@@ -487,6 +498,7 @@ void main() {
   // Dissolve strokes approaching the near plane instead of cutting them.
   float near = uProj[3][2] / (uProj[2][2] - 1.0);
   float fade = volume * detail * smoothstep(near, near * 20.0, -cam.z);
+  fade *= backFade(t1.w, p);
   fade *= 1.0 - smoothstep(2.5 * clip.w, 3.5 * clip.w, offset);
   float alpha = min(pow(col.a, paint.y) * paint.x, 1.0) * fade;
   if (alpha < 1.0 / 255.0) { cull(); return; }
@@ -1904,6 +1916,7 @@ void main() {
     opacity *= volOpacity(z);
   }
   float alpha = opacity * smoothstep(near, near * 20.0, z);
+  alpha *= backFade(t1.w, uintBitsToFloat(t0.xyz));
 
   vec2 c0 = unpackHalf2x16(t1.x);
   vec2 c1 = unpackHalf2x16(t1.y);
