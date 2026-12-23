@@ -45,6 +45,8 @@ export function el<K extends keyof HTMLElementTagNameMap>(
 
 export const fmt = (n: number) => (Number.isInteger(n) || Math.abs(n) >= 100 ? n.toFixed(0) : Math.abs(n) >= 10 ? n.toFixed(1) : n.toFixed(2));
 
+const rendererNames = { webgl2: 'WebGL2', webgpu: 'WebGPU' };
+
 // A row with a ? button, its note from the row's (or checkbox's) tooltip.
 const help = (node: HTMLElement) => withHelpButton(node);
 
@@ -559,7 +561,7 @@ export function buildVisualPanel(o: VisualPanelOptions) {
   ];
   const unavailable = !navigator.gpu || (params.get('backend') === 'webgpu' && viewer.backend !== 'webgpu');
   const backends = (['webgl2', 'webgpu'] as const).map((backend) => {
-    const button = el('button', { type: 'button', role: 'radio', textContent: backend === 'webgpu' ? 'WebGPU' : 'WebGL2',
+    const button = el('button', { type: 'button', role: 'radio', textContent: rendererNames[backend],
       disabled: backend === 'webgpu' && unavailable });
     button.setAttribute('aria-checked', String(viewer.backend === backend));
     button.onclick = () => {
@@ -600,7 +602,7 @@ export function buildVisualPanel(o: VisualPanelOptions) {
       slimVaryings, 'Slim stroke varyings')),
     help(el('label', { className: 'check', title: 'Textured brushes work out how their texture is scaled and turned once per stroke, instead of at every pixel. The picture looks the same either way. Compare the strokes\' GPU time with it on and off (Show frame rate).' },
       textureDerivatives, 'Per-stroke texture scale')),
-    el('label', { className: 'check', title: 'Frames drawn per second, top right, and the GPU\'s time for each render pass (where the browser can measure it). The picture is only redrawn when something changes, so it reads "idle" while nothing moves.' },
+    el('label', { className: 'check', title: 'Show the active renderer, frames per second and GPU time per render pass (when available) at the top right. The picture is only redrawn when something changes, so it reads "idle" while nothing moves.' },
       fpsOn, 'Show frame rate'),
     fillGroup,
   );
@@ -1127,8 +1129,9 @@ export function frameRate(viewer: SplootViewer, stage: HTMLElement, cpu?: () => 
     const now = performance.now();
     while (times.length && times[0] < now - 1000) { times.shift(); timed.shift(); }
     const lines: string[] = [];
+    const renderer = rendererNames[viewer.backend];
     if (times.length < 2 || now - times[times.length - 1] > 300) {
-      lines.push(line('idle'), line(''));
+      lines.push(line(`${renderer} · idle`), line(''));
     } else {
       const rate = ((times.length - 1) * 1000) / (times[times.length - 1] - times[0]);
       // The longest gap between frames: a hitch the average hides (not
@@ -1136,7 +1139,7 @@ export function frameRate(viewer: SplootViewer, stage: HTMLElement, cpu?: () => 
       let worst = 0;
       for (let i = 1; i < times.length; i++) if (!timed[i - 1]) worst = Math.max(worst, times[i] - times[i - 1]);
       const pace = viewer.framePace;
-      lines.push(line(`${String(Math.round(rate)).padStart(3)} fps ${(1000 / rate).toFixed(1).padStart(6)} ms   worst ${String(Math.round(worst)).padStart(4)} ms`));
+      lines.push(line(`${renderer} · ${String(Math.round(rate)).padStart(3)} fps ${(1000 / rate).toFixed(1).padStart(6)} ms   worst ${String(Math.round(worst)).padStart(4)} ms`));
       lines.push(line(pace.every > 1 ? `paced to ${Math.round(pace.refreshRate / pace.every)} fps` : 'not paced'));
     }
     lines.push(...gpuLines());
