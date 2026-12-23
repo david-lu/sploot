@@ -2,7 +2,7 @@ import { prepareCleanup, type CleanupOptions, type CleanupStats } from './cleanu
 import { bakeEffectsLUT, effectPresets, isIdentity, upgradeEffects, type ColorEffect } from './grade';
 import { OrbitControls } from './controls';
 import { simplifySplats, type SimplifyOptions, type SimplifyStats } from './simplify';
-import { loadSplatUrl, parseSplatBuffer } from './loaders';
+import { decodeScene, loadSplatUrl, type SogOptions } from './loaders';
 import type { Vec3 } from './math';
 import { packAsync, packSplats, type PackedSplats } from './pack';
 import { MAX_RULES, ruleShares } from './rules';
@@ -222,7 +222,7 @@ export interface LoadOptions {
    * For a streamed SOG (`lod-meta.json`): which level of detail to load, 0 the
    * finest. By default the finest with at most `maxSplats` (1.5M) splats.
    */
-  lod?: number;
+  lod?: SogOptions['lod'];
   maxSplats?: number;
   /**
    * For a streamed SOG: load the scene's environment (its sky and far
@@ -260,7 +260,7 @@ export class SplootViewer {
   private boilStep = 0;
   /** A new animation step not drawn yet (frame pacing held it back). */
   private stepPending = false;
-  private skyId = 0;
+  private skyAbort?: AbortController;
   private skyImage: Awaited<ReturnType<typeof loadSky>> | null = null;
   private contextLost = false;
   private readonly splatLimit: number;
@@ -281,14 +281,14 @@ export class SplootViewer {
    * Distance detail (see detail.ts): its options; the scene as drawn (the
    * near set and the far one, bucketed into regions) and its regions, or
    * null with it off (then `data` is drawn as it is); each region's weights
-   * this frame; and which regions' sets the sort takes, and the last sent.
+   * this frame; and the sets requested and present in the CPU draw order.
    */
   private detailOpts: DetailOptions = { ...defaultDetail };
   private drawn: SplatData | null = null;
   private detail: DetailChunks | null = null;
   private detailW = new Float32Array(0);
   private detailInc = new Uint8Array(0);
-  private detailIncSent: Uint8Array | null = null;
+  private detailOrdered: Uint8Array | null = null;
   private detailRadius = 0;
   private raw: SplatData | null = null;
   private envShown = true;
@@ -385,8 +385,6 @@ export class SplootViewer {
   private fading = false;
   private lastFrame = 0;
   protected disposed = false;
-  /** A sort was requested and hasn't come back yet. */
-  private sorting = false;
   private sortModeValue: SortMode = 'auto';
   /** The back layer, for sorting (see `DepthSorter.setPositions`). */
   private sortLayers: { back: Uint8Array; center: [number, number, number]; coreRadius: number } | null = null;
@@ -439,13 +437,13 @@ export class SplootViewer {
     if (opts.animation) this.setAnimation(opts.animation);
     if (opts.sky) this.setSky(opts.sky).catch((e) => console.error(e));
     this.sorter = new DepthSorter();
-    this.sorter.onSorted = (indices, behind, rows) => {
+    this.sorter.onSorted = (indices, behind, rows, include) => {
       if (this.disposed) return;
-      this.sorting = false;
       if (this.sortsOnGPU) return;  // switched since
       // Uploaded when the next frame starts: uploading now, while the GPU is
       // still drawing with the old order, can block the page until it's done.
       this.pendingOrder = indices;
+      this.detailOrdered = include;
       this.pendingBehind = behind;
       this.pendingRows = rows;
       this.dirty = true;
@@ -507,10 +505,11 @@ export class SplootViewer {
   /** Load a URL, File/Blob or ArrayBuffer. A newer load or setSplats supersedes this one with AbortError. */
   async load(src: string | Blob | ArrayBuffer, opts: LoadOptions = {}): Promise<SplatData> {
     return this.replaceScene({ ...opts, cleanup: opts.cleanup ?? true }, async signal => {
-      if (typeof src === 'string') return loadSplatUrl(src, opts.onProgress, signal,
-        { ...opts, device: this.gpuDevice, capacity: this.gpuMaxSplats, maxSplats: Math.min(opts.maxSplats ?? 1.5e6, this.gpuMaxSplats) });
-      if (src instanceof ArrayBuffer) return parseSplatBuffer(src);
-      return parseSplatBuffer(await src.arrayBuffer(), (src as File).name ?? '');
+      const data = typeof src === 'string'
+        ? await loadSplatUrl(src, opts.onProgress, signal, { ...opts, device: this.gpuDevice, capacity: this.gpuMaxSplats })
+        : await decodeScene(src, src instanceof File ? src.name : '', signal);
+      if (!data.count) throw new Error('sploot: scene has no splats');
+      return data;
     });
   }
 
@@ -604,7 +603,6 @@ export class SplootViewer {
     this.detailOpts = { ...before, ...opts };
     const d = this.detailOpts;
     const rebuild = d.enabled !== before.enabled || (d.enabled && d.coarseness !== before.coarseness);
-    this.detailIncSent = null;
     this.dirty = true;
     if (rebuild) await this.rebuild();
   }
@@ -653,13 +651,13 @@ export class SplootViewer {
       packed = res.packed;
       signal.throwIfAborted();
       stats = res.stats;
-      cleaned = { data: res.data, back: res.backLayer.some(b => b === 1) ? res.backLayer : null };
+      cleaned = { data: res.data, back: res.backLayer.includes(1) ? res.backLayer : null };
     }
     let { data, back } = cleaned;
     if (!this.envShown && data.environment) {
       data = withoutEnvironment(data);
       back = back && back.subarray(0, data.count);
-      if (back && !back.some((b) => b === 1)) back = null;
+      if (back && !back.includes(1)) back = null;
     }
     let simplifyStats: SimplifyStats | null = null;
     if (merge) {
@@ -686,7 +684,6 @@ export class SplootViewer {
     const { data, back, detail } = prepared;
     const drawn = detail ? detail.data : data;
     const drawnBack = detail ? detail.back : back;
-    const bounds = boundingSphere(data);
     if (!this.contextLost) {
       this.renderer.setSplats(prepared.packed, drawn.count, drawnBack, drawn.positions);
       this.renderer.setDetailSplats(detail?.chunks.splat ?? null);
@@ -704,12 +701,12 @@ export class SplootViewer {
     this.simplifyStatsValue = prepared.simplifyStats;
     this.renderer.jitterByColour = prepared.jitter;
     this.data = data;
-    this.controls.bounds = bounds;
+    this.controls.bounds = prepared.packed.bounds ?? null;
     this.drawn = drawn;
     this.detail = detail ? detail.chunks : null;
     this.detailW = new Float32Array(detail ? detail.chunks.count * 2 : 0);
     this.detailInc = new Uint8Array(detail ? detail.chunks.count * 2 : 0);
-    this.detailIncSent = null;
+    this.detailOrdered = null;
     this.detailRadius = detail ? detail.chunks.radius : 1;
     this.layered = !!drawnBack;
     if (this.detail) {
@@ -721,7 +718,6 @@ export class SplootViewer {
     this.renderer.sortLayered = !!this.sortLayers;
     this.workerHasSplats = false;
     this.sorter.cancel();  // (a sort still running is of the splats before)
-    this.sorting = false;
     this.pendingOrder = null;
     this.lastSortView = null;
     this.dirty = true;
@@ -871,25 +867,34 @@ export class SplootViewer {
    * still go over it. null takes it away. Resolves once it shows.
    */
   async setSky(src: string | Blob | ArrayBuffer | null, opts?: Partial<SkyOptions>) {
-    const id = ++this.skyId;
+    this.skyAbort?.abort();
+    if (this.disposed) return;
     if (opts) this.setSkyOptions(opts);
     if (src === null) {
       this.skyImage?.image?.close();
       this.skyImage = null;
       this.hasSky = false;
-      this.renderer.setSky(null);
+      if (!this.contextLost) this.renderer.setSky(null);
+      this.dirty = true;
       return;
     }
-    const sky = await loadSky(src, this.renderer.maxSkyWidth);
-    if (id !== this.skyId || this.disposed) {
-      sky.image?.close();
-      return;
+    const request = this.skyAbort = new AbortController();
+    try {
+      const sky = await loadSky(src, this.renderer.maxSkyWidth, request.signal);
+      if (request.signal.aborted) {
+        sky.image?.close();
+        return;
+      }
+      if (!this.contextLost) this.renderer.setSky(sky);
+      this.skyImage?.image?.close();
+      this.skyImage = sky;
+      this.hasSky = true;
+      this.dirty = true;
+    } catch (error) {
+      if (!request.signal.aborted) throw error;
+    } finally {
+      if (this.skyAbort === request) this.skyAbort = undefined;
     }
-    if (!this.contextLost) this.renderer.setSky(sky);
-    this.skyImage?.image?.close();
-    this.skyImage = sky;
-    this.hasSky = true;
-    this.dirty = true;
   }
 
   /** Whether a sky is showing (see `setSky`). */
@@ -908,19 +913,20 @@ export class SplootViewer {
     const d = this.data;
     if (!d || !d.count) return;
     const step = Math.max(1, Math.floor(d.count / 20000));
-    const xs: number[] = [], ys: number[] = [], zs: number[] = [];
-    for (let i = 0; i < d.count; i += step) {
-      xs.push(d.positions[i * 3]);
-      ys.push(d.positions[i * 3 + 1]);
-      zs.push(d.positions[i * 3 + 2]);
+    // Reuse one numeric sort buffer. Read radial distances from the
+    // original triples, not the three independently sorted coordinates.
+    const sample = new Float64Array(Math.ceil(d.count / step));
+    const p = d.positions, middle = sample.length >> 1;
+    const c: Vec3 = [0, 0, 0];
+    for (let axis = 0; axis < 3; axis++) {
+      for (let i = 0; i < sample.length; i++) sample[i] = p[i * step * 3 + axis];
+      c[axis] = sample.sort()[middle];
     }
-    // Keep each sampled point's coordinates together for the radial distances.
-    const median = (a: number[]) => a.slice().sort((p, q) => p - q)[a.length >> 1];
-    const c: Vec3 = [median(xs), median(ys), median(zs)];
-    const dist = xs.map((x, i) => Math.hypot(x - c[0], ys[i] - c[1], zs[i] - c[2])).sort((p, q) => p - q);
+    for (let i = 0, j = 0; i < sample.length; i++, j += step * 3)
+      sample[i] = Math.hypot(p[j] - c[0], p[j + 1] - c[1], p[j + 2] - c[2]);
     // Captures have far-flung background splats, so frame the median
     // splat distance rather than the full extent.
-    const r = dist[Math.floor(dist.length * 0.5)] || 1;
+    const r = sample.sort()[middle] || 1;
     this.controls.set({ target: c, distance: r / Math.sin(this.controls.fov / 2) });
   }
 
@@ -979,17 +985,18 @@ export class SplootViewer {
     const c = this.controls, e = c.eye(), t = c.target, n = c.distance;
     const f = [(t[0] - e[0]) / n, (t[1] - e[1]) / n, (t[2] - e[2]) / n];
     const tan2 = Math.tan((20 * Math.PI) / 180) ** 2;
-    const p = d.positions, depths: number[] = [];
+    const p = d.positions;
     // A sample of about 200k is plenty, and takes a few ms.
     const step = Math.max(1, Math.floor(d.count / 200_000));
+    const depths = new Float64Array(Math.ceil(d.count / step));
+    let count = 0;
     for (let i = 0; i < d.count; i += step) {
       const x = p[i * 3] - e[0], y = p[i * 3 + 1] - e[1], z = p[i * 3 + 2] - e[2];
       const depth = x * f[0] + y * f[1] + z * f[2];
-      if (depth > 0 && x * x + y * y + z * z - depth * depth < depth * depth * tan2) depths.push(depth);
+      if (depth > 0 && x * x + y * y + z * z - depth * depth < depth * depth * tan2) depths[count++] = depth;
     }
-    if (depths.length < 20) return null;
-    depths.sort((a, b) => a - b);
-    return depths[Math.floor(0.1 * (depths.length - 1))];
+    if (count < 20) return null;
+    return depths.subarray(0, count).sort()[Math.floor(0.1 * (count - 1))];
   }
 
   /**
@@ -1033,9 +1040,13 @@ export class SplootViewer {
    */
   async snapshot(type = 'image/png'): Promise<string> {
     await this.renderer.prepareBrush(this.brush);
-    for (let n = 0; n < 300 && (this.sorting || (this.data && !this.lastSortView)); n++) {
-      await new Promise((r) => requestAnimationFrame(r));
+    // A camera edit can precede the next frame. Ask for its order now,
+    // including a replacement queued behind an earlier worker request.
+    if (this.data && !this.sortsOnGPU && !this.contextLost && !this.disposed) {
+      this.sortForView(this.viewMatrix(), this.canvas.width / this.canvas.height);
+      await this.sorter.waitForCurrent();
     }
+    if (this.disposed) throw new DOMException('Viewer disposed', 'AbortError');
     this.fading = false;
     this.dirty = true;
     // (Without overlays: they're for looking at, not keeping.)
@@ -1217,19 +1228,20 @@ export class SplootViewer {
     if (this.contextLost) return false;
     // Moving: render at the reduced resolution; sharpen 150 ms after it stops.
     const moving = !still && now - this.lastMove < 150;
-    if (this.lowRes && !moving) {
+    if (this.lowRes && !moving && !still) {
       this.dirty = true;
       this.startFade();
     }
     // While settling, keep rendering with a decaying cross-fade from the last
     // frame (time-based, so it lasts the same at any frame rate), then one
     // last crisp frame.
+    const elapsed = Math.max(0, now - this.lastFrame);
     let fade = 0;
     if (this.fading) {
       this.dirty = true;
       if (now >= this.fadeUntil) this.fading = false;
       // (The gap is capped: with a still camera the last frame may be long ago.)
-      else if (this.cameraStill()) fade = Math.exp(-Math.min(now - this.lastFrame, 33) / 70);
+      else if (this.cameraStill()) fade = Math.exp(-Math.min(elapsed, 33) / 70);
     }
     // Layers moving: no cross-fade (see layerChanged).
     const layersMoving = now - this.layerChangedAt < 200;
@@ -1249,7 +1261,12 @@ export class SplootViewer {
         this.stepPending = true;
       }
     }
-    if (!this.dirty && !settling && !this.stepPending) return false;
+    if (!this.dirty && !settling && !this.stepPending) {
+      // A deliberately idle refresh (e.g. between 12 fps animation steps)
+      // is not a missed deadline. Respond immediately to the next change.
+      this.lastDraw = -Infinity;
+      return false;
+    }
     // Frame pacing: while drawing continuously, wait for the paced refresh
     // (half a refresh early, as frame times are whole refreshes).
     const since = now - this.lastDraw;
@@ -1261,7 +1278,7 @@ export class SplootViewer {
     this.stepPending = false;
     // Strokes' occlusion eases over ~90 ms (see FrameParams.settle), so draw on
     // for half a second after a change; a still render (snapshot) takes it as is.
-    const settle = still ? 1 : 1 - Math.exp(-Math.min(now - this.lastFrame, 100) / 90);
+    const settle = still ? 1 : 1 - Math.exp(-Math.min(elapsed, 100) / 90);
     if (changed && !still) this.settleUntil = now + 500;
     this.lastFrame = now;
 
@@ -1272,35 +1289,10 @@ export class SplootViewer {
     const resolution = moving && this.motionPixelRatio ? Math.min(scale, this.motionPixelRatio / cssPx) : scale;
     this.lowRes = resolution < scale;
     const view = this.viewMatrix();
-    const near = this.nearViewOnly && !this.sortsOnGPU ? this.nearView(view, width / height) : null;
-    // Distance detail: each region's weights from where the camera is; a
-    // region coming into or leaving its fade is sorted again (see needsSort).
-    const detailMoved = this.detail ? this.updateDetail(view) : false;
-    if (this.data && (detailMoved || this.needsSort(view, near))) {
-      const resort = !!this.lastSortView;
-      this.lastSortView = view;
-      if (this.sortsOnGPU) {
-        this.renderer.sortOnGPU(view, this.sortLayers);
-        this.lastSortNear = null;
-        this.pendingOrder = null;  // (one from the worker, before a switch)
-        this.sorting = false;
-        // A new order swaps overlapping strokes; with the camera still, fade it in.
-        if (resort && this.cameraStill() && !layersMoving) {
-          this.startFade();
-          fade = Math.exp(-Math.min(now - this.lastFrame, 33) / 70);
-        }
-      } else {
-        if (!this.workerHasSplats) {
-          const l = this.sortLayers;
-          const d = this.drawn ?? this.data;
-          this.sorter.setPositions(d.positions, d.count, l ?? undefined, this.detail?.splat ?? null);
-          this.workerHasSplats = true;
-        }
-        this.sorting = true;
-        this.lastSortNear = near;
-        this.sorter.sort(view, near && { tx: near.tx, ty: near.ty, margin: near.margin }, this.detail ? this.detailInc : null);
-        if (this.detail) this.detailIncSent = new Uint8Array(this.detailInc);
-      }
+    const resorted = this.sortForView(view, width / height);
+    if (resorted && !still && this.cameraStill() && !layersMoving) {
+      this.startFade();
+      fade = Math.exp(-Math.min(elapsed, 33) / 70);
     }
     if (this.pendingOrder) {
       this.renderer.setOrder(this.pendingOrder, this.pendingBehind, this.pendingRows);
@@ -1352,6 +1344,11 @@ export class SplootViewer {
 
   set sortMode(mode: SortMode) {
     this.sortModeValue = mode;
+    if (this.sortsOnGPU) {
+      this.sorter.cancel();
+      this.detailOrdered = null;
+      this.pendingOrder = null;
+    }
     this.lastSortView = null;
     this.invalidate();
   }
@@ -1411,11 +1408,31 @@ export class SplootViewer {
     this.fadeUntil = performance.now() + 300;
   }
 
-  /**
-   * Splats are ordered by planar view depth, which only depends on the view
-   * direction, so panning and zooming never need a re-sort. With a back
-   * layer, which splats go in it also depends on where the camera is.
-   */
+  /** Update the visible sets and their order. Only a GPU re-sort changes
+   * the picture immediately. A worker result starts its fade on arrival. */
+  private sortForView(view: Float32Array, aspect: number) {
+    if (!this.data) return false;
+    const gpu = this.sortsOnGPU;
+    const near = this.nearViewOnly && !gpu ? this.nearView(view, aspect) : null;
+    const detailMoved = this.detail && this.updateDetail(view);
+    if (!detailMoved && !this.needsSort(view, near)) return false;
+    const resort = !!this.lastSortView;
+    this.lastSortView = view;
+    this.lastSortNear = near;
+    if (gpu) {
+      this.renderer.sortOnGPU(view, this.sortLayers);
+      this.pendingOrder = null;
+      return resort;
+    }
+    if (!this.workerHasSplats) {
+      const d = this.drawn ?? this.data;
+      this.sorter.setPositions(d.positions, d.count, this.sortLayers ?? undefined, this.detail?.splat ?? null);
+      this.workerHasSplats = true;
+    }
+    this.sorter.sort(view, near && { tx: near.tx, ty: near.ty, margin: near.margin }, this.detail ? this.detailInc : null);
+    return false;
+  }
+
   /**
    * Distance detail's weights (to the renderer, if they changed) and which
    * regions' sets to sort, for the camera of view matrix `v`. Returns
@@ -1429,14 +1446,19 @@ export class SplootViewer {
     const eye = [0, 1, 2].map((i) => -(v[i * 4] * v[12] + v[i * 4 + 1] * v[13] + v[i * 4 + 2] * v[14]));
     const o = this.detailOpts;
     const at = o.distance * this.detailRadius, band = Math.max(o.band, 0.01) * at;
-    if (!this.contextLost && (detailWeights(chunks, eye, at, band, this.detailW) || force)) this.renderer.setDetailWeights(this.detailW);
-    detailInclude(chunks, eye, at, band, 0.1 * at, this.detailInc);
-    const sent = this.detailIncSent;
-    if (!sent || this.sortsOnGPU) return false;
-    for (let k = 0; k < sent.length; k++) if (sent[k] !== this.detailInc[k]) return true;
-    return false;
+    const gpu = this.sortsOnGPU;
+    if (!this.contextLost && (detailWeights(chunks, eye, at, band, this.detailW, gpu ? null : this.detailOrdered) || force))
+      this.renderer.setDetailWeights(this.detailW);
+    // The GPU always sorts both copies. On CPU, compare with the last
+    // requested sets even when only the switch distance or band changed.
+    return !gpu && detailInclude(chunks, eye, at, band, 0.1 * at, this.detailInc);
   }
 
+  /**
+   * Splats are ordered by planar view depth, which only depends on the view
+   * direction, so panning and zooming never need a re-sort. With a back
+   * layer, which splats go in it also depends on where the camera is.
+   */
   private needsSort(v: Float32Array, near: (NearView & { at: [number, number, number] }) | null) {
     const l = this.lastSortView;
     if (!l) return true;
@@ -1446,6 +1468,8 @@ export class SplootViewer {
     if (!near !== !ln) return true;
     if (near && ln) {
       if (Math.abs(near.tx - ln.tx) > 1e-4 || Math.abs(near.ty - ln.ty) > 1e-4) return true;
+      // Roll changes the rectangular crop even when the depth axis is unchanged.
+      if (v[0] * l[0] + v[4] * l[4] + v[8] * l[8] < 0.99996 || near.margin !== ln.margin) return true;
       if (Math.hypot(near.at[0] - ln.at[0], near.at[1] - ln.at[1], near.at[2] - ln.at[2]) > ln.margin / 3) return true;
     }
     // Re-sort after ~0.5° of turning. The sort runs in a worker and only the
@@ -1515,6 +1539,7 @@ export class SplootViewer {
   dispose() {
     this.disposed = true;
     this.sceneAbort?.abort();
+    this.skyAbort?.abort();
     this.processing.abort();
     this.canvas.removeEventListener('webglcontextlost', this.loseContext);
     this.canvas.removeEventListener('webglcontextrestored', this.restoreContext);
@@ -1541,23 +1566,6 @@ function withoutEnvironment(d: SplatData): SplatData {
     colors: d.colors.subarray(0, n * 4),
     elongationRank: d.elongationRank?.subarray(0, n),
   };
-}
-
-/** A sphere around every splat (the box's centre and half-diagonal). */
-function boundingSphere(d: SplatData): { center: Vec3; radius: number } | null {
-  if (!d.count) return null;
-  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
-  const p = d.positions;
-  for (let i = 0; i < d.count * 3; i += 3) {
-    for (let a = 0; a < 3; a++) {
-      const v = p[i + a];
-      if (v < lo[a]) lo[a] = v;
-      if (v > hi[a]) hi[a] = v;
-    }
-  }
-  const center: Vec3 = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2];
-  const radius = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2;
-  return Number.isFinite(radius) ? { center, radius } : null;
 }
 
 function parseColor(css: string): [number, number, number] {

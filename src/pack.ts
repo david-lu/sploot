@@ -10,6 +10,8 @@ export interface PackedSplats {
   data: Uint32Array;
   width: number;
   height: number;
+  /** Bounding sphere of the centres, computed while packing for the camera's far plane. */
+  bounds?: { center: [number, number, number]; radius: number } | null;
 }
 
 // The same implementation runs in the library and in self-contained blob workers.
@@ -88,12 +90,17 @@ function createPacking(TEX_WIDTH: number, COV_SCALE: number) {
     const height = Math.max(1, Math.ceil((s.count * 2) / width));
     const data = new Uint32Array(width * height * 4);
     const fdata = new Float32Array(data.buffer);
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
 
     for (let i = 0; i < s.count; i++) {
       const o = i * 8;
-      fdata[o + 0] = s.positions[i * 3 + 0];
-      fdata[o + 1] = s.positions[i * 3 + 1];
-      fdata[o + 2] = s.positions[i * 3 + 2];
+      const px = fdata[o] = s.positions[i * 3];
+      const py = fdata[o + 1] = s.positions[i * 3 + 1];
+      const pz = fdata[o + 2] = s.positions[i * 3 + 2];
+      if (px < minX) minX = px; if (px > maxX) maxX = px;
+      if (py < minY) minY = py; if (py > maxY) maxY = py;
+      if (pz < minZ) minZ = pz; if (pz > maxZ) maxZ = pz;
       data[o + 3] =
         (s.colors[i * 4 + 0] |
           (s.colors[i * 4 + 1] << 8) |
@@ -138,7 +145,9 @@ function createPacking(TEX_WIDTH: number, COV_SCALE: number) {
     const rank = s.elongationRank && s.elongationRank.length >= s.count ? s.elongationRank : elongationRanks(s, elong);
     for (let i = 0; i < s.count; i++) data[i * 8 + 7] = packHalf2(elong[i], rank[i]);
 
-    return { data, width, height };
+    const center: [number, number, number] = [(minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2];
+    const radius = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ) / 2;
+    return { data, width, height, bounds: Number.isFinite(radius) ? { center, radius } : null };
   }
   return { elongations, elongationRanks, packSplats };
 }

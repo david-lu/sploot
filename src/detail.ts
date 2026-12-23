@@ -149,15 +149,20 @@ function join<T extends Float32Array | Uint8Array>(a: T, b: T, na: number, nb: n
  * with the camera at `eye`: by its distance `d` from the region's box (0
  * inside it), the near set fades out from `at` to `at + band` and the far
  * set fades in from `at - band` to `at` (smoothly: smoothstep), both at
- * full strength at `at`. Returns whether any weight changed.
+ * full strength at `at`. If the CPU order still contains just one set for
+ * this region, keep it opaque until the replacement arrives. Returns
+ * whether any weight changed.
  */
-export function detailWeights(chunks: DetailChunks, eye: ArrayLike<number>, at: number, band: number, out: Float32Array): boolean {
+export function detailWeights(chunks: DetailChunks, eye: ArrayLike<number>, at: number, band: number, out: Float32Array,
+  ordered?: Uint8Array | null): boolean {
   let changed = false;
   const b = Math.max(band, 1e-6);
   for (let c = 0; c < chunks.count; c++) {
     const d = boxDistance(chunks, c, eye);
     // Compare at upload precision. Sub-threshold steps must accumulate all the way to 0 or 1.
-    const near = Math.fround(1 - smoothstep(at, at + b, d)), far = Math.fround(smoothstep(at - b, at, d));
+    const single = ordered && ordered[2 * c] !== ordered[2 * c + 1];
+    const near = single ? ordered[2 * c] : Math.fround(1 - smoothstep(at, at + b, d));
+    const far = single ? ordered[2 * c + 1] : Math.fround(smoothstep(at - b, at, d));
     if (out[2 * c] !== near || out[2 * c + 1] !== far) changed = true;
     out[2 * c] = near;
     out[2 * c + 1] = far;

@@ -54,7 +54,8 @@ async function check(page, base) {
       window.release = null;
       Worker.prototype.postMessage = function (...args) {
         const job = args[0];
-        if (!job.opts || !(stage === 'cleanup' ? job.rotations : job.input)) return original.apply(this, args);
+        const match = stage === 'decode' ? job.source instanceof File : job.opts && (stage === 'cleanup' ? job.rotations : job.input);
+        if (!match) return original.apply(this, args);
         Worker.prototype.postMessage = original;
         window.release = () => original.apply(this, args);
       };
@@ -67,7 +68,13 @@ async function check(page, base) {
         return result;
       };
     }, stage);
-    await drop('repeat.splat', blue);
+    if (stage === 'decode') {
+      await page.evaluate(bytes => {
+        const dataTransfer = new DataTransfer();
+        dataTransfer.items.add(new File(Array(32768).fill(new Uint8Array(bytes)), 'large.splat'));
+        document.querySelector('#stage').dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true }));
+      }, [...blue]);
+    } else await drop('repeat.splat', blue);
     await page.waitForFunction(() => !!window.release);
   }
   const release = () => page.evaluate(() => { window.release(); return window.oldResult; });
@@ -91,11 +98,14 @@ async function check(page, base) {
       .every((value, i) => value === window.previous[i]);
   }));
 
-  await hold('simplify');
-  await drop('repeat.splat', red);
-  await page.waitForFunction(() => document.querySelector('.scene-title')?.textContent === 'repeat.splat');
-  assert.equal(await release(), 'AbortError');
-  assert.deepEqual(await colour(), [245, 30, 30]);
+  for (const stage of ['decode', 'simplify']) {
+    const name = stage === 'decode' ? 'small.splat' : 'repeat.splat';
+    await hold(stage);
+    await drop(name, red);
+    await page.waitForFunction(name => document.querySelector('.scene-title')?.textContent === name, name);
+    assert.equal(await release(), 'AbortError');
+    assert.deepEqual(await colour(), [245, 30, 30]);
+  }
 
   // Standalone callers can abort even a non-cancellable file read.
   assert.deepEqual(await page.evaluate(async bytes => {
@@ -108,5 +118,95 @@ async function check(page, base) {
     return [error, v.controls.up[1]];
   }, [...blue]), ['AbortError', 1]);
   assert.deepEqual(await colour(), [245, 30, 30]);
+
+  // Both the direct parser and a real file read in the worker must surface
+  // useful errors without replacing the last valid scene.
+  const invalid = await page.evaluate(async () => {
+    const header = 'ply\r\nformat binary_little_endian 1.0\r\ncomment end_header below\r\nelement vertex 999999999\r\n' +
+      'property float x\r\nproperty float y\r\nproperty float z\r\nend_header\r\n';
+    const spz = new Uint8Array(32);
+    spz.set([78,71,83,80, 4,0,0,0, 1,0,0,0, 0,0,2,5, 255]);
+    const errors = [];
+    for (const file of [new File([header], 'short.ply'), new File([header, new Uint8Array(1 << 20)], 'large.ply'),
+      new File([spz], 'short.spz')]) {
+      errors.push(await window.viewer.load(file).then(() => '', e => e.message));
+    }
+    return errors;
+  });
+  assert.match(invalid[0], /PLY vertex data is cut short/);
+  assert.equal(invalid[1], invalid[0]);
+  assert.match(invalid[2], /SPZ table of contents is cut short/);
+  assert.deepEqual(await colour(), [245, 30, 30]);
+
+  const sky = await page.evaluate(async () => {
+    const original = window.fetch, v = window.viewer;
+    let signal;
+    window.fetch = async (url, opts) => {
+      if (url !== '/old.hdr') return original(url, opts);
+      signal = opts.signal;
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+    };
+    try {
+      const old = v.setSky('/old.hdr');
+      const header = '#?RADIANCE\r\nFORMAT=32-bit_rle_rgbe\r\n\r\n-Y 1 +X 8\r\n';
+      const row = new Uint8Array([2,2,0,8, 136,255, 136,128, 136,0, 136,128]);
+      await v.setSky(new Blob([header, row]));
+      await old;
+      const bad = await v.setSky(new Blob([header, row.slice(0, -1)])).catch(e => e.message);
+      const visible = v.sky;
+      await v.setSky(null);
+      return [signal.aborted, visible, bad, v.sky, v.dirty];
+    } finally {
+      window.fetch = original;
+    }
+  });
+  assert.deepEqual(sky, [true, true, 'sploot: .hdr file is cut short', false, true]);
+
+  // Opening a streamed scene uses the same manifest to choose the level,
+  // paint the chips and download the data. Switching levels keeps the view.
+  let manifests = 0;
+  await page.route('**/levels/lod-meta.json', route => {
+    manifests++;
+    return route.fulfill({ json: {
+      lodLevels: 2, counts: [2, 1], filenames: ['fine/meta.json', 'coarse/meta.json'],
+      tree: { lods: { 0: { file: 0 }, 1: { file: 1 } } },
+    } });
+  });
+  const png = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 2;
+    canvas.height = 1;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = 'rgb(128 128 128)';
+    ctx.fillRect(0, 0, 2, 1);
+    return canvas.toDataURL().split(',')[1];
+  });
+  await page.route('**/levels/*/*.png', route => route.fulfill({ contentType: 'image/png', body: Buffer.from(png, 'base64') }));
+  await page.route('**/levels/*/meta.json', route => route.fulfill({ json: {
+    version: 3, count: route.request().url().includes('/fine/') ? 2 : 1,
+    means: { files: ['lo.png', 'hi.png'], mins: [0, 0, 0], maxs: [0, 0, 0] },
+    scales: { files: ['s.png'], mins: [-3,-3,-3], maxs: [-3,-3,-3] },
+    quats: { files: ['q.png'] }, sh0: { files: ['c.png'] },
+  } }));
+  await card.click();
+  await page.locator('.scene-url').fill(base + '/levels/lod-meta.json');
+  await page.locator('.scene-url').press('Enter');
+  const levels = page.locator('.lod-chip');
+  await levels.first().waitFor();
+  assert.equal(manifests, 1);
+  assert.equal(await levels.first().getAttribute('aria-checked'), 'true');
+  assert.equal(await page.evaluate(() => viewer.raw.count), 2);
+  const yaw = await page.evaluate(() => { viewer.controls.turn(1.25, .1); return viewer.controls.yaw; });
+  await levels.last().click();
+  await page.waitForFunction(() => document.querySelector('.lod-chip:last-child')?.ariaChecked === 'true');
+  assert.equal(manifests, 2);
+  assert.equal(await page.evaluate(() => viewer.raw.count), 1);
+  assert.equal(await page.evaluate(() => viewer.controls.yaw), yaw);
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async url => { window.copied = url; } } });
+    document.getElementById('share').click();
+  });
+  await page.waitForFunction(() => window.copied);
+  assert.equal(new URL(await page.evaluate(() => window.copied)).searchParams.get('lod'), '1');
   assert.deepEqual(errors, []);
 }

@@ -71,16 +71,19 @@ async function zstdSpz(buffer: ArrayBuffer): Promise<SplatData> {
   const n = v.getUint32(8, true);
   const fractional = v.getUint8(13), flags = v.getUint8(14), streams = v.getUint8(15);
   const toc = v.getUint32(16, true);
-  const frame = flags & 2 ? coordinateSystem(v, 32, toc) : RUB;
   if (n === 0) return { count: 0, positions: new Float32Array(), scales: new Float32Array(), rotations: new Float32Array(), colors: new Uint8Array() };
   if (streams < 5) throw new Error('sploot: SPZ file has too few arrays');
+  if (toc < 32 || toc + streams * 16 > buffer.byteLength) throw new Error('sploot: SPZ table of contents is cut short');
+  const frame = flags & 2 ? coordinateSystem(v, 32, toc) : RUB;
   const { decompress } = await import('fzstd');
   const arrays: Uint8Array[] = [];
+  const strides = [9, 1, 3, 3, 4];
   let o = toc + streams * 16;
   for (let s = 0; s < 5; s++) {  // positions, alphas, colours, scales, rotations; SH skipped
     const size = Number(v.getBigUint64(toc + s * 16, true));
     const plain = Number(v.getBigUint64(toc + s * 16 + 8, true));
-    if (o + size > buffer.byteLength) throw new Error('sploot: SPZ file is cut short');
+    if (!size || o + size > buffer.byteLength) throw new Error('sploot: SPZ file is cut short');
+    if (plain !== n * strides[s]) throw new Error('sploot: invalid SPZ array size');
     arrays.push(decompress(new Uint8Array(buffer, o, size), new Uint8Array(plain)));
     o += size;
   }

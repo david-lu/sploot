@@ -1,7 +1,7 @@
 import type { SplootViewer } from '../src';
 import { applyViewParam } from './camera-ui';
 import { processingOptions, type cleanupSettings } from './cleanup-ui';
-import { defaultLevel, levelCounts, openSource, sourceName, type Source } from './open-scene';
+import { openSource, sourceName, type Source } from './open-scene';
 import { defaultLook } from './presets';
 import { scenePicker, type SceneInfo, type Level } from './scene-picker';
 import { decodeLook, merge } from './share';
@@ -65,23 +65,14 @@ export function sceneSession(options: Options) {
     else viewer.fit();
   }
 
-  async function resolve(selection: Selection, signal: AbortSignal, initial?: Initial): Promise<Scene> {
+  async function resolve(selection: Selection, signal: AbortSignal): Promise<Scene> {
     const source: Source = 'sample' in selection ? {
       src: selection.sample.url, name: selection.sample.title, camera: selection.sample.camera,
       fov: (selection.sample.fov ?? 50) * Math.PI / 180, up: '-y', background: null,
     } : await openSource(selection.own, viewer.canvas.clientWidth / Math.max(viewer.canvas.clientHeight, 1), signal);
     signal.throwIfAborted();
     const down = source.up ? source.up === '-y' : manualDown;
-    const counts = typeof source.src === 'string' ? await levelCounts(source.src, signal) : null;
-    const scene: Scene = { source, selection, down, levels: null };
-    if (counts?.length) {
-      const max = viewer.gpuMaxSplats;
-      const auto = defaultLevel(counts, max);
-      const lod = initial?.lod ?? -1;
-      scene.lod = counts[lod] <= max ? lod : auto;
-      scene.levels = counts.map((count, i) => ({ count, auto: i === auto, tooMany: count > max }));
-    }
-    return scene;
+    return { source, selection, down, levels: null };
   }
 
   async function select(selection: Selection, initial?: Initial, reload?: Scene, fit = true) {
@@ -94,16 +85,23 @@ export function sceneSession(options: Options) {
     flip.disabled = true;
     options.start(name);
     try {
-      const scene = reload ?? await resolve(selection, signal, initial);
+      const scene = reload ?? await resolve(selection, signal);
       signal.throwIfAborted();
-      const { source, down, lod, levels } = scene;
+      const { source, down } = scene;
       const look = !reload && sc?.look && !initial?.shared ? await decodeLook(sc.look) : null;
       signal.throwIfAborted();
       const before = panel.getLook();
       const staged = look ? merge(defaultLook, look.look) : before;
       const processing = processingOptions(staged);
       await viewer.load(source.src, {
-        ...processing, lod, fit: false, up: down ? [0, -1, 0] : [0, 1, 0], signal,
+        ...processing, fit: false, up: down ? [0, -1, 0] : [0, 1, 0], signal,
+        lod(counts, suggested) {
+          const max = viewer.gpuMaxSplats;
+          const requested = scene.lod ?? initial?.lod ?? -1;
+          scene.lod = counts[requested] <= max ? requested : suggested;
+          scene.levels = counts.map((count, i) => ({ count, auto: i === suggested, tooMany: count > max }));
+          return scene.lod;
+        },
         onProgress: (loaded, total) => {
           if (!signal.aborted) options.progress?.(source.name, loaded, total);
         },
@@ -114,7 +112,7 @@ export function sceneSession(options: Options) {
       if (sc) picker.select(sc.id);
       else picker.own(source.name);
       flip.checked = down;
-      picker.setLevels(levels, lod ?? 0, i => select(selection, undefined, { ...scene, lod: i }, false));
+      picker.setLevels(scene.levels, scene.lod ?? 0, i => select(selection, undefined, { ...scene, lod: i }, false));
       if (look) {
         // Live edits made during preparation also updated the pending viewer request.
         const current = panel.getLook();

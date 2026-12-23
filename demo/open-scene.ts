@@ -5,34 +5,6 @@ import type { Vec3 } from '../src';
 import type { SceneInfo } from './scene-picker';
 import { fileName, resolveLink } from './links';
 
-// Level of detail, for streamed scenes (lod-meta.json): each level has
-// half the splats of the one before. The viewer picks the finest with at most
-// 1.5M splats unless told otherwise.
-export const DEFAULT_MAX_SPLATS = 1.5e6;
-
-/**
- * A streamed scene's level of detail to start on, from its levels' splat
- * counts (finest first): the finest with at most DEFAULT_MAX_SPLATS (and
- * `gpuMax`, what the GPU can draw), else the coarsest.
- */
-export function defaultLevel(counts: number[], gpuMax = Infinity) {
-  const i = counts.findIndex((n) => n <= Math.min(DEFAULT_MAX_SPLATS, gpuMax));
-  return i >= 0 ? i : counts.length - 1;
-}
-/** A failed or cancelled metadata lookup must not poison future requests. */
-export async function levelCounts(url: string, signal: AbortSignal): Promise<number[] | null> {
-  if (!/lod-meta\.json(\?|#|$)/i.test(url)) return null;
-  try {
-    const res = await fetch(url, { signal });
-    if (!res.ok) return null;
-    const { counts } = await res.json();
-    return Array.isArray(counts) && counts.every(Number.isSafeInteger) ? counts : null;
-  } catch {
-    signal.throwIfAborted();
-    return null;
-  }
-}
-
 // SuperSplat links (superspl.at/scene/<id>, /view?id=<id>, /s?id=<id>).
 // The site's pages can't be read from here (no CORS), but its CDN can, and
 // every scene is one of three files in its folder there: a streamed lod-meta.json, a

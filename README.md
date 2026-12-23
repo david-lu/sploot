@@ -429,6 +429,10 @@ For more speed, raise `thinning` toward 1, set `simplify` when loading, or lower
 
 ## Supported formats
 
+`viewer.load` decodes PLY, SPLAT and SPZ inputs of at least 1 MiB in a worker. Starting another load or aborting the supplied `signal` stops that worker. You can reuse an `ArrayBuffer` you pass in. A failed import leaves the current scene in place.
+
+For a streamed SOG, `lod` accepts either a level number or a function that receives the splat counts and the suggested level. The picker uses this to show the available levels without a second manifest request. The `onProgress(loaded, total)` callback reports bytes across all texture downloads, with `total` set to zero while the size is unknown.
+
 - **PLY**: binary PLY as written by the reference 3D Gaussian Splatting trainer (`x y z f_dc_* opacity scale_* rot_*`). Higher-order SH is ignored; strokes use the base colour. Plain coloured point clouds also load, as small round splats.
 - **.splat**: the 32-byte-per-splat format from antimatter15/splat, and Polycam's, which puts a 64-byte header (`splat`, a version, the count and the bounds) before the same rows.
 - **.spz** (Niantic; Scaniverse, StorySplat and others): versions 1–3 (gzip) and 4 (a zstd stream per attribute). SPZ is stored right-up-back, so it's turned to right-down-front like a `.ply`, and loads Y-down; an `SPZ_ADOBE_coordinate_system` extension naming another frame is followed. Higher-order SH is ignored.
@@ -443,7 +447,9 @@ For more speed, raise `thinning` toward 1, set `simplify` when loading, or lower
 | `npm run build` | Library → `dist/sploot.js` + type declarations |
 | `npm run build:demo` | Static demo → `demo-dist/` (relative paths, ready for GitHub Pages or Vercel) |
 | `npm run typecheck` | `tsc --noEmit` |
-| `npm run test:scenes` | Exercise cancelled and overlapping loads in Sploot and Monet using local fixtures and Playwright Chromium |
+| `npm run test:scenes` | Check cancellation, failed imports, skies and level switching in Sploot and Monet with Chromium |
+| `npm run test:camera` | Check keyboard, touch, mouse look and the chase camera in Firefox. Add `-- --chromium` to run in Chromium |
+| `npm run test:performance` | Build the library and check rendering and scene processing in Chromium |
 | `npm run test:brushes` | Run the browser and WebGL tests. Install Chromium once with `npx playwright install chromium` |
 | `node scripts/bake-brushes.mjs <increased_opacity dir>` | Rebuild `src/brushes/long.png`, `round.png` and `layout.json` (the scanned-brush texture strips) from the scans' `grunge_brushes/increased_opacity` folder; see the script for the source and picks. It rewrites `layout.json` without the pencil entry, so run `bake-pencils.mjs` after it. Needs ffmpeg |
 | `node scripts/bake-textures.mjs <DP106881.jpg> <LDR_LLL1_0.png>` | Rebuild `src/brushes/charcoal.png` and `noise.png` (the charcoal and noise textures: tileable, evenly spread threshold maps) from the charcoal drawing and the blue-noise file; see the script for the sources. Needs ffmpeg |
@@ -468,8 +474,10 @@ The pencil marks are from [Hand drawn grunge pencil strikethrough lines, charcoa
 From the repository root, run `npm run test:performance` to exercise the built library in Chromium.
 Use `npm run test:performance -- --benchmark` for hardware Chrome timings on a seeded 1.2 million splat scene
 and a 480,000 splat scene with distance detail. Compare runs on the same machine at the same display size.
-The browser checks verify camera fitting, the final detail weights, bounded SOG decoding, sorting through
-a turn, packed worker output, and a forced WebGL context loss and restore.
+The browser checks verify camera fitting, frame pacing, coverage while switching detail, screenshots
+after a camera roll, streamed download progress, worker output and WebGL context recovery.
+The benchmark starts after generating the fixture. A zero for `longestTaskMs` means Chrome reported
+no long tasks during the measurement.
 
 `splatBudgetBytes` limits the viewer's resident splat and sort textures. It defaults to 256 MiB on
 coarse-pointer or low-memory devices and 768 MiB elsewhere. The limit also respects maximum texture size.

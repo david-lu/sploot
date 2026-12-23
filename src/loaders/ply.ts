@@ -50,8 +50,14 @@ export function parsePly(buffer: ArrayBuffer): SplatData {
   const marker = new TextEncoder().encode('end_header');
   let headerEnd = -1;
   outer: for (let i = 0; i < Math.min(bytes.length, 1 << 16); i++) {
+    // A comment can mention "end_header" too. Match the directive alone.
+    if (i && bytes[i - 1] !== 0x0a) continue;
+    while (bytes[i] === 32 || bytes[i] === 9) i++;
     for (let j = 0; j < marker.length; j++) if (bytes[i + j] !== marker[j]) continue outer;
-    headerEnd = i + marker.length;
+    let end = i + marker.length;
+    while (bytes[end] === 32 || bytes[end] === 9) end++;
+    if (end < bytes.length && bytes[end] !== 0x0d && bytes[end] !== 0x0a) continue;
+    headerEnd = end;
     break;
   }
   if (headerEnd < 0) throw new Error('sploot: not a PLY file (no end_header)');
@@ -72,7 +78,9 @@ export function parsePly(buffer: ArrayBuffer): SplatData {
     if (parts[0] === 'format') format = parts[1];
     else if (parts[0] === 'element') {
       const prev = elements[elements.length - 1];
-      elements.push({ name: parts[1], count: parseInt(parts[2], 10), props: [], stride: 0, start: prev ? prev.start + prev.count * prev.stride : 0 });
+      const count = Number(parts[2]);
+      if (!/^\d+$/.test(parts[2]) || !Number.isSafeInteger(count)) throw new Error('sploot: invalid PLY element count');
+      elements.push({ name: parts[1], count, props: [], stride: 0, start: prev ? prev.start + prev.count * prev.stride : 0 });
     } else if (parts[0] === 'property') {
       const el = elements[elements.length - 1];
       if (!el) continue;
@@ -82,7 +90,7 @@ export function parsePly(buffer: ArrayBuffer): SplatData {
         continue;
       }
       const size = TYPE_SIZES[parts[1]];
-      if (!size) throw new Error(`sploot: unsupported PLY property type "${parts[1]}"`);
+      if (typeof size !== 'number') throw new Error(`sploot: unsupported PLY property type "${parts[1]}"`);
       el.props.push({ name: parts[2], type: parts[1], offset: el.stride });
       el.stride += size;
     }
@@ -91,13 +99,19 @@ export function parsePly(buffer: ArrayBuffer): SplatData {
     throw new Error(`sploot: PLY format "${format}" is not supported; use binary`);
   }
   const vertex = elements.find((e) => e.name === 'vertex');
-  if (!vertex) throw new Error('sploot: PLY has no vertices');
+  if (!vertex?.count) throw new Error('sploot: PLY has no vertices');
   if (listed) throw new Error('sploot: list elements before vertex are not supported');
   const le = format === 'binary_little_endian';
   const count = vertex.count;
   const stride = vertex.stride;
   const props = vertex.props;
-  const view = new DataView(buffer, headerEnd + vertex.start);
+  // Check the declared payload before allocating any per-splat arrays.
+  const dataView = (element: Element) => {
+    const offset = headerEnd + element.start, length = element.count * element.stride;
+    if (offset + length > buffer.byteLength) throw new Error(`sploot: PLY ${element.name} data is cut short`);
+    return new DataView(buffer, offset, length);
+  };
+  const view = dataView(vertex);
   const get = (name: string) => {
     const p = props.find((q) => q.name === name);
     return p ? { read: reader(view, p.type, le), offset: p.offset, type: p.type } : null;
@@ -105,7 +119,7 @@ export function parsePly(buffer: ArrayBuffer): SplatData {
 
   const chunk = elements.find((e) => e.name === 'chunk');
   if (chunk && get('packed_position')) {
-    return parseCompressed(new DataView(buffer, headerEnd + chunk.start), chunk, view, vertex, le);
+    return parseCompressed(dataView(chunk), chunk, view, vertex, le);
   }
 
   const px = get('x'), py = get('y'), pz = get('z');

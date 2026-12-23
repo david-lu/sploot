@@ -69,6 +69,53 @@ async function check(page, base, monet) {
   await page.evaluate(() => window.dispatchEvent(new Event('blur')));
   assert.deepEqual(await page.evaluate(() => viewer.controls.input().move), [0, 0, 0]);
   await key.up('ArrowLeft');
+  if (!monet) {
+    // An 8 ms tap between frames must move the camera. The next animation
+    // timestamp can even be earlier than the release event.
+    const tap = await page.evaluate(() => {
+      const c = viewer.controls, home = c.state, eye = c.eye();
+      let time = performance.now();
+      performance.now = () => time;
+      try {
+        const key = type => document.body.dispatchEvent(new KeyboardEvent(type, { code: 'KeyD', bubbles: true }));
+        key('keydown');
+        time += 8;
+        key('keyup');
+        return { moved: c.eye().some((v, i) => Math.abs(v - eye[i]) > 1e-8), move: c.input().move };
+      } finally {
+        delete performance.now;
+        window.dispatchEvent(new Event('blur'));
+        c.set(home);
+      }
+    });
+    assert.deepEqual(tap, { moved: true, move: [0,0,0] });
+  }
+  const touch = await page.evaluate(() => {
+    const c = viewer.controls, canvas = viewer.canvas, zoom = c.zoom, home = c.state;
+    let pinch = 0;
+    c.zoom = delta => { pinch += delta; };
+    canvas.setPointerCapture = () => {};
+    const pointer = (type, id, x) => canvas.dispatchEvent(new PointerEvent(type, {
+      pointerType: 'touch', pointerId: id, clientX: x, clientY: 150, buttons: 1,
+    }));
+    try {
+      pointer('pointerdown', 1, 100);
+      pointer('pointerdown', 2, 200);
+      pointer('pointerdown', 3, 300);
+      pointer('pointermove', 3, 240);
+      pointer('pointercancel', 3, 240);
+      pointer('pointermove', 2, 250);
+      return { turn: c.yaw - home.yaw, pinch };
+    } finally {
+      pointer('pointerup', 1, 100);
+      pointer('pointerup', 2, 250);
+      delete canvas.setPointerCapture;
+      c.zoom = zoom;
+      c.set(home);
+    }
+  });
+  close(touch.turn, 0);
+  close(touch.pinch, Math.log(1.5));
   if (monet) {
     const boom = await page.evaluate(() => viewer.boom);
     await mouse.wheel(0, 100);

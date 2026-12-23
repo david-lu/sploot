@@ -154,7 +154,10 @@ function workerMain() {
     const indices = new Uint32Array(n);
     for (let k = 0; k < n; k++) indices[hi[highBits[k]]++] = idx2[k];
     // (How many at the end are behind the camera: front-to-back drawing starts past them.)
-    ctx.postMessage({ type: 'sorted', indices, behind, ranges, ms: performance.now() - t0, id: msg.id }, [indices.buffer]);
+    // Return the mask this order actually contains. The camera or detail
+    // settings may have moved on while this sort was in flight.
+    ctx.postMessage({ type: 'sorted', indices, behind, ranges, include, ms: performance.now() - t0, id: msg.id },
+      include ? [indices.buffer, include.buffer] : [indices.buffer]);
   };
 }
 
@@ -170,11 +173,12 @@ export class DepthSorter {
   private worker: Worker;
   private url: string;
   private busy = false;
+  private finished = 0;
   private pending: { view: Float32Array; near: NearView | null; include: Uint8Array | null } | null = null;
   /** Bumped with each `setPositions`, so a sort of the splats before is dropped. */
   private generation = 0;
   /** A finished sort: the order, back to front, and how many at its end were behind the camera (as it was then). */
-  onSorted: (indices: Uint32Array, behind: number, ranges: number[] | null) => void = () => {};
+  onSorted: (indices: Uint32Array, behind: number, ranges: number[] | null, include: Uint8Array | null) => void = () => {};
   /** The last sort's time in the worker, ms (on its own core: it doesn't hold up frames). */
   lastMs: number | null = null;
 
@@ -185,9 +189,10 @@ export class DepthSorter {
     this.worker.onmessage = (e) => {
       if (e.data.type !== 'sorted') return;
       this.busy = false;
+      this.finished++;
       this.lastMs = e.data.ms ?? null;
       // A sort that was running when new splats came: its order is for those before.
-      if (e.data.id === this.generation) this.onSorted(e.data.indices, e.data.behind ?? 0, e.data.ranges);
+      if (e.data.id === this.generation) this.onSorted(e.data.indices, e.data.behind ?? 0, e.data.ranges, e.data.include);
       if (this.pending) {
         const p = this.pending;
         this.pending = null;
@@ -228,6 +233,15 @@ export class DepthSorter {
     this.generation++;
   }
 
+  /** Wait through the queued view, but don't chase further camera movement indefinitely. */
+  async waitForCurrent() {
+    const generation = this.generation;
+    const target = this.finished + Number(this.busy) + Number(!!this.pending);
+    for (let n = 0; n < 300 && this.finished < target && generation === this.generation; n++) {
+      await new Promise(requestAnimationFrame);
+    }
+  }
+
   /**
    * Request a sort; if one is in flight, only the latest request is kept.
    * With `near`, only the splats in or near the view are sorted (see
@@ -248,6 +262,7 @@ export class DepthSorter {
   }
 
   dispose() {
+    this.cancel();
     this.worker.terminate();
     URL.revokeObjectURL(this.url);
   }

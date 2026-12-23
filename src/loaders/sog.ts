@@ -21,9 +21,10 @@ export interface SogOptions {
   device?: GPUDevice | null;
   /**
    * Level of detail for a streamed SOG: 0 is the finest. By default the finest
-   * level with at most `maxSplats` splats.
+   * level with at most `maxSplats` splats. A selector can inspect the
+   * manifest and choose a level without fetching it a second time.
    */
-  lod?: number;
+  lod?: number | ((counts: readonly number[], suggested: number) => number);
   /** Splat budget used to pick a level when `lod` isn't given (default 1.5M). */
   maxSplats?: number;
   /** Hard limit including the environment. Checked before any WebP decode. */
@@ -82,16 +83,20 @@ export async function loadSogUrl(url: string, opts: SogOptions = {}): Promise<Sp
 }
 
 async function loadScene(url: string, opts: SogOptions, device?: GPUDevice | null): Promise<SplatData> {
-  const progress = new Progress(opts.onProgress);
   const json = (await (await get(url, opts.signal)).json()) as SogMeta | LodMeta;
+  opts.signal?.throwIfAborted();
   if (!('filenames' in json)) {
+    const progress = new Progress(1, opts.onProgress);
     const data = allocate(json.count, opts.capacity);
     await decodePart(url, json, data, 0, progress, device, opts.signal);
     return data;
   }
 
-  const lod = opts.lod ?? pickLevel(json.counts, opts.maxSplats ?? 1.5e6);
-  if (lod < 0 || lod >= json.lodLevels) throw new Error(`sploot: no LOD ${lod} (0-${json.lodLevels - 1})`);
+  if (!Array.isArray(json.counts) || !json.counts.length || !json.counts.every(n => Number.isSafeInteger(n) && n >= 0))
+    throw new Error('sploot: invalid SOG level counts');
+  const suggested = pickLevel(json.counts, Math.min(opts.maxSplats ?? 1.5e6, opts.capacity ?? Infinity));
+  const lod = typeof opts.lod === 'function' ? opts.lod(json.counts, suggested) : opts.lod ?? suggested;
+  if (!Number.isInteger(lod) || lod < 0 || lod >= json.lodLevels) throw new Error(`sploot: no LOD ${lod} (0-${json.lodLevels - 1})`);
   const files = new Set<number>();
   const walk = (n: LodNode) => {
     const l = n.lods?.[lod];
@@ -134,6 +139,7 @@ async function loadScene(url: string, opts: SogOptions, device?: GPUDevice | nul
       return start;
     });
     const data = allocate(count, opts.capacity);
+    const progress = new Progress(manifests.length, opts.onProgress);
     await eachPart(i => decodePart(urls[i], manifests[i], data, offsets[i], progress, device, signal));
     if (names.length > files.size) data.environment = manifests[files.size].count;
     return data;
@@ -161,6 +167,8 @@ async function decodePart(metaUrl: string, meta: SogMeta, data: SplatData, start
 
   signal?.throwIfAborted();
   const n = meta.count, end = start + n;
+  if ([ml, mu, q, s, c].some(pixels => pixels.length < n * 4))
+    throw new Error(`sploot: SOG texture has fewer pixels than the ${n} splats in ${metaUrl}`);
   const positions = data.positions.subarray(start * 3, end * 3);
   const scales = data.scales.subarray(start * 3, end * 3);
   const rotations = data.rotations.subarray(start * 4, end * 4);
@@ -177,7 +185,15 @@ async function decodePart(metaUrl: string, meta: SogMeta, data: SplatData, start
   const qv = [0, 0, 0, 0];
   const abc = [0, 0, 0];
 
+  // Decode into the final arrays in short slices. Big parts otherwise
+  // monopolise the main thread even after the user chooses another scene.
+  let deadline = performance.now() + 5;
   for (let i = 0; i < n; i++) {
+    if ((i & 8191) === 0 && performance.now() >= deadline) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      signal?.throwIfAborted();
+      deadline = performance.now() + 5;
+    }
     const p = i * 4;
     for (let a = 0; a < 3; a++) {
       // 16-bit position per axis, quantised in log space: sign(v)·(e^|v| − 1).
@@ -256,41 +272,49 @@ async function get(url: string, signal?: AbortSignal) {
   return res;
 }
 
-/** Byte progress summed over every file of the load. */
+/** Count each transfer, including parts that haven't started. Until every
+ * size is known, report bytes only instead of repeatedly reaching 100%. */
 class Progress {
-  private loaded = new Map<string, number>();
-  private totals = new Map<string, number>();
-  constructor(private cb?: (loaded: number, total: number) => void) {}
-  update(url: string, loaded: number, total?: number) {
-    if (!this.cb) return;
-    this.loaded.set(url, loaded);
-    if (total) this.totals.set(url, total);
-    let l = 0;
-    let t = 0;
-    for (const v of this.loaded.values()) l += v;
-    for (const v of this.totals.values()) t += v;
-    this.cb(l, t);
+  private loaded = 0;
+  private total = 0;
+  private unknown: number;
+  constructor(parts: number, private cb?: (loaded: number, total: number) => void) {
+    this.unknown = parts * 5;
+  }
+  size(bytes: number) {
+    this.total += bytes;
+    this.unknown--;
+  }
+  add(bytes: number) {
+    this.loaded += bytes;
+    this.cb?.(this.loaded, this.unknown || this.loaded > this.total ? 0 : this.total);
   }
 }
 
 async function fetchPixels(url: string, progress: Progress, device?: GPUDevice | null, signal?: AbortSignal): Promise<Uint8Array> {
   const res = await get(url, signal);
-  const total = Number(res.headers.get('content-length')) || 0;
+  const total = res.headers.has('content-encoding') ? 0 : Number(res.headers.get('content-length')) || 0;
+  if (total) progress.size(total);
   let blob: Blob;
   if (res.body) {
     const reader = res.body.getReader();
     const chunks: Uint8Array[] = [];
-    let loaded = 0;
     for (;;) {
       const { done, value } = await reader.read();
+      signal?.throwIfAborted();
       if (done) break;
       chunks.push(value);
-      loaded += value.byteLength;
-      progress.update(url, loaded, total);
+      progress.add(value.byteLength);
     }
     blob = new Blob(chunks as BlobPart[], { type: 'image/webp' });
   } else {
     blob = await res.blob();
+    signal?.throwIfAborted();
+    progress.add(blob.size);
+  }
+  if (!total) {
+    progress.size(blob.size);
+    progress.add(0);
   }
   const bmp = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
   try {

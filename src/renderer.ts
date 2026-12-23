@@ -710,6 +710,11 @@ export class StrokeRenderer {
 
   setSplats(packed: PackedSplats, count: number, back?: Uint8Array | null, positions?: Float32Array) {
     const gl = this.gl;
+    // A pending readback still counts the previous scene.
+    if (this.countFence) gl.deleteSync(this.countFence);
+    this.countFence = null;
+    this.countDirty = false;
+    this.strokesDrawn = null;
     this.centers = positions ?? null;
     this.backFlags = back ?? null;
     // Flag the back layer in the sign bit of the (always positive) elongation.
@@ -2200,23 +2205,35 @@ export class StrokeRenderer {
   }
 }
 
+// The elongation's sign is the back-layer flag. Look up the log bin for
+// each half-float magnitude once, instead of taking a log for every splat.
+let rankBins: Uint8Array | undefined;
+function makeRankBins() {
+  const bins = new Uint8Array(0x8000);
+  const scale = RANK_TABLE / Math.log(1000);
+  for (let h = 0x3c00; h < 0x7c00; h++) // 1 through the largest finite half
+    bins[h] = Math.min(RANK_TABLE - 1, Math.floor(Math.log(halfToFloat(h)) * scale));
+  return bins;
+}
+
 /**
  * The scene's elongation ranks by elongation (see LayerFrameContext.ranks):
  * from each packed splat's elongation and rank (texel 1's w, two halves).
  */
 export function rankTable(data: Uint32Array, count: number): Float32Array {
-  const hi = new Float32Array(RANK_TABLE).fill(-1);
-  const scale = RANK_TABLE / Math.log(1000);
+  const bins = rankBins ??= makeRankBins();
+  // Non-negative half floats sort in the same order as their bit patterns.
+  const hi = new Uint16Array(RANK_TABLE);
   for (let i = 0; i < count; i++) {
     const w = data[i * 8 + 7];
-    const e = Math.abs(halfToFloat(w & 0xffff)), r = halfToFloat(w >>> 16);
-    const k = Math.min(RANK_TABLE - 1, Math.max(0, Math.floor(Math.log(Math.max(e, 1)) * scale)));
-    if (r > hi[k]) hi[k] = r;
+    const k = bins[w & 0x7fff], r = w >>> 16;
+    if (r > hi[k] && r < 0x7c00) hi[k] = r;
   }
   // (Bins with none: the rank below them, rising.)
   let last = 0;
-  for (let k = 0; k < RANK_TABLE; k++) last = hi[k] = Math.max(hi[k], last);
-  return hi;
+  const ranks = new Float32Array(RANK_TABLE);
+  for (let k = 0; k < RANK_TABLE; k++) last = ranks[k] = Math.max(halfToFloat(hi[k]), last);
+  return ranks;
 }
 
 function halfToFloat(h: number) {

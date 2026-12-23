@@ -22,6 +22,7 @@ export const defaultSky: SkyOptions = { exposure: 0, rotation: 0 };
 
 /** Load a sky from a URL, File/Blob or ArrayBuffer, at most `maxWidth` pixels wide. */
 export async function loadSky(src: string | Blob | ArrayBuffer, maxWidth = 4096, signal?: AbortSignal): Promise<SkyImage> {
+  signal?.throwIfAborted();
   let buf: ArrayBuffer;
   let name = '';
   if (typeof src === 'string') {
@@ -35,13 +36,19 @@ export async function loadSky(src: string | Blob | ArrayBuffer, maxWidth = 4096,
     buf = await src.arrayBuffer();
     name = (src as File).name ?? '';
   }
+  signal?.throwIfAborted();
   if (isHdr(buf) || /\.hdr(\?|#|$)/i.test(name)) return parseHdr(buf, maxWidth);
   const blob = new Blob([buf]);
   let bmp = await createImageBitmap(blob, { colorSpaceConversion: 'default' });
   if (bmp.width > maxWidth) {
     const w = maxWidth, h = Math.max(1, Math.round((bmp.height * maxWidth) / bmp.width));
     bmp.close();
+    signal?.throwIfAborted();
     bmp = await createImageBitmap(blob, { resizeWidth: w, resizeHeight: h, resizeQuality: 'high' });
+  }
+  if (signal?.aborted) {
+    bmp.close();
+    signal.throwIfAborted();
   }
   return { width: bmp.width, height: bmp.height, hdr: null, image: bmp };
 }
@@ -63,7 +70,7 @@ export function parseHdr(buf: ArrayBuffer, maxWidth = 4096): SkyImage {
     let s = '';
     while (pos < bytes.length && bytes[pos] !== 0x0a) s += String.fromCharCode(bytes[pos++]);
     pos++;
-    return s;
+    return s.replace(/\r$/, '');
   };
   if (!/^#\?(RADIANCE|RGBE)/.test(line())) throw new Error('sploot: not a Radiance .hdr file');
   for (;;) {
@@ -75,6 +82,7 @@ export function parseHdr(buf: ArrayBuffer, maxWidth = 4096): SkyImage {
   const m = line().match(/^([-+])Y\s+(\d+)\s+([-+])X\s+(\d+)$/);
   if (!m) throw new Error('sploot: unsupported .hdr orientation');
   const H = Number(m[2]), W = Number(m[4]);
+  if (!W || !H || !Number.isSafeInteger(W * H)) throw new Error('sploot: invalid .hdr dimensions');
   const flipY = m[1] === '+', flipX = m[3] === '-';
   const f = Math.max(1, Math.ceil(W / maxWidth));
   const w = Math.floor(W / f), h = Math.max(1, Math.floor(H / f));
@@ -118,12 +126,15 @@ function readScanline(b: Uint8Array, pos: number, out: Uint8Array, W: number): n
     while (x < W) {
       if (pos >= b.length) throw new Error('sploot: .hdr file is cut short');
       let n = b[pos++];
+      const run = n > 128;
+      if (!n || x + (run ? n - 128 : n) > W) throw new Error('sploot: bad .hdr run length');
+      if (pos + (run ? 1 : n) > b.length) throw new Error('sploot: .hdr file is cut short');
       if (n > 128) {
         n -= 128;
         const v = b[pos++];
-        for (let i = 0; i < n && x < W; i++) out[(x++) * 4 + c] = v;
+        for (let i = 0; i < n; i++) out[(x++) * 4 + c] = v;
       } else {
-        for (let i = 0; i < n && x < W; i++) out[(x++) * 4 + c] = b[pos++];
+        for (let i = 0; i < n; i++) out[(x++) * 4 + c] = b[pos++];
       }
     }
   }

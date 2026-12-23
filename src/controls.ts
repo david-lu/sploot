@@ -221,12 +221,13 @@ export class OrbitControls {
 
   /** Slide by a drag of (dx, dy) px: across the screen flying; walking, level sideways and straight up. */
   private pan(dx: number, dy: number) {
-    const k = (2 * this.distance * Math.tan(this.fov / 2) * this.speed) / this.el.clientHeight;
+    const k = (2 * this.distance * Math.tan(this.fov / 2) * this.speed) / Math.max(this.el.clientHeight, 1);
     this.move([-dx * k, dy * k, 0]);
   }
 
   private onDown = (e: PointerEvent) => {
-    if (!this.enabled || (this.firstPerson && e.pointerType === 'mouse')) return;
+    // A stray third contact must not turn a pinch into a look gesture.
+    if (!this.enabled || this.pointers.size >= 2 || (this.firstPerson && e.pointerType === 'mouse')) return;
     this.el.setPointerCapture(e.pointerId);
     this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     // Not Shift: it's the key for moving faster, and panning moves the picture
@@ -335,14 +336,13 @@ export class OrbitControls {
   };
 
   private onUp = (e: PointerEvent) => {
-    this.pointers.delete(e.pointerId);
-    this.pinchDist = 0;
+    if (this.pointers.delete(e.pointerId)) this.pinchDist = 0;
   };
 
   private onWheel = (e: WheelEvent) => {
     if (!this.enabled) return;
     e.preventDefault();
-    const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+    const delta = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? this.el.clientHeight : 1);
     if (this.zoom) {
       // (A trackpad's pinch comes as the wheel with Ctrl held, in smaller steps.)
       this.zoom(Math.max(Math.min(-delta * (e.ctrlKey ? 0.01 : 0.001), 0.5), -0.5));
@@ -386,6 +386,9 @@ export class OrbitControls {
     'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
   private onKey = (e: KeyboardEvent) => {
     if (e.type === 'keyup') {
+      // Account for time spent with the old keys down. A short tap can
+      // otherwise start and end between two frames without moving at all.
+      if (this.flyRaf && this.keys.has(e.code)) this.advanceFlight(performance.now());
       this.keys.delete(e.code);
       return;
     }
@@ -416,6 +419,8 @@ export class OrbitControls {
     }
     if (!OrbitControls.FLY_KEYS.has(e.code)) return;
     if (e.code.startsWith('Arrow')) e.preventDefault();  // not scroll the page
+    if (this.keys.has(e.code)) return;
+    if (this.flyRaf) this.advanceFlight(performance.now());
     this.keys.add(e.code);
     if (!this.flyRaf) {
       this.flyLast = performance.now();
@@ -462,13 +467,17 @@ export class OrbitControls {
 
   private fly = (now: number) => {
     this.flyRaf = 0;
+    if (this.advanceFlight(now)) this.flyRaf = requestAnimationFrame(this.fly);
+  };
+
+  private advanceFlight(now: number) {
     const { move: [r, u, f], fast } = this.input();
-    const dt = Math.max(0, Math.min(now - this.flyLast, 250)) / 1000;
-    this.flyLast = now;
+    // The frame timestamp can precede an input event already handled.
+    const dt = Math.min(now - this.flyLast, 250) / 1000;
+    this.flyLast = Math.max(now, this.flyLast);
     if (this.driven) this.velocity.fill(0);
-    if (!r && !u && !f && !this.velocity.some(Boolean)) return;
-    this.flyRaf = requestAnimationFrame(this.fly);
-    if (this.driven) return;
+    if (!r && !u && !f && !this.velocity.some(Boolean)) return false;
+    if (this.driven || dt <= 0) return true;
 
     // As in Soar's free camera, fly along the sight line, strafe level and
     // rise along scene up. A diagonal should be no faster than one key.
@@ -476,7 +485,7 @@ export class OrbitControls {
     const up = normalize(this.up), back = this.back();
     const direction = right.map((x, i) => r * x + u * up[i] + f * (this.mode === 'fly' ? -back[i] : forward[i]));
     const base = this.distance * this.moveSpeed * this.speed;
-    if (!base) { this.velocity.fill(0); return; }
+    if (!base) { this.velocity.fill(0); return false; }
     const speed = base * (fast ? 3 : this.keys.has('KeyC') ? 0.2 : 1);
     const scale = speed / (Math.hypot(...direction) || 1);
     // Integrate the exponential response over the frame, including braking.
@@ -489,7 +498,8 @@ export class OrbitControls {
     }) as Vec3;
     this.translate(delta);
     this.onChange();
-  };
+    return true;
+  }
 
   private pinch() {
     const [a, b] = [...this.pointers.values()];

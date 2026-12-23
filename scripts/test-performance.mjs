@@ -18,7 +18,7 @@ try {
     body: '<style>html,body{margin:0;height:100%}</style>' }));
   await page.goto(server.resolvedUrls.local[0] + 'fixture.html');
   const result = await page.evaluate(async benchmark => {
-    const { SplootViewer, cleanupSplats, parseSplat, packSplats, loadSogUrl } = await import('/dist/sploot.js');
+    const { SplootViewer, cleanupSplats, parseSplat, packSplats, loadSogUrl, RANK_TABLE } = await import('/dist/sploot.js');
     const { detailWeights } = await import('/src/detail.ts');
     const { DepthSorter } = await import('/src/sorter.ts');
     function cube(n) {
@@ -37,6 +37,7 @@ try {
     d.positions.set([100,0,0, -100,0,0, 0,100,0, 0,-100,0, 0,0,100, 0,0,-100]);
     await viewer.setSplats(d);
     const radius = viewer.controls.distance * Math.sin(viewer.controls.fov / 2);
+    const bounds = viewer.controls.bounds;
     const chunks = { count: 1, min: [0,0,0], max: [0,0,0] };
     const weights = new Float32Array([1,1]);
     let sent = [...weights];
@@ -62,6 +63,46 @@ try {
     const turns = [await turn(1), await turn(-1)];
     sorter.dispose();
 
+    // A stationary camera can still need a different CPU order. Switch a
+    // one-cell scene from entirely far to entirely near, then back again.
+    viewer.sortMode = 'cpu';
+    const single = parseSplat(cube(1));
+    single.positions.fill(0);
+    await viewer.setSplats(single);
+    viewer.controls.set({ distance: 1, yaw: 0, pitch: 0 });
+    await viewer.setDetail({ enabled: true, distance: .25, band: .1 });
+    const order = async () => {
+      await viewer.snapshot();
+      return [...viewer.renderer.cpuOrder];
+    };
+    const detailOrders = [await order()];
+    await viewer.setDetail({ distance: 2 });
+    viewer.draw(performance.now(), true);
+    const interim = [...viewer.detailW];
+    detailOrders.push(await order());
+    await viewer.setDetail({ distance: .25 });
+    detailOrders.push(await order());
+    await viewer.setDetail({ enabled: false });
+
+    // Roll swaps the long and short edges of the frustum without changing
+    // depth. Capture immediately, before the next animation frame.
+    const edge = parseSplat(cube(2));
+    edge.positions.set([1.1,0,0, 0,1.1,0]);
+    await viewer.setSplats(edge, { fit: false });
+    viewer.sortNearViewOnly = true;
+    viewer.controls.set({ fov: .8, roll: 0 });
+    const rolled = [await order()];
+    viewer.controls.set({ roll: Math.PI / 2 });
+    rolled.push(await order());
+    // Queue one more roll while the previous worker request is in flight.
+    viewer.controls.set({ roll: 0 });
+    viewer.draw(performance.now(), true);
+    viewer.controls.set({ roll: Math.PI / 2 });
+    rolled.push(await order());
+    viewer.controls.set({ roll: 0 });
+    viewer.sortNearViewOnly = false;
+    viewer.sortMode = 'auto';
+
     // Mock only the wire. All five textures are decoded by the real SOG reader.
     const original = window.fetch;
     let pending = 0, peak = 0;
@@ -84,7 +125,19 @@ try {
     const refused = await loadSogUrl(location.origin + '/lod-meta.json', { capacity: 7 })
       .then(() => false, e => /exceed the GPU budget/.test(e.message));
     if (!refused) throw Error('SOG capacity ignored the environment');
-    const sog = await loadSogUrl(location.origin + '/lod-meta.json', { device: null });
+    const progress = [];
+    const sog = await loadSogUrl(location.origin + '/lod-meta.json', { device: null,
+      onProgress: (bytes, total) => progress.push([bytes, total]) });
+    const total = 8 * 5 * tex.size;
+    if (progress.at(-1)?.[0] !== total || progress.at(-1)?.[1] !== total ||
+        progress.some(([bytes, t], i) => (t && t !== total) || bytes < (progress[i-1]?.[0] ?? 0)))
+      throw Error('SOG download reported a partial or decreasing total');
+    window.fetch = async url => url.endsWith('meta.json') ? Response.json({
+      count: 2, means: { files: ['a.png','b.png'] }, quats: { files: ['q.png'] },
+      scales: { files: ['s.png'] }, sh0: { files: ['c.png'] },
+    }) : new Response(tex);
+    const short = await loadSogUrl('/short/meta.json', { device: null }).catch(error => error.message);
+    if (!/fewer pixels/.test(short)) throw Error('Short SOG texture was accepted');
     window.fetch = original;
     const ordered = sog.positions.every((x, i, a) => i % 3 || i === 0 || x > a[i-3]);
 
@@ -129,9 +182,27 @@ try {
     };
     await viewer.setSplats(input, { cleanup: { minOpacity: 0, floaters: 'keep', background: false, bleed: 0 } });
     viewer.renderer.setSplats = upload;
+    // Compare the packed rank lookup against a direct half-float decode.
+    const ranks = new Float32Array(RANK_TABLE);
+    const half = new DataView(expected.data.buffer);
+    for (let i = 0; i < input.count; i++) {
+      const elongation = Math.abs(half.getFloat16(i * 32 + 28, true));
+      const bin = Math.min(RANK_TABLE - 1, Math.floor(Math.log(elongation) * (RANK_TABLE / Math.log(1000))));
+      ranks[bin] = Math.max(ranks[bin], half.getFloat16(i * 32 + 30, true));
+    }
+    for (let i = 0; i < ranks.length; i++) {
+      if (i) ranks[i] = Math.max(ranks[i], ranks[i - 1]);
+      if (viewer.renderer.rankTable[i] !== ranks[i]) throw Error('Incorrect brush rank at bin ' + i);
+    }
+    const buffer = cube(40000);
+    const decoded = await viewer.load(buffer, { cleanup: false });
+    if (buffer.byteLength !== 40000 * 32 || !decoded.positions.every((x, i) => x === input.positions[i]))
+      throw Error('Worker detached or misread the caller’s buffer');
     const metrics = {};
     if (benchmark) {
       const source = cube(1200000);
+      // Start in a fresh task so creating the fixture isn't counted as loading it.
+      await new Promise(resolve => setTimeout(resolve, 0));
       const tasks = [];
       const observer = new PerformanceObserver(list => tasks.push(...list.getEntries().map(e => e.duration)));
       observer.observe({ type: 'longtask' });
@@ -163,14 +234,28 @@ try {
       }
       metrics.turnMs = +batches.sort((a,b) => a-b)[2].toFixed(2);
     }
+    // Simulate a 60 Hz screen with deliberately sparse animation draws.
+    // Once settling finishes, four idle refreshes separate each step.
+    viewer.setMode('sploot');
+    viewer.setAnimation({ fps: 12 });
+    viewer.framePacing = true;
+    viewer.refresh = 1000 / 60;
+    viewer.renderer.render = () => {};
+    const t = performance.now() + 1000;
+    for (let i = 0; i < 120; i++) viewer.draw(t + i * 1000 / 60, false);
+    if (viewer.framePace.every !== 1) throw Error('Idle animation steps throttled frame pacing');
     viewer.dispose();
-    return { radius, sent, check, turns, peak, ordered, sky: sog.environment, before, after, recovered, identical, metrics };
+    return { radius, bounds, sent, check, turns, detailOrders, interim, rolled, peak, ordered, sky: sog.environment, before, after, recovered, identical, metrics };
   }, benchmark);
   assert.deepEqual(errors, []);
   assert.equal(Math.round(result.radius), 100);
+  assert.deepEqual(result.bounds, { center: [0,0,0], radius: Math.hypot(100,100,100) });
   assert.deepEqual(result.sent, [0,1]);
   assert.deepEqual(result.check, { count: 4, environment: 1, original: 18, points: [100,0,0, 0,100,0, 0,-100,0, 0,0,-100] });
   assert.deepEqual(result.turns, [[2048,0,10239,0,[0,1,9,10]], [8192,1024,9215,0,[1,9]]]);
+  assert.deepEqual(result.detailOrders, [[1], [0], [1]]);
+  assert.deepEqual(result.interim, [0, 1], 'retain far coverage until the near order arrives');
+  assert.deepEqual(result.rolled, [[0], [1], [1]]);
   assert.equal(result.peak, 3);
   assert.ok(result.ordered && result.sky === 1);
   assert.ok(result.before[0] - result.before[2] > 100 && result.recovered, JSON.stringify(result));

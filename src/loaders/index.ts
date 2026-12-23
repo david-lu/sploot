@@ -1,30 +1,29 @@
 import type { SplatData } from '../types';
-import { parsePly } from './ply';
-import { parseSplat } from './splat';
+import { runJob } from '../job';
+import { parseSplatBuffer } from './parse';
 import { isSogUrl, loadSogUrl, type SogOptions } from './sog';
-import { parseSpz } from './spz';
+import DecodeWorker from './decode-worker?worker&inline';
 
-export { parsePly, parseSplat, parseSpz, loadSogUrl, isSogUrl, type SogOptions };
+export { parsePly } from './ply';
+export { parseSplat } from './splat';
+export { parseSpz } from './spz';
+export { parseSplatBuffer, parseSplatFile } from './parse';
+export { loadSogUrl, isSogUrl, type SogOptions };
 
-/** A gzipped file (an `.spz`) or named `.spz`. */
-const isSpz = (buffer: ArrayBuffer, name: string) => {
-  const head = new Uint8Array(buffer, 0, Math.min(4, buffer.byteLength));
-  const ngsp = head[0] === 0x4e && head[1] === 0x47 && head[2] === 0x53 && head[3] === 0x50;  // version 4, not gzipped
-  return (head[0] === 0x1f && head[1] === 0x8b) || ngsp || /\.spz(\?|#|$)/i.test(name);
-};
-
-/** Pick a parser from the file's content or name: `.ply`, `.splat` or `.spz`. */
-export async function parseSplatBuffer(buffer: ArrayBuffer, name = ''): Promise<SplatData> {
-  return isSpz(buffer, name) ? parseSpz(buffer) : parseSplatFile(buffer, name);
-}
-
-/** Pick a parser from the file's content (PLY magic) or name; `.ply` and `.splat` only (`.spz` needs `parseSplatBuffer`). */
-export function parseSplatFile(buffer: ArrayBuffer, name = ''): SplatData {
-  if (isSpz(buffer, name)) throw new Error('sploot: .spz files need parseSplatBuffer (it is async)');
-  const head = new Uint8Array(buffer, 0, Math.min(4, buffer.byteLength));
-  const isPly = head[0] === 0x70 && head[1] === 0x6c && head[2] === 0x79; // "ply"
-  if (isPly || /\.ply$/i.test(name)) return parsePly(buffer);
-  return parseSplat(buffer);
+/** Keep large file reads and parsing cancellable. Only transfer buffers that
+ * we own (downloads). A caller may reuse an ArrayBuffer after viewer.load. */
+export async function decodeScene(source: Blob | ArrayBuffer, name: string, signal?: AbortSignal, owned = false): Promise<SplatData> {
+  signal?.throwIfAborted();
+  const size = source instanceof ArrayBuffer ? source.byteLength : source.size;
+  if (size >= 1024 * 1024 && typeof Worker !== 'undefined') {
+    const result = await runJob<SplatData | Error>(() => new DecodeWorker(), { source, name }, signal,
+      owned && source instanceof ArrayBuffer ? [source] : []);
+    if (result instanceof Error) throw result;
+    return result;
+  }
+  const buffer = source instanceof ArrayBuffer ? source : await source.arrayBuffer();
+  signal?.throwIfAborted();
+  return parseSplatBuffer(buffer, name);
 }
 
 /**
@@ -41,13 +40,14 @@ export async function loadSplatUrl(
   const res = await fetch(url, { signal, mode: 'cors' });
   if (!res.ok) throw new Error(`sploot: ${res.status} loading ${url}`);
   const total = Number(res.headers.get('content-length')) || 0;
-  if (!res.body || !onProgress) return parseSplatBuffer(await res.arrayBuffer(), url);
+  if (!res.body || !onProgress) return decodeScene(await res.arrayBuffer(), url, signal, true);
 
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
   let loaded = 0;
   for (;;) {
     const { done, value } = await reader.read();
+    signal?.throwIfAborted();
     if (done) break;
     chunks.push(value);
     loaded += value.byteLength;
@@ -60,5 +60,5 @@ export async function loadSplatUrl(
     all.set(c, o);
     o += c.byteLength;
   }
-  return parseSplatBuffer(all.buffer, url);
+  return decodeScene(all.buffer, url, signal, true);
 }
