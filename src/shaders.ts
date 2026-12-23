@@ -537,6 +537,8 @@ void main() {
   // (its brush's sampleColor of) the colour the Gaussian render has where the
   // splat shows: its centre and 1 sigma out along both axes, weighted by how
   // much of the splat shows there.
+  vec2 prevLine = vec2(-1.0);
+  float lineSeen = 1.0;
   if (uOcclude == 1) {
     vec2 k = 2.0 / uViewport;
     vec2 c = clip.xy / clip.w;
@@ -572,16 +574,30 @@ void main() {
     // behind the surface is a hair from in front of it or behind, and as the
     // camera moves, other splats drift through the sample pixels and tip it.
     // Unsmoothed, whole strokes' opacity and colour jump from frame to frame.
-    // (Kept as four half floats; negative: no value last frame.)
     uvec2 pp = texelFetch(uPrevSeen, ivec2(gl_FragCoord.xy), 0).xy;
-    vec4 prev = vec4(unpackHalf2x16(pp.x), unpackHalf2x16(pp.y));
-    if (prev.x >= 0.0) {
-      seen = mix(prev.x, seen, uSeenK);
-      col.rgb = mix(prev.yzw, col.rgb, uSeenK);
+    vec2 prev = unpackHalf2x16(pp.x);
+    bool valid = prev.x >= 0.0 && uSeenK < 1.0;
+    if (style < 3) {
+      // Lines also need their edge trim. Store it as a negative value in
+      // place of red, so a brush change can't misread the other format.
+      // Ten bits per colour fit the other word without a larger texture.
+      if (valid && prev.y < 0.0) {
+        prevLine = vec2(prev.x, -1.0 - prev.y);
+        vec3 rgb = vec3(uvec3(pp.y, pp.y >> 10, pp.y >> 20) & 1023u) / 1023.0;
+        col.rgb = mix(rgb, col.rgb, uSeenK);
+      }
+      uvec3 rgb = uvec3(clamp(col.rgb, 0.0, 1.0) * 1023.0 + 0.5);
+      o2.y = rgb.r | (rgb.g << 10) | (rgb.b << 20);
+      lineSeen = seen;
+    } else {
+      if (valid && prev.y >= 0.0) {
+        seen = mix(prev.x, seen, uSeenK);
+        col.rgb = mix(vec3(prev.y, unpackHalf2x16(pp.y)), col.rgb, uSeenK);
+      }
+      o2 = uvec4(packHalf2x16(vec2(seen, col.r)), packHalf2x16(col.gb), 0u, 0u);
+      alpha *= seen;
+      if (alpha < 1.0 / 255.0) { cull(); return; }
     }
-    o2 = uvec4(packHalf2x16(vec2(seen, col.r)), packHalf2x16(col.gb), 0u, 0u);
-    alpha *= seen;
-    if (alpha < 1.0 / 255.0) { cull(); return; }
   }
 
   // The brush tip's tint.
@@ -760,17 +776,25 @@ void main() {
   // A stroke much longer than its splat (round splats, minAspect) stops short
   // of a colour change: if the Gaussian render differs at either end from the
   // middle, the stroke shrinks back toward the splat's own length.
-  if (uOcclude == 1) {
+  float natural = max(2.0 * sAcross, 0.3) * max(2.0 * sAlong, 0.3);
+  float ownLength = min(halfL, max(sAlong, halfW));
+  float trim = 0.0;
+  if (uOcclude == 1 && halfL > ownLength) {
     vec2 c = clip.xy / clip.w;
     vec2 tip = dir * halfL * (2.0 / uViewport);
     vec3 mid = gaussColor(c);
     float change = max(distance(gaussColor(c + tip), mid), distance(gaussColor(c - tip), mid));
-    float own = max(sAlong, halfW);
-    halfL = mix(halfL, min(halfL, own), smoothstep(0.1, 0.25, change));
+    trim = smoothstep(0.1, 0.25, change);
   }
 
-  float natural = max(2.0 * sAcross, 0.3) * max(2.0 * sAlong, 0.3);
-  alpha *= thinFade(i, natural / (w * 2.0 * halfL));
+  // A tip crossing a colour boundary changes whether a line is kept
+  // as well as its length. Ease both before culling, even for hidden lines.
+  float keep = thinFade(i, natural / (w * 2.0 * mix(halfL, ownLength, trim)));
+  vec2 line = vec2(lineSeen * keep, trim);
+  if (prevLine.x >= 0.0) line = mix(prevLine, line, uSeenK);
+  if (uOcclude == 1) o2.x = packHalf2x16(vec2(line.x, -1.0 - line.y));
+  halfL = mix(halfL, ownLength, line.y);
+  alpha *= line.x;
   if (alpha < 1.0 / 255.0) { cull(); return; }
 
   // Bend is relative to the stroke length, expressed in half-widths.

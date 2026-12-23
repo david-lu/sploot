@@ -489,6 +489,28 @@ async function check(page, url) {
         }
         if (!paint || change > paint * .05) throw Error('Brush flipped during a tiny turn');
 
+        // The line's tip crosses a colour boundary in a tenth of a pixel.
+        // Render live frames because still snapshots intentionally skip easing.
+        await scene(.0145, .0145, .0145);
+        test.setBrush({ shape: 'comet', rules: [], brushSizes: [4], minAspect: 6, thinning: 0,
+          tip: { angleLock: 1, sizeJitter: 0, angleJitter: 0, bend: 0, colorJitter: 0, sampleColor: 1 } });
+        await frame(0);
+        test.framePacing = false;
+        const ctx = new OffscreenCanvas(80, 40).getContext('2d', { willReadFrequently: true });
+        let time = performance.now(), last = 0, biggest = 0;
+        for (let i = 0; i <= 40; i++) {
+          test.controls.set({ target: [-i * .0005, 0, 0] });
+          test.invalidate();
+          test.draw(time += 1000 / 60, false);
+          ctx.drawImage(test.canvas, 280, 180, 80, 40, 0, 0, 80, 40);
+          const data = ctx.getImageData(0, 0, 80, 40).data;
+          let sum = 0;
+          for (let j = 0; j < data.length; j += 4) sum += data[j];
+          if (i) biggest = Math.max(biggest, Math.abs(sum - last) / Math.max(sum, last, 1));
+          last = sum;
+        }
+        if (!last || biggest > .25) throw Error('Hatched stroke snapped at a colour edge');
+
         test.setMode('splat');
         await scene(.01, .01, .01);
         const near = red(await frame(0, 0, .021));
