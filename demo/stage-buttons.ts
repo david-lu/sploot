@@ -1,9 +1,30 @@
 // The page's own pieces around the picture, the demo's and monet's: full
 // screen, a saved picture, and the status line's count of strokes drawn.
 import type { SplootViewer } from '../src';
+import { fullscreenButton } from './fullscreen';
 import { helpButton } from './popup';
 
-export { fullscreenButton } from './fullscreen';
+/** Tab from the picture pairs fullscreen with mouse look. The button and F
+ * leave the pointer free for screenshots and the other corner controls. */
+export function viewerFullscreen(btn: HTMLButtonElement, viewer: SplootViewer) {
+  const { controls, canvas } = viewer;
+  controls.firstPersonKey = null; // Handle Tab together with fullscreen.
+  const toggle = fullscreenButton(btn);
+  if (!toggle) return;
+  btn.setAttribute('aria-keyshortcuts', 'F Tab');
+  document.addEventListener('pointerlockchange', () => {
+    document.documentElement.classList.toggle('mouse-look', document.pointerLockElement === canvas);
+  });
+  window.addEventListener('keydown', e => {
+    if (e.code !== 'Tab' || e.defaultPrevented || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.target !== document.body && e.target !== document.documentElement && e.target !== canvas) return;
+    e.preventDefault();
+    if (!e.repeat) void toggle(() => {
+      controls.firstPerson = true;
+      return () => { controls.firstPerson = false; };
+    });
+  });
+}
 
 /** A picture of the view as it is, at the canvas's full resolution, saved as a PNG named after the scene (`sceneName`) and the time. */
 export function screenshotButton(btn: HTMLButtonElement, viewer: SplootViewer, sceneName: () => string) {

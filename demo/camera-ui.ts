@@ -53,10 +53,9 @@ export function buildCameraUI(viewer: SplootViewer, panel: HTMLElement, el: El, 
   const setMode = (m: (typeof MODES)[number]) => {
     c.mode = m;
     modes.forEach((b, i) => b.setAttribute('aria-checked', String(MODES[i] === m)));
-    modeTip.textContent = {
-      walk: 'Drag to look · W A S D to move · Tab for first person',
-      fly: 'As Walk, but you move the way you look, up and down too',
-    }[m];
+    modeTip.textContent = m === 'walk'
+      ? 'Drag to look · WASD or arrows to move · Tab for fullscreen mouse look'
+      : 'Fly where you look · E up · Q down · Tab for fullscreen mouse look';
   };
   setMode(c.mode);
 
@@ -93,7 +92,7 @@ export function buildCameraUI(viewer: SplootViewer, panel: HTMLElement, el: El, 
   const both = '\n\nLook (the default): the camera turns toward the drag, as a mouse does in a game, so the picture moves the other way from the pointer.\n\nGrab: the picture moves with the pointer, as if you were dragging it, like Street View.\n\nRight-drag (or Ctrl- or Cmd-drag) pans either way. Kept in this browser.';
   const dragIdle = dragRow('Drag, idle', 'sploot-drag', 'drag', `What dragging does while the camera stands still.${both}`);
   const dragMoving = dragRow('Drag, moving', 'sploot-drag-moving', 'dragMoving',
-    `What dragging does while the keys move or turn the camera (W A S D, the arrows, Q and E).${both}`);
+    `What dragging does while the keys move the camera (WASD, the arrows, Q and E).${both}`);
 
   type Show = { format: (v: number) => string; parse?: (t: string) => number | undefined };
   const slider = (label: string, min: number, max: number, step: number, neutral: number, get: () => number, set: (v: number) => void, show: Show, title = '') => {
@@ -101,8 +100,10 @@ export function buildCameraUI(viewer: SplootViewer, panel: HTMLElement, el: El, 
     const refresh = () => scrub.set(get());
     return { row: el('div', { className: 'row', title }, el('label', { textContent: label }), scrub.el), refresh };
   };
+  const baseTurn = c.rotateSpeed;
   let rotateK = 1;
-  const rotate = slider('Turn speed', 0.2, 3, 0.05, 1, () => rotateK, (v) => { rotateK = v; c.rotateSpeed = 0.006 * v; }, { format: (v) => `${v.toFixed(2)}×` });
+  const setTurn = (v: number) => { rotateK = v; c.rotateSpeed = baseTurn * v; };
+  const rotate = slider('Turn speed', 0.2, 3, 0.05, 1, () => rotateK, setTurn, { format: (v) => `${v.toFixed(2)}×` });
   // Speed: a multiplier on every move (keys, scroll, pan), on a log scale since
   // scenes differ in scale by 100× and more.
   const fmtSpeed = (x: number) => `${x < 1 ? +x.toFixed(2) : x < 10 ? +x.toFixed(1) : Math.round(x)}×`;
@@ -169,12 +170,13 @@ export function buildCameraUI(viewer: SplootViewer, panel: HTMLElement, el: El, 
     return d;
   };
   body.append(
-    group('Navigation', ['Navigation', helpButton('navigation',
-      'Mouse: drag to look around, right-drag (or Ctrl- or Cmd-drag) to pan, scroll to move forward.\n\n'
-      + 'First person: Tab or double-click, and the mouse looks around without dragging. Again, or Esc, to leave.\n\n'
-      + 'Keys: W A S D or ↑ ↓ to move, ← → to turn, Q down and E up, Shift for faster.\n\n'
-      + 'Touch: drag to look around, spread or pinch two fingers to move forward or back, drag two fingers to slide.\n\n'
-      + 'Walk keeps you level (looking up or down doesn\'t take you up or down); Fly moves you the way you look.')],
+    group('Navigation', ['Navigation', helpButton('navigation', () => {
+      const zoom = c.zoom ? 'zoom' : 'move forward or back';
+      return 'Drag to look around. Right-drag or Ctrl/Cmd-drag to pan. Scroll to ' + zoom + '.\n\n'
+        + 'Press Tab over the scene for fullscreen mouse look. Move the mouse without holding a button. Tab exits and Esc releases the mouse. F opens fullscreen with the cursor free.\n\n'
+        + 'Move with WASD or the arrows. Hold Shift to go faster. Walk keeps you level. Fly follows your gaze. In free movement, E rises, Q descends and C slows you down.\n\n'
+        + 'On touchscreens, drag to look, pinch to ' + zoom + ' or drag two fingers to pan.';
+    })],
     modeTip,
     dragIdle.row, dragMoving.row,
     rotate.row, withHelpButton(move.row)),
@@ -236,8 +238,7 @@ export function buildCameraUI(viewer: SplootViewer, panel: HTMLElement, el: El, 
       if (o.drag === 'look' || o.drag === 'grab') dragIdle.set(o.drag, true);
       if (o.dragMoving === 'look' || o.dragMoving === 'grab') dragMoving.set(o.dragMoving, true);
       if (typeof o.turnSpeed === 'number' && Number.isFinite(o.turnSpeed)) {
-        rotateK = Math.min(Math.max(o.turnSpeed, 0.2), 3);
-        c.rotateSpeed = 0.006 * rotateK;
+        setTurn(Math.min(Math.max(o.turnSpeed, 0.2), 3));
         rotate.refresh();
       }
     },

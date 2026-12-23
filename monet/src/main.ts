@@ -8,7 +8,7 @@ import { buildVisualPanel, dockPanel, el, frameRate, isSkyFile, openSections, re
 import { sceneSession } from '../../demo/scene-session';
 import { sampleScenes } from '../../demo/scenes';
 import { cleanupSettings } from '../../demo/cleanup-ui';
-import { fullscreenButton, screenshotButton, statusLine } from '../../demo/stage-buttons';
+import { viewerFullscreen, screenshotButton, statusLine } from '../../demo/stage-buttons';
 import { stackPanels } from './panel-stack';
 import { percent, scrubNumber } from '../../demo/scrub-number';
 import { checksIntoTitles, withHelpButton } from '../../demo/popup';
@@ -791,8 +791,8 @@ const cameraUI = buildCameraUI(viewer, $('camera-panel'), el, session.resetView,
 // Monet's own under its bar: first or third person, physics, the collision
 // shown, and the keys.
 $('camera-panel').append($('view-bar'), $('keys'));
-// Full screen (F) and a saved picture, at the bottom right (see stage-buttons.ts).
-fullscreenButton($<HTMLButtonElement>('fullscreen'));
+// Full screen, mouse look and a saved picture (see stage-buttons.ts).
+viewerFullscreen($<HTMLButtonElement>('fullscreen'), viewer);
 screenshotButton($<HTMLButtonElement>('screenshot'), viewer, () => session.name ?? 'monet');
 
 // --- Camera and physics.

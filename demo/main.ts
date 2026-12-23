@@ -5,7 +5,7 @@ import { buildCameraUI, viewParam } from './camera-ui';
 import { decodeLook, readLook, writeLook } from './share';
 import { USER, presetLook } from './presets';
 import { cleanupSettings } from './cleanup-ui';
-import { fullscreenButton, screenshotButton, statusLine } from './stage-buttons';
+import { viewerFullscreen, screenshotButton, statusLine } from './stage-buttons';
 import { togglePopup } from './popup';
 import { buildVisualPanel, dockPanel, el, frameRate, isSkyFile, openSections, rememberOpen, startPreset } from './visual-panel';
 
@@ -87,7 +87,7 @@ function buildAbout() {
   const about = el('div', { className: 'about' },
     p('A ', el('b', { textContent: 'sploot' }), ' is a Gaussian splat painted as a brush stroke, with the splat\'s place, size, angle and colour. Millions of them make a 3D scene a painting, live as you move.'),
     p('Pick a scene at the top left or drop in a .ply, .splat, .spz or SOG file. A preset sets the look; the sections below change it.'),
-    p('Drag to look, W A S D to move, Space to jump. The Camera menu at the bottom left has the rest.'),
+    p('Drag to look and use WASD or the arrows to move. Press Tab for fullscreen mouse look. The Camera menu at the bottom left has the rest.'),
     p(el('a', { href: 'monet/', textContent: 'monet' }), ' walks you through the paintings: a game built on sploot, with physics and a third-person camera.'),
     el('div', { className: 'about-links' }, github, link('https://david-lu.com', 'david-lu.com')));
   const button = document.getElementById('about') as HTMLButtonElement;
@@ -205,5 +205,5 @@ void session.initial(params, 'utrecht', !!shared);
 
 // ---------- Full screen and screenshot (see stage-buttons.ts) ----------
 
-fullscreenButton(document.getElementById('fullscreen') as HTMLButtonElement);
+viewerFullscreen(document.getElementById('fullscreen') as HTMLButtonElement, viewer);
 screenshotButton(document.getElementById('screenshot') as HTMLButtonElement, viewer, () => session.name ?? 'sploot');

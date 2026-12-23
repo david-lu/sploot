@@ -1,5 +1,9 @@
+/** Request pointer lock during the original gesture. Return a cleanup for
+ * fullscreen exit or failure if the lock belongs only to fullscreen. */
+type BeforeEnter = () => void | (() => void);
+
 /** Fullscreen for the demo, Monet and Soar. Each page lays out its own controls on html.fullscreen. */
-export function fullscreenButton(btn: HTMLButtonElement, shortcut: 'F' | 'Tab' = 'F', beforeEnter?: () => void) {
+export function fullscreenButton(btn: HTMLButtonElement, shortcut: 'F' | 'Tab' = 'F', beforeEnter?: BeforeEnter) {
   type WebkitDoc = Document & { webkitFullscreenEnabled?: boolean; webkitFullscreenElement?: Element | null; webkitExitFullscreen?: () => void };
   type WebkitEl = HTMLElement & { webkitRequestFullscreen?: () => void };
   const doc = document as WebkitDoc;
@@ -8,19 +12,24 @@ export function fullscreenButton(btn: HTMLButtonElement, shortcut: 'F' | 'Tab' =
   btn.hidden = !(doc.fullscreenEnabled || doc.webkitFullscreenEnabled);
   if (btn.hidden) return;
 
-  const toggle = async () => {
+  let release: ReturnType<BeforeEnter>;
+  const leave = () => {
+    release?.();
+    release = undefined;
+  };
+  const toggle = async (enter = beforeEnter) => {
     try {
       if (isFull()) {
         if (doc.exitFullscreen) await doc.exitFullscreen();
         else doc.webkitExitFullscreen?.();
       } else {
         // Fullscreen consumes the user gesture. Request pointer lock first if the page needs it.
-        beforeEnter?.();
+        release = enter?.();
         if (root.requestFullscreen) await root.requestFullscreen();
         else root.webkitRequestFullscreen?.();
       }
     } catch {
-      // The browser can decline the request. Only its change event updates the UI.
+      if (!isFull()) leave();
     }
   };
 
@@ -32,6 +41,7 @@ export function fullscreenButton(btn: HTMLButtonElement, shortcut: 'F' | 'Tab' =
   };
   const show = () => {
     const on = isFull();
+    if (!on) leave();
     root.classList.toggle('fullscreen', on);
     wake();
     btn.setAttribute('aria-pressed', String(on));
@@ -39,10 +49,12 @@ export function fullscreenButton(btn: HTMLButtonElement, shortcut: 'F' | 'Tab' =
     btn.title = `${btn.ariaLabel} (${shortcut})`;
   };
   btn.setAttribute('aria-keyshortcuts', shortcut);
-  btn.onclick = toggle;
+  btn.onclick = () => toggle();
   window.addEventListener('pointermove', wake);
   document.addEventListener('fullscreenchange', show);
   document.addEventListener('webkitfullscreenchange', show);
+  document.addEventListener('fullscreenerror', leave);
+  document.addEventListener('webkitfullscreenerror', leave);
   show();
 
   const code = shortcut === 'Tab' ? 'Tab' : 'KeyF';
@@ -54,4 +66,5 @@ export function fullscreenButton(btn: HTMLButtonElement, shortcut: 'F' | 'Tab' =
     e.preventDefault();
     if (!e.repeat) void toggle();
   });
+  return toggle;
 }

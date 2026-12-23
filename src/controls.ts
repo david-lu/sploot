@@ -11,10 +11,15 @@ export interface OrbitState {
   roll?: number;
 }
 
+/** What a drag does: 'look' turns toward it, 'grab' drags the picture along. */
+export type DragMode = 'look' | 'grab';
+
+const TURN_SPEED = 0.005;
+
 /**
  * The camera, driven by pointer, wheel, pinch and keys. Drag to look around
- * from where the camera is; W A S D (or ↑ ↓) to move, ← → to turn, Q and E to
- * go down and up, shift to go faster; the wheel moves forward; right-drag
+ * from where the camera is. WASD or the arrows move, Q and E go down and
+ * up, Shift goes faster and C slower. The wheel moves forward. Right-drag
  * (or Ctrl- or Cmd-drag) pans. On a touch screen: one finger looks around, a pinch moves
  * forward and back (as the wheel), two fingers dragged pan.
  * Panning, like the keys, follows the mode.
@@ -24,9 +29,6 @@ export interface OrbitState {
  * The camera looks at `target` from `distance` away; the distance sets how
  * far a move goes and the clipping planes.
  */
-/** What a drag does: `'look'` turns toward it, `'grab'` drags the picture along. */
-export type DragMode = 'look' | 'grab';
-
 export class OrbitControls {
   target: Vec3 = [0, 0, 0];
   distance = 5;
@@ -44,13 +46,8 @@ export class OrbitControls {
    */
   bounds: { center: Vec3; radius: number } | null = null;
   mode: 'fly' | 'walk' = 'walk';
-  /**
-   * Turn speed: with `drag: 'look'`, 0.6 × this many radians per px dragged
-   * at a 50° field of view (Grab, and ← →, go by it over its default 0.006).
-   * It's scaled by the field of view, so a drag moves the picture the same
-   * share of the screen whatever the lens (a 10° telephoto turns a fifth as fast).
-   */
-  rotateSpeed = 0.006;
+  /** Radians per pixel of mouse look, scaled down for lenses narrower than 50°. */
+  rotateSpeed = TURN_SPEED;
   /**
    * What a drag does while the camera stands still: `'look'` (default) turns
    * the camera toward it, like a mouse in a first-person game, so the picture
@@ -59,7 +56,7 @@ export class OrbitControls {
    * default `rotateSpeed`).
    */
   drag: DragMode = 'look';
-  /** What a drag does while keys move or turn the camera: as `drag` (default `'look'`). */
+  /** What a drag does while keys move the camera: as `drag` (default `'look'`). */
   dragMoving: DragMode = 'look';
   /** Fly speed, in units of the orbit distance per second. */
   moveSpeed = 0.6;
@@ -78,10 +75,7 @@ export class OrbitControls {
   }
   set enabled(on: boolean) {
     this.enabledValue = on;
-    if (!on) {
-      this.keys.clear();
-      this.jumpAt = -Infinity;
-    }
+    if (!on) this.releaseInput();
   }
   private enabledValue = true;
   /**
@@ -97,12 +91,13 @@ export class OrbitControls {
    * the fingers; null moves.
    */
   zoom: ((by: number) => void) | null = null;
-  /** The key (a KeyboardEvent code) that goes in and out of first person, as does a double-click (see `firstPerson`); null for neither. */
+  /** KeyboardEvent code toggling mouse look, or null to let the host handle it. */
   firstPersonKey: string | null = 'Tab';
   onChange: () => void = () => {};
   private keys = new Set<string>();
   private flyRaf = 0;
   private flyLast = 0;
+  private velocity: Vec3 = [0, 0, 0];
 
   private el: HTMLElement;
   private pointers = new Map<number, { x: number; y: number }>();
@@ -123,17 +118,22 @@ export class OrbitControls {
     el.addEventListener('wheel', this.onWheel, { ...o, passive: false });
     el.addEventListener('contextmenu', (e) => e.preventDefault(), o);
     window.addEventListener('keydown', this.onKey, o);
-    window.addEventListener('keyup', this.onKey, o);
-    window.addEventListener('blur', () => this.keys.clear(), o);
+    window.addEventListener('keyup', this.onKey, { ...o, capture: true });
+    window.addEventListener('blur', this.releaseInput, o);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) this.releaseInput(); }, o);
     document.addEventListener('pointerlockchange', this.onLockChange, o);
-    el.addEventListener('pointerleave', () => (this.hoverAt = null), o);
-    // Double-click: first person in and out, as Tab.
-    el.addEventListener('dblclick', (e) => {
-      if (!this.enabled || !this.firstPersonKey) return;
-      e.preventDefault();
-      this.firstPerson = !this.firstPerson;
-    }, o);
+    document.addEventListener('pointerlockerror', this.lockFailed, o);
   }
+
+  private releaseInput = () => {
+    this.keys.clear();
+    this.jumpAt = -Infinity;
+    this.pointers.clear();
+    this.velocity.fill(0);
+    cancelAnimationFrame(this.flyRaf);
+    this.flyRaf = 0;
+    this.firstPerson = false;
+  };
 
   /** Unit vector from the target to the eye. */
   private back(yaw = this.yaw, pitch = this.pitch): Vec3 {
@@ -202,6 +202,7 @@ export class OrbitControls {
 
   /** Set any of the orbit state, and the field of view (radians). */
   set(s: Partial<OrbitState> & { fov?: number }) {
+    if (s.target || s.distance !== undefined) this.velocity.fill(0);
     if (s.target) this.target = [...s.target] as Vec3;
     if (s.distance !== undefined) this.distance = s.distance;
     if (s.yaw !== undefined) this.yaw = s.yaw;
@@ -224,7 +225,7 @@ export class OrbitControls {
   }
 
   private onDown = (e: PointerEvent) => {
-    if (!this.enabled) return;
+    if (!this.enabled || this.firstPerson) return;
     this.el.setPointerCapture(e.pointerId);
     this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     // Not Shift: it's the key for moving faster, and panning moves the picture
@@ -235,14 +236,8 @@ export class OrbitControls {
 
   private onMove = (e: PointerEvent) => {
     // First person: the mouse looks around as if dragging, with no button held.
-    if (this.fp === 'locked') {
-      if (this.enabled && (e.movementX || e.movementY)) this.look(e.movementX, e.movementY);
-      return;
-    }
-    if (this.fp === 'hover' && e.pointerType === 'mouse') {
-      const h = this.hoverAt;
-      this.hoverAt = { x: e.clientX, y: e.clientY };
-      if (h && this.enabled) this.look(e.clientX - h.x, e.clientY - h.y);
+    if (this.firstPerson) {
+      if (this.fp === 'locked' && this.enabled && (e.movementX || e.movementY)) this.look(e.movementX, e.movementY);
       return;
     }
     const prev = this.pointers.get(e.pointerId);
@@ -279,19 +274,18 @@ export class OrbitControls {
    * of the picture.
    */
   private look(dx: number, dy: number) {
-    const k = (this.keyMoving() ? this.dragMoving : this.drag) === 'grab'
-      ? -(this.rotateSpeed / 0.006) * 2 * Math.tan(this.fov / 2) / Math.max(this.el.clientHeight, 1)
-      : this.rotateSpeed * 0.6 * this.lensScale();
+    const grab = !this.firstPerson && (this.keyDir().some(Boolean) ? this.dragMoving : this.drag) === 'grab';
+    const k = grab
+      ? -(this.rotateSpeed / TURN_SPEED) * 2 * Math.tan(this.fov / 2) / Math.max(this.el.clientHeight, 1)
+      : this.rotateSpeed * Math.min(1, this.fov / (50 * Math.PI / 180));
     this.turn(this.yaw - dx * k, this.pitch + dy * k);
   }
 
   /**
    * First person: the pointer is locked to the picture and hidden, and
    * moving the mouse looks around as dragging does, with no button held.
-   * `firstPersonKey` (Tab by default) or a double-click goes in and out;
-   * Escape leaves too. Where
-   * the browser won't lock the pointer (a page in a frame without leave to),
-   * the mouse still looks around unheld, the pointer left showing.
+   * `firstPersonKey` (Tab by default) toggles it. Escape leaves too.
+   * If the browser declines, keep ordinary dragging.
    */
   get firstPerson() {
     return this.fp !== 'off';
@@ -299,32 +293,31 @@ export class OrbitControls {
   set firstPerson(on: boolean) {
     if (on === this.firstPerson) return;
     if (!on) {
-      const locked = this.fp === 'locked';
       this.fp = 'off';
-      if (locked && document.pointerLockElement === this.el) document.exitPointerLock();
+      if (document.pointerLockElement === this.el) document.exitPointerLock();
       this.onFirstPerson?.(false);
       return;
     }
-    this.fp = 'hover';
-    this.hoverAt = null;
+    this.pointers.clear();
+    this.fp = 'pending';
     this.onFirstPerson?.(true);
     try {
-      const r = (this.el.requestPointerLock as () => Promise<void> | void)();
-      if (r instanceof Promise) r.catch(() => {});
-    } catch { /* no pointer lock: stay unlocked */ }
+      this.el.requestPointerLock()?.catch(this.lockFailed);
+    } catch { this.lockFailed(); }
   }
   /** Called when first person starts or ends. */
   onFirstPerson?: (on: boolean) => void;
-  private fp: 'off' | 'hover' | 'locked' = 'off';
-  private hoverAt: { x: number; y: number } | null = null;
+  private fp: 'off' | 'pending' | 'locked' = 'off';
+  private lockFailed = () => {
+    if (this.fp === 'pending') this.firstPerson = false;
+  };
   private onLockChange = () => {
     if (document.pointerLockElement === this.el) {
       if (this.fp !== 'off') this.fp = 'locked';
       else document.exitPointerLock();
     } else if (this.fp === 'locked') {
       // Left by the browser (Escape, or the window losing focus).
-      this.fp = 'off';
-      this.onFirstPerson?.(false);
+      this.firstPerson = false;
     }
   };
 
@@ -339,7 +332,7 @@ export class OrbitControls {
     const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
     if (this.zoom) {
       // (A trackpad's pinch comes as the wheel with Ctrl held, in smaller steps.)
-      this.zoom(Math.max(Math.min(-delta * (e.ctrlKey ? 0.01 : 0.002), 0.5), -0.5));
+      this.zoom(Math.max(Math.min(-delta * (e.ctrlKey ? 0.01 : 0.001), 0.5), -0.5));
       this.onChange();
       return;
     }
@@ -364,7 +357,10 @@ export class OrbitControls {
       right = cross(fwd, y);
       upv = y;
     }
-    let d: Vec3 = [0, 1, 2].map((i) => r * right[i] + u * upv[i] + f * fwd[i]) as Vec3;
+    this.translate([0, 1, 2].map((i) => r * right[i] + u * upv[i] + f * fwd[i]) as Vec3);
+  }
+
+  private translate(d: Vec3) {
     if (this.collide) {
       const e = this.eye();
       const got = this.collide(e, [e[0] + d[0], e[1] + d[1], e[2] + d[2]]);
@@ -373,20 +369,20 @@ export class OrbitControls {
     for (let i = 0; i < 3; i++) this.target[i] += d[i];
   }
 
-  private static FLY_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'ShiftLeft', 'ShiftRight',
+  private static FLY_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'KeyC', 'ShiftLeft', 'ShiftRight',
     'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
   private onKey = (e: KeyboardEvent) => {
     if (e.type === 'keyup') {
       this.keys.delete(e.code);
       return;
     }
-    if (!this.enabled || e.metaKey || e.ctrlKey || e.altKey) return;
-    const t = e.target as HTMLElement | null;
-    if (t?.closest?.('input, select, textarea, [contenteditable]')) return;
-    if (e.code === 'Escape' && this.fp === 'hover') {
+    if (e.code === 'Escape' && this.firstPerson) {
       this.firstPerson = false;
       return;
     }
+    if (!this.enabled || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+    const t = e.target as HTMLElement | null;
+    if (t?.closest?.('input, select, textarea, [contenteditable]')) return;
     // First person in and out. Only from the picture (nothing else has the
     // focus): Tab still moves through the page's controls.
     if (this.firstPersonKey && e.code === this.firstPersonKey && !e.shiftKey && !e.repeat) {
@@ -413,15 +409,14 @@ export class OrbitControls {
       this.flyRaf = requestAnimationFrame(this.fly);
     }
   };
-  /** Where the held keys move (right, up, forward) and turn (left) the camera. */
-  private keyDir() {
+  /** Match Soar's camera-relative movement on both sets of keys. */
+  private keyDir(): Vec3 {
     const k = this.keys;
-    const dir: Vec3 = [
-      (k.has('KeyD') ? 1 : 0) - (k.has('KeyA') ? 1 : 0),
+    return [
+      (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0) - (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0),
       (k.has('KeyE') ? 1 : 0) - (k.has('KeyQ') ? 1 : 0),
       (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0) - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0),
     ];
-    return { dir, spin: (k.has('ArrowLeft') ? 1 : 0) - (k.has('ArrowRight') ? 1 : 0) };
   }
   /**
    * The keys held: `move` right, up and forward (each -1, 0 or 1), and
@@ -430,7 +425,7 @@ export class OrbitControls {
    */
   input() {
     const k = this.keys;
-    return { move: this.keyDir().dir, fast: k.has('ShiftLeft') || k.has('ShiftRight') };
+    return { move: this.keyDir(), fast: k.has('ShiftLeft') || k.has('ShiftRight') };
   }
 
   /** When Space was last pressed (performance.now), once: then null until it's pressed again. For jumping. */
@@ -441,10 +436,7 @@ export class OrbitControls {
   }
   private jumpAt = -Infinity;
 
-  /**
-   * Set while physics walks the camera (monet's physics): the keys still turn
-   * it (← →), but moving with them is left to physics, which reads `input`.
-   */
+  /** Set while Monet's physics reads `input` and moves the camera itself. */
   driven = false;
 
   /** The camera's level right and forward, walking (unit vectors). */
@@ -455,33 +447,36 @@ export class OrbitControls {
     return { right: cross(forward, y), forward };
   }
 
-  /** Whether held keys are moving or turning the camera (for `dragMoving`). */
-  private keyMoving() {
-    const { dir, spin } = this.keyDir();
-    return !!(dir[0] || dir[1] || dir[2] || spin);
-  }
   private fly = (now: number) => {
-    const k = this.keys;
-    const { dir, spin } = this.keyDir();
-    if ((!dir[0] && !dir[1] && !dir[2] && !spin)) {
-      this.flyRaf = 0;
-      return;
-    }
-    const dt = Math.min(now - this.flyLast, 250) / 1000;
+    this.flyRaf = 0;
+    const { move: [r, u, f], fast } = this.input();
+    const dt = Math.max(0, Math.min(now - this.flyLast, 250)) / 1000;
     this.flyLast = now;
-    const fast = k.has('ShiftLeft') || k.has('ShiftRight') ? 3 : 1;
-    // Turn at about 90° a second (scaled with the turn speed).
-    if (spin) this.turn(this.yaw + spin * dt * 1.6 * fast * (this.rotateSpeed / 0.006) * this.lensScale(), this.pitch);
-    const step = this.distance * this.moveSpeed * this.speed * dt * fast;
-    if ((dir[0] || dir[1] || dir[2]) && !this.driven) this.move([dir[0] * step, dir[1] * step, dir[2] * step]);
-    this.onChange();
+    if (this.driven) this.velocity.fill(0);
+    if (!r && !u && !f && !this.velocity.some(Boolean)) return;
     this.flyRaf = requestAnimationFrame(this.fly);
-  };
+    if (this.driven) return;
 
-  /** Turning scales with the field of view, relative to 50°. */
-  private lensScale() {
-    return this.fov / ((50 * Math.PI) / 180);
-  }
+    // As in Soar's free camera, fly along the sight line, strafe level and
+    // rise along scene up. A diagonal should be no faster than one key.
+    const { right, forward } = this.levelAxes();
+    const up = normalize(this.up), back = this.back();
+    const direction = right.map((x, i) => r * x + u * up[i] + f * (this.mode === 'fly' ? -back[i] : forward[i]));
+    const base = this.distance * this.moveSpeed * this.speed;
+    if (!base) { this.velocity.fill(0); return; }
+    const speed = base * (fast ? 3 : this.keys.has('KeyC') ? 0.2 : 1);
+    const scale = speed / (Math.hypot(...direction) || 1);
+    // Integrate the exponential response over the frame, including braking.
+    const rate = 9, blend = 1 - Math.exp(-rate * dt);
+    const delta = direction.map((axis, i) => {
+      const want = axis * scale, change = (want - this.velocity[i]) * blend;
+      this.velocity[i] += change;
+      if (!want && Math.abs(this.velocity[i]) < base * 0.001) this.velocity[i] = 0;
+      return want * dt - change / rate;
+    }) as Vec3;
+    this.translate(delta);
+    this.onChange();
+  };
 
   private pinch() {
     const [a, b] = [...this.pointers.values()];
@@ -489,7 +484,7 @@ export class OrbitControls {
   }
 
   dispose() {
-    cancelAnimationFrame(this.flyRaf);
+    this.releaseInput();
     this.abort.abort();
   }
 }
