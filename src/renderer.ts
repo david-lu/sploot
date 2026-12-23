@@ -203,6 +203,8 @@ function nearestTexture(gl: WebGL2RenderingContext) {
 export interface FrameParams {
   view: Float32Array;
   proj: Float32Array;
+  /** Scene centre and radius used by the sorter's background cutaway. */
+  backCore?: [number, number, number, number];
   width: number;
   height: number;
   brush: BrushSettings;
@@ -221,9 +223,11 @@ export interface FrameParams {
   /**
    * Cross-fade weight of the previous frame, 0-1 (default 0). Rendering a
    * few frames with a decaying fade smooths over changes such as a new draw
-   * order. Only meaningful while the camera is still.
+   * order. Supply reproject if the camera moves.
    */
   fade?: number;
+  /** Transform from the current view to the previous one for a moving fade. */
+  reproject?: Float32Array;
   /** Draw the sky (see `setSky`) in place of the paper colour, if one is set. */
   sky?: { ray: Float32Array; exposure: number; turn: number } | null;
   /**
@@ -349,6 +353,7 @@ export class GaussianCache {
     const b = f.brush;
     const key = [
       ...f.view, ...f.proj, f.width, f.height, f.pxScale,
+      f.backCore?.[0], f.backCore?.[1], f.backCore?.[2], f.backCore?.[3],
       tips.tip[0], tips.tip[1], Math.max(b.minWidth, b.maxWidth), b.maxLength,
       f.volumetric?.data, f.volumetric?.scale, +underpaint, +frontToBack, +layered,
     ];
@@ -736,8 +741,8 @@ export class StrokeRenderer {
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 4096, rows, gl.RED, gl.FLOAT, this.detailUpload);
   }
 
-  /** Binds distance detail's textures for a pass reading the scene's splats (`on`), or turns it off. */
-  private bindDetail(u: Record<string, WebGLUniformLocation | null>, on: boolean) {
+  /** Bind the scene's detail and background fades, or disable them for a custom layer. */
+  private bindVisibility(u: Record<string, WebGLUniformLocation | null>, on: boolean, core?: FrameParams['backCore']) {
     const gl = this.gl;
     const live = on && !!this.detailTex && !!this.detailWTex;
     gl.activeTexture(gl.TEXTURE0 + DETAIL_UNIT);
@@ -747,6 +752,8 @@ export class StrokeRenderer {
     gl.bindTexture(gl.TEXTURE_2D, live ? this.detailWTex : null);
     gl.uniform1i(u.uDetailW, DETAIL_WEIGHT_UNIT);
     gl.uniform1i(u.uDetailOn, live ? 1 : 0);
+    if (on && core) gl.uniform4fv(u.uBackCore, core);
+    else gl.uniform4f(u.uBackCore, 0, 0, 0, 0);
     gl.activeTexture(gl.TEXTURE0);
   }
 
@@ -1020,6 +1027,11 @@ export class StrokeRenderer {
     gl.bindTexture(gl.TEXTURE_2D, fade > 0 && prev ? prev.tex : null);
     gl.uniform1i(u.uPrev, 2);
     gl.uniform1f(u.uFade, fade);
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, frame.reproject && this.seenValid && this.depth ? this.depth.tex : null);
+    gl.uniform1i(u.uDepth, 3);
+    gl.uniform1i(u.uMoving, +!!frame.reproject);
+    if (frame.reproject) gl.uniformMatrix4fv(u.uReproject, false, frame.reproject);
     gl.bindVertexArray(this.paperVao);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.bindVertexArray(null);
@@ -1966,7 +1978,7 @@ export class StrokeRenderer {
     gl.uniform1i(u.uSplats, 0);
     gl.uniform1i(u.uOrder, 1);
     this.bindVolumetric(f, u, 2);
-    this.bindDetail(u, true);
+    this.bindVisibility(u, true, f.backCore);
     this.bindCastShadow(f, u, true);
     gl.uniform1i(u.uDrawCount, this.drawCount);
     gl.uniformMatrix4fv(u.uView, false, f.view);
@@ -2121,7 +2133,7 @@ export class StrokeRenderer {
     gl.uniform1i(u.uAO, 4);
     gl.uniform1f(u.uAOStrength, Math.min(ao, 1));
     this.bindVolumetric(f, u, 5);
-    this.bindDetail(u, !set);
+    this.bindVisibility(u, !set, f.backCore);
     this.bindCastShadow(f, u, !set);
     gl.uniform1f(u.uVolBlurPx, VOLUMETRIC_MAX_BLUR * s);
     gl.activeTexture(gl.TEXTURE3);

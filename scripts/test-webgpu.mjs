@@ -462,6 +462,133 @@ async function check(page, url) {
       ctx.drawImage(image, 0, 0, 640, 400);
       return ctx.getImageData(0, 0, 640, 400).data;
     }
+    // Two nearly identical views used to put opposite ends of the same
+    // brush on the left. Check the actual mark on both renderers.
+    for (const gpu of [false, true]) {
+      const test = new SplootViewer({
+        webgpu: gpu ? await requestWebGPU() : undefined, sort: 'gpu', pixelRatio: 1, grain: 0, background: '#000',
+      });
+      if (gpu && test.backend !== 'webgpu') throw Error('Missing WebGPU for camera checks');
+      const scene = (...scales) => test.setSplats({
+        count: 1, positions: new Float32Array(3), rotations: Float32Array.of(1, 0, 0, 0),
+        scales: Float32Array.from(scales), colors: Uint8Array.of(255, 255, 255, 255),
+      }, { fit: false });
+      const frame = (yaw, x = 0, z = 1) => {
+        test.controls.set({ distance: 1, pitch: 0, yaw, fov: Math.PI / 2, target: [-x, 0, z - 1] });
+        return pixels(test);
+      };
+      const red = (rgba, x = 320) => rgba[(200 * 640 + x) * 4];
+      try {
+        await scene(.45, .022, .01);
+        test.setBrush({ shape: 'oil', rules: [], thinning: 0, tip: { sizeJitter: 0, angleJitter: 0, sampleColor: 0 } });
+        const a = await frame(1.4242), b = await frame(1.4246);
+        let change = 0, paint = 0;
+        for (let j = 0; j < a.length; j += 4) {
+          change += Math.abs(a[j] - b[j]);
+          paint += a[j] + b[j];
+        }
+        if (!paint || change > paint * .05) throw Error('Brush flipped during a tiny turn');
+
+        // The line's tip crosses a colour boundary in a tenth of a pixel.
+        // Render live frames because still snapshots intentionally skip easing.
+        await scene(.0145, .0145, .0145);
+        test.setBrush({ shape: 'comet', rules: [], brushSizes: [4], minAspect: 6, thinning: 0,
+          tip: { angleLock: 1, sizeJitter: 0, angleJitter: 0, bend: 0, colorJitter: 0, sampleColor: 1 } });
+        await frame(0);
+        test.framePacing = false;
+        const ctx = new OffscreenCanvas(80, 40).getContext('2d', { willReadFrequently: true });
+        let time = performance.now(), last = 0, biggest = 0;
+        for (let i = 0; i <= 40; i++) {
+          test.controls.set({ target: [-i * .0005, 0, 0] });
+          test.invalidate();
+          test.draw(time += 1000 / 60, false);
+          ctx.drawImage(test.canvas, 280, 180, 80, 40, 0, 0, 80, 40);
+          const data = ctx.getImageData(0, 0, 80, 40).data;
+          let sum = 0;
+          for (let j = 0; j < data.length; j += 4) sum += data[j];
+          if (i) biggest = Math.max(biggest, Math.abs(sum - last) / Math.max(sum, last, 1));
+          last = sum;
+        }
+        if (!last || biggest > .25) throw Error('Hatched stroke snapped at a colour edge');
+
+        // Even a fully blurred patch should fade out as it gets smaller.
+        await scene(.016, .016, .016);
+        test.setBrush({ shape: 'oil', rules: [], brushSizes: [], thinning: 0,
+          tip: { width: 1, length: 1, sizeJitter: 0, angleJitter: 0, colorJitter: 0, sampleColor: 0 } });
+        test.setVolumetric({ enabled: true, range: 1, keys: [{ position: 0, opacity: 1, tint: null, blur: 1 }] });
+        const blurred = async (distance) => {
+          test.controls.set({ distance, target: [0, 0, 0] });
+          const img = await pixels(test);
+          let total = 0;
+          for (let j = 0; j < img.length; j += 4) total += img[j];
+          return total;
+        };
+        const before = await blurred(1.07), after = await blurred(1.08), distant = await blurred(1.5);
+        if (!before || after < .75 * before || distant > 0) throw Error('Blurred stroke popped out');
+        test.setVolumetric({ enabled: false });
+
+        // Two overlapping patches trade places during a small orbit. The
+        // centre should change gradually, then catch up to the new order.
+        cancelAnimationFrame(test.raf);
+        const patch = (yaw) => {
+          test.controls.set({ yaw, distance: 1, target: [0, 0, 0] });
+          test.draw(time += 1000 / 60, false);
+          ctx.drawImage(test.canvas, 316, 196, 8, 8, 0, 0, 8, 8);
+          const data = ctx.getImageData(0, 0, 8, 8).data;
+          let sum = 0;
+          for (let j = 0; j < data.length; j += 4) sum += data[j];
+          return sum / 64;
+        };
+        for (const brush of ['watercolor', 'impressionist']) {
+          test.setBrush(brush);
+          await test.renderer.prepareBrush(test.brush);
+          await test.setSplats({
+            count: 2, positions: Float32Array.of(-.01, 0, 0, .01, 0, 0), scales: new Float32Array(6).fill(.087),
+            rotations: Float32Array.of(1, 0, 0, 0, 1, 0, 0, 0), colors: Uint8Array.of(255, 20, 20, 255, 20, 20, 255, 255),
+          }, { fit: false });
+          const first = patch(-.005), swap = patch(.005), next = patch(.005);
+          let end;
+          for (let i = 0; i < 12; i++) end = patch(.005);
+          if (first - end < 120 || first - swap > .45 * (first - end) || !(first > swap && swap > next && next > end))
+            throw Error(brush + ' draw order popped or failed to settle: ' + [first, swap, next, end]);
+          if (red(await frame(-.005)) < 180) throw Error('Snapshot retained the old paint');
+        }
+        test.setMode('splat');
+        await scene(.01, .01, .01);
+        const near = red(await frame(0, 0, .021));
+        if (near < 110 || near > 145) throw Error('Missing near-plane fade');
+        test.renderer.setDetailSplats(Uint16Array.of(0));
+        for (const w of [.1, .5, .9]) {
+          test.renderer.setDetailWeights(Float32Array.of(w, 1 - w));
+          if (Math.abs(red(await frame(0)) - w * 255) > 20) throw Error('Missing distance-detail fade');
+        }
+        await scene(.63, .63, .63);
+        const inside = red(await frame(0, 4.799), 632), outside = red(await frame(0, 4.801), 632);
+        if (inside < 15 || Math.abs(inside - outside) > 3) throw Error('Visible edge of large splat disappeared');
+
+        // Six dark points define the core. A white environment patch at
+        // its near edge used to vanish in one frame when the sort changed.
+        await test.setSplats({
+          count: 7, environment: 1,
+          positions: Float32Array.of(-1, 0, 0, 1, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, -2, 0, 0, 2, .7, 0, 1),
+          scales: new Float32Array(21).fill(.002).fill(.12, 18),
+          rotations: Float32Array.from({ length: 28 }, (_, i) => +(i % 4 === 0)),
+          colors: Uint8Array.from({ length: 28 }, (_, i) => i >= 24 || i % 4 === 3 ? 255 : 0),
+        }, { fit: false, cleanup: { bleed: 0, floaters: 'keep' } });
+        const peak = async (yaw) => {
+          test.controls.set({ yaw, distance: 4, target: [0, 0, 0] });
+          const img = await pixels(test);
+          let max = 0;
+          for (let j = 0; j < img.length; j += 4) max = Math.max(max, img[j]);
+          return max;
+        };
+        const bright = await peak(-.15), fading = await peak(-.05), gone = await peak(.03);
+        if (bright < 200 || fading < 70 || fading > 190 || gone > 5) throw Error('Background patch popped out');
+      } finally {
+        test.dispose();
+        test.canvas.remove();
+      }
+    }
     // Exercise a native layer before any splats exist, then between strokes.
     const module = d.createShaderModule({
       code: `

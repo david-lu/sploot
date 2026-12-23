@@ -14,7 +14,7 @@ export const sampleScenes = (thumbs: string): SceneInfo[] => {
     // Studio. Streamed SOG, in 3 levels of detail (0.75M-3M splats); 1.5M by default. It
     // starts on the canal's wharf, looking along it, in its own look: Impressionist with
     // charcoal tips, warmed and lifted, a warm haze far off, gaps filled, grainy paper.
-    // The default scene.
+    // The default scene. Leave Animate off so the strokes stay still between camera moves.
     {
       id: 'utrecht',
       title: 'Utrecht canal',
@@ -23,7 +23,7 @@ export const sampleScenes = (thumbs: string): SceneInfo[] => {
       thumb: painted('utrecht'),
       camera: { target: [5.2354, -2.3483, -3.1951], distance: 1.48, yaw: 1.8019, pitch: -0.0171 },
       fov: 61,
-      look: 'z3VQ9j9swDP0vrytrxI5zOXhst04FOhYZFJuxhciSoY_cuYb_e0E7uOCuLdC0202SyPeIR4rkhAuqnDB4DhxRQfdyDdpZHSIIR59Ch2pC6NTAqBAGo2JkD4JPhgOq7wdC7LS12raoNlmxI0Q9COlJN7ET2-OOYNi28sqzzY5wZNuIp9wTgv7BX_QStdoQamecf3ln2wdCUP1g-LM4FtOe4AZV6zhKvLIUoTrERc8m2-UkiagQnTz3hMjPMXnRX3fK104ZzDOBTyeuo-QwIY5Lfl3ibyomr6J2VpJUtpWoE3oVFkWTYBah4QYUUQSj2y5aDouKvJgJnpvwR8prwkwY2Rj3dAeh9cz2Dnw9qnvgR5P4DnivWrZR_TVjnun_6_6Lindc8o_SVW_arNj-U-UPhIszqefodS00tupouEEVfeJr_VHlj1lBOPO4Dsnggn6JeJtAGXgbUdlkjPzpDZb_DjatI44KH06nplANCKp3SXybLN-W83yYCca5s4CV1f01jwmnIaB6IMTk1_C9u0i-2aZc759G2VK1_BJWy9fnZdGse2aBFoQ6-SvvkdaSbd8O9LKm_KuySXfZZu3GkzZGzlaJpFKm_ajqc-tdktU2ofVKL4H2hTDDeRTrWYt3qUDymOef',
+      look: 'z3VRNc5wwDP0v6pUyuyxpMlx767XHTg8CBHjW2IwtJ6VM_nslbyc7-ZrJJrecQNZ78pPEY4NbaPYFLIEiMTRgZn2NxjsTGQpoQ4oTNBvECRcSQFwsMlOQXEiWIjS_fhfAk3HOuBGaXVldSWwWJd2Znic9u5EzS27UaF_uJGrJ9ZqprwuI5i_9MLlqsyug89aHh7g8fBMEzoul75rIR0LyC3aGV61X1ypUBGc9u_JKOpJGMLLXUMBMfzgF1d9NGDqPFu7vC6BhoI61hw14zf1NiX6iYJFlBtokulGrbjBLPVW0KSYLjWegipIWzTixk_lpvK_khkB9fJXymCDolaz1dxcQxkDkLsB3K14Cb22iC-AzjuQY38yQFXx87s9UfOKRf9Wv6slnVh3eNXkx7a23aSYOplMaOWwtiSc5JPo_fzHXTSkXHmk9mWTx0TxUPDtQDe_k9-GStbrTM2z_Emw7WVy2_mUY-gp72TfOPmlOOjzUIi8v0vWnxQ_GWn2OuIiOWo3VYnccg3D6nAhosgmvK_V1PK56ejSazZelIIb_Bw',
     },
     // "[SeoulForest] Ginkgo Tree" by Hyungbok Lee, on SuperSplat (superspl.at/scene/3c4333c9).
     // Streamed SOG, in 4 levels of detail (0.6M-5M splats); 1.25M by default.

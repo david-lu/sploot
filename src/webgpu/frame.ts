@@ -18,6 +18,7 @@ export function common(f: FrameParams, detail: boolean): Uniforms {
     uProj: f.proj,
     uCovScale: 1 / COV_SCALE,
     uDetailOn: +detail,
+    uBackCore: f.backCore ?? [0, 0, 0, 0],
     uVolScale: f.volumetric?.scale ?? 0,
   };
   if (s && s.radius > 0) {

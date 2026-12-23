@@ -59,6 +59,17 @@ float detailWeight(uint i) {
   uint k = (e & 0x7fffu) * 2u + (e >> 15);
   return texelFetch(uDetailW, ivec2(int(k & 4095u), int(k >> 12)), 0).r;
 }
+
+// Ease out the near side of the sky before the sorter cuts it away.
+// Measure from the core so zooming out can't widen the transition.
+// Evaluate for this view, even between sorts, in both drawing passes.
+uniform vec4 uBackCore;
+float backFade(uint flags, vec3 p) {
+  if ((flags & 0x8000u) == 0u || uBackCore.w <= 0.0) return 1.0;
+  vec3 toCore = uBackCore.xyz - p;
+  float margin = (mat3(uView) * toCore).z + uBackCore.w;
+  return smoothstep(0.0, 0.06 * max(length(toCore), uBackCore.w), margin);
+}
 `;
 
 const castShadowGlsl = /* glsl */ `
@@ -316,6 +327,13 @@ vec3 gaussColor(vec2 ndc) {
 }
 float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
 
+// Orient a brush with an axis that has two equally valid directions. The
+// projection is unchanged when the axis flips. Keeping part of the original
+// direction avoids a sudden reversal as it crosses perpendicular.
+vec2 followAxis(vec2 dir, vec2 axis, float amount) {
+  return normalize(mix(dir, dot(dir, axis) * axis, amount));
+}
+
 // Thinning: a splat enlarged to a stroke much bigger than itself is kept
 // with probability ~ uThin⁻¹ × (its own area / the stroke's area). Instead of
 // a hard cut (strokes blinking in and out while zooming), a stroke fades in
@@ -395,7 +413,15 @@ void emit(vec4 clip, vec2 alongPx, vec2 acrossPx, vec4 color, vec3 tint, int sty
     gBlur *= 0.35 + 1.3 * rnd(i, 30u);
     float ang = 6.2831853 * rnd(i, 31u);
     centre += vec2(cos(ang), sin(ang)) * (rnd(i, 32u) + rnd(i, 33u)) * 0.5 * gBlur * k;
-    if (rnd(i, 29u) >= blurKeep(size, gBlur)) { cull(); return; }
+    // A tiny zoom can carry a blurred patch across its thinning threshold.
+    // Centre a fade on it so the expected coverage stays the same.
+    float keep = blurKeep(size, gBlur);
+    if (keep < 1.0) {
+      float band = min(0.1 * keep, 1.0 - keep);
+      float margin = keep - rnd(i, 29u);
+      if (margin <= -band) { cull(); return; }
+      color.a *= smoothstep(-band, band, margin);
+    }
   }
   // Off screen only if the whole quad is (with room for padding, bend and
   // ragged edges), so big strokes don't pop in at the edges while panning.
@@ -424,10 +450,10 @@ void main() {
   vec3 p = uintBitsToFloat(t0.xyz);
   vec4 cam = uView * vec4(p, 1.0);
   vec4 clip = uProj * cam;
-  // Coarse cull on the centre; emit() culls on the stroke's full extent.
-  float lim = 3.0 * clip.w;
-  if (clip.w <= 0.0 || clip.z < -clip.w || clip.z > clip.w ||
-      clip.x < -lim || clip.x > lim || clip.y < -lim || clip.y > lim) { cull(); return; }
+  // A large ellipse can still cover the screen with its centre well
+  // outside it. Ease out the coarse cull before testing the footprint in emit().
+  float offset = max(abs(clip.x), abs(clip.y));
+  if (clip.w <= 0.0 || clip.z < -clip.w || clip.z > clip.w || offset >= 3.5 * clip.w) { cull(); return; }
 
   vec4 col = vec4(float(t0.w & 0xffu), float((t0.w >> 8) & 0xffu),
                   float((t0.w >> 16) & 0xffu), float(t0.w >> 24)) / 255.0;
@@ -477,10 +503,12 @@ void main() {
 
   vec4 paint = uPaint[slot];
   vec4 jit = uJitter[slot];
-  float alpha = min(pow(col.a, paint.y) * paint.x, 1.0) * volume * detail;
   // Dissolve strokes approaching the near plane instead of cutting them.
   float near = uProj[3][2] / (uProj[2][2] - 1.0);
-  alpha *= smoothstep(near, near * 20.0, -cam.z);
+  float fade = volume * detail * smoothstep(near, near * 20.0, -cam.z);
+  fade *= backFade(t1.w, p);
+  fade *= 1.0 - smoothstep(2.5 * clip.w, 3.5 * clip.w, offset);
+  float alpha = min(pow(col.a, paint.y) * paint.x, 1.0) * fade;
   if (alpha < 1.0 / 255.0) { cull(); return; }
 
   // Project the 3D covariance to a 2D one in pixels (EWA splatting).
@@ -517,6 +545,8 @@ void main() {
   // (its brush's sampleColor of) the colour the Gaussian render has where the
   // splat shows: its centre and 1 sigma out along both axes, weighted by how
   // much of the splat shows there.
+  vec2 prevLine = vec2(-1.0);
+  float lineSeen = 1.0;
   if (uOcclude == 1) {
     vec2 k = 2.0 / uViewport;
     vec2 c = clip.xy / clip.w;
@@ -552,16 +582,30 @@ void main() {
     // behind the surface is a hair from in front of it or behind, and as the
     // camera moves, other splats drift through the sample pixels and tip it.
     // Unsmoothed, whole strokes' opacity and colour jump from frame to frame.
-    // (Kept as four half floats; negative: no value last frame.)
     uvec2 pp = texelFetch(uPrevSeen, ivec2(gl_FragCoord.xy), 0).xy;
-    vec4 prev = vec4(unpackHalf2x16(pp.x), unpackHalf2x16(pp.y));
-    if (prev.x >= 0.0) {
-      seen = mix(prev.x, seen, uSeenK);
-      col.rgb = mix(prev.yzw, col.rgb, uSeenK);
+    vec2 prev = unpackHalf2x16(pp.x);
+    bool valid = prev.x >= 0.0 && uSeenK < 1.0;
+    if (style < 3) {
+      // Lines also need their edge trim. Store it as a negative value in
+      // place of red, so a brush change can't misread the other format.
+      // Ten bits per colour fit the other word without a larger texture.
+      if (valid && prev.y < 0.0) {
+        prevLine = vec2(prev.x, -1.0 - prev.y);
+        vec3 rgb = vec3(uvec3(pp.y, pp.y >> 10, pp.y >> 20) & 1023u) / 1023.0;
+        col.rgb = mix(rgb, col.rgb, uSeenK);
+      }
+      uvec3 rgb = uvec3(clamp(col.rgb, 0.0, 1.0) * 1023.0 + 0.5);
+      o2.y = rgb.r | (rgb.g << 10) | (rgb.b << 20);
+      lineSeen = seen;
+    } else {
+      if (valid && prev.y >= 0.0) {
+        seen = mix(prev.x, seen, uSeenK);
+        col.rgb = mix(vec3(prev.y, unpackHalf2x16(pp.y)), col.rgb, uSeenK);
+      }
+      o2 = uvec4(packHalf2x16(vec2(seen, col.r)), packHalf2x16(col.gb), 0u, 0u);
+      alpha *= seen;
+      if (alpha < 1.0 / 255.0) { cull(); return; }
     }
-    o2 = uvec4(packHalf2x16(vec2(seen, col.r)), packHalf2x16(col.gb), 0u, 0u);
-    alpha *= seen;
-    if (alpha < 1.0 / 255.0) { cull(); return; }
   }
 
   // The brush tip's tint.
@@ -584,16 +628,25 @@ void main() {
   vec2 minor = vec2(-major.y, major.x);
 
   if (style == 3) {
-    // Reference mode: the plain Gaussian splat, 3 sigma quad, original colour.
+    // Reference mode keeps the original opacity, with camera fades but
+    // without the brush opacity curve or extra stroke occlusion.
     float s1 = min(3.0 * sqrt(l1), 1024.0);
     float s2 = min(3.0 * sqrt(l2), 1024.0);
-    emit(clip, s1 * major, s2 * minor, vec4(col.rgb, col.a * see), col.rgb, 3, vec2(2.0 * s1, 2.0 * s2), 0.0);
+    emit(clip, s1 * major, s2 * minor, vec4(col.rgb, col.a * see * fade), col.rgb, 3, vec2(2.0 * s1, 2.0 * s2), 0.0);
     return;
   }
+
+  // Give each brush a fixed direction in the splat's own shape. Its
+  // covariance favours long axes and leaves round marks free to vary.
+  vec3 rw = vec3(rnd(i, 0u), rnd(i, 1u), rnd(i, 2u)) * 2.0 - 1.0;
+  vec2 anchor = (T * (Vrk * rw)).xy;
+  vec2 rd = dot(anchor, anchor) > 1e-30 ? normalize(anchor) : vec2(1.0, 0.0);
+  float aniso = smoothstep(1.15, 1.8, sqrt(l1 / l2));
 
   if (style == 4) {
     // Watercolour splotch: the splat's own ellipse, spread a little wider.
     float spread = uTip[slot].x * 1.15 * exp2(jit.x * (rnd(i, 4u) * 2.0 - 1.0) * 0.5);
+    major = followAxis(rd, major, aniso * 0.85);
     float wa = uTip[slot].z + (rnd(i, 3u) * 2.0 - 1.0) * jit.y;
     major = vec2(cos(wa) * major.x - sin(wa) * major.y, sin(wa) * major.x + cos(wa) * major.y);
     minor = vec2(-major.y, major.x);
@@ -612,17 +665,12 @@ void main() {
     return;
   }
 
-  // Round splats have no stable major axis, so they get a fixed random
-  // world-space direction that stays put as the camera moves.
-  vec3 rw = vec3(rnd(i, 0u), rnd(i, 1u), rnd(i, 2u)) * 2.0 - 1.0;
-  vec2 rd = (T * rw).xy;
-  rd = dot(rd, rd) > 1e-12 ? normalize(rd) : vec2(1.0, 0.0);
-  // Where the picture has an edge (a trunk against the ground, say), they
+  // Where the picture has an edge (a trunk against the ground, say), round splats
   // follow it instead, like a painter's strokes along a form: the direction
   // across the Gaussian render's brightness gradient at the splat's scale.
   // A random direction would cross the edge and stick out past it.
   // (Not for scanned brushes, which are sized and turned by the splat alone.)
-  if (uOcclude == 1 && style < 6) {
+  if (uOcclude == 1 && style < 6 && aniso < 1.0) {
     vec2 c = clip.xy / clip.w;
     vec2 k = 2.0 / uViewport;
     float gap = max(sqrt(l1), uViewport.x / uDepthSize.x);
@@ -633,13 +681,10 @@ void main() {
     float edge = smoothstep(0.04, 0.15, length(grad));
     if (edge > 0.0) {
       vec2 along = normalize(vec2(-grad.y, grad.x));
-      if (dot(along, rd) < 0.0) along = -along;
-      rd = normalize(mix(rd, along, edge) + vec2(1e-5, 0.0));
+      rd = followAxis(rd, along, 0.75 * edge * (1.0 - aniso));
     }
   }
-  if (dot(rd, major) < 0.0) major = -major;
-  float aniso = smoothstep(1.15, 1.8, sqrt(l1 / l2));
-  vec2 dir = normalize(mix(rd, major, aniso));
+  vec2 dir = followAxis(rd, major, aniso * 0.85);
 
   // The crosshatch brush lays round splats' strokes at 45° on screen.
   vec2 hatchDir = vec2(0.70710678);
@@ -653,7 +698,7 @@ void main() {
   bool onScreen = lock > 0.999;
   vec2 fixedDir = vec2(cos(tip.z), sin(tip.z));
   dir = vec2(cos(tip.z) * dir.x - sin(tip.z) * dir.y, sin(tip.z) * dir.x + cos(tip.z) * dir.y);
-  if (style == 15 && onScreen) dir = fixedDir;
+  if (onScreen) dir = fixedDir;
   else if (lock > 0.0) {
     float turn = atan(dir.x * fixedDir.y - dir.y * fixedDir.x, dot(dir, fixedDir));
     // A sampled tip has a definite top and bottom. Lock over the full
@@ -739,17 +784,25 @@ void main() {
   // A stroke much longer than its splat (round splats, minAspect) stops short
   // of a colour change: if the Gaussian render differs at either end from the
   // middle, the stroke shrinks back toward the splat's own length.
-  if (uOcclude == 1) {
+  float natural = max(2.0 * sAcross, 0.3) * max(2.0 * sAlong, 0.3);
+  float ownLength = min(halfL, max(sAlong, halfW));
+  float trim = 0.0;
+  if (uOcclude == 1 && halfL > ownLength) {
     vec2 c = clip.xy / clip.w;
     vec2 tip = dir * halfL * (2.0 / uViewport);
     vec3 mid = gaussColor(c);
     float change = max(distance(gaussColor(c + tip), mid), distance(gaussColor(c - tip), mid));
-    float own = max(sAlong, halfW);
-    halfL = mix(halfL, min(halfL, own), smoothstep(0.1, 0.25, change));
+    trim = smoothstep(0.1, 0.25, change);
   }
 
-  float natural = max(2.0 * sAcross, 0.3) * max(2.0 * sAlong, 0.3);
-  alpha *= thinFade(i, natural / (w * 2.0 * halfL));
+  // A tip crossing a colour boundary changes whether a line is kept
+  // as well as its length. Ease both before culling, even for hidden lines.
+  float keep = thinFade(i, natural / (w * 2.0 * mix(halfL, ownLength, trim)));
+  vec2 line = vec2(lineSeen * keep, trim);
+  if (prevLine.x >= 0.0) line = mix(prevLine, line, uSeenK);
+  if (uOcclude == 1) o2.x = packHalf2x16(vec2(line.x, -1.0 - line.y));
+  halfL = mix(halfL, ownLength, line.y);
+  alpha *= line.x;
   if (alpha < 1.0 / 255.0) { cull(); return; }
 
   // Bend is relative to the stroke length, expressed in half-widths.
@@ -1723,12 +1776,38 @@ uniform float uLutSize;
 uniform int uUseLut;
 uniform sampler2D uPrev;
 uniform float uFade;
+uniform int uMoving;
+uniform highp sampler2D uDepth;
+uniform mat4 uReproject;
 in vec2 vUV;
 out vec4 fragColor;
 void main() {
   vec4 c = texture(uScene, vUV);
   if (uUseLut == 1) c.rgb = texture(uLut, c.rgb * ((uLutSize - 1.0) / uLutSize) + 0.5 / uLutSize).rgb;
-  if (uFade > 0.0) c = mix(c, texture(uPrev, vUV), uFade);
+  if (uFade > 0.0 && uMoving == 1) {
+    vec4 m = texture(uDepth, vUV);
+    float invZ = m.a > 0.01 ? m.r / m.a : 0.0;
+    vec3 p = (uReproject * vec4(vUV * 2.0 - 1.0, 1.0, invZ)).xyz;
+    vec2 at = p.xy * (0.5 / max(p.z, 0.001)) + 0.5;
+    // Depth estimates near silhouettes are approximate. Reject fast
+    // motion and newly exposed edges instead of leaving a trail.
+    vec2 size = vec2(textureSize(uPrev, 0));
+    vec2 delta = (at - vUV) * size;
+    float weight = uFade * (1.0 - smoothstep(0.75, 4.0, length(delta)));
+    vec2 xy = at * size - 0.5;
+    if (weight > 0.0 && abs(p.z - 1.0) < 0.05 && all(greaterThanEqual(xy, vec2(0.0))) && all(lessThan(xy, size - 1.0))) {
+      // Ease only colours outside the previous pixel's neighbourhood.
+      // Leave a couple of levels for grain and rounding. Repeatedly
+      // blending a filtered sample would soften the brush texture.
+      ivec2 q = ivec2(xy);
+      vec3 a = texelFetch(uPrev, q, 0).rgb;
+      vec3 b = texelFetch(uPrev, q + ivec2(1, 0), 0).rgb;
+      vec3 d = texelFetch(uPrev, q + ivec2(0, 1), 0).rgb;
+      vec3 e = texelFetch(uPrev, q + ivec2(1, 1), 0).rgb;
+      vec3 lo = min(min(a, b), min(d, e)), hi = max(max(a, b), max(d, e));
+      c.rgb = mix(c.rgb, clamp(c.rgb, lo - 2.0/255.0, hi + 2.0/255.0), weight);
+    }
+  } else if (uFade > 0.0) c = mix(c, texture(uPrev, vUV), uFade);
   fragColor = c;
 }
 `;
@@ -1895,6 +1974,7 @@ void main() {
     opacity *= volOpacity(z);
   }
   float alpha = opacity * smoothstep(near, near * 20.0, z);
+  alpha *= backFade(t1.w, uintBitsToFloat(t0.xyz));
 
   vec2 c0 = unpackHalf2x16(t1.x);
   vec2 c1 = unpackHalf2x16(t1.y);
