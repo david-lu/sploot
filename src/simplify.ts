@@ -512,9 +512,19 @@ function ranks(data: SplatData) {
 export interface ProcessingJob {
   input: SplatData;
   backLayer: Uint8Array | null;
+  /** Newly cleaned, unpublished buffers we can transfer and return. The
+   * input may be a view of just the foreground of this larger scene. */
+  cache?: { data: SplatData; back: Uint8Array | null };
   opts: Partial<SimplifyOptions> | null;
   detail?: { coarseness: number; capacity: number };
   pack: boolean;
+}
+
+export function sceneBuffers(data: SplatData, back?: Uint8Array | null): Transferable[] {
+  const buffers: Transferable[] = [data.positions.buffer, data.scales.buffer, data.rotations.buffer, data.colors.buffer];
+  if (data.elongationRank) buffers.push(data.elongationRank.buffer);
+  if (back) buffers.push(back.buffer);
+  return buffers;
 }
 
 /** Keep merging, far-copy creation, grid construction and packing in one job.
@@ -533,5 +543,5 @@ export function processSplats(job: ProcessingJob) {
       detail = buildDetail(ranked, back, far.data, far.backLayer);
   }
   const packed = job.pack ? packSplats(detail?.data ?? near) : undefined;
-  return { simplified, detail, packed };
+  return { simplified, detail, packed, cache: job.cache };
 }

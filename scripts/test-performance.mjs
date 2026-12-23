@@ -85,6 +85,31 @@ try {
     if (bleed.stats.bleed !== 1 || bleed.data.count !== 29 || bleed.data.environment !== 24)
       throw Error('Sky bleed or environment changed');
 
+    // Copy the scene once, even when the merge needs the cleaned foreground.
+    // App metadata need not be cloneable. Hiding the sky must leave it cached.
+    await viewer.showEnvironment(false);
+    const send = Worker.prototype.postMessage;
+    let copies = 0;
+    Worker.prototype.postMessage = function (job, ...rest) {
+      const data = job?.input ?? job;
+      if (data?.rotations && !rest[0]?.includes(data.rotations.buffer)) copies++;
+      return send.call(this, job, ...rest);
+    };
+    try {
+      await viewer.setSplats({ ...d, onClick() {} }, {
+        cleanup: { minOpacity: .1, background: false, floaters: 'keep', bleed: 0 }, simplify: .5,
+      });
+    } finally {
+      Worker.prototype.postMessage = send;
+    }
+    if (copies !== 1 || viewer.simplifyStats?.input !== 3) throw Error('Expected one clone and three foreground splats');
+    const cachedStats = viewer.cleanupStats;
+    await viewer.setSimplify(0);
+    await viewer.showEnvironment(true);
+    if (viewer.cleanupStats !== cachedStats || viewer.splatCount !== 4 || viewer.data.positions.buffer === d.positions.buffer ||
+        viewer.data.elongationRank.join() !== cleaned.data.elongationRank.join())
+      throw Error('Edited scene lost its independent cleanup cache or sky');
+
     // Two adjacent z cells blend from 0 and 20 towards each other. The
     // colour falloff favours each splat's own cell. Equal-weight splats
     // in the back layer keep their input order and colours.

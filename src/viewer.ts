@@ -663,30 +663,39 @@ export class SplootViewer {
     const merge = (so.amount ?? 0) > 0 || (so.smoothColor ?? 0) > 0;
     let stats = cached ? this.stats : null;
     let cleaned = cached ?? { data: raw, back: null };
-    if (!cached && cleanup !== false) {
-      const res = await prepareCleanup(raw, cleanup === true ? {} : cleanup, signal,
-        !merge && !this.detailOpts.enabled && (this.envShown || !raw.environment));
+    const fresh = !cached && cleanup !== false;
+    if (fresh) {
+      const pack = merge || this.detailOpts.enabled ? false : this.envShown ? 'all' : 'foreground';
+      const res = await prepareCleanup(raw, cleanup === true ? {} : cleanup, signal, pack);
       packed = res.packed;
       signal.throwIfAborted();
       stats = res.stats;
       cleaned = { data: res.data, back: res.backLayer.includes(1) ? res.backLayer : null };
     }
-    let { data, back } = cleaned;
-    if (!this.envShown && data.environment) {
-      data = withoutEnvironment(data);
-      back = back && back.subarray(0, data.count);
-      if (back && !back.includes(1)) back = null;
-    }
+    const visible = () => {
+      if (this.envShown || !cleaned.data.environment) return cleaned;
+      const data = withoutEnvironment(cleaned.data);
+      const back = cleaned.back?.subarray(0, data.count);
+      return { data, back: back?.includes(1) ? back : null };
+    };
+    let { data, back } = visible();
     let simplifyStats: SimplifyStats | null = null;
     let detail: ReturnType<typeof buildDetail> | null = null;
     if (merge || (this.detailOpts.enabled && data.count)) {
       const result = await prepareSplats({
         input: data, backLayer: back, pack: true,
+        // Only a brand new cleanup result can leave the main thread.
+        // The raw scene and any previously published cache must stay usable.
+        cache: fresh ? cleaned : undefined,
         // Smoothing alone must not turn on the default merge amount.
         opts: merge ? { amount: 0, ...so } : null,
         detail: this.detailOpts.enabled ? { coarseness: this.detailOpts.coarseness, capacity: this.gpuMaxSplats } : undefined,
       }, signal);
       signal.throwIfAborted();
+      if (result.cache) {
+        cleaned = result.cache;
+        if (!result.simplified) ({ data, back } = visible());
+      }
       if (result.simplified) {
         data = result.simplified.data;
         back = result.simplified.backLayer;

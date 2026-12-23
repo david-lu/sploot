@@ -873,24 +873,32 @@ export async function cleanupSplats(data: SplatData, options: Partial<CleanupOpt
   return prepareCleanup(data, options, signal, false);
 }
 
+// Packing only reads the first count entries. Keep the full cleanup result
+// for subsequent environment toggles even when only packing the foreground.
+function packingSet(data: SplatData, mode: 'all' | 'foreground') {
+  return mode === 'foreground' && data.environment
+    ? { ...data, count: data.count - data.environment, environment: 0 }
+    : data;
+}
+
 /** Pack in the same job when this is the final set, avoiding another clone of the scene. */
 export async function prepareCleanup(data: SplatData, options: Partial<CleanupOptions>, signal: AbortSignal | undefined,
-  pack: boolean): Promise<CleanupResult & { packed?: PackedSplats }> {
+  pack: false | 'all' | 'foreground'): Promise<CleanupResult & { packed?: PackedSplats }> {
   signal?.throwIfAborted();
   const opts = { ...defaultCleanup, ...options };
   if (typeof Worker === 'undefined') {
     const { labels, stats } = classify(data.positions, data.colors, data.scales, data.rotations, data.count, data.environment ?? 0, opts);
     const kept = compact(data, labels);
-    return { ...kept, stats, packed: pack ? packSplats(kept.data) : undefined };
+    return { ...kept, stats, packed: pack ? packSplats(packingSet(kept.data, pack)) : undefined };
   }
   return runJob(`const classify = ${classify.toString()};
     const compact = ${compact.toString()};
-    ${pack ? packingSource() : ''}
+    ${pack ? packingSource() + 'const packingSet = ' + packingSet.toString() + ';' : ''}
     self.onmessage = ({data: input}) => {
       const { positions, colors, scales, rotations, count, environment, opts } = input;
       const { labels, stats } = classify(positions, colors, scales, rotations, count, environment ?? 0, opts);
       const { data, backLayer } = compact(input, labels);
-      const packed = input.pack ? packSplats(data) : undefined;
+      const packed = input.pack ? packSplats(packingSet(data, input.pack)) : undefined;
       const transfer = [data.positions.buffer, data.colors.buffer, data.scales.buffer, data.rotations.buffer, backLayer.buffer];
       if (data.elongationRank) transfer.push(data.elongationRank.buffer);
       if (packed) transfer.push(packed.data.buffer);

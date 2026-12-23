@@ -1,12 +1,13 @@
 import { runJob } from './job';
-import { processSplats, type ProcessingJob, type SimplifyOptions, type SimplifyResult } from './simplify';
+import { processSplats, sceneBuffers, type ProcessingJob, type SimplifyOptions, type SimplifyResult } from './simplify';
 import type { SplatData } from './types';
 import ProcessingWorker from './processing-worker?worker&inline';
 
 export async function prepareSplats(job: ProcessingJob, signal?: AbortSignal) {
   signal?.throwIfAborted();
   if (typeof Worker === 'undefined') return processSplats(job);
-  return runJob<ReturnType<typeof processSplats>>(() => new ProcessingWorker(), job, signal);
+  const transfer = job.cache ? sceneBuffers(job.cache.data, job.cache.back) : [];
+  return runJob<ReturnType<typeof processSplats>>(() => new ProcessingWorker(), job, signal, transfer);
 }
 
 /** Merge nearby similar splats (in a Web Worker when available). */
