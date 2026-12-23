@@ -397,7 +397,7 @@ export class WebGPURenderer {
       }
     for (const own of models.unplaced) own.draw?.(pass);
     pass.end();
-    return { whole, moments: res.uDepth };
+    return whole;
   }
 
   render(frame: FrameParams) {
@@ -433,13 +433,11 @@ export class WebGPURenderer {
         t.views,
         under ? 'under' : undefined
       );
-    let moments = t.views.blank;
     if (!hasScene || gaps || !this.frontToBack) paper(false);
     if (hasScene) {
       const target = gaps ? p.target('paint', w, h, 'rgba16float', true) : low;
-      const scene = this.scene(f, target, gaps);
-      moments = scene.moments;
-      if (gaps) fillGaps(p, f, target, low, scene.whole);
+      const whole = this.scene(f, target, gaps);
+      if (gaps) fillGaps(p, f, target, low, whole);
       else if (this.frontToBack) paper(true);
     }
     const out = p.target('frame' + this.swap, frame.width, frame.height, 'rgba8unorm');
@@ -448,9 +446,8 @@ export class WebGPURenderer {
     p.screen(
       'grade',
       out,
-      { uUseLut: +!!(t.lutSize && f.brush.shape !== 'splat'), uLutSize: t.lutSize, uFade: this.frame ? frame.fade : 0,
-        uMoving: +!!frame.reproject, uReproject: frame.reproject },
-      { uLut: t.views.uLut, uScene: low.view, uPrev: prev.view, uDepth: moments }
+      { uUseLut: +!!(t.lutSize && f.brush.shape !== 'splat'), uLutSize: t.lutSize, uFade: this.frame ? frame.fade : 0 },
+      { uLut: t.views.uLut, uScene: low.view, uPrev: prev.view }
     );
     const display = this.onFrame?.(p, frame, out) ?? out;
     const tex = this.context.getCurrentTexture();

@@ -14,7 +14,7 @@ export const sampleScenes = (thumbs: string): SceneInfo[] => {
     // Studio. Streamed SOG, in 3 levels of detail (0.75M-3M splats); 1.5M by default. It
     // starts on the canal's wharf, looking along it, in its own look: Impressionist with
     // charcoal tips, warmed and lifted, a warm haze far off, gaps filled, grainy paper.
-    // Hide strokes behind the canal walls and keep Animate off for a steady view.
+    // The default scene. Leave Animate off so the strokes stay still between camera moves.
     {
       id: 'utrecht',
       title: 'Utrecht canal',
@@ -23,7 +23,7 @@ export const sampleScenes = (thumbs: string): SceneInfo[] => {
       thumb: painted('utrecht'),
       camera: { target: [5.2354, -2.3483, -3.1951], distance: 1.48, yaw: 1.8019, pitch: -0.0171 },
       fov: 61,
-      look: 'z3VTJbtwwDP0X9uoaszgLfM0t1x6LHmiZtoWRJUOikrpG_r2kJsigG9BpbznZJB-pR1JPGzxBu69giZSIoQU762-ywdvEUEEXc5qg3SBNuJAA0uKQmaLEYnaUoP38pQKerPfWj9Du6sON2HbRpGfb86S-e_E58qNa-3onVke-10hzV0Gy3-jRlqrtrgITXIhvdn28FQTOi6MHDRSXJIUFjeVV6zWNEhXChc-uvpGOpBFMHNQUMNNXzlH5mwmjCejg5aUCGgYyrD1swGvpb8r0CQWLLDPQJtGPWnWDWeopo00xhWi6AJWUtGjHib3MT-39QU6I1Kc_pvyYIOiVnAvPVySMkchfgTcrXgPvXKYr4DOO5Bn_OkNW8P9z_4XFOx75R71VP12zw_GfJi-ifQouz8TRGk0jj50j0STHTK_zF3Hd13LgidazSJaQ7FvFiwJV8F6eD5-d051eYPvfwbazxGXrH4ahP2Av-8Y5ZI1Jh8dG6JVF-v68-ME6p98RF-HRqLA6NKcxSk5fAhFtEeGdxoIxLqdyvjYjnnRaFXayCi-n5ygvwHc',
+      look: 'z3VRNc5wwDP0v6pUyuyxpMlx767XHTg8CBHjW2IwtJ6VM_nslbyc7-ZrJJrecQNZ78pPEY4NbaPYFLIEiMTRgZn2NxjsTGQpoQ4oTNBvECRcSQFwsMlOQXEiWIjS_fhfAk3HOuBGaXVldSWwWJd2Znic9u5EzS27UaF_uJGrJ9ZqprwuI5i_9MLlqsyug89aHh7g8fBMEzoul75rIR0LyC3aGV61X1ypUBGc9u_JKOpJGMLLXUMBMfzgF1d9NGDqPFu7vC6BhoI61hw14zf1NiX6iYJFlBtokulGrbjBLPVW0KSYLjWegipIWzTixk_lpvK_khkB9fJXymCDolaz1dxcQxkDkLsB3K14Cb22iC-AzjuQY38yQFXx87s9UfOKRf9Wv6slnVh3eNXkx7a23aSYOplMaOWwtiSc5JPo_fzHXTSkXHmk9mWTx0TxUPDtQDe_k9-GStbrTM2z_Emw7WVy2_mUY-gp72TfOPmlOOjzUIi8v0vWnxQ_GWn2OuIiOWo3VYnccg3D6nAhosgmvK_V1PK56ejSazZelIIb_Bw',
     },
     // "[SeoulForest] Ginkgo Tree" by Hyungbok Lee, on SuperSplat (superspl.at/scene/3c4333c9).
     // Streamed SOG, in 4 levels of detail (0.6M-5M splats); 1.25M by default.

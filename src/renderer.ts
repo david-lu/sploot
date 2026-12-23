@@ -223,11 +223,9 @@ export interface FrameParams {
   /**
    * Cross-fade weight of the previous frame, 0-1 (default 0). Rendering a
    * few frames with a decaying fade smooths over changes such as a new draw
-   * order. Supply reproject if the camera moves.
+   * order. Only meaningful while the camera is still.
    */
   fade?: number;
-  /** Transform from the current view to the previous one for a moving fade. */
-  reproject?: Float32Array;
   /** Draw the sky (see `setSky`) in place of the paper colour, if one is set. */
   sky?: { ray: Float32Array; exposure: number; turn: number } | null;
   /**
@@ -1027,11 +1025,6 @@ export class StrokeRenderer {
     gl.bindTexture(gl.TEXTURE_2D, fade > 0 && prev ? prev.tex : null);
     gl.uniform1i(u.uPrev, 2);
     gl.uniform1f(u.uFade, fade);
-    gl.activeTexture(gl.TEXTURE3);
-    gl.bindTexture(gl.TEXTURE_2D, frame.reproject && this.seenValid && this.depth ? this.depth.tex : null);
-    gl.uniform1i(u.uDepth, 3);
-    gl.uniform1i(u.uMoving, +!!frame.reproject);
-    if (frame.reproject) gl.uniformMatrix4fv(u.uReproject, false, frame.reproject);
     gl.bindVertexArray(this.paperVao);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.bindVertexArray(null);

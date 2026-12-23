@@ -4,7 +4,7 @@ import { OrbitControls } from './controls';
 import { prepareSplats } from './processing';
 import type { SimplifyOptions, SimplifyStats } from './simplify';
 import { decodeScene, loadSplatUrl, type SogOptions } from './loaders';
-import { reprojection, type Vec3 } from './math';
+import type { Vec3 } from './math';
 import { packAsync, packSplats, type PackedSplats } from './pack';
 import { MAX_RULES, ruleShares } from './rules';
 import RulesWorker from './rules-worker?worker&inline';
@@ -386,8 +386,6 @@ export class SplootViewer {
   /** Cross-fading into a changed picture (new draw order, sharpening) until this time. */
   private fadeUntil = 0;
   private fading = false;
-  private previousPaint?: { view: Float32Array; proj: Float32Array; width: number; height: number };
-  private reorderUntil = -Infinity;
   private lastFrame = 0;
   protected disposed = false;
   private sortModeValue: SortMode = 'auto';
@@ -742,7 +740,6 @@ export class SplootViewer {
     this.sorter.cancel();  // (a sort still running is of the splats before)
     this.pendingOrder = null;
     this.lastSortView = null;
-    this.previousPaint = undefined;
     this.fading = false;
     this.dirty = true;
     this.splatsChanged();
@@ -771,7 +768,6 @@ export class SplootViewer {
    * them clears the effects and turns volumetric off.
    */
   setBrush(b: Partial<BrushSettings> | string) {
-    this.previousPaint = undefined;
     if (typeof b === 'string') {
       const preset = brushPresets[b];
       if (!preset) throw new Error(`sploot: unknown brush preset "${b}"`);
@@ -793,7 +789,6 @@ export class SplootViewer {
    * ('splat'). The brush settings are kept for when you switch back.
    */
   setMode(mode: RenderMode) {
-    if (this.mode !== mode) this.previousPaint = undefined;
     this.mode = mode;
     this.dirty = true;
   }
@@ -813,7 +808,6 @@ export class SplootViewer {
       this.effects = preset();
     } else this.effects = upgradeEffects(structuredClone(effects));
     this.renderer.setGradeLUT(isIdentity(this.effects) ? null : bakeEffectsLUT(this.effects));
-    this.previousPaint = undefined;
     this.dirty = true;
   }
 
@@ -1314,7 +1308,6 @@ export class SplootViewer {
     this.lowRes = resolution < scale;
     const view = this.viewMatrix();
     const resorted = this.sortForView(view, width / height);
-    const reordered = resorted || !!this.pendingOrder;
     if (resorted && !still && this.cameraStill() && !layersMoving) {
       this.startFade();
       fade = Math.exp(-Math.min(elapsed, 33) / 70);
@@ -1324,22 +1317,6 @@ export class SplootViewer {
       this.pendingOrder = null;
     }
     const proj = this.controls.projection(width / height);
-    // Reordering opaque paint changes whole patches of overlapping strokes.
-    // Even in motion, ease the swap over a few frames, tracking the surface
-    // with the Gaussian pass's depth. Never carry a different picture along.
-    const prev = this.previousPaint;
-    const paint = !still && !anim && !layersMoving && this.mode === 'sploot' && this.data;
-    let reproject: Float32Array | undefined;
-    if (paint && prev && prev.width === width && prev.height === height &&
-        elapsed < 100 && this.renderer.needsSettling) {
-      if (reordered && !fade) this.reorderUntil = now + 125;
-      if (!fade && now < this.reorderUntil) {
-        reproject = reprojection(view, proj, prev.view, prev.proj);
-        if (reproject) fade = Math.exp(-Math.max(8, elapsed) / 33);
-        else this.reorderUntil = -Infinity;
-      }
-    } else this.reorderUntil = -Infinity;
-    this.previousPaint = paint ? { view, proj, width, height } : undefined;
     this.renderer.render({
       view,
       proj,
@@ -1353,7 +1330,6 @@ export class SplootViewer {
       grain: this.grain,
       resolution,
       fade: layersMoving ? 0 : fade,
-      reproject,
       sky: this.hasSky ? {
         ray: skyRayMatrix(view, proj, this.controls.up),
         exposure: 2 ** this.skyOptions.exposure,

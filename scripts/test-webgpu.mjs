@@ -527,8 +527,8 @@ async function check(page, url) {
         if (!before || after < .75 * before || distant > 0) throw Error('Blurred stroke popped out');
         test.setVolumetric({ enabled: false });
 
-        // Two overlapping patches trade places during a small orbit. The
-        // centre should change gradually, then catch up to the new order.
+        // Even a tiny turn changes which patch is in front. Show the new
+        // order on that frame without carrying over the previous colour.
         cancelAnimationFrame(test.raf);
         const patch = (yaw) => {
           test.controls.set({ yaw, distance: 1, target: [0, 0, 0] });
@@ -541,16 +541,16 @@ async function check(page, url) {
         };
         for (const brush of ['watercolor', 'impressionist']) {
           test.setBrush(brush);
+          // Isolate draw order from the brush's smoothed colour samples.
+          test.setBrush({ tip: { ...test.brush.tip, sampleColor: 0 } });
           await test.renderer.prepareBrush(test.brush);
           await test.setSplats({
             count: 2, positions: Float32Array.of(-.01, 0, 0, .01, 0, 0), scales: new Float32Array(6).fill(.087),
             rotations: Float32Array.of(1, 0, 0, 0, 1, 0, 0, 0), colors: Uint8Array.of(255, 20, 20, 255, 20, 20, 255, 255),
           }, { fit: false });
-          const first = patch(-.005), swap = patch(.005), next = patch(.005);
-          let end;
-          for (let i = 0; i < 12; i++) end = patch(.005);
-          if (first - end < 120 || first - swap > .45 * (first - end) || !(first > swap && swap > next && next > end))
-            throw Error(brush + ' draw order popped or failed to settle: ' + [first, swap, next, end]);
+          const first = patch(-.0005), swap = patch(.0005), next = patch(.0005);
+          if (first - swap < 120 || Math.abs(swap - next) > 1)
+            throw Error(brush + ' retained the wrong depth order: ' + [first, swap, next]);
           if (red(await frame(-.005)) < 180) throw Error('Snapshot retained the old paint');
         }
 
@@ -571,6 +571,27 @@ async function check(page, url) {
             total += left[j] + right[j];
           }
           if (!total || diff > .04 * total) throw Error(brush + ' spun during a sideways step');
+        }
+
+        // A thin 45° rail should stay thin and diagonal regardless of the
+        // paint texture. Compare the spread along and across the rail.
+        await test.setSplats({
+          count: 1, positions: new Float32Array(3), scales: Float32Array.of(.12, .009, .009),
+          rotations: Float32Array.of(Math.cos(Math.PI / 8), 0, 0, Math.sin(Math.PI / 8)),
+          colors: Uint8Array.of(255, 255, 255, 255),
+        }, { fit: false });
+        for (const brush of ['watercolor', 'impressionist']) {
+          test.setBrush(brush);
+          test.setEffects(null);
+          test.setBrush({ tip: { ...test.brush.tip, angleJitter: 0, sizeJitter: 0 } });
+          const image = await frame(0);
+          let along = 0, across = 0;
+          for (let i = 0; i < image.length / 4; i++) {
+            const x = i % 640 - 319.5, y = Math.floor(i / 640) - 199.5;
+            along += image[i * 4] * (x - y) ** 2;
+            across += image[i * 4] * (x + y) ** 2;
+          }
+          if (!(along > 25 * across)) throw Error(brush + ' spread across a thin rail');
         }
         test.setMode('splat');
         await scene(.01, .01, .01);

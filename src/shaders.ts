@@ -334,6 +334,13 @@ vec2 followAxis(vec2 dir, vec2 axis, float amount) {
   return normalize(mix(dir, dot(dir, axis) * axis, amount));
 }
 
+// A round stamp is a unit disc mapped onto the projected ellipse. Rotate
+// its texture inside the disc, before stretching it. Negating both ellipse
+// axes also negates the two dot products, leaving the same mark.
+mat2 stampAxes(vec2 x, vec2 y, vec2 uv) {
+  return mat2(x * uv.x + y * uv.y, y * uv.x - x * uv.y);
+}
+
 // Thinning: a splat enlarged to a stroke much bigger than itself is kept
 // with probability ~ uThin⁻¹ × (its own area / the stroke's area). Instead of
 // a hard cut (strokes blinking in and out while zooming), a stroke fades in
@@ -636,10 +643,7 @@ void main() {
     return;
   }
 
-  // A fixed seed on the painting. Projecting a 3D direction instead
-  // could shrink it to zero as the eye moved past, whipping the stroke
-  // around and changing its width. The projected ellipse still steers
-  // the tip towards its long axis below.
+  // A repeatable texture direction for each splat.
   vec2 anchor = vec2(rnd(i, 0u), rnd(i, 1u)) * 2.0 - 1.0;
   vec2 rd = dot(anchor, anchor) > 1e-30 ? normalize(anchor) : vec2(1.0, 0.0);
   float aniso = smoothstep(1.15, 1.8, sqrt(l1 / l2));
@@ -647,7 +651,7 @@ void main() {
   if (style == 4) {
     // Watercolour splotch: the splat's own ellipse, spread a little wider.
     float spread = uTip[slot].x * 1.15 * exp2(jit.x * (rnd(i, 4u) * 2.0 - 1.0) * 0.5);
-    major = followAxis(rd, major, aniso * 0.90);
+    vec2 uv = vec2(dot(rd, major), dot(rd, minor));
     float wa = uTip[slot].z + (rnd(i, 3u) * 2.0 - 1.0) * jit.y;
     major = vec2(cos(wa) * major.x - sin(wa) * major.y, sin(wa) * major.x + cos(wa) * major.y);
     minor = vec2(-major.y, major.x);
@@ -662,7 +666,8 @@ void main() {
     alpha *= thinFade(i, natural / (r1 * r2));
     if (alpha < 1.0 / 255.0) { cull(); return; }
     color.a = alpha;
-    emit(clip, r1 * major, r2 * minor, color, tint, 4, vec2(2.0 * r1, 2.0 * r2), 0.0);
+    mat2 axes = stampAxes(r1 * major, r2 * minor, uv);
+    emit(clip, axes[0], axes[1], color, tint, 4, vec2(2.0 * r1, 2.0 * r2), 0.0);
     return;
   }
 
@@ -685,7 +690,10 @@ void main() {
       rd = followAxis(rd, along, 0.75 * edge * (1.0 - aniso));
     }
   }
-  vec2 dir = followAxis(rd, major, aniso * 0.90);
+  // Dabs and splatters use the actual ellipse. A locked brush has its
+  // own direction, as do the long strokes.
+  bool stamp = (style == 9 || style == 10) && uTip[slot].w == 0.0;
+  vec2 dir = stamp ? major : followAxis(rd, major, aniso * 0.90);
 
   // The crosshatch brush lays round splats' strokes at 45° on screen.
   vec2 hatchDir = vec2(0.70710678);
@@ -753,7 +761,9 @@ void main() {
     if (alpha < 1.0 / 255.0) { cull(); return; }
     float bend = style <= 8 || style == 12 || style == 15 ? clamp(jit.w * (rnd(i, 5u) * 2.0 - 1.0) * 0.25 * hl / hw, -1.0, 1.0) : 0.0;
     color.a = alpha;
-    emit(clip, hl * sd, hw * vec2(-sd.y, sd.x), color, tint, style, vec2(2.0 * hl, 2.0 * hw), bend);
+    vec2 uv = stamp ? vec2(dot(rd, major), dot(rd, minor)) : vec2(1.0, 0.0);
+    mat2 axes = stampAxes(hl * sd, hw * vec2(-sd.y, sd.x), uv);
+    emit(clip, axes[0], axes[1], color, tint, style, vec2(2.0 * hl, 2.0 * hw), bend);
     return;
   }
 
@@ -1777,38 +1787,12 @@ uniform float uLutSize;
 uniform int uUseLut;
 uniform sampler2D uPrev;
 uniform float uFade;
-uniform int uMoving;
-uniform highp sampler2D uDepth;
-uniform mat4 uReproject;
 in vec2 vUV;
 out vec4 fragColor;
 void main() {
   vec4 c = texture(uScene, vUV);
   if (uUseLut == 1) c.rgb = texture(uLut, c.rgb * ((uLutSize - 1.0) / uLutSize) + 0.5 / uLutSize).rgb;
-  if (uFade > 0.0 && uMoving == 1) {
-    vec4 m = texture(uDepth, vUV);
-    float invZ = m.a > 0.01 ? m.r / m.a : 0.0;
-    vec3 p = (uReproject * vec4(vUV * 2.0 - 1.0, 1.0, invZ)).xyz;
-    vec2 at = p.xy * (0.5 / max(p.z, 0.001)) + 0.5;
-    // Depth estimates near silhouettes are approximate. Reject fast
-    // motion and newly exposed edges instead of leaving a trail.
-    vec2 size = vec2(textureSize(uPrev, 0));
-    vec2 delta = (at - vUV) * size;
-    float weight = uFade * (1.0 - smoothstep(0.75, 4.0, length(delta)));
-    vec2 xy = at * size - 0.5;
-    if (weight > 0.0 && abs(p.z - 1.0) < 0.05 && all(greaterThanEqual(xy, vec2(0.0))) && all(lessThan(xy, size - 1.0))) {
-      // Ease only colours outside the previous pixel's neighbourhood.
-      // Leave a couple of levels for grain and rounding. Repeatedly
-      // blending a filtered sample would soften the brush texture.
-      ivec2 q = ivec2(xy);
-      vec3 a = texelFetch(uPrev, q, 0).rgb;
-      vec3 b = texelFetch(uPrev, q + ivec2(1, 0), 0).rgb;
-      vec3 d = texelFetch(uPrev, q + ivec2(0, 1), 0).rgb;
-      vec3 e = texelFetch(uPrev, q + ivec2(1, 1), 0).rgb;
-      vec3 lo = min(min(a, b), min(d, e)), hi = max(max(a, b), max(d, e));
-      c.rgb = mix(c.rgb, clamp(c.rgb, lo - 2.0/255.0, hi + 2.0/255.0), weight);
-    }
-  } else if (uFade > 0.0) c = mix(c, texture(uPrev, vUV), uFade);
+  if (uFade > 0.0) c = mix(c, texture(uPrev, vUV), uFade);
   fragColor = c;
 }
 `;

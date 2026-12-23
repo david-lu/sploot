@@ -2,30 +2,6 @@
 
 export type Vec3 = [number, number, number];
 
-/** Map a current pixel (NDC x, y, 1, inverse view depth) to the
- * previous view's projected x, y and divisor. Depth zero is the sky. */
-export function reprojection(view: Float32Array, proj: Float32Array, prev: Float32Array, oldProj: Float32Array) {
-  // A camera cut can keep the centre pixel in place even when the
-  // surroundings change completely. Reject large turns, rolls and zooms.
-  if (Math.abs(proj[5] / oldProj[5] - 1) > 0.05 ||
-      view[2] * prev[2] + view[6] * prev[6] + view[10] * prev[10] < 0.999 ||
-      view[0] * prev[0] + view[4] * prev[4] + view[8] * prev[8] < 0.999) return undefined;
-  // From view space to world by the transpose of the camera rotation,
-  // then to the old view. Combine translations before uploading to the GPU.
-  const m = new Float32Array(16);
-  for (let i = 0; i < 3; i++) {
-    const scale = i === 2 ? -1 : oldProj[5 * i];
-    let shift = prev[12 + i];
-    for (let j = 0; j < 3; j++) {
-      const r = prev[i] * view[j] + prev[i + 4] * view[j + 4] + prev[i + 8] * view[j + 8];
-      m[4 * j + i] = scale * r / (j === 2 ? -1 : proj[5 * j]);
-      shift -= r * view[12 + j];
-    }
-    m[12 + i] = scale * shift;
-  }
-  return m;
-}
-
 export function perspective(fovy: number, aspect: number, near: number, far: number): Float32Array {
   const f = 1 / Math.tan(fovy / 2);
   const nf = 1 / (near - far);
