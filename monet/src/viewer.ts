@@ -41,6 +41,9 @@ export type MoveKind = 'idle' | 'walk' | 'run' | 'jump';
 /** One of MonetViewer.MOVES: a library's clips (as ClipPicks), and how much faster than keyed it plays (a walk or a run). */
 export interface Move { set: keyof typeof ANIMATION_SETS; picks: ClipPick[]; playback?: number; label: string; title: string }
 
+interface KeyedMoves { clips: Clip[]; walkPlayback: number; runPlayback: number }
+const EXTRA_MOVES = [FEY_MOVES.sprint, FEY_MOVES.fall];
+
 /**
  * The shadow the character casts on the scene (see MonetViewer.shadow), from
  * a light far off (a sun) wherever it's put; sizes in its heights.
@@ -745,17 +748,22 @@ export class MonetViewer extends SplootViewer {
     try {
       const model = await loadGltf(`${import.meta.env.BASE_URL}characters/fey.glb`);
       if (this.disposed) return;
-      const clips = await this.keyedClips(model);
-      if (this.disposed) return;
-      if (clips?.length) {
-        model.clips = clips;
+      // Preferences can change while the first libraries are in flight.
+      let want, keyed;
+      do {
+        want = this.moves;
+        keyed = await this.keyedClips(model, want);
+        if (this.disposed) return;
+      } while (want !== this.moves);
+      if (keyed) {
+        model.clips = keyed.clips;
         this.retargeted = model;
       } else {
         model.clips = hikerClips(model) ?? [];
       }
       this.character.setModel(model);
       this.characterLoaded = true;
-      this.paceTo(!!clips?.length);
+      this.paceTo(keyed);
       this.showCharacter();
       this.layerChanged();
     } catch (e) {
@@ -807,17 +815,16 @@ export class MonetViewer extends SplootViewer {
     return this.moves[kind];
   }
   setMove(kind: MoveKind, key: string) {
-    if (key === this.moves[kind] || !MonetViewer.MOVES[kind][key]) return;
-    this.moves[kind] = key;
+    if (key === this.moves[kind] || !Object.keys(MonetViewer.MOVES[kind]).includes(key)) return;
+    // A new selection supersedes all earlier requests, even after switching back.
+    const want = { ...this.moves, [kind]: key };
+    this.moves = want;
     const model = this.retargeted;
-    if (!model) return;
-    const want = { ...this.moves };
-    this.keyedClips(model).then((clips) => {
-      const same = (Object.keys(want) as MoveKind[]).every((k) => want[k] === this.moves[k]);
-      if (this.disposed || this.retargeted !== model || !same || !clips?.length) return;
-      model.clips = clips;
-      this.character.setModel(model);
-      this.paceTo(true);
+    if (!model || this.disposed) return;
+    this.keyedClips(model, want).then((keyed) => {
+      if (this.disposed || this.retargeted !== model || this.moves !== want || !keyed) return;
+      this.character.setClips(keyed.clips);
+      this.paceTo(keyed);
       this.layerChanged();
     });
   }
@@ -830,39 +837,37 @@ export class MonetViewer extends SplootViewer {
   /** How much of Fey’s resting back arch to straighten when retargeting a move. */
   straightenBack = 0.4;
 
-  /**
-   * The hand-keyed clips, retargeted onto `model` (null if it isn't rigged
-   * to monet's joint names, or there are none to be had): each move as
-   * picked, falling back to the first available move of its kind.
-   */
-  private async keyedClips(model: SkinnedModel): Promise<Clip[] | null> {
-    const clips: Clip[] = [];
-    const extra = (['leap', 'air'] as const).map(async name => {
+  // Each preset owns a stable list of picks. Retarget it once for this
+  // skeleton and posture, leaving the other moves alone when one changes.
+  private clipCache?: { model: SkinnedModel; back: number; clips: Map<ClipPick[], Clip[] | null> };
+
+  private async keyedClips(model: SkinnedModel, want: Record<MoveKind, string>): Promise<KeyedMoves | null> {
+    const back = this.straightenBack;
+    if (this.clipCache?.model !== model || this.clipCache.back !== back)
+      this.clipCache = { model, back, clips: new Map() };
+    const cache = this.clipCache.clips;
+    const get = async (name: keyof typeof ANIMATION_SETS, picks: ClipPick[]) => {
       const library = await this.animationLibrary(name);
-      const set = ANIMATION_SETS[name];
-      return library && retargetClips(library, model, set.clips, set.bones, this.straightenBack);
-    });
-    this.walkPlayback = this.runPlayback = 1;
-    for (const kind of ['idle', 'walk', 'run', 'jump'] as MoveKind[]) {
+      if (!library || this.disposed || this.moves !== want) return null;
+      if (!cache.has(picks)) cache.set(picks, retargetClips(library, model, picks, ANIMATION_SETS[name].bones, back));
+      return cache.get(picks);
+    };
+    const select = async (kind: MoveKind) => {
       const choices = MonetViewer.MOVES[kind];
-      for (const key of [this.moves[kind], ...Object.keys(choices)]) {
-        const move = choices[key], lib = await this.animationLibrary(move.set);
-        const got = lib && retargetClips(lib, model, move.picks, ANIMATION_SETS[move.set].bones, this.straightenBack);
-        if (!got?.length) continue;
-        clips.push(...got);
-        if (kind === 'walk') this.walkPlayback = move.playback ?? 1;
-        if (kind === 'run') this.runPlayback = move.playback ?? 1;
-        break;
+      for (const move of new Set([choices[want[kind]], ...Object.values(choices)])) {
+        if (this.disposed || this.moves !== want) return null;
+        const clips = await get(move.set, move.picks);
+        if (clips?.length) return { clips, playback: move.playback ?? 1 };
       }
-    }
-    const library = await this.animationLibrary('iglesias');
-    if (library) {
-      const moves = retargetClips(library, model, [FEY_MOVES.sprint, FEY_MOVES.fall],
-        ANIMATION_SETS.iglesias.bones, this.straightenBack);
-      if (moves) clips.push(...moves);
-    }
-    for (const moves of await Promise.all(extra)) if (moves) clips.push(...moves);
-    return clips.some((c) => c.name === 'walk') ? clips : null;
+      return null;
+    };
+    const [idle, walk, run, jump, extra, leap, air] = await Promise.all([
+      select('idle'), select('walk'), select('run'), select('jump'),
+      get('iglesias', EXTRA_MOVES), get('leap', ANIMATION_SETS.leap.clips), get('air', ANIMATION_SETS.air.clips),
+    ]);
+    if (!walk) return null;
+    const clips = [idle?.clips, walk.clips, run?.clips, jump?.clips, extra, leap, air].flatMap(c => c ?? []);
+    return { clips, walkPlayback: walk.playback, runPlayback: run?.playback ?? 1 };
   }
 
   /** The libraries of clips monet retargets, loaded once each (null where there's none). */
@@ -882,7 +887,9 @@ export class MonetViewer extends SplootViewer {
   runPlayback = 1;
 
   /** Measure each gait on the same 1.7 m rig used by Soar. */
-  private paceTo(keyed: boolean) {
+  private paceTo(keyed: KeyedMoves | null) {
+    this.walkPlayback = keyed?.walkPlayback ?? 1;
+    this.runPlayback = keyed?.runPlayback ?? 1;
     const { walk, run, sprint } = this.character.pace;
     const { motion } = this.physics;
     this.physics.eyeMetres = HERO_HEIGHT * this.character.eye;

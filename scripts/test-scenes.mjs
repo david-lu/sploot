@@ -20,6 +20,7 @@ try {
     const page = await browser.newPage({ viewport: { width: 1000, height: 700 } });
     try {
       await server.listen();
+      if (root === 'monet') await checkMoves(page, server.resolvedUrls.local[0]);
       await check(page, 'http://127.0.0.1:' + server.httpServer.address().port);
       console.log(root === '.' ? 'Sploot' : 'Monet', 'scene lifecycle passed');
     } finally {
@@ -29,6 +30,49 @@ try {
   }
 } finally {
   await browser.close();
+}
+
+async function checkMoves(page, base) {
+  await page.route('**/moves.html', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }));
+  await page.goto(base + 'moves.html');
+  await page.evaluate(async () => {
+    const { MonetViewer } = await import('/src/viewer.ts');
+    const v = new MonetViewer();
+    try {
+      // Switch just before the first set of clips gets installed.
+      const keyed = v.keyedClips.bind(v);
+      let pending, first = true;
+      v.keyedClips = (...args) => pending = keyed(...args).then(result => {
+        if (first) { first = false; v.setMove('walk', 'ual'); }
+        return result;
+      });
+      await v.loadCharacter();
+      if (v.walkPlayback !== 1.2) throw Error('Lost walk selection during initial load');
+      const rig = v.character.layer.joints;
+      const walk = v.character.clips.walk;
+      v.setMove('walk', 'iglesias');
+      await pending;
+      if (v.walkPlayback !== 1 || v.character.clips.walk === walk) throw Error('Walk did not switch');
+
+      // Finish the newer choice before releasing the earlier library lookup.
+      const library = v.animationLibrary.bind(v);
+      let switched = false;
+      v.animationLibrary = async name => {
+        const result = await library(name);
+        if (name === 'ual' && !switched) {
+          switched = true;
+          v.setMove('walk', 'iglesias');
+          await pending;
+        }
+        return result;
+      };
+      v.setMove('walk', 'ual');
+      await pending;
+      if (!switched || v.walkPlayback !== 1 || v.character.clips.walk === walk)
+        throw Error('An obsolete response changed the active walk');
+      if (rig !== v.character.layer.joints) throw Error('Changing moves rebuilt the mesh');
+    } finally { v.dispose(); }
+  });
 }
 
 async function check(page, base) {

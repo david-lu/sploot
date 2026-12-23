@@ -90,6 +90,10 @@ export class Character {
   /** The landing: how long since it touched down, how deep, and where the air pose was. */
   private landClock = Infinity;
   private landDepth = 0;
+  /** Gait measurements and procedural clips are specific to this rig. */
+  private restHeight = 1;
+  private strides = new WeakMap<Clip, number | null>();
+  private lowClips: ReturnType<typeof sneakClips> | null = null;
   /** The model's space to a figure 1 tall, feet at 0, centred. */
   private norm: Float32Array = new Float32Array(IDENTITY);
   private feet: { joint: number; rest: number }[] = [];
@@ -151,6 +155,9 @@ export class Character {
     // (No mesh yet: a figure 1 tall, its feet at the origin.)
     if (!(hi[1] > lo[1])) { lo.splice(0, 3, 0, 0, 0); hi.splice(0, 3, 0, 1, 0); }
     const h = hi[1] - lo[1];
+    this.restHeight = h;
+    this.strides = new WeakMap();
+    this.lowClips = model.positions.length && this.index.has('toeL') ? sneakClips(model.joints, HERO_HEIGHT / h) : null;
     this.norm = mul(
       new Float32Array([1 / h, 0, 0, 0, 0, 1 / h, 0, 0, 0, 0, 1 / h, 0, 0, 0, 0, 1]),
       new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -(lo[0] + hi[0]) / 2, -lo[1], -(lo[2] + hi[2]) / 2, 1]),
@@ -167,6 +174,20 @@ export class Character {
     this.hips = { joints: hips === undefined ? thighs : [hips], rest: 0 };
     this.hips.rest = this.hipsHeight();
 
+    this.layer.setModel(model);
+    // (this.skin is still the rest pose's.)
+    this.partHeights = this.layer.partBones().map(({ slot, local: [x, y, z] }) => {
+      const o = slot * 16, s = this.skin, nm = this.norm;
+      const p = [0, 1, 2].map((c) => s[o + c] * x + s[o + 4 + c] * y + s[o + 8 + c] * z + s[o + 12 + c]);
+      return nm[1] * p[0] + nm[5] * p[1] + nm[9] * p[2] + nm[13];
+    });
+    this.setClips(model.clips);
+  }
+
+  /** Change the moves on the current rig without rebuilding the mesh or its collision shapes. */
+  setClips(clips: Clip[]) {
+    const model = this.model;
+    model.clips = clips;
     // The clips, by name.
     const find = (...res: RegExp[]) => {
       for (const re of res) {
@@ -185,31 +206,27 @@ export class Character {
       airIdle: find(/^airIdle$/i), fall: find(/^fall$/i),
       land: find(/^land/i),
       leapL: find(/^leapL$/i), leapR: find(/^leapR$/i),
-      ...(model.positions.length && this.index.has('toeL') ? sneakClips(model.joints, HERO_HEIGHT / h) : { crouch: null, sneak: null, slide: null }),
+      ...(this.lowClips ?? { crouch: null, sneak: null, slide: null }),
     };
     // A jump clip is the whole jump: the air pose is from it, by how it's rising or falling (or else from near its top).
     const air = this.clips.air;
     this.jumpMarks = air && /jump/i.test(air.name) ? this.measureJump(air) : null;
     this.airAt = air && air.duration > 0 && /jump/i.test(air.name) ? air.duration * 0.4 : 0;
-    this.landAt = this.clips.land ? this.measureTouch(this.clips.land) : 0;
-    if (this.clips.land) {
-      const h = this.heights(this.clips.land).slice(Math.round(this.landAt * 30));
-      this.landDip = h.length ? Math.max(this.hips.rest - Math.min(...h.map((x) => x.hips)), 0) : 0;
-    }
-    this.stride.walk = (walk && measureStride(walk, model.joints, h)) || 1;
-    this.stride.run = (run && measureStride(run, model.joints, h)) || this.stride.walk * 1.6;
-    this.stride.sprint = (sprint && measureStride(sprint, model.joints, h)) || this.stride.run;
+    const landing = this.clips.land ? this.heights(this.clips.land) : [];
+    this.landAt = this.measureTouch(landing);
+    const afterTouch = landing.slice(Math.round(this.landAt * 30));
+    this.landDip = afterTouch.length ? Math.max(this.hips.rest - Math.min(...afterTouch.map((x) => x.hips)), 0) : 0;
+    const stride = (clip: Clip | null) => {
+      if (!clip) return null;
+      if (!this.strides.has(clip)) this.strides.set(clip, measureStride(clip, model.joints, this.restHeight));
+      return this.strides.get(clip);
+    };
+    this.stride.walk = stride(walk) || 1;
+    this.stride.run = stride(run) || this.stride.walk * 1.6;
+    this.stride.sprint = stride(sprint) || this.stride.run;
     this.pace.sprint = sprint && sprint.duration > 0 ? this.stride.sprint / sprint.duration : 0;
     this.pace.walk = walk && walk.duration > 0 ? this.stride.walk / walk.duration : 0;
     this.pace.run = run && run.duration > 0 ? this.stride.run / run.duration : 0;
-
-    this.layer.setModel(model);
-    // (this.skin is still the rest pose's.)
-    this.partHeights = this.layer.partBones().map(({ slot, local: [x, y, z] }) => {
-      const o = slot * 16, s = this.skin, nm = this.norm;
-      const p = [0, 1, 2].map((c) => s[o + c] * x + s[o + 4 + c] * y + s[o + 8 + c] * z + s[o + 12 + c]);
-      return nm[1] * p[0] + nm[5] * p[1] + nm[9] * p[2] + nm[13];
-    });
     this.reset();
   }
 
@@ -283,8 +300,7 @@ export class Character {
   }
 
   /** Where a landing clip's feet touch: the frame after they're last off the floor, or (none off it) the frame before its hips start to drop; 0 for a pose. */
-  private measureTouch(clip: Clip) {
-    const h = this.heights(clip);
+  private measureTouch(h: { hips: number; foot: number }[]) {
     if (h.length < 4) return 0;
     const air = this.airborne(h);
     if (air) return Math.min(air.last + 1, h.length - 1) / 30;
