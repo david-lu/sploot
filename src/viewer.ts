@@ -7,6 +7,7 @@ import { decodeScene, loadSplatUrl, type SogOptions } from './loaders';
 import type { Vec3 } from './math';
 import { packAsync, packSplats, type PackedSplats } from './pack';
 import { MAX_RULES, ruleShares } from './rules';
+import { medianSphere, selectRank } from './sample';
 import RulesWorker from './rules-worker?worker&inline';
 import { runJob } from './job';
 import { requestWebGPU, type WebGPUBackend } from './webgpu/device';
@@ -934,22 +935,8 @@ export class SplootViewer {
   fit() {
     const d = this.data;
     if (!d || !d.count) return;
-    const step = Math.max(1, Math.floor(d.count / 20000));
-    // Reuse one numeric sort buffer. Read radial distances from the
-    // original triples, not the three independently sorted coordinates.
-    const sample = new Float64Array(Math.ceil(d.count / step));
-    const p = d.positions, middle = sample.length >> 1;
-    const c: Vec3 = [0, 0, 0];
-    for (let axis = 0; axis < 3; axis++) {
-      for (let i = 0; i < sample.length; i++) sample[i] = p[i * step * 3 + axis];
-      c[axis] = sample.sort()[middle];
-    }
-    for (let i = 0, j = 0; i < sample.length; i++, j += step * 3)
-      sample[i] = Math.hypot(p[j] - c[0], p[j + 1] - c[1], p[j + 2] - c[2]);
-    // Captures have far-flung background splats, so frame the median
-    // splat distance rather than the full extent.
-    const r = sample.sort()[middle] || 1;
-    this.controls.set({ target: c, distance: r / Math.sin(this.controls.fov / 2) });
+    const { center, radius } = medianSphere(d.positions, d.count, 20_000);
+    this.controls.set({ target: center, distance: radius / Math.sin(this.controls.fov / 2) });
   }
 
   /** Force a redraw on the next frame. */
@@ -1018,7 +1005,7 @@ export class SplootViewer {
       if (depth > 0 && x * x + y * y + z * z - depth * depth < depth * depth * tan2) depths[count++] = depth;
     }
     if (count < 20) return null;
-    return depths.subarray(0, count).sort()[Math.floor(0.1 * (count - 1))];
+    return selectRank(depths.subarray(0, count), Math.floor(0.1 * (count - 1)));
   }
 
   /**

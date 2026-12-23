@@ -1,5 +1,6 @@
 import { buildDetail } from './detail';
 import { elongationRanks, packSplats } from './pack';
+import { medianSphere } from './sample';
 import type { SplatData } from './types';
 
 /**
@@ -147,15 +148,7 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
   // multiples of 0.1, so a merge never straddles a brush boundary).
   const band = (i: number) => Math.min(9, Math.floor(RK[i] * 10));
 
-  // Robust centre and radius.
-  const step = Math.max(1, Math.floor(n / 50000));
-  const sample = new Float64Array(Math.ceil(n / step));
-  const med = (f: (i: number) => number) => {
-    for (let i = 0; i < sample.length; i++) sample[i] = f(i * step);
-    return sample.sort()[sample.length >> 1] ?? 0;
-  };
-  const cx = med((i) => P[i * 3]), cy = med((i) => P[i * 3 + 1]), cz = med((i) => P[i * 3 + 2]);
-  const R = med((i) => Math.hypot(P[i * 3] - cx, P[i * 3 + 1] - cy, P[i * 3 + 2] - cz)) || 1;
+  const { center: [cx, cy, cz], radius: R } = medianSphere(P, n, 50_000);
   const cellFor = (amount: number) => R * 0.004 * Math.pow(2, amount * 5.5);
   const cell = cellFor(opts.amount > 0 ? opts.amount : opts.smoothColor);
 

@@ -23,6 +23,7 @@ try {
       RANK_TABLE, simplifySplats, elongationRanks, ruleShares,
     } = await import('/dist/sploot.js');
     const { detailWeights } = await import('/src/detail.ts');
+    const { selectRank } = await import('/src/sample.ts');
     const { DepthSorter } = await import('/src/sorter.ts');
     function cube(n) {
       const b = new ArrayBuffer(n * 32), f = new Float32Array(b), u = new Uint8Array(b);
@@ -35,6 +36,17 @@ try {
       }
       return b;
     }
+    // The camera and simplifier must pick exactly the same sample as a
+    // numeric sort, including ties and the typed array's special values.
+    for (const n of [1, 32, 33, 34, 257]) {
+      for (const f of [i => i, i => n - i, i => Math.min(i, n - i), i => i * 37 % 13,
+        i => [0, -0, NaN, Infinity, -Infinity][i % 5]]) {
+        const values = Float64Array.from({ length: n }, (_, i) => f(i));
+        const sorted = values.slice().sort();
+        for (let k = 0; k < n; k++)
+          if (!Object.is(selectRank(values.slice(), k), sorted[k])) throw Error(`Wrong rank ${k} of ${n}`);
+      }
+    }
     // Rotation bytes cover both signed extremes and the zero quaternion.
     const bytes = cube(2);
     new Uint8Array(bytes).set([0,255,128,129], 28);
@@ -44,6 +56,16 @@ try {
     if (parseSplat(bytes).rotations.some((v, i) => v !== expectedRotation[i])) throw Error('Incorrect rotation decoding');
 
     const viewer = new SplootViewer({ framePacing: false, mode: 'splat', grain: 0, frontToBack: false });
+    // Only the points in front of the eye count toward the 20-point
+    // minimum and the 10th percentile. Leave the scratch array half empty.
+    const cone = parseSplat(cube(200));
+    cone.positions.fill(0);
+    viewer.controls.set({ target: [0, 0, -1], distance: 1, yaw: 0, pitch: 0 });
+    for (const n of [19, 20, 100]) {
+      for (let i = 0; i < n; i++) cone.positions[i * 3 + 2] = i - n;
+      await viewer.setSplats(cone, { fit: false });
+      if (viewer.sceneDepth() !== (n < 20 ? null : 1 + Math.floor(.1 * (n - 1)))) throw Error('Wrong scene depth');
+    }
     const d = parseSplat(cube(6));
     d.positions.set([100,0,0, -100,0,0, 0,100,0, 0,-100,0, 0,0,100, 0,0,-100]);
     await viewer.setSplats(d);
