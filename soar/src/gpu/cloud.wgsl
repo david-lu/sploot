@@ -636,27 +636,7 @@ fn cloudPaint(v: PuffVertex, ray: vec3f, dist: f32, foot: f32) -> CloudPigment {
   let arc = (.75-mix(v.facing,ndv,joint))*smoothstep(-.1,.6,dot(mix(ns,nb,max(base,joint)),f.sun.xyz));
   let crest = smoothstep(.32,.88,max(edge,arc))*smoothstep(.22,.78,beam);
   let c = pigment*pigment;
-  var rgb = mix(c,max(c,crestInk),crest*.56*smoothstep(-.34,.45,diffuse)*day);
-  if f.luminous>0. && custom<1. {
-    // Use the sun march above for transmission through the shoulder.
-    // Keep this smooth inside a swatch. The wash follows the new boundary.
-    let alignment = saturate(dot(ray,f.sun.xyz));
-    let forward = alignment*alignment*alignment;
-    let shoulder = smoothstep(-.38,.46,diffuse)*smoothstep(.18,.92,1.-ndv);
-    let rimLight = shoulder*beam*(.38+1.65*forward);
-    let wrap = smoothstep(-.28,.65,diffuse)*beam*(.4+.6*exposed);
-    let key = saturate(.62*wrap+rimLight)*smoothstep(-.065,.12,f.sun.y);
-    let cool = vec3f(.56,.71,.96);
-    let shadeScale = mix(cool,vec3f(1.),.45*level+.55*sun);
-    let shaded = rgb*shadeScale;
-    // White swatches can represent very high radiance after inverse tone
-    // mapping. Limit the added light in exposure space, preserving its hue.
-    let high = smoothstep(.29,.70,f.sun.y);
-    let ink = mix(crestInk,f.glow.rgb,.28)*mix(vec3f(1.36,1.04,.82),vec3f(1.,1.,.99),high);
-    let warm = ink*min(1.,mix(7.,1.25,high)/max(.001,f.hazeBeam.w*dot(ink,luma)));
-    let bright = shaded+max(warm-shaded,vec3f(0))*key+warm*(.45*key*key);
-    rgb = mix(rgb,bright,1.-custom);
-  }
+  let rgb = mix(c,max(c,crestInk),crest*.56*smoothstep(-.34,.45,diffuse)*day);
   if fastLighting {
     // Pass brush settings to the fragment shader alongside cached lighting.
     if f.pigment.x<=0. || (f.cloud.z==0. && f.transition.y<=0.) {
