@@ -413,7 +413,15 @@ void emit(vec4 clip, vec2 alongPx, vec2 acrossPx, vec4 color, vec3 tint, int sty
     gBlur *= 0.35 + 1.3 * rnd(i, 30u);
     float ang = 6.2831853 * rnd(i, 31u);
     centre += vec2(cos(ang), sin(ang)) * (rnd(i, 32u) + rnd(i, 33u)) * 0.5 * gBlur * k;
-    if (rnd(i, 29u) >= blurKeep(size, gBlur)) { cull(); return; }
+    // A tiny zoom can carry a blurred patch across its thinning threshold.
+    // Centre a fade on it so the expected coverage stays the same.
+    float keep = blurKeep(size, gBlur);
+    if (keep < 1.0) {
+      float band = min(0.1 * keep, 1.0 - keep);
+      float margin = keep - rnd(i, 29u);
+      if (margin <= -band) { cull(); return; }
+      color.a *= smoothstep(-band, band, margin);
+    }
   }
   // Off screen only if the whole quad is (with room for padding, bend and
   // ragged edges), so big strokes don't pop in at the edges while panning.

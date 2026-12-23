@@ -511,6 +511,22 @@ async function check(page, url) {
         }
         if (!last || biggest > .25) throw Error('Hatched stroke snapped at a colour edge');
 
+        // Even a fully blurred patch should fade out as it gets smaller.
+        await scene(.016, .016, .016);
+        test.setBrush({ shape: 'oil', rules: [], brushSizes: [], thinning: 0,
+          tip: { width: 1, length: 1, sizeJitter: 0, angleJitter: 0, colorJitter: 0, sampleColor: 0 } });
+        test.setVolumetric({ enabled: true, range: 1, keys: [{ position: 0, opacity: 1, tint: null, blur: 1 }] });
+        const blurred = async (distance) => {
+          test.controls.set({ distance, target: [0, 0, 0] });
+          const img = await pixels(test);
+          let total = 0;
+          for (let j = 0; j < img.length; j += 4) total += img[j];
+          return total;
+        };
+        const before = await blurred(1.07), after = await blurred(1.08), distant = await blurred(1.5);
+        if (!before || after < .75 * before || distant > 0) throw Error('Blurred stroke popped out');
+        test.setVolumetric({ enabled: false });
+
         test.setMode('splat');
         await scene(.01, .01, .01);
         const near = red(await frame(0, 0, .021));
