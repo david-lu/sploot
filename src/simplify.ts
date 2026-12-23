@@ -88,7 +88,7 @@ interface Arrays {
 
 /** Stable 47-bit cell order (4 level bits, one layer bit, three 14-bit
  * coordinates). Only splats in the same cell need comparing by weight. */
-function sortByCell(keys: Float64Array, weight: Float32Array, order: Uint32Array, temp: Uint32Array) {
+export function sortByCell(keys: Float64Array, weight: Float32Array, order: Uint32Array, temp: Uint32Array) {
   const n = keys.length;
   if (n < 4096) {
     order.sort((a, b) => keys[a] - keys[b] || weight[b] - weight[a]);
@@ -113,17 +113,15 @@ function sortByCell(keys: Float64Array, weight: Float32Array, order: Uint32Array
     }
     [src, dst] = [dst, src];
   }
-  // Insert short runs into the output directly. Bound the work for very
-  // dense cells and keep the original input order for equal weights.
+  // Positive Float32 weights have the same order as their unsigned bits.
+  // Reuse the histogram and the two index arrays for dense cells.
+  const bits = new Uint32Array(weight.buffer, weight.byteOffset, n);
+  const buckets = counts.subarray(0, 256);
   for (let start = 0; start < n;) {
     let end = start + 1;
     const key = keys[src[start]];
     while (end < n && keys[src[end]] === key) end++;
-    if (end - start > 32) {
-      const run = src.subarray(start, end);
-      run.sort((a, b) => weight[b] - weight[a]);
-      order.set(run, start);
-    } else {
+    if (end - start <= 32) {
       for (let i = start; i < end; i++) {
         const item = src[i];
         let j = i;
@@ -133,9 +131,47 @@ function sortByCell(keys: Float64Array, weight: Float32Array, order: Uint32Array
         }
         order[j] = item;
       }
+    } else {
+      sortDenseCell(src, order, start, end, weight, bits, buckets);
     }
     start = end;
   }
+}
+
+/** Stable, heaviest first. Skip bytes shared by the entire cell. */
+function sortDenseCell(src: Uint32Array, order: Uint32Array, start: number, end: number,
+  weight: Float32Array, bits: Uint32Array, buckets: Uint32Array) {
+  let varying = 0;
+  const first = bits[src[start]];
+  for (let i = start; i < end; i++) {
+    const w = bits[src[i]];
+    // Preserve comparator behaviour on malformed scales (NaN).
+    if (w > 0x7f800000) {
+      const run = src.subarray(start, end);
+      run.sort((a, b) => weight[b] - weight[a]);
+      order.set(run, start);
+      return;
+    }
+    varying |= w ^ first;
+  }
+  let from = src, to = order;
+  for (let shift = 0; shift < 32; shift += 8) {
+    if (!((varying >>> shift) & 255)) continue;
+    buckets.fill(0);
+    for (let i = start; i < end; i++) buckets[(bits[from[i]] >>> shift) & 255]++;
+    let pos = start;
+    for (let j = 255; j >= 0; j--) {
+      const count = buckets[j];
+      buckets[j] = pos;
+      pos += count;
+    }
+    for (let i = start; i < end; i++) {
+      const item = from[i];
+      to[buckets[(bits[item] >>> shift) & 255]++] = item;
+    }
+    [from, to] = [to, from];
+  }
+  if (from !== order) for (let i = start; i < end; i++) order[i] = from[i];
 }
 
 function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms: number } {
