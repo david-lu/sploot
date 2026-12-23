@@ -720,8 +720,9 @@ export function buildVisualPanel(o: VisualPanelOptions) {
     aoRadius.set(r.ao.radius);
     viewer.setAmbientOcclusion(r.ao);
     aoState();
-    occ.checked = r.occlusion;
-    viewer.setOcclusion(r.occlusion);
+    // A scene's starting look loads after the URL switches.
+    occ.checked = params.has('occlusion') ? params.get('occlusion') !== '0' : r.occlusion;
+    viewer.setOcclusion(occ.checked);
     colourSampling.checked = r.colorSampling;
     viewer.setColorSampling(r.colorSampling);
     bg.value = r.background.color;
