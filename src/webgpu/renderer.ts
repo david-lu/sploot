@@ -136,14 +136,13 @@ export class WebGPURenderer {
     const usage = GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING;
     for (const key of ['uStroke0', 'uStroke1', 'old', 'new'])
       t.put(key, 1024, h, key.startsWith('u') ? 'rgba32uint' : 'rg32uint', 1, 1, '2d', usage);
-    this.sort = new RadixSort(this.device, count, splats.createView(), this.fast, true);
+    this.sort = new RadixSort(this.device, count, splats.createView(), this.fast);
     this.compact = new Compact(
       this.device,
       count,
       this.draws.params,
       this.sort.order,
-      t.views.uStroke1 as GPUTextureView,
-      this.sort.live
+      t.views.uStroke1 as GPUTextureView
     );
     const order = new Uint32Array(count * 2);
     for (let i = 0; i < count; i++) order[i * 2] = i;
@@ -162,7 +161,6 @@ export class WebGPURenderer {
     if (!this.sort) return;
     this.pending = null;
     this.sortedView = null;
-    this.sort.restoreCount();
     this.drawCount = Math.min(indices.length, this.count);
     const pairs = new Uint32Array(this.drawCount * 2);
     for (let i = 0; i < this.drawCount; i++) pairs[i * 2] = indices[i];
@@ -263,7 +261,7 @@ export class WebGPURenderer {
     const models = this.models.prepare(p, this.layers, f, ftb, this.ranks, this.fast);
     const parts = models.parts;
     const order = this.drawCount ? this.sort?.order : undefined;
-    // Never trim an old order during translation or a sub-threshold turn.
+    // Never trim an old order during translation.
     const last = this.sortedView;
     const trim = !!last && [2, 6, 10, 14].every((i) => last[i] === f.view[i]);
     const underpaint = gaps && !!f.fill?.backfill;
@@ -284,7 +282,7 @@ export class WebGPURenderer {
         this.sortLayered,
         ftb,
         batches,
-        gaussian && !reuse ? { order, live: this.sort!.live, trim, reverse: this.gaussiansFrontToBack, marks: gaussMarks } : null
+        gaussian && !reuse ? { order, trim, reverse: this.gaussiansFrontToBack, marks: gaussMarks } : null
       );
     const map = f.castShadow?.map;
     const shadow = map instanceof GPUTexture ? externalShadow(p, map) : models.shadow;
@@ -320,7 +318,7 @@ export class WebGPURenderer {
       [tex.old, tex.new] = [tex.new, tex.old];
       this.seen = sampling;
       const compact = this.compact!;
-      compact.run(p.encoder, this.drawCount, this.timer, this.sort!.culled ? this.sort!.indirect : undefined);
+      compact.run(p.encoder, this.drawCount, this.timer);
       res.order = compact.order;
       this.draws.strokes(p.encoder, tex.uSplats as GPUTextureView, compact.order, compact.total, parts.length);
     }
@@ -399,7 +397,7 @@ export class WebGPURenderer {
       }
     for (const own of models.unplaced) own.draw?.(pass);
     pass.end();
-    return { whole, moments: res.uDepth };
+    return whole;
   }
 
   render(frame: FrameParams) {
@@ -414,11 +412,6 @@ export class WebGPURenderer {
       this.sort.sort(p.encoder, this.pending.view, this.pending.layers, this.timer);
       this.sortedView = this.pending.view.slice();
       this.pending = null;
-    } else if (this.sort?.culled && this.sortedView && [2, 6, 10, 14].some(i => this.sortedView![i] !== f.view[i])) {
-      // Translation and sub-threshold turns normally reuse the previous order.
-      // Restore its missing suffix once, using the original axis to keep ties,
-      // until the next actual resort supplies a new eye plane.
-      this.sort.sort(p.encoder, this.sortedView, null, this.timer, false);
     }
     const low = p.target('scene', w, h);
     const hasScene = !!this.sort || this.layers.length > 0;
@@ -440,13 +433,11 @@ export class WebGPURenderer {
         t.views,
         under ? 'under' : undefined
       );
-    let moments = t.views.blank;
     if (!hasScene || gaps || !this.frontToBack) paper(false);
     if (hasScene) {
       const target = gaps ? p.target('paint', w, h, 'rgba16float', true) : low;
-      const scene = this.scene(f, target, gaps);
-      moments = scene.moments;
-      if (gaps) fillGaps(p, f, target, low, scene.whole);
+      const whole = this.scene(f, target, gaps);
+      if (gaps) fillGaps(p, f, target, low, whole);
       else if (this.frontToBack) paper(true);
     }
     const out = p.target('frame' + this.swap, frame.width, frame.height, 'rgba8unorm');
@@ -455,9 +446,8 @@ export class WebGPURenderer {
     p.screen(
       'grade',
       out,
-      { uUseLut: +!!(t.lutSize && f.brush.shape !== 'splat'), uLutSize: t.lutSize, uFade: this.frame ? frame.fade : 0,
-        uMoving: +!!frame.reproject, uReproject: frame.reproject },
-      { uLut: t.views.uLut, uScene: low.view, uPrev: prev.view, uDepth: moments }
+      { uUseLut: +!!(t.lutSize && f.brush.shape !== 'splat'), uLutSize: t.lutSize, uFade: this.frame ? frame.fade : 0 },
+      { uLut: t.views.uLut, uScene: low.view, uPrev: prev.view }
     );
     const display = this.onFrame?.(p, frame, out) ?? out;
     const tex = this.context.getCurrentTexture();

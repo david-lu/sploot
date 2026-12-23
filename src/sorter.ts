@@ -64,8 +64,7 @@ function workerMain() {
       detail = msg.detail ?? null;
       center = msg.center ?? [0, 0, 0];
       coreRadius = msg.coreRadius ?? 0;
-      // Once the range is known, replace each depth with its sort key.
-      // Only the upper half of the key survives the first radix pass.
+      // Float depths and their sortable bits share storage.
       depth = new Float32Array(count);
       keys = new Uint32Array(depth.buffer);
       highBits = new Uint16Array(count);
@@ -92,7 +91,7 @@ function workerMain() {
     const include: Uint8Array | null = detail ? msg.include ?? null : null;
     const bx = v[0], by = v[4], bz = v[8], bw = v[12];  // view-space x
     const cx = v[1], cy = v[5], cz = v[9], cw = v[13];  // view-space y
-    let n = 0, min = Infinity, max = -Infinity, behind = 0;
+    let n = 0, behind = 0;
     if (near && !bounds) bounds = indexRows();
     const rows: number[] = [];
     const step = near || include || back ? block : count;
@@ -138,14 +137,8 @@ function workerMain() {
         }
         // (The back layer sorts first, whatever its depth: not at the end with these.)
         behind += +(d <= 0) & (1 - isBack);
-        // The range is taken from the stored (float32) depths: from the
-        // unrounded ones, the farthest splat could round past the max, its key
-        // wrap around, and it would be drawn last, on top of everything.
-        depth[n] = d;
-        const f = depth[n];
+        depth[n] = d + 0; // canonicalise signed zero
         idx[n++] = i;
-        if (f < min) min = f;
-        if (f > max) max = f;
       }
       if (n === before) continue;
       // Coalesce small gaps. Avoid replacing a single draw with many tiny draws.
@@ -153,12 +146,14 @@ function workerMain() {
       else rows[rows.length - 1] = row + 1;
     }
     const ranges = n === count || rows.length > 32 ? null : rows;
-    // Key: back layer first (top bit clear), then far to near.
-    const scale = 0x7fffffff / (max - min || 1);
+    // Use the GPU's float ordering so the furthest splat can't set the
+    // precision for the entire scene. Larger positive depths sort first,
+    // followed by negative depths in increasing order of magnitude.
     lo.fill(0); hi.fill(0);
     for (let k = 0; k < n; k++) {
-      const q = 0x7fffffff - Math.min(Math.max(Math.floor((depth[k] - min) * scale), 0), 0x7fffffff);
-      const key = (back && !back[idx[k]] ? 0x80000000 : 0) + q;
+      const bits = keys[k];
+      const farFirst = bits & 0x80000000 ? bits : 0x7fffffff - bits;
+      const key = (farFirst >>> 1) | (back && !back[idx[k]] ? 0x80000000 : 0);
       keys[k] = key;
       lo[key & 0xffff]++;
       hi[key >>> 16]++;
