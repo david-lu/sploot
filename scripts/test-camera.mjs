@@ -1,10 +1,12 @@
 // npm run test:camera after npx playwright install firefox
 import assert from 'node:assert/strict';
-import { firefox } from 'playwright';
+import { chromium, firefox } from 'playwright';
 import { createServer } from 'vite';
 
 const close = (a, b) => assert.ok(Math.abs(a - b) < 1e-6, `${a} != ${b}`);
-const browser = await firefox.launch();
+// Firefox exercises native pointer lock. Headless Chromium can deny lock.
+const useChromium = process.argv.includes('--chromium');
+const browser = useChromium ? await chromium.launch({ args: ['--enable-unsafe-swiftshader'] }) : await firefox.launch();
 try {
   for (const root of ['.', 'monet']) {
     const server = await createServer({
@@ -84,52 +86,57 @@ async function check(page, base, monet) {
   const exit = () => page.waitForFunction(() =>
     !document.fullscreenElement && !document.pointerLockElement && !viewer.controls.firstPerson &&
     !document.documentElement.matches('.fullscreen, .mouse-look'));
-  const enter = async () => {
-    await key.press('Tab');
-    await page.waitForFunction(() => document.fullscreenElement && document.pointerLockElement === viewer.canvas &&
+  const enter = async (entry, expectLock) => {
+    if (entry === 'button') await page.click('#fullscreen');
+    else await key.press(entry);
+    await page.waitForFunction(() => document.fullscreenElement && viewer.controls.firstPerson &&
       document.documentElement.matches('.fullscreen.mouse-look'));
-  };
-  await enter();
-  const locked = await yaw();
-  await page.evaluate(() => viewer.canvas.dispatchEvent(new PointerEvent('pointermove', { movementX: 20, movementY: 0, pointerType: 'mouse' })));
-  close(await yaw(), locked - 0.1);
-  if (monet) assert.equal(await page.evaluate(() => viewer.view), 'third');
-  await key.press('Tab');
-  await exit();
+    if (expectLock) await page.waitForFunction(() => document.pointerLockElement === viewer.canvas);
+    assert.equal(await page.evaluate(() => document.activeElement === document.querySelector('#fullscreen')), false);
 
-  await enter();
+    // Move the real mouse with no button down. Check both axes, including
+    // while moving forward, with Grab selected for ordinary drags.
+    await mouse.move(512, 360);
+    const angles = () => page.evaluate(() => [viewer.controls.yaw, viewer.controls.pitch]);
+    const [y, p] = await angles();
+    await key.down('w');
+    assert.deepEqual(await page.evaluate(() => viewer.controls.input().move), [0, 0, 1]);
+    await mouse.move(532, 370);
+    await key.up('w');
+    const [turned, tilted] = await angles();
+    close(turned, y - 0.1);
+    close(tilted, p + 0.05);
+  };
+  await page.evaluate(() => { viewer.controls.drag = viewer.controls.dragMoving = 'grab'; });
+  for (const entry of ['Tab', 'f', 'button']) {
+    await enter(entry, !useChromium);
+    if (monet) assert.equal(await page.evaluate(() => viewer.view), 'third');
+    await key.press(entry === 'f' ? 'f' : 'Tab');
+    await exit();
+    const released = await yaw();
+    await mouse.move(480, 220);
+    await mouse.move(500, 240);
+    close(await yaw(), released);
+  }
+
+  // Escape must release even if the browser stays in fullscreen.
+  await enter('Tab', !useChromium);
   await key.press('Escape');
   await page.waitForFunction(() => !document.pointerLockElement && !viewer.controls.firstPerson);
   await page.evaluate(() => document.fullscreenElement && document.exitFullscreen());
   await exit();
 
-  // Fullscreen by itself keeps the cursor free.
-  await key.press('f');
-  await page.waitForFunction(() => document.fullscreenElement && document.documentElement.matches('.fullscreen'));
-  assert.equal(await page.evaluate(() => viewer.controls.firstPerson), false);
-  await key.press('f');
-  await exit();
-  await page.click('#fullscreen');
-  await page.waitForFunction(() => document.fullscreenElement && document.documentElement.matches('.fullscreen'));
-  assert.equal(await page.evaluate(() => viewer.controls.firstPerson), false);
-  await page.click('#fullscreen');
-  await exit();
-  await mouse.click(480, 220);
-
-  // Denied pointer lock must never turn passive hovering into camera input.
+  // If capture is denied, motion inside the fullscreen canvas still looks
+  // around. Neither leaving fullscreen nor a scene click may leave it on.
   await page.evaluate(() => { viewer.canvas.requestPointerLock = () => Promise.reject(new Error('denied')); });
+  await enter('button', false);
+  assert.equal(await page.evaluate(() => !!document.pointerLockElement), false);
   await key.press('Tab');
-  await page.waitForFunction(() => document.fullscreenElement && document.documentElement.matches('.fullscreen') && !viewer.controls.firstPerson);
+  await exit();
   const before = await yaw();
-  await mouse.move(420, 190);
+  await mouse.click(420, 190);
   await mouse.move(440, 190);
   close(await yaw(), before);
-  await mouse.down();
-  await mouse.move(480, 190);
-  await mouse.up();
-  close(await yaw(), before - 0.2);
-  await key.press('Tab');
-  await exit();
 
   // A late lock grant must not strand the pointer when fullscreen fails.
   await page.evaluate(() => {

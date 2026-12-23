@@ -125,3 +125,4 @@
 #fullscreen .exit, #fullscreen[aria-pressed=true] .enter { display: none; }
 #fullscreen[aria-pressed=true] .exit { display: block; }
 html.fullscreen.mouse-look #corner-buttons { opacity: 0; pointer-events: none; }
+html.fullscreen.mouse-look #stage { cursor: none; }

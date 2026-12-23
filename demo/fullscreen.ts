@@ -17,14 +17,14 @@ export function fullscreenButton(btn: HTMLButtonElement, shortcut: 'F' | 'Tab' =
     release?.();
     release = undefined;
   };
-  const toggle = async (enter = beforeEnter) => {
+  const toggle = async () => {
     try {
       if (isFull()) {
         if (doc.exitFullscreen) await doc.exitFullscreen();
         else doc.webkitExitFullscreen?.();
       } else {
         // Fullscreen consumes the user gesture. Request pointer lock first if the page needs it.
-        release = enter?.();
+        release = beforeEnter?.();
         if (root.requestFullscreen) await root.requestFullscreen();
         else root.webkitRequestFullscreen?.();
       }
@@ -49,7 +49,7 @@ export function fullscreenButton(btn: HTMLButtonElement, shortcut: 'F' | 'Tab' =
     btn.title = `${btn.ariaLabel} (${shortcut})`;
   };
   btn.setAttribute('aria-keyshortcuts', shortcut);
-  btn.onclick = () => toggle();
+  btn.onclick = toggle;
   window.addEventListener('pointermove', wake);
   document.addEventListener('fullscreenchange', show);
   document.addEventListener('webkitfullscreenchange', show);

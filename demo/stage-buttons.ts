@@ -4,25 +4,26 @@ import type { SplootViewer } from '../src';
 import { fullscreenButton } from './fullscreen';
 import { helpButton } from './popup';
 
-/** Tab from the picture pairs fullscreen with mouse look. The button and F
- * leave the pointer free for screenshots and the other corner controls. */
+/** All fullscreen gestures start mouse look. Scene clicks only start a drag. */
 export function viewerFullscreen(btn: HTMLButtonElement, viewer: SplootViewer) {
   const { controls, canvas } = viewer;
   controls.firstPersonKey = null; // Handle Tab together with fullscreen.
-  const toggle = fullscreenButton(btn);
+  const toggle = fullscreenButton(btn, 'F', () => {
+    // Give Tab and Space to the scene even when a button had focus.
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    // Touch-only devices need the visible exit button and ordinary gestures.
+    if (matchMedia('(pointer: coarse)').matches && !matchMedia('(any-pointer: fine)').matches) return;
+    controls.firstPerson = true;
+    return () => { controls.firstPerson = false; };
+  });
   if (!toggle) return;
   btn.setAttribute('aria-keyshortcuts', 'F Tab');
-  document.addEventListener('pointerlockchange', () => {
-    document.documentElement.classList.toggle('mouse-look', document.pointerLockElement === canvas);
-  });
+  controls.onFirstPerson = on => document.documentElement.classList.toggle('mouse-look', on);
   window.addEventListener('keydown', e => {
     if (e.code !== 'Tab' || e.defaultPrevented || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.target !== document.body && e.target !== document.documentElement && e.target !== canvas) return;
     e.preventDefault();
-    if (!e.repeat) void toggle(() => {
-      controls.firstPerson = true;
-      return () => { controls.firstPerson = false; };
-    });
+    if (!e.repeat) void toggle();
   });
 }
 

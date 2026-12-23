@@ -123,6 +123,7 @@ export class OrbitControls {
     document.addEventListener('visibilitychange', () => { if (document.hidden) this.releaseInput(); }, o);
     document.addEventListener('pointerlockchange', this.onLockChange, o);
     document.addEventListener('pointerlockerror', this.lockFailed, o);
+    el.addEventListener('pointerleave', () => { this.lastMouse = null; }, o);
   }
 
   private releaseInput = () => {
@@ -225,7 +226,7 @@ export class OrbitControls {
   }
 
   private onDown = (e: PointerEvent) => {
-    if (!this.enabled || this.firstPerson) return;
+    if (!this.enabled || (this.firstPerson && e.pointerType === 'mouse')) return;
     this.el.setPointerCapture(e.pointerId);
     this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     // Not Shift: it's the key for moving faster, and panning moves the picture
@@ -235,13 +236,21 @@ export class OrbitControls {
   };
 
   private onMove = (e: PointerEvent) => {
-    // First person: the mouse looks around as if dragging, with no button held.
-    if (this.firstPerson) {
-      if (this.fp === 'locked' && this.enabled && (e.movementX || e.movementY)) this.look(e.movementX, e.movementY);
+    if (!this.enabled) return;
+    if (this.firstPerson && e.pointerType === 'mouse') {
+      if (this.fp === 'locked') {
+        if (e.movementX || e.movementY) this.look(e.movementX, e.movementY);
+      } else if (this.fp === 'unlocked') {
+        // Start at the first position inside the canvas, never at the
+        // fullscreen button or the previous window's cursor position.
+        const last = this.lastMouse;
+        this.lastMouse = { x: e.clientX, y: e.clientY };
+        if (last) this.look(e.clientX - last.x, e.clientY - last.y);
+      }
       return;
     }
     const prev = this.pointers.get(e.pointerId);
-    if (!prev || !this.enabled) return;
+    if (!prev) return;
     // A mouse with no button held has let go, whether or not its pointerup came.
     if (e.pointerType === 'mouse' && e.buttons === 0) return this.onUp(e);
     const dx = e.clientX - prev.x;
@@ -285,13 +294,14 @@ export class OrbitControls {
    * First person: the pointer is locked to the picture and hidden, and
    * moving the mouse looks around as dragging does, with no button held.
    * `firstPersonKey` (Tab by default) toggles it. Escape leaves too.
-   * If the browser declines, keep ordinary dragging.
+   * If the browser declines capture, look within the bounds of the canvas.
    */
   get firstPerson() {
     return this.fp !== 'off';
   }
   set firstPerson(on: boolean) {
     if (on === this.firstPerson) return;
+    this.lastMouse = null;
     if (!on) {
       this.fp = 'off';
       if (document.pointerLockElement === this.el) document.exitPointerLock();
@@ -307,9 +317,12 @@ export class OrbitControls {
   }
   /** Called when first person starts or ends. */
   onFirstPerson?: (on: boolean) => void;
-  private fp: 'off' | 'pending' | 'locked' = 'off';
+  private fp: 'off' | 'pending' | 'locked' | 'unlocked' = 'off';
+  private lastMouse: { x: number; y: number } | null = null;
   private lockFailed = () => {
-    if (this.fp === 'pending') this.firstPerson = false;
+    // Only an initial denial gets the fallback. Escape or blur must always
+    // release mouse look, even if fullscreen is still active.
+    if (this.fp === 'pending') this.fp = 'unlocked';
   };
   private onLockChange = () => {
     if (document.pointerLockElement === this.el) {

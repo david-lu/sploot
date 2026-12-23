@@ -54,8 +54,8 @@ export function buildCameraUI(viewer: SplootViewer, panel: HTMLElement, el: El, 
     c.mode = m;
     modes.forEach((b, i) => b.setAttribute('aria-checked', String(MODES[i] === m)));
     modeTip.textContent = m === 'walk'
-      ? 'Drag to look · WASD or arrows to move · Tab for fullscreen mouse look'
-      : 'Fly where you look · E up · Q down · Tab for fullscreen mouse look';
+      ? 'Drag to look · WASD or arrows to move · Tab or F for fullscreen mouse look'
+      : 'Fly where you look · E up · Q down · Tab or F for fullscreen mouse look';
   };
   setMode(c.mode);
 
@@ -173,7 +173,7 @@ export function buildCameraUI(viewer: SplootViewer, panel: HTMLElement, el: El, 
     group('Navigation', ['Navigation', helpButton('navigation', () => {
       const zoom = c.zoom ? 'zoom' : 'move forward or back';
       return 'Drag to look around. Right-drag or Ctrl/Cmd-drag to pan. Scroll to ' + zoom + '.\n\n'
-        + 'Press Tab over the scene for fullscreen mouse look. Move the mouse without holding a button. Tab exits and Esc releases the mouse. F opens fullscreen with the cursor free.\n\n'
+        + 'Press Tab or F, or click the fullscreen button, to look around without holding a mouse button. Press Tab or F again to exit. Esc releases the mouse.\n\n'
         + 'Move with WASD or the arrows. Hold Shift to go faster. Walk keeps you level. Fly follows your gaze. In free movement, E rises, Q descends and C slows you down.\n\n'
         + 'On touchscreens, drag to look, pinch to ' + zoom + ' or drag two fingers to pan.';
     })],
