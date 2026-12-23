@@ -431,7 +431,7 @@ For more speed, raise `thinning` toward 1, set `simplify` when loading, or lower
 
 `viewer.load` decodes PLY, SPLAT and SPZ inputs of at least 1 MiB in a worker. Starting another load or aborting the supplied `signal` stops that worker. You can reuse an `ArrayBuffer` you pass in. A failed import leaves the current scene in place.
 
-For a streamed SOG, `lod` accepts either a level number or a function that receives the splat counts and the suggested level. The picker uses this to show the available levels without a second manifest request. The `onProgress(loaded, total)` callback reports bytes across all texture downloads, with `total` set to zero while the size is unknown.
+For a streamed SOG, `lod` accepts either a level number or a function that receives the level counts, the suggested level and the environment's splat count (zero if skipped). The counts and `maxSplats` refer to the level alone. The suggestion reserves room for the environment within the GPU limit. The picker uses this to show the available levels without a second manifest request. The `onProgress(loaded, total)` callback reports bytes across all texture downloads, with `total` set to zero while the size is unknown.
 
 - **PLY**: binary PLY as written by the reference 3D Gaussian Splatting trainer (`x y z f_dc_* opacity scale_* rot_*`). Higher-order SH is ignored; strokes use the base colour. Plain coloured point clouds also load, as small round splats.
 - **.splat**: the 32-byte-per-splat format from antimatter15/splat, and Polycam's, which puts a 64-byte header (`splat`, a version, the count and the bounds) before the same rows.
