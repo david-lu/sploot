@@ -462,6 +462,50 @@ async function check(page, url) {
       ctx.drawImage(image, 0, 0, 640, 400);
       return ctx.getImageData(0, 0, 640, 400).data;
     }
+    // Two nearly identical views used to put opposite ends of the same
+    // brush on the left. Check the actual mark on both renderers.
+    for (const gpu of [false, true]) {
+      const test = new SplootViewer({
+        webgpu: gpu ? await requestWebGPU() : undefined, sort: 'gpu', pixelRatio: 1, grain: 0, background: '#000',
+      });
+      if (gpu && test.backend !== 'webgpu') throw Error('Missing WebGPU for camera checks');
+      const scene = (...scales) => test.setSplats({
+        count: 1, positions: new Float32Array(3), rotations: Float32Array.of(1, 0, 0, 0),
+        scales: Float32Array.from(scales), colors: Uint8Array.of(255, 255, 255, 255),
+      }, { fit: false });
+      const frame = (yaw, x = 0, z = 1) => {
+        test.controls.set({ distance: 1, pitch: 0, yaw, fov: Math.PI / 2, target: [-x, 0, z - 1] });
+        return pixels(test);
+      };
+      const red = (rgba, x = 320) => rgba[(200 * 640 + x) * 4];
+      try {
+        await scene(.45, .022, .01);
+        test.setBrush({ shape: 'oil', rules: [], thinning: 0, tip: { sizeJitter: 0, angleJitter: 0, sampleColor: 0 } });
+        const a = await frame(1.4242), b = await frame(1.4246);
+        let change = 0, paint = 0;
+        for (let j = 0; j < a.length; j += 4) {
+          change += Math.abs(a[j] - b[j]);
+          paint += a[j] + b[j];
+        }
+        if (!paint || change > paint * .05) throw Error('Brush flipped during a tiny turn');
+
+        test.setMode('splat');
+        await scene(.01, .01, .01);
+        const near = red(await frame(0, 0, .021));
+        if (near < 110 || near > 145) throw Error('Missing near-plane fade');
+        test.renderer.setDetailSplats(Uint16Array.of(0));
+        for (const w of [.1, .5, .9]) {
+          test.renderer.setDetailWeights(Float32Array.of(w, 1 - w));
+          if (Math.abs(red(await frame(0)) - w * 255) > 20) throw Error('Missing distance-detail fade');
+        }
+        await scene(.63, .63, .63);
+        const inside = red(await frame(0, 4.799), 632), outside = red(await frame(0, 4.801), 632);
+        if (inside < 15 || Math.abs(inside - outside) > 3) throw Error('Visible edge of large splat disappeared');
+      } finally {
+        test.dispose();
+        test.canvas.remove();
+      }
+    }
     // Exercise a native layer before any splats exist, then between strokes.
     const module = d.createShaderModule({
       code: `

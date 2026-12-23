@@ -316,6 +316,13 @@ vec3 gaussColor(vec2 ndc) {
 }
 float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
 
+// Orient a brush with an axis that has two equally valid directions. The
+// projection is unchanged when the axis flips. Keeping part of the original
+// direction avoids a sudden reversal as it crosses perpendicular.
+vec2 followAxis(vec2 dir, vec2 axis, float amount) {
+  return normalize(mix(dir, dot(dir, axis) * axis, amount));
+}
+
 // Thinning: a splat enlarged to a stroke much bigger than itself is kept
 // with probability ~ uThin⁻¹ × (its own area / the stroke's area). Instead of
 // a hard cut (strokes blinking in and out while zooming), a stroke fades in
@@ -424,10 +431,10 @@ void main() {
   vec3 p = uintBitsToFloat(t0.xyz);
   vec4 cam = uView * vec4(p, 1.0);
   vec4 clip = uProj * cam;
-  // Coarse cull on the centre; emit() culls on the stroke's full extent.
-  float lim = 3.0 * clip.w;
-  if (clip.w <= 0.0 || clip.z < -clip.w || clip.z > clip.w ||
-      clip.x < -lim || clip.x > lim || clip.y < -lim || clip.y > lim) { cull(); return; }
+  // A large ellipse can still cover the screen with its centre well
+  // outside it. Ease out the coarse cull before testing the footprint in emit().
+  float offset = max(abs(clip.x), abs(clip.y));
+  if (clip.w <= 0.0 || clip.z < -clip.w || clip.z > clip.w || offset >= 3.5 * clip.w) { cull(); return; }
 
   vec4 col = vec4(float(t0.w & 0xffu), float((t0.w >> 8) & 0xffu),
                   float((t0.w >> 16) & 0xffu), float(t0.w >> 24)) / 255.0;
@@ -477,10 +484,11 @@ void main() {
 
   vec4 paint = uPaint[slot];
   vec4 jit = uJitter[slot];
-  float alpha = min(pow(col.a, paint.y) * paint.x, 1.0) * volume * detail;
   // Dissolve strokes approaching the near plane instead of cutting them.
   float near = uProj[3][2] / (uProj[2][2] - 1.0);
-  alpha *= smoothstep(near, near * 20.0, -cam.z);
+  float fade = volume * detail * smoothstep(near, near * 20.0, -cam.z);
+  fade *= 1.0 - smoothstep(2.5 * clip.w, 3.5 * clip.w, offset);
+  float alpha = min(pow(col.a, paint.y) * paint.x, 1.0) * fade;
   if (alpha < 1.0 / 255.0) { cull(); return; }
 
   // Project the 3D covariance to a 2D one in pixels (EWA splatting).
@@ -584,16 +592,25 @@ void main() {
   vec2 minor = vec2(-major.y, major.x);
 
   if (style == 3) {
-    // Reference mode: the plain Gaussian splat, 3 sigma quad, original colour.
+    // Reference mode keeps the original opacity, with camera fades but
+    // without the brush opacity curve or extra stroke occlusion.
     float s1 = min(3.0 * sqrt(l1), 1024.0);
     float s2 = min(3.0 * sqrt(l2), 1024.0);
-    emit(clip, s1 * major, s2 * minor, vec4(col.rgb, col.a * see), col.rgb, 3, vec2(2.0 * s1, 2.0 * s2), 0.0);
+    emit(clip, s1 * major, s2 * minor, vec4(col.rgb, col.a * see * fade), col.rgb, 3, vec2(2.0 * s1, 2.0 * s2), 0.0);
     return;
   }
+
+  // Give each brush a fixed direction in the splat's own shape. Its
+  // covariance favours long axes and leaves round marks free to vary.
+  vec3 rw = vec3(rnd(i, 0u), rnd(i, 1u), rnd(i, 2u)) * 2.0 - 1.0;
+  vec2 anchor = (T * (Vrk * rw)).xy;
+  vec2 rd = dot(anchor, anchor) > 1e-30 ? normalize(anchor) : vec2(1.0, 0.0);
+  float aniso = smoothstep(1.15, 1.8, sqrt(l1 / l2));
 
   if (style == 4) {
     // Watercolour splotch: the splat's own ellipse, spread a little wider.
     float spread = uTip[slot].x * 1.15 * exp2(jit.x * (rnd(i, 4u) * 2.0 - 1.0) * 0.5);
+    major = followAxis(rd, major, aniso * 0.85);
     float wa = uTip[slot].z + (rnd(i, 3u) * 2.0 - 1.0) * jit.y;
     major = vec2(cos(wa) * major.x - sin(wa) * major.y, sin(wa) * major.x + cos(wa) * major.y);
     minor = vec2(-major.y, major.x);
@@ -612,17 +629,12 @@ void main() {
     return;
   }
 
-  // Round splats have no stable major axis, so they get a fixed random
-  // world-space direction that stays put as the camera moves.
-  vec3 rw = vec3(rnd(i, 0u), rnd(i, 1u), rnd(i, 2u)) * 2.0 - 1.0;
-  vec2 rd = (T * rw).xy;
-  rd = dot(rd, rd) > 1e-12 ? normalize(rd) : vec2(1.0, 0.0);
-  // Where the picture has an edge (a trunk against the ground, say), they
+  // Where the picture has an edge (a trunk against the ground, say), round splats
   // follow it instead, like a painter's strokes along a form: the direction
   // across the Gaussian render's brightness gradient at the splat's scale.
   // A random direction would cross the edge and stick out past it.
   // (Not for scanned brushes, which are sized and turned by the splat alone.)
-  if (uOcclude == 1 && style < 6) {
+  if (uOcclude == 1 && style < 6 && aniso < 1.0) {
     vec2 c = clip.xy / clip.w;
     vec2 k = 2.0 / uViewport;
     float gap = max(sqrt(l1), uViewport.x / uDepthSize.x);
@@ -633,13 +645,10 @@ void main() {
     float edge = smoothstep(0.04, 0.15, length(grad));
     if (edge > 0.0) {
       vec2 along = normalize(vec2(-grad.y, grad.x));
-      if (dot(along, rd) < 0.0) along = -along;
-      rd = normalize(mix(rd, along, edge) + vec2(1e-5, 0.0));
+      rd = followAxis(rd, along, 0.75 * edge * (1.0 - aniso));
     }
   }
-  if (dot(rd, major) < 0.0) major = -major;
-  float aniso = smoothstep(1.15, 1.8, sqrt(l1 / l2));
-  vec2 dir = normalize(mix(rd, major, aniso));
+  vec2 dir = followAxis(rd, major, aniso * 0.85);
 
   // The crosshatch brush lays round splats' strokes at 45° on screen.
   vec2 hatchDir = vec2(0.70710678);
@@ -653,7 +662,7 @@ void main() {
   bool onScreen = lock > 0.999;
   vec2 fixedDir = vec2(cos(tip.z), sin(tip.z));
   dir = vec2(cos(tip.z) * dir.x - sin(tip.z) * dir.y, sin(tip.z) * dir.x + cos(tip.z) * dir.y);
-  if (style == 15 && onScreen) dir = fixedDir;
+  if (onScreen) dir = fixedDir;
   else if (lock > 0.0) {
     float turn = atan(dir.x * fixedDir.y - dir.y * fixedDir.x, dot(dir, fixedDir));
     // A sampled tip has a definite top and bottom. Lock over the full
