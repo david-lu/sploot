@@ -1,5 +1,5 @@
-import type { SplootViewer } from '../src';
-import { applyViewParam } from './camera-ui';
+import type { OrbitState, SplootViewer } from '../src';
+import { applyViewParam, viewParam } from './camera-ui';
 import { processingOptions, type cleanupSettings } from './cleanup-ui';
 import { openSource, sourceName, type Source } from './open-scene';
 import { defaultLook } from './presets';
@@ -8,7 +8,7 @@ import { decodeLook, merge } from './share';
 import type { buildVisualPanel } from './visual-panel';
 
 type Selection = { sample: SceneInfo } | { own: string | File };
-type Initial = { lod: number; cam: string | null; shared: boolean };
+type Initial = { up: string | null; lod: number; cam: string | null; shared: boolean };
 type Scene = {
   selection: Selection;
   source: Source;
@@ -23,6 +23,7 @@ interface Options {
   settings: ReturnType<typeof cleanupSettings>;
   scenes: SceneInfo[];
   reloadOnFlip?: boolean;
+  view?: () => 'first' | 'third';
   start(name: string): void;
   progress?(name: string, loaded: number, total: number): void;
   ready(): void;
@@ -43,7 +44,7 @@ export function sceneSession(options: Options) {
   const flip = picker.flip;
   let active: Scene | undefined;
   let request: AbortController | undefined;
-  let homeFov = viewer.controls.fov;
+  let home: (OrbitState & { fov: number }) | undefined;
   let manualDown = true;
 
   function writeSource(q: URLSearchParams) {
@@ -51,27 +52,36 @@ export function sceneSession(options: Options) {
     if (!active) return false;
     const { selection, down, lod } = active;
     if ('sample' in selection) q.set('scene', selection.sample.id);
-    else if (typeof selection.own === 'string') {
-      q.set('url', selection.own);
-      if (!down) q.set('up', 'y');
-    } else return false;
+    else if (typeof selection.own === 'string') q.set('url', selection.own);
+    else return false;
+    if (!down) q.set('up', 'y');
+    else if (active.source.up === 'y') q.set('up', '-y');
     if (lod !== undefined) q.set('lod', String(lod));
     return true;
   }
 
-  function resetView() {
-    viewer.controls.set({ fov: homeFov, roll: 0 });
-    if (active?.source.camera) viewer.controls.set(active.source.camera);
-    else viewer.fit();
+  function writeView(q: URLSearchParams) {
+    const withScene = writeSource(q);
+    q.set('cam', viewParam(viewer));
+    if (viewer.mode === 'splat') q.set('mode', 'splat');
+    else q.delete('mode');
+    if (options.view?.() === 'first') q.set('view', 'first');
+    else q.delete('view');
+    return withScene;
   }
 
-  async function resolve(selection: Selection, signal: AbortSignal): Promise<Scene> {
+  function resetView() {
+    if (home) viewer.controls.set(home);
+  }
+
+  async function resolve(selection: Selection, signal: AbortSignal, initial?: Initial): Promise<Scene> {
     const source: Source = 'sample' in selection ? {
       src: selection.sample.url, name: selection.sample.title, camera: selection.sample.camera,
       fov: (selection.sample.fov ?? 50) * Math.PI / 180, up: '-y', background: null,
     } : await openSource(selection.own, viewer.canvas.clientWidth / Math.max(viewer.canvas.clientHeight, 1), signal);
     signal.throwIfAborted();
-    const down = source.up ? source.up === '-y' : manualDown;
+    const up = initial?.up === 'y' || initial?.up === '-y' ? initial.up : source.up;
+    const down = up ? up === '-y' : manualDown;
     return { source, selection, down, levels: null };
   }
 
@@ -85,7 +95,7 @@ export function sceneSession(options: Options) {
     flip.disabled = true;
     options.start(name);
     try {
-      const scene = reload ?? await resolve(selection, signal);
+      const scene = reload ?? await resolve(selection, signal, initial);
       signal.throwIfAborted();
       const { source, down } = scene;
       const look = !reload && sc?.look && !initial?.shared ? await decodeLook(sc.look) : null;
@@ -108,6 +118,7 @@ export function sceneSession(options: Options) {
       });
       signal.throwIfAborted();
 
+      if (reload && active?.down !== down) manualDown = down;
       active = scene;
       if (sc) picker.select(sc.id);
       else picker.own(source.name);
@@ -123,11 +134,14 @@ export function sceneSession(options: Options) {
       }
       if (fit) {
         if (source.fov) viewer.controls.fov = source.fov;
-        homeFov = viewer.controls.fov;
         viewer.fit();
-        viewer.controls.set({ ...source.camera, roll: 0 });
-        viewer.targetScene();
-        viewer.controls.speed = viewer.suggestedSpeed();
+        viewer.controls.set({ roll: 0, ...source.camera });
+        const depth = viewer.sceneDepth();
+        viewer.targetScene(undefined, depth);
+        viewer.controls.speed = viewer.suggestedSpeed(depth);
+        // Save the fitted starting pose, including any corrected orbit target,
+        // before applying a link's camera. Level changes keep the same home.
+        home = { ...viewer.controls.state, fov: viewer.controls.fov };
       }
       const cam = initial?.cam;
       if (cam) applyViewParam(viewer, cam);
@@ -157,25 +171,23 @@ export function sceneSession(options: Options) {
 
   flip.onchange = () => {
     if (!active) return;
-    manualDown = flip.checked;
     if (options.reloadOnFlip) {
-      void select(active.selection, undefined, { ...active, down: manualDown });
+      void select(active.selection, undefined, { ...active, down: flip.checked });
     } else {
-      active.down = manualDown;
+      active.down = manualDown = flip.checked;
       viewer.controls.up = manualDown ? [0, -1, 0] : [0, 1, 0];
       viewer.fit();
     }
   };
 
   return {
-    el: picker.el, resetView, writeSource,
+    el: picker.el, resetView, writeSource, writeView,
     get name() { return active?.source.name; },
-    get shareable() { return !!active && ('sample' in active.selection || typeof active.selection.own === 'string'); },
     open: (own: string | File) => select({ own }),
     initial(params: URLSearchParams, fallback: string, shared: boolean) {
       const url = params.get('url');
       if (url) manualDown = params.get('up') !== 'y';
-      const initial = { cam: params.get('cam'), lod: params.has('lod') ? Number(params.get('lod')) : -1, shared };
+      const initial = { up: params.get('up'), cam: params.get('cam'), lod: params.has('lod') ? Number(params.get('lod')) : -1, shared };
       return select(url ? { own: url } : { sample: sample(params.get('scene') ?? fallback) }, initial);
     },
   };

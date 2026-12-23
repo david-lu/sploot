@@ -20,7 +20,7 @@ import { dynamicsKnobs } from './dynamics';
 import { defaultSplatStyle, splatStyle, type FillSplats, type OutlineSplats, type PseudoSplatStyle, type SplatKnobs } from './splats';
 import { USER, presetLook } from '../../demo/presets';
 import { decodeLook, readLook, writeLook } from '../../demo/share';
-import { buildCameraUI, viewParam } from '../../demo/camera-ui';
+import { buildCameraUI } from '../../demo/camera-ui';
 import { linked, openLink, shareState as monetShareState } from './share';
 
 // The sploot demo's sample scenes (all Y-down), with its thumbnails (served
@@ -84,6 +84,7 @@ let cleanup!: ReturnType<typeof settings.build>;
 const panel = buildVisualPanel({
   viewer,
   renderer,
+  shareLink,
   controls: $('controls'),
   modeButtons: [...document.querySelectorAll<HTMLButtonElement>('#mode button')],
   fps: frameRate(viewer, $('stage'), () => [{ name: 'character (animation, bones)', ms: viewer.characterMs }]),
@@ -103,7 +104,7 @@ const panel = buildVisualPanel({
       const mine = st.monet && typeof st.monet === 'object' ? st.monet : {};
       if (JSON.stringify(mine) === JSON.stringify(monetShareState())) return;
       void (async () => {
-        const u = new URL(await shareLink());
+        const u = new URL((await shareLink()).url);
         await writeLook(u, { ...panel.shareState(), monet: mine as Record<string, never> });
         location.assign(u.href);
       })();
@@ -752,7 +753,7 @@ stageEl.classList.toggle('holding', !viewer.viewSettled);
 // or ?url=), for a reload or the Camera menu's link.
 const status = statusLine(viewer, $('status'));
 const session = sceneSession({
-  viewer, panel, settings, scenes, reloadOnFlip: true,
+  viewer, panel, settings, scenes, reloadOnFlip: true, view: () => viewer.view,
   start(name) {
     sceneTitle = name;
     status.message('');
@@ -789,7 +790,7 @@ stage.addEventListener('drop', (e) => {
 // The demo's Camera menu, at the bottom left: Walk or Fly (flying with
 // physics: walls stop you, no falling), how dragging goes, the lens, the
 // move speed (flying) and where the camera is.
-const cameraUI = buildCameraUI(viewer, $('camera-panel'), el, session.resetView, openSections.Camera ?? false, (on) => rememberOpen('Camera', on));
+const cameraUI = buildCameraUI(viewer, $('camera-panel'), el, session, openSections.Camera ?? false, (on) => rememberOpen('Camera', on));
 // Monet's own under its bar: first or third person, physics, the collision
 // shown, and the keys.
 $('camera-panel').append($('view-bar'), $('keys'));
@@ -856,22 +857,17 @@ panelEl.addEventListener('pointerup', () => setTimeout(() => {
 panelEl.addEventListener('change', (e) => { if (e.target instanceof HTMLSelectElement) e.target.blur(); });
 
 // --- Share: a link to this scene, from here, with every setting (see share.ts).
-async function shareLink() {
-  const u = new URL(location.pathname, location.origin);
-  const q = u.searchParams;
-  session.writeSource(q);
-  if (viewer.view === 'first') q.set('view', 'first');
-  if (viewer.mode === 'splat') q.set('mode', 'splat');
-  q.set('cam', viewParam(viewer));
+async function shareLink(u = new URL(location.pathname, location.origin)): Promise<{ url: string; withScene: boolean }> {
+  const withScene = session.writeView(u.searchParams);
   await writeLook(u, { ...panel.shareState(), monet: monetShareState() });
-  return u.href;
+  return { url: u.href, withScene };
 }
 $('share').onclick = async () => {
-  const url = await shareLink();
+  const { url, withScene } = await shareLink();
   let copied = true;
   try { await navigator.clipboard.writeText(url); } catch { copied = false; }
   if (!copied) history.replaceState(null, '', url);
-  const without = session.shareable ? '' : ' (without your file: it can\'t go in a link)';
+  const without = withScene ? '' : ' (without your file: it can\'t go in a link)';
   showToast((copied ? 'Link copied: this scene, from here, with every setting' : 'The link\'s in the address bar') + without, 3000);
 };
 

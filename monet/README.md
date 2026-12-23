@@ -8,7 +8,7 @@ npm install
 npm run dev          # http://localhost:5180
 ```
 
-To try WebGPU, open [monet with WebGPU](http://localhost:5180/?backend=webgpu) or choose **Rendering → Renderer → WebGPU**. Switching reloads the page. WebGL2 remains the default and fallback. WebGPU sorts the scene, places the character's parts, and draws her skin, outlines, shadow and optional pseudo-splats on the GPU. See [sploot's WebGPU notes](../README.md#webgpu) for the benchmark and shader build.
+To try WebGPU, open [monet with WebGPU](http://localhost:5180/?backend=webgpu) or choose **Rendering → Renderer → WebGPU**. Switching reloads the page and keeps your current sample or URL, camera, first or third person view and shareable settings. Reopen local files after switching. WebGL2 remains the default and fallback. WebGPU sorts the scene, places the character's parts, and draws her skin, outlines, shadow and optional pseudo-splats on the GPU. See [sploot's WebGPU notes](../README.md#webgpu) for the benchmark and shader build.
 
 It uses sploot's source directly: `sploot` is aliased to `../src/index.ts` (in `vite.config.ts` and `tsconfig.json`), so changes to sploot show up here as you make them. `npm run typecheck` checks it.
 

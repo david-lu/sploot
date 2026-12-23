@@ -47,6 +47,20 @@ async function check(page, base) {
     document.querySelector('#stage').dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true }));
   }, { name, bytes: [...bytes] });
 
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async url => { window.copied = url; } } });
+  });
+  const copy = async selector => {
+    await page.evaluate(selector => {
+      window.copied = null;
+      document.querySelector(selector).click();
+    }, selector);
+    await page.waitForFunction(() => window.copied);
+    return new URL(await page.evaluate(() => window.copied)).searchParams;
+  };
+  const cameraLink = '#camera-panel button[title^="A link"]';
+  const pose = () => page.evaluate(() => ({ ...viewer.controls.state, fov: viewer.controls.fov }));
+
   // Stop exactly one job at dispatch. Let the new selection settle first.
   async function hold(stage) {
     await page.evaluate(stage => {
@@ -106,6 +120,12 @@ async function check(page, base) {
     assert.equal(await release(), 'AbortError');
     assert.deepEqual(await colour(), [245, 30, 30]);
   }
+
+  // A file has no shareable URL. A view link must never silently reopen
+  // the URL from before the file was dropped.
+  const local = await copy(cameraLink);
+  for (const key of ['url', 'scene', 'lod', 'up']) assert.equal(local.has(key), false);
+  assert.ok(local.get('cam'));
 
   // Finish an obsolete rule count after the next edit has updated the
   // panel. Older results must never overwrite newer percentages.
@@ -220,17 +240,32 @@ async function check(page, base) {
   assert.equal(manifests, 1);
   assert.equal(await levels.first().getAttribute('aria-checked'), 'true');
   assert.equal(await page.evaluate(() => viewer.raw.count), 2);
+  const home = await pose();
   const yaw = await page.evaluate(() => { viewer.controls.turn(1.25, .1); return viewer.controls.yaw; });
   await levels.last().click();
   await page.waitForFunction(() => document.querySelector('.lod-chip:last-child')?.ariaChecked === 'true');
   assert.equal(manifests, 2);
   assert.equal(await page.evaluate(() => viewer.raw.count), 1);
   assert.equal(await page.evaluate(() => viewer.controls.yaw), yaw);
+  // Copy after switching scenes, changing detail and turning the camera.
+  // Both buttons must describe the same active scene and the same view.
+  const monet = await page.evaluate(() => 'view' in viewer);
+  if (monet) await page.evaluate(() => document.querySelector('[data-view=third]').click());
+  const view = await copy(cameraLink);
+  const share = await copy('#share');
+  for (const params of [view, share]) {
+    assert.equal(params.get('url'), base + '/levels/lod-meta.json');
+    assert.equal(params.get('up'), 'y');
+    assert.equal(params.get('lod'), '1');
+    assert.equal(params.get('mode'), 'splat');
+    if (monet) assert.equal(params.has('view'), false);
+    assert.equal(params.get('cam'), share.get('cam'));
+  }
   await page.evaluate(() => {
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async url => { window.copied = url; } } });
-    document.getElementById('share').click();
+    viewer.controls.set({ roll: .3, fov: 1.5, target: [3,4,5], distance: 10 });
+    document.querySelector('#camera-panel button[title^="Back to"]').click();
   });
-  await page.waitForFunction(() => window.copied);
-  assert.equal(new URL(await page.evaluate(() => window.copied)).searchParams.get('lod'), '1');
+  assert.deepEqual(await pose(), home);
+
   assert.deepEqual(errors, []);
 }

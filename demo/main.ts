@@ -1,7 +1,7 @@
 import { requestWebGPU, SplootViewer } from '../src';
 import { sceneSession } from './scene-session';
 import { sampleScenes } from './scenes';
-import { buildCameraUI, viewParam } from './camera-ui';
+import { buildCameraUI } from './camera-ui';
 import { decodeLook, readLook, writeLook } from './share';
 import { USER, presetLook } from './presets';
 import { cleanupSettings } from './cleanup-ui';
@@ -102,6 +102,7 @@ let cleanup!: ReturnType<typeof settings.build>;
 const panel = buildVisualPanel({
   viewer,
   renderer,
+  shareLink,
   controls: controlsEl,
   modeButtons: [...document.querySelectorAll<HTMLButtonElement>('#mode button')],
   fps,
@@ -131,7 +132,7 @@ const session = sceneSession({
   },
 });
 document.getElementById('scene-slot')!.replaceWith(session.el);
-const cameraUI = buildCameraUI(viewer, document.getElementById('camera-panel')!, el, session.resetView, openSections.Camera ?? false, (on) => rememberOpen('Camera', on));
+const cameraUI = buildCameraUI(viewer, document.getElementById('camera-panel')!, el, session, openSections.Camera ?? false, (on) => rememberOpen('Camera', on));
 panel.section('Stats', false, false).append(settings.stats);
 // Opened with a preset of yours: its look too (but ?simplify= and ?smooth= win).
 if (start.value.startsWith(USER)) {
@@ -171,12 +172,8 @@ stage.addEventListener('drop', (e) => {
 // (the panel's shareState, see visual-panel.ts).
 
 /** A link to this scene, from this view, with every setting: false if the scene is a file of yours (the link has the rest). */
-async function shareLink(): Promise<{ url: string; withScene: boolean }> {
-  const u = new URL(location.pathname, location.origin);
-  const q = u.searchParams;
-  const withScene = session.writeSource(q);
-  if (viewer.mode === 'splat') q.set('mode', 'splat');
-  q.set('cam', viewParam(viewer));
+async function shareLink(u = new URL(location.pathname, location.origin)): Promise<{ url: string; withScene: boolean }> {
+  const withScene = session.writeView(u.searchParams);
   await writeLook(u, panel.shareState());
   return { url: u.href, withScene };
 }

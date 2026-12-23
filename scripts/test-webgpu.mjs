@@ -45,13 +45,37 @@ async function startup(page, url) {
   };
   await page.goto(scene);
   await checkRenderer('WebGPU');
+  // Open a different scene without editing the address bar. Switch twice
+  // and verify the actual camera and brush on each fresh renderer.
+  await page.route(url + 'next.splat', route => route.fulfill({ contentType: 'application/octet-stream', body: splat }));
+  await page.locator('.scene-card').click();
+  await page.locator('.scene-url').fill(url + 'next.splat');
+  await page.locator('.scene-url').press('Enter');
+  await page.waitForFunction(() => document.querySelector('.scene-title')?.textContent === 'next.splat');
+  await page.evaluate(() => {
+    viewer.controls.turn(.73, -.23, .15);
+    viewer.setBrush({ maxLength: 117 });
+  });
+  const checkView = async () => {
+    assert.equal(await page.locator('.scene-card .scene-title').textContent(), 'next.splat');
+    const [yaw, pitch, roll, brush] = await page.evaluate(() => {
+      const c = viewer.controls;
+      return [c.yaw, c.pitch, c.roll, viewer.brush.maxLength];
+    });
+    assert.ok(Math.abs(yaw - .73) < .001 && Math.abs(pitch + .23) < .001 && Math.abs(roll - .15) < .001);
+    assert.equal(brush, 117);
+    assert.ok(new URL(page.url()).hash.startsWith('#look='));
+    assert.equal(new URL(page.url()).searchParams.has('look'), false);
+  };
   await page.locator('summary').filter({ hasText: /^Rendering$/ }).click();
   await renderer.getByText('WebGL2').click();
   await page.waitForURL(u => u.searchParams.get('backend') === 'webgl2');
   await checkRenderer('WebGL2');
+  await checkView();
   await renderer.getByText('WebGPU').click();
   await page.waitForURL(u => !u.searchParams.has('backend'));
   await checkRenderer('WebGPU');
+  await checkView();
 
   // The API can be present even when the browser cannot provide a device.
   await page.addInitScript(() => { navigator.gpu.requestAdapter = async () => null; });
@@ -59,6 +83,28 @@ async function startup(page, url) {
   await checkRenderer('WebGL2');
   assert.ok(await renderer.getByText('WebGPU').isDisabled());
   console.log('Sploot WebGPU default, manual switching and WebGL2 fallback passed');
+}
+
+async function switchMonet(page, url) {
+  const row = Buffer.alloc(32);
+  for (const offset of [12, 16, 20]) row.writeFloatLE(.1, offset);
+  row.set([240, 80, 30, 255, 255, 128, 128, 128], 24);
+  await page.route(url + 'monet.splat', r => r.fulfill({ contentType: 'application/octet-stream', body: row }));
+  await page.goto(url + '?url=/monet.splat&up=y');
+  await page.waitForFunction(() => window.viewer?.splatCount && viewer.ready);
+  await page.evaluate(() => {
+    viewer.view = 'first';
+    viewer.setMode('splat');
+    viewer.controls.turn(-.45, .16);
+    viewer.setBrush({ minWidth: 3.5 });
+    document.querySelector('[aria-label="Renderer"] button:last-child').click();
+  });
+  await page.waitForURL(u => u.searchParams.get('backend') === 'webgpu');
+  await page.waitForFunction(() => window.viewer?.splatCount && viewer.ready);
+  assert.deepEqual(await page.evaluate(() => [
+    viewer.backend, viewer.view, viewer.mode, viewer.controls.up[1], Math.round(viewer.controls.yaw * 100), viewer.brush.minWidth,
+  ]), ['webgpu', 'first', 'splat', 1, -45, 3.5]);
+  console.log('Monet renderer switch kept the scene, camera and brush');
 }
 
 async function blockWebGL(page) {
@@ -693,6 +739,7 @@ try {
   await run('.', native);
   await run('.', check);
   await run('monet', character);
+  await run('monet', switchMonet);
   if (process.argv.includes('--benchmark'))
     for (const scene of ['ginkgo', 'utrecht', 'cyborg']) {
       for (const backend of ['webgl2', 'webgpu'])

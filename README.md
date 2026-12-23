@@ -19,7 +19,7 @@ npm install
 npm run dev
 ```
 
-Use **Rendering → Renderer** or add `?backend=webgl2` or `?backend=webgpu` to the URL. Switching reloads the page, so save any edits first. WebGPU requires localhost or HTTPS. [Monet](monet/) and the `SplootViewer` constructor still default to WebGL2.
+Use **Rendering → Renderer** or add `?backend=webgl2` or `?backend=webgpu` to the URL. Switching reloads the page. For a sample or URL, the viewer keeps the current scene, detail level, camera and shareable settings. Reopen local scene and sky files after switching. WebGPU requires localhost or HTTPS. [Monet](monet/) and the `SplootViewer` constructor still default to WebGL2.
 
 ### WebGPU
 

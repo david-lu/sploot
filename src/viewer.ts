@@ -1027,8 +1027,7 @@ export class SplootViewer {
    * just in front of the eye (SuperSplat's fly cameras put it 0.0001 away)
    * makes them crawl and turning orbit nothing. Returns whether it moved.
    */
-  targetScene(share = 0.01): boolean {
-    const depth = this.sceneDepth();
+  targetScene(share = 0.01, depth = this.sceneDepth()): boolean {
     const c = this.controls;
     if (!depth || c.distance >= depth * share) return false;
     const e = c.eye(), t = c.target, n = c.distance;
@@ -1047,8 +1046,7 @@ export class SplootViewer {
    * `moveSpeed`). A target just in front of the eye is better moved out
    * first (see `targetScene`).
    */
-  suggestedSpeed(): number {
-    const depth = this.sceneDepth();
+  suggestedSpeed(depth = this.sceneDepth()): number {
     if (!depth) return 1;
     return Math.min(Math.max((0.5 * depth) / this.controls.distance, 0.1), 100);
   }

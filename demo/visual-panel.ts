@@ -92,6 +92,8 @@ const defaultRender: ShareRender = {
 export interface VisualPanelOptions {
   viewer: SplootViewer;
   renderer: ReturnType<typeof rendererChoice>;
+  /** Carry the active scene and view across a renderer reload. */
+  shareLink(url: URL): Promise<{ url: string; withScene: boolean }>;
   /** Where the sections go, in order. */
   controls: HTMLElement;
   /** The render mode toggle's buttons (each with data-mode "splat" or "sploot"). */
@@ -581,20 +583,41 @@ export function buildVisualPanel(o: VisualPanelOptions) {
     const button = el('button', { type: 'button', role: 'radio', textContent: rendererNames[backend],
       disabled: backend === 'webgpu' && unavailable });
     button.setAttribute('aria-checked', String(viewer.backend === backend));
-    button.onclick = () => {
-      if (viewer.backend === backend) return;
-      const url = new URL(location.href);
-      if (backend === o.renderer.defaultBackend) url.searchParams.delete('backend');
-      else url.searchParams.set('backend', backend);
-      location.assign(url);
+    button.onclick = async () => {
+      if (viewer.backend === backend || button.disabled) return;
+      button.disabled = true;
+      try {
+        let url = new URL(location.href);
+        if (viewer.splatCount) {
+          const link = await o.shareLink(new URL(url));
+          if (link.withScene) {
+            url = new URL(link.url);
+            // Keep the edited look on the client during the reload, even
+            // when it is small enough to fit in an ordinary share link.
+            const look = url.searchParams.get('look');
+            if (look) {
+              url.searchParams.delete('look');
+              url.hash = 'look=' + look;
+            }
+          }
+        }
+        if (backend === o.renderer.defaultBackend) url.searchParams.delete('backend');
+        else url.searchParams.set('backend', backend);
+        location.assign(url);
+      } catch (error) {
+        button.disabled = false;
+        console.warn('Could not preserve the current view', error);
+        rendererNote.textContent = 'Could not save the view for reload. Export your settings before refreshing.';
+      }
     };
     return button;
   });
+  const rendererNote = el('div', { className: 'hint-line', textContent: unavailable ? 'WebGPU unavailable' : 'Switching reloads the page' });
   section('Rendering', false, false).append(
     help(el('div', { className: 'row wide', title: unavailable ? 'WebGPU is unavailable in this browser. Using WebGL2.'
-        : 'Switching renderers reloads the page. Save any edits first. Local files will need reopening.' },
+        : 'Switching reloads the page with your current view and shareable settings. Local files will need reopening.' },
       el('label', { textContent: 'Renderer' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Renderer' }, ...backends))),
-    el('div', { className: 'hint-line', textContent: unavailable ? 'WebGPU unavailable' : 'Switching reloads the page' }),
+    rendererNote,
     help(el('div', { className: 'row wide', title: 'Render fewer pixels and scale the picture up: much faster on big or high-DPI screens, a little softer. Brush sizes follow, so the painting keeps its look.' },
       el('label', { textContent: 'Resolution' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Resolution' }, ...scaleButtons))),
     scaleNote,
