@@ -889,7 +889,8 @@ function buildBackgroundUI(viewer: SplootViewer, params: URLSearchParams, div: H
   type SceneSky = ShareSky;
   const SKY_KEY = 'sploot.scene-skies';
   const stored = (): Record<string, SceneSky> => { try { return JSON.parse(localStorage.getItem(SKY_KEY) ?? '{}'); } catch { return {}; } };
-  const fileSkies = new Map<string, { file: File; exposure: number; rotation: number }>();
+  type FileSky = { kind: 'file'; file: File; exposure: number; rotation: number };
+  const fileSkies = new Map<string, FileSky>();
   let sceneKey = '';
   let loadingScene = false;
   let applying = false;
@@ -904,7 +905,7 @@ function buildBackgroundUI(viewer: SplootViewer, params: URLSearchParams, div: H
     const all = stored();
     fileSkies.delete(sceneKey);
     if (choice === 'hdri' && chosen.src instanceof File) {
-      fileSkies.set(sceneKey, { file: chosen.src, exposure, rotation });
+      fileSkies.set(sceneKey, { kind: 'file', file: chosen.src, exposure, rotation });
       delete all[sceneKey];
     } else if (choice === 'hdri') {
       const id = skies.find((k) => k.url === chosen.src)?.id;
@@ -1020,31 +1021,33 @@ function buildBackgroundUI(viewer: SplootViewer, params: URLSearchParams, div: H
       remember();
       return;
     }
+    const all = stored();
+    // Older versions kept a scene's default background too.
+    if (all[key]?.kind === (hasOwn() ? 'scene' : 'colour')) {
+      delete all[key];
+      try {
+        if (Object.keys(all).length) localStorage.setItem(SKY_KEY, JSON.stringify(all));
+        else localStorage.removeItem(SKY_KEY);
+      } catch { /* private mode */ }
+    }
+    const sky = sharedSky ?? (startSky ? { kind: 'hdri' as const, id: startSky.id, ...viewer.skyOptions } : undefined);
+    sharedSky = undefined;
+    startSky = undefined;
+    applySky(sky ?? fileSkies.get(key) ?? all[key]);
+  };
+  // Restoring a background from a link, settings file or saved scene must
+  // leave the user's saved choice alone.
+  const applySky = (sky?: ShareSky | FileSky) => {
     applying = true;
     try {
-      const file = fileSkies.get(key);
-      let saved: SceneSky | undefined = stored()[key];
-      // Older versions kept a scene's default background too.
-      if (saved && saved.kind === (hasOwn() ? 'scene' : 'colour')) {
-        const all = stored();
-        delete all[key];
-        try {
-          if (Object.keys(all).length) localStorage.setItem(SKY_KEY, JSON.stringify(all));
-          else localStorage.removeItem(SKY_KEY);
-        } catch { /* private mode */ }
-        saved = undefined;
-      }
-      const sky = sharedSky ?? (startSky ? { kind: 'hdri' as const, id: startSky.id, exposure: viewer.skyOptions.exposure, rotation: viewer.skyOptions.rotation } : saved);
-      sharedSky = undefined;
-      startSky = undefined;
       const at = (exposure: number, rotation: number) => {
         viewer.setSkyOptions({ exposure, rotation });
         exposureIn.set(exposure);
         rotationIn.set(rotation);
       };
-      if (file) {
-        at(file.exposure, file.rotation);
-        setSkyFrom(file.file);
+      if (sky?.kind === 'file') {
+        at(sky.exposure, sky.rotation);
+        setSkyFrom(sky.file);
       } else if (sky?.kind === 'hdri' && skies.some((k) => k.id === sky.id)) {
         const k = skies.find((x) => x.id === sky.id)!;
         at(sky.exposure, sky.rotation);
@@ -1075,7 +1078,12 @@ function buildBackgroundUI(viewer: SplootViewer, params: URLSearchParams, div: H
     setSkyFrom: (src: string | File | null, label?: string) => { picked = true; return setSkyFrom(src, label); },
     applySceneSky,
     /** Another scene starts loading: a background picked from now on is for it (see applySceneSky). */
-    sceneLoading: (pending: boolean) => { loadingScene = pending; picked = false; },
+    sceneLoading: (pending: boolean) => {
+      // A failed or superseded selection also retires its pending link settings.
+      if (loadingScene) sharedSky = startSky = undefined;
+      loadingScene = pending;
+      picked = false;
+    },
     /** Offers the scene's own sky (for scenes that have one) and shows which background is on. */
     refresh: showChoice,
     /** The background now, for a share link; null for an imported sky file. */
@@ -1085,8 +1093,11 @@ function buildBackgroundUI(viewer: SplootViewer, params: URLSearchParams, div: H
       const id = chosen.src instanceof File ? undefined : skies.find((k) => k.url === chosen.src)?.id;
       return id ? { kind: 'hdri', id, ...viewer.skyOptions } : null;
     },
-    /** A share link's background, for the next scene to load. */
-    share: (s: ShareSky) => { sharedSky = s; },
+    /** Links arrive before the scene. A settings file can arrive after it. */
+    share: (s: ShareSky) => {
+      if (loadingScene || !sceneKey) sharedSky = s;
+      else applySky(s);
+    },
   };
 }
 

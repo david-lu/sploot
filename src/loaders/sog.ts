@@ -74,24 +74,29 @@ export async function loadSogUrl(url: string, opts: SogOptions = {}): Promise<Sp
       // A browser may expose navigator.gpu without a usable adapter.
     }
   }
+  // Even a single meta.json fetches five textures in parallel. If one
+  // fails, stop its siblings before they can report progress over the error.
+  const controller = new AbortController();
+  const signal = opts.signal ? AbortSignal.any([opts.signal, controller.signal]) : controller.signal;
   try {
-    return await loadScene(url, opts, device);
+    return await loadScene(url, opts, signal, device);
   } finally {
+    controller.abort();
     if (!opts.device) device?.destroy();
   }
 }
 
-async function loadScene(url: string, opts: SogOptions, device?: GPUDevice | null): Promise<SplatData> {
+async function loadScene(url: string, opts: SogOptions, signal: AbortSignal, device?: GPUDevice | null): Promise<SplatData> {
   const progress = new Progress(opts.onProgress);
-  const json = (await (await get(url, opts.signal)).json()) as SogMeta | LodMeta;
+  const json = (await (await get(url, signal)).json()) as SogMeta | LodMeta;
   if (!('filenames' in json)) {
     const data = allocate(json.count, opts.capacity);
-    await decodePart(url, json, data, 0, progress, device, opts.signal);
+    await decodePart(url, json, data, 0, progress, device, signal);
     return data;
   }
 
   const lod = opts.lod ?? pickLevel(json.counts, opts.maxSplats ?? 1.5e6);
-  if (lod < 0 || lod >= json.lodLevels) throw new Error(`sploot: no LOD ${lod} (0-${json.lodLevels - 1})`);
+  if (!Number.isInteger(lod) || lod < 0 || lod >= json.lodLevels) throw new Error(`sploot: no LOD ${lod} (0-${json.lodLevels - 1})`);
   const files = new Set<number>();
   const walk = (n: LodNode) => {
     const l = n.lods?.[lod];
@@ -109,8 +114,6 @@ async function loadScene(url: string, opts: SogOptions, device?: GPUDevice | nul
   // its final slice. The sky is last regardless of network completion order.
   const urls = names.map(name => new URL(name, base).href);
   const manifests = new Array<SogMeta>(urls.length);
-  const controller = new AbortController();
-  const signal = opts.signal ? AbortSignal.any([opts.signal, controller.signal]) : controller.signal;
   // Five image decoders per part. Share the three slots with the environment.
   async function eachPart(job: (index: number) => Promise<void>) {
     let next = 0;
@@ -122,24 +125,20 @@ async function loadScene(url: string, opts: SogOptions, device?: GPUDevice | nul
     }));
     signal.throwIfAborted();
   }
-  try {
-    await eachPart(async i => {
-      manifests[i] = await (await get(urls[i], signal)).json();
-    });
-    let count = 0;
-    const offsets = manifests.map(part => {
-      if (!Number.isSafeInteger(part.count) || part.count < 0) throw new Error('sploot: invalid SOG part count');
-      const start = count;
-      count += part.count;
-      return start;
-    });
-    const data = allocate(count, opts.capacity);
-    await eachPart(i => decodePart(urls[i], manifests[i], data, offsets[i], progress, device, signal));
-    if (names.length > files.size) data.environment = manifests[files.size].count;
-    return data;
-  } finally {
-    controller.abort();
-  }
+  await eachPart(async i => {
+    manifests[i] = await (await get(urls[i], signal)).json();
+  });
+  let count = 0;
+  const offsets = manifests.map(part => {
+    if (!Number.isSafeInteger(part.count) || part.count < 0) throw new Error('sploot: invalid SOG part count');
+    const start = count;
+    count += part.count;
+    return start;
+  });
+  const data = allocate(count, opts.capacity);
+  await eachPart(i => decodePart(urls[i], manifests[i], data, offsets[i], progress, device, signal));
+  if (names.length > files.size) data.environment = manifests[files.size].count;
+  return data;
 }
 
 function pickLevel(counts: number[], max: number) {
@@ -283,6 +282,7 @@ async function fetchPixels(url: string, progress: Progress, device?: GPUDevice |
     let loaded = 0;
     for (;;) {
       const { done, value } = await reader.read();
+      signal?.throwIfAborted();
       if (done) break;
       chunks.push(value);
       loaded += value.byteLength;

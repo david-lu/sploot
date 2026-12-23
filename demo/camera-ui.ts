@@ -36,7 +36,8 @@ export function applyViewParam(viewer: SplootViewer, p: string) {
  * Fly that opens upward into the rest (how dragging and moving go, the lens,
  * and where the camera is and how it's turned, as numbers that follow it).
  */
-export function buildCameraUI(viewer: SplootViewer, panel: HTMLElement, el: El, resetView: () => void,
+export function buildCameraUI(viewer: SplootViewer, panel: HTMLElement, el: El,
+  scene: { resetView(): void; writeView(params: URLSearchParams): boolean },
   open: boolean, onToggle: (open: boolean) => void) {
   const c = viewer.controls;
   const body = el('div', { className: 'cam-body', id: 'camera-body' });
@@ -142,17 +143,17 @@ export function buildCameraUI(viewer: SplootViewer, panel: HTMLElement, el: El, 
 
   // --- Actions.
   const reset = el('button', { type: 'button', className: 'small-button', textContent: 'Reset view', title: 'Back to the scene\'s starting view' });
-  reset.onclick = () => resetView();
+  reset.onclick = () => scene.resetView();
   const copy = el('button', { type: 'button', className: 'small-button', textContent: 'Copy link to view', title: 'A link that opens this scene from exactly here' });
   copy.onclick = async () => {
     const url = new URL(location.href);
-    url.searchParams.set('cam', viewParam(viewer));
+    const withScene = scene.writeView(url.searchParams);
     history.replaceState(null, '', url);
     try {
       await navigator.clipboard.writeText(url.href);
-      copy.textContent = 'Copied';
+      copy.textContent = withScene ? 'Copied' : 'Copied without scene';
     } catch {
-      copy.textContent = 'In the address bar';
+      copy.textContent = withScene ? 'In the address bar' : 'View only in address bar';
     }
     setTimeout(() => (copy.textContent = 'Copy link to view'), 1500);
   };

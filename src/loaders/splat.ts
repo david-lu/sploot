@@ -11,10 +11,14 @@ import type { SplatData } from '../types';
 export function parseSplat(buffer: ArrayBuffer): SplatData {
   const ROW = 32;
   const u = new Uint8Array(buffer);
-  const polycam = buffer.byteLength >= 64 && String.fromCharCode(...u.subarray(0, 5)) === 'splat';
+  const polycam = String.fromCharCode(...u.subarray(0, 5)) === 'splat';
   const start = polycam ? 64 : 0;
-  const fits = Math.floor((buffer.byteLength - start) / ROW);
-  const count = polycam ? Math.min(new DataView(buffer).getUint32(6, true), fits) : fits;
+  if (buffer.byteLength < start) throw new Error('sploot: Polycam header is cut short');
+  // Raw files contain only complete rows. Polycam may append SH data after
+  // its declared rows, but all of those rows must be present.
+  const count = polycam ? new DataView(buffer).getUint32(6, true) : buffer.byteLength / ROW;
+  if (!count) throw new Error('sploot: empty .splat file');
+  if (!Number.isInteger(count) || start + count * ROW > buffer.byteLength) throw new Error('sploot: .splat file is cut short');
   const f = new Float32Array(buffer, start, count * 8);
 
   const positions = new Float32Array(count * 3);
