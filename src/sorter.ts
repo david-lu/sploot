@@ -54,6 +54,13 @@ function workerMain() {
       positions = msg.positions;
       count = msg.count;
       back = msg.back ?? null;
+      // Cleanup returns flags even when every splat is in front. A common
+      // layer bit cannot affect sort order, so skip it on every camera turn.
+      if (back) {
+        let i = 0;
+        while (i < count && !back[i]) i++;
+        if (i === count) back = null;
+      }
       detail = msg.detail ?? null;
       center = msg.center ?? [0, 0, 0];
       coreRadius = msg.coreRadius ?? 0;
@@ -90,14 +97,20 @@ function workerMain() {
     const rows: number[] = [];
     const step = near || include || back ? block : count;
     for (let first = 0, row = 0; first < count; first += step, row++) {
+      let allFront = false;
       if (near) {
         const p = row * 6, box = bounds!;
         const x = box[p], y = box[p + 1], z = box[p + 2];
         const rx = box[p + 3], ry = box[p + 4], rz = box[p + 5];
         // Project the whole box, using the widest part of the expanded
         // frustum over its depth range. Keep grazing rows for the exact test.
-        const d = ax*x + ay*y + az*z + aw + Math.abs(ax)*rx + Math.abs(ay)*ry + Math.abs(az)*rz;
+        const centre = ax*x + ay*y + az*z + aw;
+        const radius = Math.abs(ax)*rx + Math.abs(ay)*ry + Math.abs(az)*rz;
+        const d = centre + radius;
         const m = near.margin + 1e-6 * Math.max(1, Math.abs(d), Math.abs(x), Math.abs(y), Math.abs(z));
+        // Only omit the eye-plane test when the nearest corner is
+        // safely in front, including the rounding allowance above.
+        allFront = near.margin >= 0 && centre - radius > m;
         if (d < -m ||
             Math.abs(bx*x + by*y + bz*z + bw) > Math.max(0, d)*near.tx + m + Math.abs(bx)*rx + Math.abs(by)*ry + Math.abs(bz)*rz ||
             Math.abs(cx*x + cy*y + cz*z + cw) > Math.max(0, d)*near.ty + m + Math.abs(cx)*rx + Math.abs(cy)*ry + Math.abs(cz)*rz) continue;
@@ -110,13 +123,21 @@ function workerMain() {
         }
         const px = positions[i * 3], py = positions[i * 3 + 1], pz = positions[i * 3 + 2];
         const d = ax * px + ay * py + az * pz + aw;
-        if (back && back[i] && d < coreNear) continue;
+        // Convert each comparison to a 0/1 mask with unary +. Testing
+        // all planes together avoids a branch per plane on mixed rows.
+        const isBack = back ? +!!back[i] : 0;
+        if (back && (isBack & +(d < coreNear))) continue;
         if (near) {
           const m = near.margin, x = bx * px + by * py + bz * pz + bw, y = cx * px + cy * py + cz * pz + cw;
-          if (d < -m || Math.abs(x) > Math.max(d, 0) * near.tx + m || Math.abs(y) > Math.max(d, 0) * near.ty + m) continue;
+          if (allFront) {
+            if (Math.abs(x) > d * near.tx + m || Math.abs(y) > d * near.ty + m) continue;
+          } else {
+            const z = Math.max(d, 0);
+            if (+(d < -m) | +(Math.abs(x) > z * near.tx + m) | +(Math.abs(y) > z * near.ty + m)) continue;
+          }
         }
         // (The back layer sorts first, whatever its depth: not at the end with these.)
-        if (d <= 0 && !(back && back[i])) behind++;
+        behind += +(d <= 0) & (1 - isBack);
         // The range is taken from the stored (float32) depths: from the
         // unrounded ones, the farthest splat could round past the max, its key
         // wrap around, and it would be drawn last, on top of everything.

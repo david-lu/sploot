@@ -1,6 +1,6 @@
 import type { PackedSplats } from '../pack';
 import { RANK_TABLE, type Layer } from '../layers';
-import { rankTable, strokeFeatures, type FrameParams } from '../renderer';
+import { GaussianCache, rankTable, strokeFeatures, type FrameParams } from '../renderer';
 import type { BrushSettings } from '../types';
 import type { SkyImage } from '../sky';
 import { brushTips, type BrushTips } from '../brushes/packing';
@@ -56,7 +56,8 @@ export class WebGPURenderer {
   private drawCount = 0;
   private seen = false;
   private covarianceRows = 0;
-  private gaussianKey?: (number | Uint8Array | undefined)[];
+  private gaussians = new GaussianCache();
+  get needsSettling() { return this.drawCount > 0 && this.seen; }
   private swap = 0;
   private frame = 0;
 
@@ -105,16 +106,16 @@ export class WebGPURenderer {
     this.textures.lutSize = lut ? size : 0;
   }
   setDetailSplats(ids: Uint16Array | null) {
-    this.gaussianKey = undefined;
+    this.gaussians.invalidate();
     this.detail = !!ids;
     this.textures.detail('uDetail', ids);
   }
   setDetailWeights(w: Float32Array) {
-    this.gaussianKey = undefined;
+    this.gaussians.invalidate();
     this.textures.detail('uDetailW', w);
   }
   setSplats(packed: PackedSplats, count: number, back?: Uint8Array | null) {
-    this.gaussianKey = undefined;
+    this.gaussians.invalidate();
     this.dabs?.dispose();
     this.dabs = undefined;
     this.sort?.dispose();
@@ -152,12 +153,12 @@ export class WebGPURenderer {
     return n > 0 && n <= this.maxSplats;
   }
   sortOnGPU(view: Float32Array, layers: SortLayers) {
-    this.gaussianKey = undefined;
+    this.gaussians.invalidate();
     this.pending = { view, layers };
     this.drawCount = this.count;
   }
   setOrder(indices: Uint32Array) {
-    this.gaussianKey = undefined;
+    this.gaussians.invalidate();
     if (!this.sort) return;
     this.pending = null;
     this.sortedView = null;
@@ -174,25 +175,6 @@ export class WebGPURenderer {
     bind(pass);
     pass.draw(3);
     pass.end();
-  }
-
-  // Stroke animation and occlusion history change without affecting the
-  // Gaussian image. Snapshot the matrix values since callers may mutate
-  // them in place. A live shadow map can change even with a fixed camera.
-  private reuseGaussians(f: FrameParams, tips: BrushTips, underpaint: boolean) {
-    const prev = this.gaussianKey;
-    if (f.castShadow || f.seeThrough) {
-      this.gaussianKey = undefined;
-      return false;
-    }
-    const b = f.brush;
-    const key = [
-      ...f.view, ...f.proj, f.width, f.height, f.pxScale,
-      tips.tip[0], tips.tip[1], Math.max(b.minWidth, b.maxWidth), b.maxLength,
-      f.volumetric?.data, f.volumetric?.scale, +underpaint, +this.gaussiansFrontToBack, +this.sortLayered,
-    ];
-    this.gaussianKey = key;
-    return !!prev && key.every((x, i) => x === prev[i]);
   }
 
   private gaussian(
@@ -252,13 +234,17 @@ export class WebGPURenderer {
     res.uDepth = targets[0].view;
     res.uGauss = targets[1].view;
     values.uDepthSize = [w, h];
-    if (f.ao && f.ao.radius > 0 && f.ao.strength > 0) {
+    const ao = f.ao && f.ao.radius > 0 && f.ao.strength > 0 ? f.ao : null;
+    const reuseAO = this.gaussians.reuseAO(reuse, ao?.radius);
+    if (ao) {
       const a = p.target('ao', w, h, 'r8unorm'),
         b = p.target('ao blur', w, h, 'r8unorm');
-      p.screen('ao', a, { uInvFocal: [1 / f.proj[0], 1 / f.proj[5]], uRadius: f.ao.radius, uSize: [w, h] }, res);
-      p.screen('aoBlur', b, {}, { ...res, uAO: a.view });
+      if (!reuseAO) {
+        p.screen('ao', a, { uInvFocal: [1 / f.proj[0], 1 / f.proj[5]], uRadius: ao.radius, uSize: [w, h] }, res);
+        p.screen('aoBlur', b, {}, { ...res, uAO: a.view });
+      }
       res.uAO = b.view;
-      values.uAOStrength = Math.min(1, f.ao.strength);
+      values.uAOStrength = Math.min(1, ao.strength);
     }
     return targets[2]?.view;
   }
@@ -283,8 +269,8 @@ export class WebGPURenderer {
     const underpaint = gaps && !!f.fill?.backfill;
     const gaussian = sampling || underpaint;
     // Unused targets are released on submit, so reuse only consecutive frames.
-    if (!order || !gaussian) this.gaussianKey = undefined;
-    const reuse = !!order && gaussian && this.reuseGaussians(f, tips, underpaint);
+    if (!order || !gaussian) this.gaussians.invalidate();
+    const reuse = !!order && gaussian && this.gaussians.reuse(f, tips, underpaint, this.gaussiansFrontToBack, this.sortLayered);
     // The interleaved character benefits from more frequent opaque marks.
     // For plain scenes four passes save full-screen reads and writes.
     const batches = marks ? (parts.length ? 8 : 4) : 1;

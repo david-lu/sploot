@@ -550,6 +550,23 @@ async function check(page, url) {
       viewer.setAmbientOcclusion({ strength: 0.3, radius: 0.05 });
     }
     checks.fill = await delta();
+    // Strength is applied to the cached shading. Turning AO off releases
+    // its targets, so switching it back on must compute them again.
+    const screen = pipeline.screen;
+    let aoPasses = 0;
+    pipeline.screen = function (name, ...args) {
+      if (name === 'ao') aoPasses++;
+      return screen.call(this, name, ...args);
+    };
+    v.setAmbientOcclusion({ strength: .6 });
+    await pixels(v);
+    if (aoPasses) throw Error('AO strength change repeated the depth sampling pass');
+    v.setAmbientOcclusion({ strength: 0 });
+    await pixels(v);
+    v.setAmbientOcclusion({ strength: .3 });
+    await pixels(v);
+    pipeline.screen = screen;
+    if (aoPasses !== 1) throw Error('Missing AO after enabling it again');
     for (const viewer of [ref, v]) {
       viewer.setFill({ gaps: 33, enclosedOnly: false, backgroundBlend: 0, backfill: false });
       viewer.frontToBack = true;

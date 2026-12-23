@@ -1297,7 +1297,6 @@ export class SplootViewer {
     // Strokes' occlusion eases over ~90 ms (see FrameParams.settle), so draw on
     // for half a second after a change; a still render (snapshot) takes it as is.
     const settle = still ? 1 : 1 - Math.exp(-Math.min(elapsed, 100) / 90);
-    if (changed && !still) this.settleUntil = now + 500;
     this.lastFrame = now;
 
     const { width, height } = this.canvas;
@@ -1344,6 +1343,10 @@ export class SplootViewer {
       seeThrough: this.seeThrough,
       castShadow: this.castShadow,
     });
+    // Plain splats and strokes without history need no extra half-second
+    // of identical frames. Fades and animation request their own redraws.
+    if (!this.renderer.needsSettling || still) this.settleUntil = -Infinity;
+    else if (changed) this.settleUntil = now + 500;
     this.afterDraw(now);
     this.onDraw?.(now);
     return true;

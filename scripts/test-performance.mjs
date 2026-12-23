@@ -123,6 +123,15 @@ try {
       sorter.sort(new Float32Array([sign,0,0,0, 0,1,0,0, 0,0,sign,0, 0,0,0,1]), { tx: 1, ty: 1, margin: .1 });
     });
     const turns = [await turn(1), await turn(-1)];
+    // Keep depth ties stable. A back-layer centre just behind the eye
+    // sorts first with its layer and never counts towards the hidden tail.
+    const mixed = new Float32Array([0,0,-1, 0,0,1, 0,0,.25, 0,0,-2, 2,0,-1, 0,0,-1, 0,0,0, 0,0,.4]);
+    sorter.setPositions(mixed, 8, { back: new Uint8Array([0,0,255,1,0,0,0,1]), center: [0,0,0], coreRadius: .3 });
+    const clipped = await new Promise(resolve => {
+      sorter.onSorted = (ids, behind) => resolve({ ids, behind });
+      sorter.sort(new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]), { tx: 1, ty: 1, margin: .5 });
+    });
+    if (clipped.ids.join() !== '3,2,0,5,6' || clipped.behind !== 1) throw Error('Layer clipping or hidden tail changed');
     sorter.dispose();
 
     // A stationary camera can still need a different CPU order. Switch a
@@ -357,6 +366,47 @@ try {
       }
       metrics.turnMs = +batches.sort((a,b) => a-b)[2].toFixed(2);
     }
+    // A large scene uses depth marks for the Gaussian pass. The next
+    // scene is below that threshold and resizes the colour targets.
+    viewer.sortMode = 'cpu';
+    viewer.setMode('sploot');
+    viewer.setAmbientOcclusion({ strength: .5, radius: .05 });
+    await viewer.setSplats(parseSplat(cube(65536)));
+    await viewer.snapshot();
+    const renderer = viewer.renderer;
+    if (!renderer.depth || renderer.depth.whole) throw Error('Unexpected Gaussian targets');
+    const originalGaussian = renderer.drawOccluders.bind(renderer);
+    const originalAO = renderer.drawAO.bind(renderer);
+    let gaussianPasses = 0, aoPasses = 0;
+    renderer.drawOccluders = (...args) => { gaussianPasses++; originalGaussian(...args); };
+    renderer.drawAO = (...args) => { aoPasses++; originalAO(...args); };
+    const redraw = () => { viewer.invalidate(); viewer.draw(performance.now(), true); };
+    redraw();
+    if (gaussianPasses || aoPasses) throw Error('Recomputed unchanged Gaussian image or AO');
+    viewer.setAmbientOcclusion({ radius: .1 });
+    redraw();
+    if (gaussianPasses || aoPasses !== 1) throw Error('AO radius did not refresh just the shading');
+    viewer.controls.set({ roll: .2 });
+    redraw();
+    if (gaussianPasses !== 1 || aoPasses !== 2) throw Error('Camera roll reused stale depth');
+    renderer.drawOccluders = originalGaussian;
+    renderer.drawAO = originalAO;
+    await viewer.setSplats(dot);
+    viewer.canvas.height += 16;
+    await viewer.snapshot();
+    if (gl.getError() !== gl.NO_ERROR) throw Error('WebGL error after switching scenes and resizing');
+    viewer.setFill({ gaps: 8, backfill: true });
+    redraw();
+    if (!renderer.depth.whole) throw Error('Missing backfill colour');
+    viewer.setFill({ gaps: 0, backfill: false });
+    redraw();
+    if (renderer.depth.whole || gl.getError() !== gl.NO_ERROR) throw Error('Backfill target was not released');
+
+    // No temporal colour or occlusion history in plain splat mode.
+    viewer.setMode('splat');
+    const idle = performance.now() + 1000;
+    if (!viewer.draw(idle, false) || viewer.draw(idle + 17, false)) throw Error('Plain splats kept redrawing');
+
     // Simulate a 60 Hz screen with deliberately sparse animation draws.
     // Once settling finishes, four idle refreshes separate each step.
     viewer.setMode('sploot');

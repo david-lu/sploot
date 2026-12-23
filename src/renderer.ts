@@ -328,6 +328,43 @@ export interface CastShadow {
   bias: number;
 }
 
+/** Both renderers sample the same Gaussian image while strokes animate or
+ * settle. Keep only the inputs to that pass. Snapshot matrix values because
+ * custom cameras can mutate them in place. */
+export class GaussianCache {
+  private key?: (number | Uint8Array | undefined)[];
+  private radius?: number;
+
+  invalidate() {
+    this.key = undefined;
+  }
+
+  reuse(f: FrameParams, tips: BrushTips, underpaint: boolean, frontToBack: boolean, layered: boolean) {
+    const prev = this.key;
+    // A shadow map can change even when the camera stays still.
+    if (f.castShadow || f.seeThrough) {
+      this.invalidate();
+      return false;
+    }
+    const b = f.brush;
+    const key = [
+      ...f.view, ...f.proj, f.width, f.height, f.pxScale,
+      tips.tip[0], tips.tip[1], Math.max(b.minWidth, b.maxWidth), b.maxLength,
+      f.volumetric?.data, f.volumetric?.scale, +underpaint, +frontToBack, +layered,
+    ];
+    this.key = key;
+    return !!prev && key.every((x, i) => x === prev[i]);
+  }
+
+  // AO depends on the depth image and radius. Strength is applied later.
+  // Record disabled frames too, as WebGPU releases unused targets.
+  reuseAO(reusedDepth: boolean, radius?: number) {
+    const prev = this.radius;
+    this.radius = radius;
+    return reusedDepth && radius !== undefined && prev === radius;
+  }
+}
+
 export class StrokeRenderer {
   readonly gl: WebGL2RenderingContext;
   /** GPU time per pass (off by default; see GpuTimer). */
@@ -351,8 +388,9 @@ export class StrokeRenderer {
   private gapProgs: Record<'seed' | 'flood' | 'far' | 'mask' | 'near' | 'reachInit' | 'reach' | 'composite', ReturnType<typeof link>> | null = null;
   private gap: GapBuffers | null = null;
   private occlude: ReturnType<typeof link>;
+  private gaussians = new GaussianCache();
   /** Low-resolution Gaussian render: depth moments and colour (see occludeVert). */
-  private depth: (Target & { color: WebGLTexture; whole: WebGLTexture }) | null = null;
+  private depth: (Target & { color: WebGLTexture; whole: WebGLTexture | null }) | null = null;
   /** Float render targets with blending, needed for the occluder pass. */
   private canOcclude: boolean;
   /** Float textures can be filtered (smooth occluder lookups). */
@@ -366,6 +404,8 @@ export class StrokeRenderer {
   private seenTex: [WebGLTexture, WebGLTexture];
   /** Last frame's seenTex holds values for the current splats. */
   private seenValid = false;
+  /** Whether the last frame used temporal smoothing of colour or visibility. */
+  get needsSettling() { return this.drawCount > 0 && this.seenValid; }
   private fbo: WebGLFramebuffer;
   private rows = 0;
   /** 256² random values for the fragment shader's noise. */
@@ -664,6 +704,7 @@ export class StrokeRenderer {
    * null turns it off. Weights then come from `setDetailWeights`.
    */
   setDetailSplats(splat: Uint16Array | null) {
+    this.gaussians.invalidate();
     const gl = this.gl;
     if (!splat) {
       if (this.detailTex) gl.deleteTexture(this.detailTex);
@@ -682,6 +723,7 @@ export class StrokeRenderer {
 
   /** Each region's weight for each set this frame (`2 × region + set`; see detail.ts). */
   setDetailWeights(w: Float32Array) {
+    this.gaussians.invalidate();
     const gl = this.gl;
     this.detailWTex ??= nearestTexture(gl);
     gl.bindTexture(gl.TEXTURE_2D, this.detailWTex);
@@ -810,6 +852,7 @@ export class StrokeRenderer {
   }
 
   setOrder(indices: Uint32Array, behind = 0, ranges: number[] | null = null) {
+    this.gaussians.invalidate();
     this.projectionRows = ranges;
     const gl = this.gl;
     const n = Math.min(indices.length, this.count);
@@ -842,6 +885,7 @@ export class StrokeRenderer {
    * in place of a `setOrder` from the worker. `layers` as for `DepthSorter`.
    */
   sortOnGPU(view: Float32Array, layers: { center: [number, number, number]; coreRadius: number } | null) {
+    this.gaussians.invalidate();
     if (!this.count) return;
     this.gpuSorter ??= new GpuSorter(this.gl, (vs, fs) => link(this.gl, vs, fs));
     this.timer.begin('sort (GPU)');
@@ -1079,13 +1123,15 @@ export class StrokeRenderer {
     const gapPx = Math.min((f.fill?.gaps ?? 0) * f.pxScale, 512);
     // Gap filling underpaints holes from the Gaussian render (see gapCompositeFrag).
     const backfill = !!f.fill?.backfill && this.canOcclude && this.drawCount > 0 && gapPx >= 2 && f.brush.shape !== 'splat';
-    if (occlude || backfill) {
+    const reuse = (occlude || backfill) && this.gaussians.reuse(f, tips, backfill, this.gaussiansFrontToBack, this.sortLayered);
+    const reuseAO = this.gaussians.reuseAO(reuse, ao ? f.ao!.radius : undefined);
+    if ((occlude || backfill) && !reuse) {
       // One low-resolution Gaussian render serves all of these: named for those on.
       const uses = [f.occlusion && 'occlusion', sample && 'colour sampling', ao && 'crease shading', backfill && 'backfill'].filter(Boolean);
       this.timer.begin(`gaussians (${uses.join(', ')})`);
-      this.drawOccluders(f, tips);
+      this.drawOccluders(f, tips, backfill);
     }
-    if (ao) {
+    if (ao && !reuseAO) {
       this.timer.begin('ao');
       this.drawAO(f);
     }
@@ -1856,16 +1902,26 @@ export class StrokeRenderer {
   }
 
   /** The Gaussian render's opacity and depth moments at low resolution (see occludeVert). */
-  private drawOccluders(f: FrameParams, tips: BrushTips) {
+  private drawOccluders(f: FrameParams, tips: BrushTips, backfill: boolean) {
     const gl = this.gl;
     const w = Math.max(1, Math.round((f.width / f.pxScale) * OCCLUDE_SCALE));
     const h = Math.max(1, Math.round((f.height / f.pxScale) * OCCLUDE_SCALE));
-    if (!this.depth || this.depth.w !== w || this.depth.h !== h) {
-      const d = this.depth ?? { fbo: gl.createFramebuffer()!, tex: gl.createTexture()!, color: gl.createTexture()!, whole: gl.createTexture()!, w, h };
-      d.w = w;
-      d.h = h;
+    if (!this.depth || this.depth.w !== w || this.depth.h !== h || backfill !== !!this.depth.whole) {
+      const d = this.depth ?? { fbo: gl.createFramebuffer()!, tex: gl.createTexture()!, color: gl.createTexture()!, whole: null, w, h };
       gl.bindFramebuffer(gl.FRAMEBUFFER, d.fbo);
-      [d.tex, d.color, d.whole].forEach((t, k) => {
+      // The previous frame's depth buffer can have a different size.
+      // Detach before the colour clear, even if this frame needs no marks.
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, null);
+      // Only the gap filler reads the unfaded colour. Avoid a third
+      // RGBA32F texture and its blend traffic when backfill is off.
+      if (backfill) d.whole ??= gl.createTexture()!;
+      else if (d.whole) {
+        gl.deleteTexture(d.whole);
+        d.whole = null;
+      }
+      const targets = d.whole ? [d.tex, d.color, d.whole] : [d.tex, d.color];
+      targets.forEach((t, k) => {
+        if (k < 2 && this.depth && d.w === w && d.h === h) return;
         gl.bindTexture(gl.TEXTURE_2D, t);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, w, h, 0, gl.RGBA, gl.FLOAT, null);
         // Pass 1 reads these between pixels: filtered, a splat's colour and
@@ -1878,7 +1934,9 @@ export class StrokeRenderer {
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
         gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + k, gl.TEXTURE_2D, t, 0);
       });
-      gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1, gl.COLOR_ATTACHMENT2]);
+      gl.drawBuffers(targets.map((_, i) => gl.COLOR_ATTACHMENT0 + i));
+      d.w = w;
+      d.h = h;
       this.depth = d;
     }
     const d = this.depth;
