@@ -47,6 +47,13 @@ export const fmt = (n: number) => (Number.isInteger(n) || Math.abs(n) >= 100 ? n
 
 const rendererNames = { webgl2: 'WebGL2', webgpu: 'WebGPU' };
 
+/** Keep startup, fallback detection and the renderer switch on the same URL policy. */
+export function rendererChoice(params: URLSearchParams, defaultBackend: SplootViewer['backend']) {
+  const value = params.get('backend');
+  const requested = value === 'webgl2' || value === 'webgpu' ? value : defaultBackend;
+  return { requested, defaultBackend };
+}
+
 // A row with a ? button, its note from the row's (or checkbox's) tooltip.
 const help = (node: HTMLElement) => withHelpButton(node);
 
@@ -84,6 +91,7 @@ const defaultRender: ShareRender = {
 
 export interface VisualPanelOptions {
   viewer: SplootViewer;
+  renderer: ReturnType<typeof rendererChoice>;
   /** Where the sections go, in order. */
   controls: HTMLElement;
   /** The render mode toggle's buttons (each with data-mode "splat" or "sploot"). */
@@ -559,7 +567,7 @@ export function buildVisualPanel(o: VisualPanelOptions) {
       detailOn, 'Draw distance')),
     detailRows,
   ];
-  const unavailable = !navigator.gpu || (params.get('backend') === 'webgpu' && viewer.backend !== 'webgpu');
+  const unavailable = !navigator.gpu || (o.renderer.requested === 'webgpu' && viewer.backend !== 'webgpu');
   const backends = (['webgl2', 'webgpu'] as const).map((backend) => {
     const button = el('button', { type: 'button', role: 'radio', textContent: rendererNames[backend],
       disabled: backend === 'webgpu' && unavailable });
@@ -567,8 +575,8 @@ export function buildVisualPanel(o: VisualPanelOptions) {
     button.onclick = () => {
       if (viewer.backend === backend) return;
       const url = new URL(location.href);
-      if (backend === 'webgpu') url.searchParams.set('backend', backend);
-      else url.searchParams.delete('backend');
+      if (backend === o.renderer.defaultBackend) url.searchParams.delete('backend');
+      else url.searchParams.set('backend', backend);
       location.assign(url);
     };
     return button;

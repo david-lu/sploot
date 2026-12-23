@@ -10,7 +10,7 @@ Each splat is projected exactly as in a regular 3DGS renderer (3D covariance →
 - **Mixed media**: a list of **brush rules** picks each splat's brush from its 3D elongation, opacity or colour, first match wins, e.g. pencil for splats longer than 10:1, then oil for ones over 5:2 that are more than half opaque, then a default brush for the rest. By default the faintest splats (opacity < 0.2) aren't painted, needles longer than about 19:1 become **pencil** lines, faint ones (opacity < 0.37) grainy **watercolour**, the most needle-like 30% charcoal-grained **dry-brush streaks** (`dry`), the roundest 30% round **blots** (`dab`), and the rest loaded **oil** strokes. Everything a rule looks at is fixed per splat, so a splat keeps its brush as the camera moves.
 - **Opacity and colour from the Gaussian render**: each stroke is as opaque as the plain Gaussian render shows its splat (its opacity times what the surfaces in front of it let through), and takes some of the render's colour there (`sampleColor`). Both come from a few samples of a low-resolution Gaussian render, and both ease from frame to frame over about 90 ms: unsmoothed, splats on or just behind a surface (a forest floor behind trunks, say) tip between hidden and shown as the camera moves, and whole strokes flicker. The viewer draws on for half a second after a change so they settle; snapshots take them as they are. Occlusion is off by default (`occlusion: true` turns it on); `colorSampling: false` turns colour sampling off (see Performance).
 
-It uses WebGL2 by default, with an optional WebGPU renderer. Both can sort back-to-front on the GPU or in a Web Worker. The one small runtime dependency, [fzstd](https://github.com/101arrowz/fzstd), loads only to open a version 4 `.spz`.
+The [Sploot demo](https://www.gsploot.com/) tries WebGPU first and falls back to WebGL2 if it can't acquire a WebGPU device. Both renderers can sort back-to-front on the GPU or in a Web Worker. The one small runtime dependency, [fzstd](https://github.com/101arrowz/fzstd), loads only to open a version 4 `.spz`.
 
 ## Quick start
 
@@ -19,7 +19,7 @@ npm install
 npm run dev
 ```
 
-In both sploot and [monet](monet/), open **Rendering → Renderer → WebGPU** or add `?backend=webgpu` to the URL. Switching reloads the page, so save any edits first. Use localhost or HTTPS. The page falls back to WebGL2 if it can't acquire a WebGPU device.
+Use **Rendering → Renderer** or add `?backend=webgl2` or `?backend=webgpu` to the URL. Switching reloads the page, so save any edits first. WebGPU requires localhost or HTTPS. [Monet](monet/) and the `SplootViewer` constructor still default to WebGL2.
 
 ### WebGPU
 

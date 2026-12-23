@@ -7,7 +7,7 @@ import { USER, presetLook } from './presets';
 import { cleanupSettings } from './cleanup-ui';
 import { viewerFullscreen, screenshotButton, statusLine } from './stage-buttons';
 import { togglePopup } from './popup';
-import { buildVisualPanel, dockPanel, el, frameRate, isSkyFile, openSections, rememberOpen, startPreset } from './visual-panel';
+import { buildVisualPanel, dockPanel, el, frameRate, isSkyFile, openSections, rememberOpen, rendererChoice, startPreset } from './visual-panel';
 
 const stage = document.getElementById('stage')!;
 const statusEl = document.getElementById('status')!;
@@ -20,10 +20,11 @@ const look = readLook(new URL(location.href));
 const shared = look ? await decodeLook(look) : null;
 
 const start = startPreset(params.get('preset'));
+const renderer = rendererChoice(params, 'webgpu');
 
 const viewer = new SplootViewer({
   container: stage,
-  webgpu: params.get('backend') === 'webgpu' ? await requestWebGPU() : null,
+  webgpu: renderer.requested === 'webgpu' ? await requestWebGPU() : null,
   brush: start.brush,
   mode: params.get('mode') === 'splat' ? 'splat' : 'sploot',
 });
@@ -100,6 +101,7 @@ buildAbout();
 let cleanup!: ReturnType<typeof settings.build>;
 const panel = buildVisualPanel({
   viewer,
+  renderer,
   controls: controlsEl,
   modeButtons: [...document.querySelectorAll<HTMLButtonElement>('#mode button')],
   fps,

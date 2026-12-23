@@ -4,7 +4,7 @@
  */
 import { MonetViewer, defaultShadow, type CameraView, type LoadPart, type MoveKind, type ShadowStyle } from './viewer';
 import { requestWebGPU, CAST_SHADOW_BLENDS, type CastShadowBlend, type ColorEffect } from 'sploot';
-import { buildVisualPanel, dockPanel, el, frameRate, isSkyFile, openSections, rememberOpen, startPreset } from '../../demo/visual-panel';
+import { buildVisualPanel, dockPanel, el, frameRate, isSkyFile, openSections, rememberOpen, rendererChoice, startPreset } from '../../demo/visual-panel';
 import { sceneSession } from '../../demo/scene-session';
 import { sampleScenes } from '../../demo/scenes';
 import { cleanupSettings } from '../../demo/cleanup-ui';
@@ -48,9 +48,10 @@ openLink(shared);
 
 // The starting preset: ?style=, a built-in preset's name or one of yours (user:name).
 const start = startPreset(params.get('style'));
+const renderer = rendererChoice(params, 'webgl2');
 const viewer = new MonetViewer({
   container: $('stage'),
-  webgpu: params.get('backend') === 'webgpu' ? await requestWebGPU() : null,
+  webgpu: renderer.requested === 'webgpu' ? await requestWebGPU() : null,
   brush: start.brush,
   view: params.get('view') === 'first' ? 'first' : 'third',
 });
@@ -82,6 +83,7 @@ const settings = cleanupSettings(viewer, params, () => panel.refresh());
 let cleanup!: ReturnType<typeof settings.build>;
 const panel = buildVisualPanel({
   viewer,
+  renderer,
   controls: $('controls'),
   modeButtons: [...document.querySelectorAll<HTMLButtonElement>('#mode button')],
   fps: frameRate(viewer, $('stage'), () => [{ name: 'character (animation, bones)', ms: viewer.characterMs }]),

@@ -31,6 +31,36 @@ async function run(root, fn) {
   }
 }
 
+async function startup(page, url) {
+  const splat = Buffer.alloc(32);
+  for (const offset of [12, 16, 20]) splat.writeFloatLE(0.1, offset);
+  splat.set([240, 80, 30, 255, 255, 128, 128, 128], 24);
+  await page.route(url + 'test.splat', route => route.fulfill({ contentType: 'application/octet-stream', body: splat }));
+  const scene = url + '?url=/test.splat';
+  const renderer = page.locator('[aria-label="Renderer"]');
+  const checkRenderer = async (expected) => {
+    await page.waitForFunction(() => window.viewer?.splatCount && document.querySelector('#loading').hidden);
+    assert.equal(await page.evaluate(() => viewer.backend), expected.toLowerCase());
+    assert.equal(await renderer.locator('[aria-checked="true"]').textContent(), expected);
+  };
+  await page.goto(scene);
+  await checkRenderer('WebGPU');
+  await page.locator('summary').filter({ hasText: /^Rendering$/ }).click();
+  await renderer.getByText('WebGL2').click();
+  await page.waitForURL(u => u.searchParams.get('backend') === 'webgl2');
+  await checkRenderer('WebGL2');
+  await renderer.getByText('WebGPU').click();
+  await page.waitForURL(u => !u.searchParams.has('backend'));
+  await checkRenderer('WebGPU');
+
+  // The API can be present even when the browser cannot provide a device.
+  await page.addInitScript(() => { navigator.gpu.requestAdapter = async () => null; });
+  await page.reload();
+  await checkRenderer('WebGL2');
+  assert.ok(await renderer.getByText('WebGPU').isDisabled());
+  console.log('Sploot WebGPU default, manual switching and WebGL2 fallback passed');
+}
+
 async function blockWebGL(page) {
   await page.addInitScript(() => {
     window.webglCalls = 0;
@@ -659,6 +689,7 @@ async function benchmark(page, url, scene, backend) {
 }
 
 try {
+  await run('.', startup);
   await run('.', native);
   await run('.', check);
   await run('monet', character);
