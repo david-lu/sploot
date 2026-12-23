@@ -94,6 +94,8 @@ export function sceneSession(options: Options) {
     panel.sceneLoading(!reload);
     flip.disabled = true;
     options.start(name);
+    let progressFrame: number | undefined;
+    let received = 0, size = 0;
     try {
       const scene = reload ?? await resolve(selection, signal, initial);
       signal.throwIfAborted();
@@ -112,9 +114,16 @@ export function sceneSession(options: Options) {
           scene.levels = counts.map((count, i) => ({ count, auto: i === suggested, tooMany: count > max }));
           return scene.lod;
         },
-        onProgress: (loaded, total) => {
-          if (!signal.aborted) options.progress?.(source.name, loaded, total);
-        },
+        // A single frame can receive hundreds of chunks. Only format
+        // and paint the latest progress for this selection.
+        onProgress: options.progress && ((loaded, total) => {
+          received = loaded;
+          size = total;
+          progressFrame ??= requestAnimationFrame(() => {
+            progressFrame = undefined;
+            if (!signal.aborted) options.progress?.(source.name, received, size);
+          });
+        }),
       });
       signal.throwIfAborted();
 
@@ -162,6 +171,7 @@ export function sceneSession(options: Options) {
         options.failed(name, error instanceof Error ? error.message : String(error));
       }
     } finally {
+      if (progressFrame !== undefined) cancelAnimationFrame(progressFrame);
       if (!signal.aborted) {
         flip.disabled = false;
         panel.sceneLoading(false);

@@ -740,8 +740,21 @@ const showLoading = (parts = viewer.loading, ready = viewer.ready) => {
 // MonetViewer.viewSettled), so it's never seen from somewhere it then jumps
 // from; she's put in once all's in.
 const stageEl = $('stage');
+let progressFrame: number | undefined;
 viewer.onLoading = (parts, ready) => {
   stageEl.classList.toggle('holding', !viewer.viewSettled);
+  // Download events can far outpace painting. Read the latest state at
+  // the next frame, but show starts, preparation and failures immediately.
+  const scene = parts.scene;
+  if (scene.state === 'loading' && !scene.note && scene.progress !== 0) {
+    progressFrame ??= requestAnimationFrame(() => {
+      progressFrame = undefined;
+      showLoading();
+    });
+    return;
+  }
+  if (progressFrame !== undefined) cancelAnimationFrame(progressFrame);
+  progressFrame = undefined;
   showLoading(parts, ready);
 };
 stageEl.classList.toggle('holding', !viewer.viewSettled);
