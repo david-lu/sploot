@@ -164,15 +164,14 @@ function classify(
   // Robust centre: per-axis median of a sample.
   const scene = Math.max(0, count - env);
   const step = Math.max(1, Math.floor(scene / 50000));
+  const coords = new Float32Array(Math.ceil(scene / step));
   const med = (axis: number) => {
-    const a: number[] = [];
-    for (let i = 0; i < scene; i += step) a.push(positions[i * 3 + axis]);
-    a.sort((p, q) => p - q);
-    return a[a.length >> 1] ?? 0;
+    for (let i = 0; i < coords.length; i++) coords[i] = positions[i * step * 3 + axis];
+    return coords.sort()[coords.length >> 1] ?? 0;
   };
   const center: [number, number, number] = [med(0), med(1), med(2)];
-  const dist = new Float32Array(count);
-  for (let i = 0; i < count; i++) {
+  const dist = new Float32Array(scene);
+  for (let i = 0; i < scene; i++) {
     dist[i] = Math.hypot(positions[i * 3] - center[0], positions[i * 3 + 1] - center[1], positions[i * 3 + 2] - center[2]);
   }
 
@@ -224,25 +223,13 @@ function classify(
   const K = 8;
   const pal = new Float32Array(K * 3);
   const sample: number[] = [];
-  for (let i = 0; i < count; i++) {
-    // The environment is background whatever its distance (and whether or not `background` is on).
-    if (i >= scene && labels[i]) {
-      labels[i] = BG;
-      nBg++;
-      if (alpha(i) > 0.2 && sample.length < 30000 * 3 && i % 3 === 0) sample.push(colors[i * 4] / 255, colors[i * 4 + 1] / 255, colors[i * 4 + 2] / 255);
-    } else if (env > 0) {
-      // A scene that brings its own environment has its background already:
-      // the rest is all scene, however far it reaches (a long trail, say).
-      continue;
-    } else if (!shell) {
-      continue;
-    } else if (labels[i] && dist[i] > coreRadius && alpha(i) > 0.2) {
-      if (opts.background) { labels[i] = BG; nBg++; }
-      if (sample.length < 30000 * 3 && (i % 3 === 0)) sample.push(colors[i * 4] / 255, colors[i * 4 + 1] / 255, colors[i * 4 + 2] / 255);
-    } else if (labels[i] && dist[i] > coreRadius && opts.background) {
-      labels[i] = BG;
-      nBg++;
-    }
+  const needPalette = opts.bleed > 0;
+  for (let i = env > 0 ? scene : 0; shell && i < count; i++) {
+    if (!labels[i] || (i < scene && !(dist[i] > coreRadius))) continue;
+    // The environment is always background. With one, the entire scene stays in front.
+    if (i >= scene || opts.background) { labels[i] = BG; nBg++; }
+    if (needPalette && sample.length < 30000 * 3 && i % 3 === 0 && alpha(i) > 0.2)
+      sample.push(colors[i * 4] / 255, colors[i * 4 + 1] / 255, colors[i * 4 + 2] / 255);
   }
   const ns = sample.length / 3;
   if (ns >= K) {
@@ -269,7 +256,7 @@ function classify(
     }
   }
 
-  // Grid over the core: per cell, splat count and opacity-weighted colour of solid splats.
+  // Grid over the core for opacity and the weighted colour of solid splats.
   const SOLID = 0.5;
   const cell = coreRadius / 80;
   const G = 1 << 10;
@@ -279,71 +266,95 @@ function classify(
     const iz = Math.floor((z - center[2]) / cell) + (G >> 1);
     return (ix * G + iy) * G + iz;
   };
-  const cells = new Map<number, Float64Array>(); // [count, solidW, r, g, b, mass, id]
-  const cellOf = new Int32Array(count).fill(-1);
-  const cellList: Float64Array[] = [];
-  const cellKeys: number[] = [];
+  const bleedOn = needPalette && ns >= K;
+  const floatersOn = opts.floaters !== 'keep';
+  const cover = floatersOn && (opts.floaterMethod === 'components' || opts.floaterMethod === 'combined');
+  const gridCount = cover || bleedOn ? scene : 0;
+  const cellOf = new Int32Array(gridCount).fill(-1);
   // (Splats past the grid's reach, which only a scene with its own
   // environment keeps in front, are left out of it.)
   const reach = (G >> 1) * cell * 0.95;
   const inGrid = (i: number) => Math.abs(positions[i * 3] - center[0]) < reach &&
     Math.abs(positions[i * 3 + 1] - center[1]) < reach && Math.abs(positions[i * 3 + 2] - center[2]) < reach;
-  const cellAt = (key: number) => {
-    let c = cells.get(key);
-    if (!c) {
-      cells.set(key, (c = new Float64Array(7)));
-      c[6] = cellList.length;
-      cellList.push(c);
-      cellKeys.push(key);
-    }
-    return c;
-  };
-  // A splat's opacity counts in every cell its Gaussian covers (out to COVER
-  // standard deviations, where it's at least 60% of its peak; at most MAXC
-  // cells either side of its centre), not only the one holding its centre: a
-  // wall of a few big splats is as solid as one of many small ones. (Only
-  // the free-pieces search uses it.) Covered cells' opacity is summed in a
-  // hash table of its own first (keys fit 32 bits, unlike a Map's fast ones);
-  // only cells that end up occupied (OCC) become cells.
-  const COVER = 1, MAXC = 8, OCC = 0.5;
-  let covCap = 1 << 16, covUsed = 0;
-  let covKeys = new Int32Array(covCap).fill(-1), covMass = new Float32Array(covCap);
-  const covSlot = (keys: Int32Array, k: number) => {
-    const m = keys.length - 1;
-    let s = Math.imul(k, 0x9e3779b1) >>> 7 & m;
-    while (keys[s] !== k && keys[s] !== -1) s = (s + 1) & m;
+  // Keep the same cell ids from accumulation through the connected-component
+  // and bleed searches. Grow with occupied cells, even for a very dense scene.
+  const slot = (keys: Int32Array, k: number) => {
+    const mask = keys.length - 1;
+    let s = Math.imul(k, 0x9e3779b1) >>> 7 & mask;
+    while (keys[s] !== k && keys[s] !== -1) s = (s + 1) & mask;
     return s;
   };
+  let capacity = 16, cellCount = 0;
+  while (capacity < Math.min(gridCount, 65536)) capacity *= 2;
+  let idKeys = new Int32Array(2 * capacity).fill(-1), idVals = new Int32Array(2 * capacity);
+  let keyAt = new Int32Array(capacity);
+  let mass = new Float64Array(cover ? capacity : 0);
+  // Only sky bleed needs the sum of solid splats' opacity and weighted RGB.
+  let solid = new Float64Array(bleedOn ? capacity * 4 : 0);
+  const grow = (withColour: boolean) => {
+    capacity *= 2;
+    const keys = new Int32Array(capacity);
+    keys.set(keyAt); keyAt = keys;
+    if (cover) {
+      const next = new Float64Array(capacity);
+      next.set(mass); mass = next;
+    }
+    if (withColour) {
+      const next = new Float64Array(capacity * 4);
+      next.set(solid); solid = next;
+    }
+    idKeys = new Int32Array(2 * capacity).fill(-1);
+    idVals = new Int32Array(2 * capacity);
+    for (let c = 0; c < cellCount; c++) {
+      const t = slot(idKeys, keyAt[c]);
+      idKeys[t] = keyAt[c]; idVals[t] = c;
+    }
+  };
+  const idOf = (k: number) => {
+    const t = slot(idKeys, k);
+    return idKeys[t] === k ? idVals[t] : -1;
+  };
+  const cellAt = (k: number, withColour: boolean) => {
+    let t = slot(idKeys, k);
+    if (idKeys[t] === k) return idVals[t];
+    if (cellCount === capacity) { grow(withColour); t = slot(idKeys, k); }
+    const id = cellCount++;
+    keyAt[id] = idKeys[t] = k;
+    idVals[t] = id;
+    return id;
+  };
+  // Count opacity out to one standard deviation beyond the centre cell.
+  // Covered cells with no centre join the grid only at occupancy OCC.
+  const COVER = 1, MAXC = 8, OCC = 0.5;
+  let covCap = cover ? 1 << 16 : 0, covUsed = 0;
+  let covKeys = new Int32Array(covCap).fill(-1), covMass = new Float32Array(covCap);
   const addCover = (k: number, a: number) => {
-    let s = covSlot(covKeys, k);
+    let s = slot(covKeys, k);
     if (covKeys[s] === -1) {
       if (++covUsed > covCap >> 1) {
         const ok = covKeys, om = covMass;
         covCap <<= 1;
         covKeys = new Int32Array(covCap).fill(-1); covMass = new Float32Array(covCap);
-        for (let t = 0; t < ok.length; t++) if (ok[t] !== -1) { const u = covSlot(covKeys, ok[t]); covKeys[u] = ok[t]; covMass[u] = om[t]; }
-        s = covSlot(covKeys, k);
+        for (let t = 0; t < ok.length; t++) if (ok[t] !== -1) { const u = slot(covKeys, ok[t]); covKeys[u] = ok[t]; covMass[u] = om[t]; }
+        s = slot(covKeys, k);
       }
       covKeys[s] = k;
     }
     covMass[s] += a;
   };
-  const cover = opts.floaters !== 'keep' && (opts.floaterMethod === 'components' || opts.floaterMethod === 'combined');
   const half = G >> 1;
   const R = new Float64Array(9);
   const cLo = [0, 0, 0], cHi = [0, 0, 0];
-  for (let i = 0; i < count; i++) {
+  for (let i = 0; i < gridCount; i++) {
     if (labels[i] !== FG || !inGrid(i)) continue;
     const px = positions[i * 3], py = positions[i * 3 + 1], pz = positions[i * 3 + 2];
     const key = keyOf(px, py, pz);
-    const c = cellAt(key);
-    cellOf[i] = c[6];
-    c[0]++;
+    const c = cellOf[i] = cellAt(key, bleedOn);
     const a = alpha(i);
-    c[5] += a;
-    if (a >= SOLID) {
-      c[1] += a;
-      c[2] += a * colors[i * 4]; c[3] += a * colors[i * 4 + 1]; c[4] += a * colors[i * 4 + 2];
+    if (cover) mass[c] += a;
+    if (bleedOn && a >= SOLID) {
+      solid[4 * c] += a;
+      for (let j = 0; j < 3; j++) solid[4 * c + j + 1] += a * colors[i * 4 + j];
     }
     // The cells its COVER-sigma ellipsoid reaches, besides its own.
     if (!cover) continue;
@@ -379,14 +390,14 @@ function classify(
       addCover(k, a);
     }
   }
-  // Occupied cells that hold no splat's centre, for the free-pieces search only.
-  const coverKeys: number[] = [], coverMass: number[] = [];
+  // Coverage can add many cells without centres. Only the first nc cells
+  // need colour storage, so stop growing that buffer here.
+  const nc = cellCount;
   for (let t = 0; t < covCap; t++) {
     const k = covKeys[t];
     if (k === -1) continue;
-    const m = covMass[t], c = cells.get(k);
-    if (c) c[5] += m;
-    else if (m >= OCC) { coverKeys.push(k); coverMass.push(m); }
+    const m = covMass[t], c = m >= OCC ? cellAt(k, false) : idOf(k);
+    if (c >= 0) mass[c] += m;
   }
 
   // Floaters, by one of several methods (see FloaterMethod).
@@ -398,53 +409,34 @@ function classify(
   // lighter than the largest one are floaters. A splat is kept if its cell,
   // or a neighbouring cell, belongs to a kept piece. This catches clumps of
   // floaters (which support each other) and opaque floaters too.
-  const floatersOn = opts.floaters !== 'keep';
-  const nc = cellList.length;
-  const keptCell = new Uint8Array(nc);
   // (combined: components here, then local below.)
   const method = opts.floaterMethod === 'combined' ? 'local' : opts.floaterMethod;
-  if (floatersOn && nc && (opts.floaterMethod === 'components' || opts.floaterMethod === 'combined')) {
-    // The cells with splats' centres (0 to nc-1), then the occupied ones with none.
-    const na = nc + coverKeys.length;
-    const keyAt = new Int32Array(na), mass5 = new Float64Array(na);
-    for (let c = 0; c < nc; c++) { keyAt[c] = cellKeys[c]; mass5[c] = cellList[c][5]; }
-    for (let c = 0; c < coverKeys.length; c++) { keyAt[nc + c] = coverKeys[c]; mass5[nc + c] = coverMass[c]; }
+  if (cover && nc) {
+    const na = cellCount;
+    const keptCell = new Uint8Array(nc);
     const comp = new Int32Array(na).fill(-1);
     const compMass: number[] = [];
-    // Each cell's id by key, in a hash table (far faster than the Map here, with
-    // many cells and 26 lookups each).
-    let idCap = 16;
-    while (idCap < na * 2) idCap *= 2;
-    const idMask = idCap - 1;
-    const idKeys = new Int32Array(idCap).fill(-1), idVals = new Int32Array(idCap);
-    const idSlot = (k: number) => {
-      let s = Math.imul(k, 0x9e3779b1) >>> 7 & idMask;
-      while (idKeys[s] !== k && idKeys[s] !== -1) s = (s + 1) & idMask;
-      return s;
-    };
-    for (let c = 0; c < na; c++) { const t = idSlot(keyAt[c]); idKeys[t] = keyAt[c]; idVals[t] = c; }
-    const idOf = (k: number) => { const t = idSlot(k); return idKeys[t] === k ? idVals[t] : -1; };
     const queue = new Int32Array(na);
     const offs: number[] = [];
     for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
       if (dx || dy || dz) offs.push((dx * G + dy) * G + dz);
     }
     for (let c = 0; c < na; c++) {
-      if (comp[c] >= 0 || mass5[c] < OCC) continue;
+      if (comp[c] >= 0 || mass[c] < OCC) continue;
       const id = compMass.length;
-      let head = 0, tail = 0, mass = 0;
+      let head = 0, tail = 0, total = 0;
       queue[tail++] = c;
       comp[c] = id;
       while (head < tail) {
         const cc = queue[head++];
-        mass += mass5[cc];
+        total += mass[cc];
         const k = keyAt[cc];
         for (const o of offs) {
           const nj = idOf(k + o);
-          if (nj >= 0 && comp[nj] < 0 && mass5[nj] >= OCC) { comp[nj] = id; queue[tail++] = nj; }
+          if (nj >= 0 && comp[nj] < 0 && mass[nj] >= OCC) { comp[nj] = id; queue[tail++] = nj; }
         }
       }
-      compMass.push(mass);
+      compMass.push(total);
     }
     let largest = 0;
     for (const m of compMass) if (m > largest) largest = m;
@@ -452,13 +444,13 @@ function classify(
     for (let c = 0; c < nc; c++) {
       if (comp[c] >= 0 && keepComp[comp[c]]) { keptCell[c] = 1; continue; }
       // Dilate by one cell so splats on the edge of a kept piece stay.
-      const k = cellKeys[c];
+      const k = keyAt[c];
       for (const o of offs) {
         const nj = idOf(k + o);
         if (nj >= 0 && comp[nj] >= 0 && keepComp[comp[nj]]) { keptCell[c] = 2; break; }
       }
     }
-    for (let i = 0; i < count; i++) {
+    for (let i = 0; i < gridCount; i++) {
       if (labels[i] !== FG || cellOf[i] < 0 || keptCell[cellOf[i]]) continue;
       labels[i] = opts.floaters === 'remove' ? 0 : BG;
       nFloat++;
@@ -784,24 +776,26 @@ function classify(
     }
   }
 
-  const bleedOn = opts.bleed > 0 && ns >= K;
-  for (let i = 0; i < count; i++) {
+  for (let i = 0; bleedOn && i < gridCount; i++) {
     if (labels[i] !== FG || cellOf[i] < 0) continue;
     const a = alpha(i);
     if (a >= SOLID) continue;
-    if (!bleedOn) continue;
+    // Check the cheap colour condition before looking up 27 neighbouring
+    // cells. A single palette match is enough.
+    const cr = colors[i * 4] / 255, cg = colors[i * 4 + 1] / 255, cb = colors[i * 4 + 2] / 255;
+    const s = opts.bleed;
+    let match = false;
+    for (let k = 0; k < K; k++) {
+      const d = Math.hypot(cr - pal[k * 3], cg - pal[k * 3 + 1], cb - pal[k * 3 + 2]);
+      if (d < 0.04 + 0.1 * s) { match = true; break; }
+    }
+    if (!match) continue;
     const x = positions[i * 3], y = positions[i * 3 + 1], z = positions[i * 3 + 2];
     let w = 0, r = 0, g = 0, b = 0;
     for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
-      const c = cells.get(keyOf(x + dx * cell, y + dy * cell, z + dz * cell));
-      if (!c) continue;
-      w += c[1]; r += c[2]; g += c[3]; b += c[4];
-    }
-    const cr = colors[i * 4] / 255, cg = colors[i * 4 + 1] / 255, cb = colors[i * 4 + 2] / 255;
-    let dBg = Infinity;
-    for (let k = 0; k < K; k++) {
-      const d = Math.hypot(cr - pal[k * 3], cg - pal[k * 3 + 1], cb - pal[k * 3 + 2]);
-      if (d < dBg) dBg = d;
+      const c = idOf(keyOf(x + dx * cell, y + dy * cell, z + dz * cell));
+      if (c < 0 || c >= nc) continue;
+      w += solid[c * 4]; r += solid[c * 4 + 1]; g += solid[c * 4 + 2]; b += solid[c * 4 + 3];
     }
     // Bleed: almost exactly a background colour, clearly unlike the solid
     // splats around it, and brighter than them (sky seen past an edge).
@@ -809,8 +803,7 @@ function classify(
     const lr = r / w / 255, lg = g / w / 255, lb = b / w / 255;
     const dLocal = Math.hypot(cr - lr, cg - lg, cb - lb);
     const lumDiff = 0.3 * (cr - lr) + 0.59 * (cg - lg) + 0.11 * (cb - lb);
-    const s = opts.bleed;
-    if (dBg < 0.04 + 0.1 * s && dLocal > 0.3 - 0.15 * s && lumDiff > 0.15 - 0.1 * s) {
+    if (dLocal > 0.3 - 0.15 * s && lumDiff > 0.15 - 0.1 * s) {
       labels[i] = opts.bleedMode === 'remove' ? 0 : BG;
       nBleed++;
       if (!labels[i]) removed++;

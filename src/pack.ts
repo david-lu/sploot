@@ -64,18 +64,23 @@ function createPacking(TEX_WIDTH: number, COV_SCALE: number) {
    * roundest 30%" means the same thing for every capture. The CDF comes from
    * a log histogram.
    */
-  function elongationRanks(s: Pick<SplatData, 'count' | 'scales'>, elong = elongations(s)): Float32Array {
+  function elongationRanks(s: Pick<SplatData, 'count' | 'scales'>, elong: Float32Array = elongations(s)): Float32Array {
     const hist = new Uint32Array(RANK_BINS);
     const bin = (e: number) => Math.min(RANK_BINS - 1, Math.floor((Math.log(e) / MAX_LOG_ELONG) * RANK_BINS));
-    for (let i = 0; i < s.count; i++) hist[bin(elong[i])]++;
+    // Store the exact 12-bit bin in the output until the CDF is ready.
+    const rank = new Float32Array(s.count);
+    for (let i = 0; i < s.count; i++) {
+      const b = bin(elong[i]);
+      rank[i] = b;
+      hist[b]++;
+    }
     const cdf = new Float32Array(RANK_BINS);
     let acc = 0;
     for (let b = 0; b < RANK_BINS; b++) {
       cdf[b] = (acc + hist[b] * 0.5) / Math.max(s.count, 1); // mid-rank within the bin
       acc += hist[b];
     }
-    const rank = new Float32Array(s.count);
-    for (let i = 0; i < s.count; i++) rank[i] = cdf[bin(elong[i])];
+    for (let i = 0; i < s.count; i++) rank[i] = cdf[rank[i]];
     return rank;
   }
 

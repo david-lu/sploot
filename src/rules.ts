@@ -78,7 +78,7 @@ export function ruleBoxes(rules: BrushRule[]): RuleBox[] {
 }
 
 export type RuleData = Pick<SplatData, 'count' | 'scales' | 'colors' | 'elongationRank'>;
-const elongCache = new WeakMap<RuleData, { elong: Float32Array; rank: Float32Array }>();
+const elongCache = new WeakMap<RuleData, { elong: Float32Array; rank?: Float32Array }>();
 
 /**
  * The share of splats each rule paints (rules earlier in the list take
@@ -86,21 +86,29 @@ const elongCache = new WeakMap<RuleData, { elong: Float32Array; rank: Float32Arr
  */
 export function ruleShares(data: RuleData, rules: BrushRule[]): number[] {
   if (!data.count || rules.every(r => r.off)) return [...rules.map(() => 0), data.count ? 1 : 0];
-  let e = elongCache.get(data);
-  if (!e) {
-    const elong = elongations(data);
-    const rank = data.elongationRank && data.elongationRank.length >= data.count ? data.elongationRank : elongationRanks(data, elong);
-    e = { elong, rank };
-    elongCache.set(data, e);
-  }
   const boxes = ruleBoxes(rules);
+  const uses = (q: (typeof QUANTITIES)[number]) => boxes.some(b => b[q][0] !== OPEN[q][0] || b[q][1] !== OPEN[q][1]);
+  // Colour and opacity rules need no shape pass. A supplied rank also
+  // suffices on its own when no condition tests the actual axis ratio.
+  const needsRank = uses('rank');
+  let ranks = data.elongationRank && data.elongationRank.length >= data.count ? data.elongationRank : undefined;
+  let elong: Float32Array | undefined;
+  if (uses('ratio') || (needsRank && !ranks)) {
+    let cached = elongCache.get(data);
+    if (!cached) {
+      cached = { elong: elongations(data) };
+      elongCache.set(data, cached);
+    }
+    elong = cached.elong;
+    if (needsRank && !ranks) ranks = cached.rank ??= elongationRanks(data, elong);
+  }
   const counts = new Float64Array(rules.length + 1);
   const n = data.count;
   const inside = (v: number, iv: [number, number]) => v > iv[0] && v < iv[1];
-  const colour = boxes.some((b) => QUANTITIES.slice(3).some((q) => b[q][0] !== OPEN[q][0] || b[q][1] !== OPEN[q][1]));
+  const colour = QUANTITIES.slice(3).some(uses);
   const c = data.colors;
   for (let i = 0; i < n; i++) {
-    const ratio = e.elong[i], rank = e.rank[i], opacity = c[i * 4 + 3] / 255;
+    const ratio = elong ? elong[i] : 0, rank = ranks ? ranks[i] : 0, opacity = c[i * 4 + 3] / 255;
     const q = colour ? colorQuantities(c[i * 4] / 255, c[i * 4 + 1] / 255, c[i * 4 + 2] / 255) : null;
     let k = rules.length;
     for (const b of boxes) {

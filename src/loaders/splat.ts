@@ -34,11 +34,11 @@ export function parseSplat(buffer: ArrayBuffer): SplatData {
     colors[i * 4 + 1] = u[o + 25];
     colors[i * 4 + 2] = u[o + 26];
     colors[i * 4 + 3] = u[o + 27];
-    let w = (u[o + 28] - 128) / 128;
-    let x = (u[o + 29] - 128) / 128;
-    let y = (u[o + 30] - 128) / 128;
-    let z = (u[o + 31] - 128) / 128;
-    const n = Math.hypot(w, x, y, z) || 1;
+    // The common 1/128 scale cancels during normalisation. These signed
+    // byte components have an exact, bounded sum of squares.
+    const w = u[o + 28] - 128, x = u[o + 29] - 128;
+    const y = u[o + 30] - 128, z = u[o + 31] - 128;
+    const n = Math.sqrt(w * w + x * x + y * y + z * z) || 1;
     rotations[i * 4 + 0] = w / n;
     rotations[i * 4 + 1] = x / n;
     rotations[i * 4 + 2] = y / n;

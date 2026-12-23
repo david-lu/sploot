@@ -86,7 +86,58 @@ interface Arrays {
   count: number;
 }
 
-/** Self-contained so it can run in a worker. */
+/** Stable 47-bit cell order (4 level bits, one layer bit, three 14-bit
+ * coordinates). Only splats in the same cell need comparing by weight. */
+function sortByCell(keys: Float64Array, weight: Float32Array, order: Uint32Array, temp: Uint32Array) {
+  const n = keys.length;
+  if (n < 4096) {
+    order.sort((a, b) => keys[a] - keys[b] || weight[b] - weight[a]);
+    return;
+  }
+  // Three stable radix passes, least significant first. Division by a
+  // power of two keeps the high bits that JS bitwise shifts would discard.
+  const counts = new Uint32Array(65536);
+  let src = order, dst = temp;
+  for (const divisor of [1, 65536, 4294967296]) {
+    counts.fill(0);
+    for (let i = 0; i < n; i++) counts[(keys[i] / divisor) & 65535]++;
+    let start = 0;
+    for (let i = 0; i < counts.length; i++) {
+      const count = counts[i];
+      counts[i] = start;
+      start += count;
+    }
+    for (let i = 0; i < n; i++) {
+      const j = src[i];
+      dst[counts[(keys[j] / divisor) & 65535]++] = j;
+    }
+    [src, dst] = [dst, src];
+  }
+  // Insert short runs into the output directly. Bound the work for very
+  // dense cells and keep the original input order for equal weights.
+  for (let start = 0; start < n;) {
+    let end = start + 1;
+    const key = keys[src[start]];
+    while (end < n && keys[src[end]] === key) end++;
+    if (end - start > 32) {
+      const run = src.subarray(start, end);
+      run.sort((a, b) => weight[b] - weight[a]);
+      order.set(run, start);
+    } else {
+      for (let i = start; i < end; i++) {
+        const item = src[i];
+        let j = i;
+        while (j > start && weight[order[j - 1]] < weight[item]) {
+          order[j] = order[j - 1];
+          j--;
+        }
+        order[j] = item;
+      }
+    }
+    start = end;
+  }
+}
+
 function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms: number } {
   const t0 = performance.now();
   const { positions: P, scales: S, rotations: Q, rank: RK, back, count: n } = inp;
@@ -115,17 +166,21 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
     out[3] = 2 * (x * y - w * z); out[4] = 1 - 2 * (x * x + z * z); out[5] = 2 * (y * z + w * x);
     out[6] = 2 * (x * z + w * y); out[7] = 2 * (y * z - w * x); out[8] = 1 - 2 * (x * x + y * y);
   };
-  const axis = new Float32Array(n * 3);
-  const elong = new Float32Array(n);
+  // Only orientation-aware merging needs per-splat axes and elongations.
+  const oriented = opts.amount > 0 && opts.respectOrientation;
+  const axis = new Float32Array(oriented ? n * 3 : 0);
+  const elong = new Float32Array(oriented ? n : 0);
   const weight = new Float32Array(n);
   const Rm = new Float64Array(9);
   for (let i = 0; i < n; i++) {
-    rot(i, Rm);
     const s0 = Math.abs(S[i * 3]), s1 = Math.abs(S[i * 3 + 1]), s2 = Math.abs(S[i * 3 + 2]);
-    const k = s0 >= s1 && s0 >= s2 ? 0 : s1 >= s2 ? 1 : 2;
-    axis[i * 3] = Rm[k * 3]; axis[i * 3 + 1] = Rm[k * 3 + 1]; axis[i * 3 + 2] = Rm[k * 3 + 2];
-    const hi = Math.max(s0, s1, s2), lo = Math.min(s0, s1, s2), mid = s0 + s1 + s2 - hi - lo;
-    elong[i] = hi / Math.max(mid, 1e-12);
+    if (oriented) {
+      rot(i, Rm);
+      const k = s0 >= s1 && s0 >= s2 ? 0 : s1 >= s2 ? 1 : 2;
+      axis[i * 3] = Rm[k * 3]; axis[i * 3 + 1] = Rm[k * 3 + 1]; axis[i * 3 + 2] = Rm[k * 3 + 2];
+      const hi = Math.max(s0, s1, s2), lo = Math.min(s0, s1, s2), mid = s0 + s1 + s2 - hi - lo;
+      elong[i] = hi / Math.max(mid, 1e-12);
+    }
     // Weight: opacity × surface-area proxy, so faint giants don't dominate.
     weight[i] = (C[i * 4 + 3] / 255) * (s0 * s1 + s1 * s2 + s0 * s2) + 1e-20;
   }
@@ -135,7 +190,11 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
   const K = 1 << 14, H = K >> 1;
   const keys = new Float64Array(n);
   const order = new Uint32Array(n);
+  const temp = new Uint32Array(n);
+  let sortedSize: number | undefined;
   const sortCells = (size: number) => {
+    if (sortedSize === size) return;
+    sortedSize = size;
     for (let i = 0; i < n; i++) {
       const dx = P[i * 3] - cx, dy = P[i * 3 + 1] - cy, dz = P[i * 3 + 2] - cz;
       const level = Math.min(15, Math.max(0, Math.ceil(Math.log2(Math.hypot(dx, dy, dz) / R))));
@@ -144,7 +203,7 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
       keys[i] = (((level * 2 + (back ? back[i] : 0)) * K + q(dx)) * K + q(dy)) * K + q(dz);
       order[i] = i;
     }
-    order.sort((a, b) => keys[a] - keys[b] || weight[b] - weight[a]);
+    sortByCell(keys, weight, order, temp);
   };
 
   // Output buffers (at most n splats).
@@ -156,7 +215,7 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
 
   const MAXG = 16;
   const gLead = new Int32Array(MAXG);
-  const groupOf = new Int32Array(n);
+  const groups = Array.from({ length: MAXG }, (): number[] => []);
   const cov = new Float64Array(6);
   const A = new Float64Array(9), V = new Float64Array(9);
 
@@ -298,7 +357,7 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
             const d = (C[i * 4] - C[l * 4]) ** 2 + (C[i * 4 + 1] - C[l * 4 + 1]) ** 2 + (C[i * 4 + 2] - C[l * 4 + 2]) ** 2;
             const sameBrush = band(i) === band(l);
             let ok = sameBrush && d <= tol2;
-            if (ok && opts.respectOrientation && elong[i] > ELONG && elong[l] > ELONG) {
+            if (ok && oriented && elong[i] > ELONG && elong[l] > ELONG) {
               const dot = axis[i * 3] * axis[l * 3] + axis[i * 3 + 1] * axis[l * 3 + 1] + axis[i * 3 + 2] * axis[l * 3 + 2];
               ok = Math.abs(dot) > 0.85;
             }
@@ -306,18 +365,14 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
             if (sameBrush && d < bestD) { bestD = d; bestG = gk; }
           }
           if (gi < 0) {
-            if (ng < MAXG) { gLead[ng] = i; gi = ng++; }
+            if (ng < MAXG) { gLead[ng] = i; groups[ng].length = 0; gi = ng++; }
             else if (bestD < Infinity) gi = bestG; // cell is very busy: join the closest colour with the same brush
             // else: no group with its brush and no room for one; it stays as it is (gi = -1)
           }
-          groupOf[t] = gi;
+          if (gi < 0) alone(i);
+          else groups[gi].push(i);
         }
-        for (let t = start; t < end; t++) if (groupOf[t] < 0) alone(order[t]);
-        for (let gk = 0; gk < ng; gk++) {
-          const members: number[] = [];
-          for (let t = start; t < end; t++) if (groupOf[t] === gk) members.push(order[t]);
-          group(members);
-        }
+        for (let gk = 0; gk < ng; gk++) group(groups[gk]);
       }
       start = end;
     }
@@ -335,21 +390,12 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
     const size = cellFor(opts.smoothColor);
     const stol2 = ((opts.smoothTolerance ?? opts.colorTolerance) * 255) ** 2;
     sortCells(size);
-    const lvl = new Uint8Array(n), qx = new Int32Array(n), qy = new Int32Array(n), qz = new Int32Array(n);
-    for (let i = 0; i < n; i++) {
-      const dx = P[i * 3] - cx, dy = P[i * 3 + 1] - cy, dz = P[i * 3 + 2] - cz;
-      const level = Math.min(15, Math.max(0, Math.ceil(Math.log2(Math.hypot(dx, dy, dz) / R))));
-      const c = size * (1 << level);
-      lvl[i] = level;
-      qx[i] = Math.min(K - 1, Math.max(0, Math.floor(dx / c) + H));
-      qy[i] = Math.min(K - 1, Math.max(0, Math.floor(dy / c) + H));
-      qz[i] = Math.min(K - 1, Math.max(0, Math.floor(dz / c) + H));
-    }
     // Clusters, cell by cell (in sorted order): sums of weight, w·position, w·colour.
     const cap = Math.min(n, 1 << 22);
     const cs = new Float64Array(cap * 7);
-    const cellFirst = new Map<number, number>(), cellCount: number[] = [];
-    let nc = 0;
+    const cellKeys = new Float64Array(n);
+    const firstCluster = temp; // reuse the sort buffer until the next sort
+    let cells = 0, nc = 0;
     const tight2 = stol2 / 4;
     let start = 0;
     while (start < n) {
@@ -371,32 +417,57 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
         cs[o + 1] += w * P[i * 3]; cs[o + 2] += w * P[i * 3 + 1]; cs[o + 3] += w * P[i * 3 + 2];
         cs[o + 4] += w * r; cs[o + 5] += w * g; cs[o + 6] += w * b;
       }
-      cellFirst.set(keys[order[start]], first);
-      cellCount[first] = nc - first;
+      cellKeys[cells] = keys[order[start]];
+      firstCluster[cells++] = first;
       start = end;
     }
+    // A cluster's mean position and colour are shared by all its neighbours.
+    for (let k = 0; k < nc; k++) {
+      const o = k * 7;
+      for (let j = 1; j <= 6; j++) cs[o + j] /= cs[o];
+    }
+    // Each 3×3×3 neighbourhood is nine ranges of three consecutive z
+    // keys. Walking the cells in key order lets each range advance only
+    // forward, and every splat in a cell shares the resulting ranges.
+    const cursors = new Uint32Array(9);
+    const ranges = new Uint32Array(18);
     const out = new Uint8Array(C);
-    for (let i = 0; i < n; i++) {
-      const r = C[i * 4], g = C[i * 4 + 1], b = C[i * 4 + 2];
-      const x = P[i * 3], y = P[i * 3 + 1], z = P[i * 3 + 2];
-      const sigma = 0.6 * size * (1 << lvl[i]);
-      const inv2s2 = 1 / (2 * sigma * sigma);
-      const base = lvl[i] * 2 + (back ? back[i] : 0);
-      let W = 0, sr = 0, sg = 0, sb = 0;
-      for (let ox = -1; ox <= 1; ox++) for (let oy = -1; oy <= 1; oy++) for (let oz = -1; oz <= 1; oz++) {
-        const f = cellFirst.get(((base * K + qx[i] + ox) * K + qy[i] + oy) * K + qz[i] + oz);
-        if (f === undefined) continue;
-        for (let k = f, e = f + cellCount[f]; k < e; k++) {
-          const o = k * 7, cw = cs[o];
-          const mr = cs[o + 4] / cw, mg = cs[o + 5] / cw, mb = cs[o + 6] / cw;
-          const cd = ((r - mr) ** 2 + (g - mg) ** 2 + (b - mb) ** 2) / stol2;
-          if (cd >= 1) continue;
-          const d2 = (x - cs[o + 1] / cw) ** 2 + (y - cs[o + 2] / cw) ** 2 + (z - cs[o + 3] / cw) ** 2;
-          const w = cw * Math.exp(-d2 * inv2s2) * (1 - cd) * (1 - cd);
-          W += w; sr += w * mr; sg += w * mg; sb += w * mb;
-        }
+    let t = 0;
+    for (let c = 0; c < cells; c++) {
+      const key = cellKeys[c];
+      let row = 0, used = 0;
+      for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) {
+        const middle = key + (x * K + y) * K;
+        let lo = cursors[row];
+        while (lo < cells && cellKeys[lo] < middle - 1) lo++;
+        cursors[row++] = lo;
+        let hi = lo;
+        while (hi < cells && cellKeys[hi] <= middle + 1) hi++;
+        if (hi === lo) continue;
+        ranges[used++] = firstCluster[lo];
+        ranges[used++] = hi < cells ? firstCluster[hi] : nc;
       }
-      if (W > 0) { out[i * 4] = Math.round(sr / W); out[i * 4 + 1] = Math.round(sg / W); out[i * 4 + 2] = Math.round(sb / W); }
+      const level = Math.floor(key / (2 * K * K * K));
+      const sigma = 0.6 * size * (1 << level);
+      const inv2s2 = 1 / (2 * sigma * sigma);
+      do {
+        const i = order[t++];
+        const r = C[i * 4], g = C[i * 4 + 1], b = C[i * 4 + 2];
+        const x = P[i * 3], y = P[i * 3 + 1], z = P[i * 3 + 2];
+        let W = 0, sr = 0, sg = 0, sb = 0;
+        for (let j = 0; j < used; j += 2) {
+          for (let k = ranges[j]; k < ranges[j + 1]; k++) {
+            const o = k * 7;
+            const mr = cs[o + 4], mg = cs[o + 5], mb = cs[o + 6];
+            const cd = ((r - mr) ** 2 + (g - mg) ** 2 + (b - mb) ** 2) / stol2;
+            if (cd >= 1) continue;
+            const d2 = (x - cs[o + 1]) ** 2 + (y - cs[o + 2]) ** 2 + (z - cs[o + 3]) ** 2;
+            const w = cs[o] * Math.exp(-d2 * inv2s2) * (1 - cd) * (1 - cd);
+            W += w; sr += w * mr; sg += w * mg; sb += w * mb;
+          }
+        }
+        if (W > 0) { out[i * 4] = Math.round(sr / W); out[i * 4 + 1] = Math.round(sg / W); out[i * 4 + 2] = Math.round(sb / W); }
+      } while (t < n && keys[order[t]] === key);
     }
     C = out;
   }

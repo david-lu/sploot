@@ -18,7 +18,10 @@ try {
     body: '<style>html,body{margin:0;height:100%}</style>' }));
   await page.goto(server.resolvedUrls.local[0] + 'fixture.html');
   const result = await page.evaluate(async benchmark => {
-    const { SplootViewer, cleanupSplats, parseSplat, packSplats, loadSogUrl, RANK_TABLE, simplifySplats, elongationRanks } = await import('/dist/sploot.js');
+    const {
+      SplootViewer, cleanupSplats, parseSplat, packSplats, loadSogUrl,
+      RANK_TABLE, simplifySplats, elongationRanks, ruleShares,
+    } = await import('/dist/sploot.js');
     const { detailWeights } = await import('/src/detail.ts');
     const { DepthSorter } = await import('/src/sorter.ts');
     function cube(n) {
@@ -32,6 +35,14 @@ try {
       }
       return b;
     }
+    // Rotation bytes cover both signed extremes and the zero quaternion.
+    const bytes = cube(2);
+    new Uint8Array(bytes).set([0,255,128,129], 28);
+    new Uint8Array(bytes).fill(128, 60, 64);
+    const norm = Math.hypot(-128,127,0,1);
+    const expectedRotation = new Float32Array([-128/norm,127/norm,0,1/norm, 0,0,0,0]);
+    if (parseSplat(bytes).rotations.some((v, i) => v !== expectedRotation[i])) throw Error('Incorrect rotation decoding');
+
     const viewer = new SplootViewer({ framePacing: false, mode: 'splat', grain: 0, frontToBack: false });
     const d = parseSplat(cube(6));
     d.positions.set([100,0,0, -100,0,0, 0,100,0, 0,-100,0, 0,0,100, 0,0,-100]);
@@ -52,6 +63,54 @@ try {
       throw Error('Cleanup discarded or reordered the supplied brush ranks');
     const check = { count: cleaned.data.count, environment: cleaned.data.environment,
       original: d.positions.length, points: [...cleaned.data.positions] };
+
+    // A connected line and an isolated point. Dilation must protect the
+    // line endpoints without joining the point to the main component.
+    const line = parseSplat(cube(1002));
+    line.scales.fill(.0001);
+    for (let i = 0; i <= 1000; i++) line.positions.set([(i - 500) / 500, 0, 0], 3 * i);
+    line.positions.set([0,.25,0], 3003);
+    const pieces = await cleanupSplats(line, { background: false, bleed: 0, floaters: 'background' });
+    if (pieces.stats.floaters !== 1 || pieces.backLayer[1001] !== 1) throw Error('Incorrect connected components');
+
+    // Sky bleed needs the solid neighbours even when component removal is
+    // disabled. Environment splats provide the palette but no local colour.
+    const skyEdge = parseSplat(cube(30));
+    skyEdge.positions.fill(0);
+    skyEdge.colors.fill(255);
+    skyEdge.environment = 24;
+    skyEdge.colors[3] = 100;
+    for (let i = 1; i < 6; i++) skyEdge.colors.set([30,30,30,255], i * 4);
+    const bleed = await cleanupSplats(skyEdge, { floaters: 'keep', bleedMode: 'remove' });
+    if (bleed.stats.bleed !== 1 || bleed.data.count !== 29 || bleed.data.environment !== 24)
+      throw Error('Sky bleed or environment changed');
+
+    // Two adjacent z cells blend from 0 and 20 towards each other. The
+    // colour falloff favours each splat's own cell. Equal-weight splats
+    // in the back layer keep their input order and colours.
+    const tiles = parseSplat(cube(8192));
+    const layers = new Uint8Array(tiles.count);
+    tiles.scales.fill(.001);
+    for (let i = 0; i < tiles.count; i++) {
+      const k = i % 4;
+      tiles.positions.set([0,0,k === 0 ? -.00001 : 0], 3 * i);
+      tiles.colors.set([[0,20,80,40][k],0,0,255], 4 * i);
+      layers[i] = Number(k >= 2);
+    }
+    const tilesOut = await simplifySplats(tiles, layers, { smoothColor: .5, smoothTolerance: .15, amount: .5, colorTolerance: 0 });
+    if (tilesOut.data.count !== 4 || tilesOut.backLayer.join() !== '0,0,1,1' ||
+        tilesOut.data.colors.filter((_, i) => i % 4 === 0).join() !== '7,13,80,40')
+      throw Error('Smoothing crossed layers, missed a neighbour or reordered tied cells');
+
+    // Count only the quantities a rule uses. Switching a cached scene
+    // from ratio to rank should still compute its missing ranks.
+    const pair = parseSplat(cube(2));
+    pair.scales.set([1,1,1, 3,1,1]);
+    pair.colors[3] = 32;
+    for (const [on, value] of [['opacity', .5], ['ratio', 2], ['rank', .5]]) {
+      const shares = ruleShares(pair, [{ brush: 'dry', when: [{ on, op: '>', value }] }]);
+      if (shares[0] !== .5 || shares[1] !== .5) throw Error('Incorrect brush shares for ' + on);
+    }
 
     // Two front rows straddle a long run behind the camera. Order must
     // still be stable on ties. Rotating 180 degrees selects the complement.
