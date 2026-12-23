@@ -733,8 +733,18 @@ export class MonetViewer extends SplootViewer {
     this.ensureCollision();
   }
 
+  // A renderer can be replaced or restored while the viewer still needs
+  // these textures. Only the viewer owns the images it loaded for Fey.
+  private readonly characterAbort = new AbortController();
+  private readonly characterImages = new Set<ImageBitmap>();
+  private closeCharacterImages() {
+    for (const image of this.characterImages) image.close();
+    this.characterImages.clear();
+  }
+
   /** Load Fey once per viewer, including simultaneous requests from the UI and callers. */
   loadCharacter(): Promise<void> {
+    if (this.disposed) return Promise.resolve();
     return this.characterPromise ??= this.loadFey();
   }
 
@@ -743,7 +753,8 @@ export class MonetViewer extends SplootViewer {
     this.characterLoad = { state: 'loading', since };
     this.loadChanged();
     try {
-      const model = await loadGltf(`${import.meta.env.BASE_URL}characters/fey.glb`);
+      const model = await loadGltf(`${import.meta.env.BASE_URL}characters/fey.glb`, { signal: this.characterAbort.signal });
+      for (const texture of model.textures ?? []) this.characterImages.add(texture.image);
       if (this.disposed) return;
       const clips = await this.keyedClips(model);
       if (this.disposed) return;
@@ -760,11 +771,12 @@ export class MonetViewer extends SplootViewer {
       this.layerChanged();
     } catch (e) {
       this.characterPromise = undefined;
-      if (!this.disposed) {
-        this.characterLoad = { state: 'failed', note: (e as Error).message };
-        this.loadChanged();
-      }
+      if (this.disposed) return;
+      this.characterLoad = { state: 'failed', note: (e as Error).message };
+      this.loadChanged();
       throw e;
+    } finally {
+      if (!this.characterLoaded) this.closeCharacterImages();
     }
     this.characterLoad = { state: 'ready', ms: performance.now() - since };
     this.loadChanged();
@@ -868,10 +880,11 @@ export class MonetViewer extends SplootViewer {
   /** The libraries of clips monet retargets, loaded once each (null where there's none). */
   private libraries = new Map<string, Promise<SkinnedModel | null>>();
   private animationLibrary(name: keyof typeof ANIMATION_SETS) {
+    if (this.disposed) return Promise.resolve(null);
     let lib = this.libraries.get(name);
     if (!lib) {
       const url = ANIMATION_SETS[name].url;
-      lib = loadGltf(url).catch(() => null);
+      lib = loadGltf(url, { images: false, signal: this.characterAbort.signal }).catch(() => null);
       this.libraries.set(name, lib);
     }
     return lib;
@@ -1117,6 +1130,9 @@ export class MonetViewer extends SplootViewer {
   }
 
   dispose() {
+    this.characterAbort.abort();
+    this.libraries.clear();
+    this.closeCharacterImages();
     this.collisionAbort?.abort();
     this.voxels.dispose();
     this.gpuSides?.dispose();

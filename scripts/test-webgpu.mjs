@@ -104,6 +104,28 @@ async function switchMonet(page, url) {
   assert.deepEqual(await page.evaluate(() => [
     viewer.backend, viewer.view, viewer.mode, viewer.controls.up[1], Math.round(viewer.controls.yaw * 100), viewer.brush.minWidth,
   ]), ['webgpu', 'first', 'splat', 1, -45, 3.5]);
+  await page.evaluate(async () => {
+    const images = viewer.character.layer.model.textures.map(t => t.image);
+    if (!images.length || images.some(image => !image.width)) throw Error('Renderer switch lost character textures');
+    viewer.dispose();
+    if (images.some(image => image.width)) throw Error('Disposed viewer kept decoded textures');
+
+    const { MonetViewer } = await import('/src/viewer.ts');
+    const other = new MonetViewer();
+    const original = window.fetch;
+    let request;
+    try {
+      window.fetch = async (url, options) => {
+        if (!String(url).endsWith('characters/fey.glb')) return original(url, options);
+        request = options?.signal;
+        return new Response('', { status: 404 });
+      };
+      const pending = other.loadCharacter();
+      other.dispose();
+      if (!request?.aborted) throw Error('Disposal left a character request running');
+      await pending;
+    } finally { window.fetch = original; }
+  });
   console.log('Monet renderer switch kept the scene, camera and brush');
 }
 
@@ -685,6 +707,40 @@ async function character(page, url) {
     r.fulfill({ contentType: 'text/html', body: '<style>html,body{margin:0;width:640px;height:400px}</style>' })
   );
   await page.goto(url + 'fixture.html');
+  // One bitmap is ready, another fails, one finishes late and a fourth
+  // image is still downloading. Only the original error should escape.
+  await page.evaluate(async () => {
+    const { parseGltf } = await import('/src/gltf.ts');
+    const input = new TextEncoder().encode(JSON.stringify({
+      asset: { version: '2.0' }, nodes: [], buffers: [{ uri: 'data:application/octet-stream;base64,AAAAAA==' }],
+      bufferViews: [{ buffer: 0, byteLength: 4 }],
+      images: [{ bufferView: 0 }, { bufferView: 0 }, { bufferView: 0 }, { uri: 'pending.png' }],
+    }));
+    const fetch = window.fetch, decode = window.createImageBitmap;
+    let release, request, calls = 0, closed = 0;
+    const bitmap = () => ({ close: () => closed++ });
+    const failure = Error('decode failed');
+    try {
+      window.fetch = (url, options) => {
+        if (!String(url).endsWith('pending.png')) return fetch(url, options);
+        request = options?.signal;
+        return new Promise((_, reject) => request?.addEventListener('abort', () => reject(request.reason)));
+      };
+      window.createImageBitmap = () => {
+        if (++calls === 1) return Promise.resolve(bitmap());
+        if (calls === 2) return Promise.reject(failure);
+        return new Promise(resolve => { release = () => resolve(bitmap()); });
+      };
+      const error = await parseGltf(input.buffer, location.href).catch(e => e);
+      if (error !== failure || !request?.aborted || closed !== 1) throw Error('Incomplete glTF failure cleanup');
+      release();
+      await Promise.resolve();
+      if (closed !== 2) throw Error('Late glTF bitmap was left open');
+    } finally {
+      window.fetch = fetch;
+      window.createImageBitmap = decode;
+    }
+  });
   // Two skins use the same mesh and joint indices in opposite orders.
   // A second animation shares a packed accessor with a walk edited in place.
   await page.evaluate(async () => {
