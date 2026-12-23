@@ -107,6 +107,32 @@ export function* smoothingWindows(keys: Float64Array, order: Uint32Array, stride
   }
 }
 
+/** Blur the splats in one cell against their compact lists of colour clusters. */
+function smoothCell(
+  order: Uint32Array, start: number, end: number, P: Float32Array, C: Uint8Array, out: Uint8Array,
+  ranges: Uint32Array, used: number, cs: Float64Array, stol2: number, inv2s2: number,
+) {
+  for (let t = start; t < end; t++) {
+    const i = order[t];
+    const r = C[i * 4], g = C[i * 4 + 1], b = C[i * 4 + 2];
+    const x = P[i * 3], y = P[i * 3 + 1], z = P[i * 3 + 2];
+    let W = 0, sr = 0, sg = 0, sb = 0;
+    for (let j = 0; j < used; j += 2) {
+      for (let k = ranges[j]; k < ranges[j + 1]; k++) {
+        const o = k * 7;
+        const mr = cs[o + 4], mg = cs[o + 5], mb = cs[o + 6];
+        const distance = (r - mr) ** 2 + (g - mg) ** 2 + (b - mb) ** 2;
+        if (distance >= stol2) continue;
+        const cd = distance / stol2;
+        const d2 = (x - cs[o + 1]) ** 2 + (y - cs[o + 2]) ** 2 + (z - cs[o + 3]) ** 2;
+        const w = cs[o] * Math.exp(-d2 * inv2s2) * (1 - cd) * (1 - cd);
+        W += w; sr += w * mr; sg += w * mg; sb += w * mb;
+      }
+    }
+    if (W > 0) { out[i * 4] = Math.round(sr / W); out[i * 4 + 1] = Math.round(sg / W); out[i * 4 + 2] = Math.round(sb / W); }
+  }
+}
+
 interface Arrays {
   positions: Float32Array;
   scales: Float32Array;
@@ -167,32 +193,6 @@ function sortByCell(keys: Float64Array, weight: Float32Array, order: Uint32Array
       }
     }
     start = end;
-  }
-}
-
-/** Blur the splats in one cell against their compact lists of colour clusters. */
-function smoothCell(
-  order: Uint32Array, start: number, end: number, P: Float32Array, C: Uint8Array, out: Uint8Array,
-  ranges: Uint32Array, used: number, cs: Float64Array, stol2: number, inv2s2: number,
-) {
-  for (let t = start; t < end; t++) {
-    const i = order[t];
-    const r = C[i * 4], g = C[i * 4 + 1], b = C[i * 4 + 2];
-    const x = P[i * 3], y = P[i * 3 + 1], z = P[i * 3 + 2];
-    let W = 0, sr = 0, sg = 0, sb = 0;
-    for (let j = 0; j < used; j += 2) {
-      for (let k = ranges[j]; k < ranges[j + 1]; k++) {
-        const o = k * 7;
-        const mr = cs[o + 4], mg = cs[o + 5], mb = cs[o + 6];
-        const distance = (r - mr) ** 2 + (g - mg) ** 2 + (b - mb) ** 2;
-        if (distance >= stol2) continue;
-        const cd = distance / stol2;
-        const d2 = (x - cs[o + 1]) ** 2 + (y - cs[o + 2]) ** 2 + (z - cs[o + 3]) ** 2;
-        const w = cs[o] * Math.exp(-d2 * inv2s2) * (1 - cd) * (1 - cd);
-        W += w; sr += w * mr; sg += w * mg; sb += w * mb;
-      }
-    }
-    if (W > 0) { out[i * 4] = Math.round(sr / W); out[i * 4 + 1] = Math.round(sg / W); out[i * 4 + 2] = Math.round(sb / W); }
   }
 }
 
