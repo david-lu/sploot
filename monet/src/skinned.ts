@@ -1274,6 +1274,34 @@ function uploadTextures(gl: WebGL2RenderingContext, m: SkinnedModel) {
 /** Each model's indices in part order (worked out with the parts). */
 const partIndices = new WeakMap<SkinnedModel, Uint32Array>();
 
+function triangleOwners(m: SkinnedModel) {
+  const tris = m.indices.length / 3, ns = m.slots.length;
+  const owner = new Int32Array(tris);
+  const w = new Float32Array(ns);
+  // Three corners with four weights each. Only these slots need to be
+  // compared and cleared, even on a rig with hundreds of bones.
+  const touched = new Uint16Array(12);
+  for (let t = 0; t < tris; t++) {
+    for (let c = 0; c < 3; c++) {
+      const v = m.indices[t * 3 + c];
+      for (let k = 0; k < 4; k++) {
+        const slot = m.bones[v * 4 + k];
+        w[slot] += m.weights[v * 4 + k];
+        touched[c * 4 + k] = slot;
+      }
+    }
+    let best = 0, peak = 0;
+    for (let i = 0; i < 12; i++) {
+      const slot = touched[i], weight = w[slot];
+      // A tie goes to the lowest slot, regardless of corner order.
+      if (weight > peak || (weight === peak && slot < best)) { best = slot; peak = weight; }
+      w[slot] = 0;
+    }
+    owner[t] = best;
+  }
+  return owner;
+}
+
 /**
  * The mesh split by bone: each triangle with the slot that weighs most on
  * its corners; a slot with few triangles joins its nearest ancestor's part
@@ -1281,18 +1309,7 @@ const partIndices = new WeakMap<SkinnedModel, Uint32Array>();
  */
 function splitParts(m: SkinnedModel, max = 24): Part[] {
   const tris = m.indices.length / 3, ns = m.slots.length;
-  const owner = new Int32Array(tris);
-  const w = new Float32Array(ns);
-  for (let t = 0; t < tris; t++) {
-    w.fill(0);
-    for (let c = 0; c < 3; c++) {
-      const v = m.indices[t * 3 + c];
-      for (let k = 0; k < 4; k++) w[m.bones[v * 4 + k]] += m.weights[v * 4 + k];
-    }
-    let best = 0;
-    for (let s = 1; s < ns; s++) if (w[s] > w[best]) best = s;
-    owner[t] = best;
-  }
+  const owner = triangleOwners(m);
   // Slots by joint, and each slot's parent slot (the nearest ancestor joint with a slot).
   const slotOf = new Map<number, number>();
   m.slots.forEach((s, i) => { if (!slotOf.has(s.joint)) slotOf.set(s.joint, i); });
