@@ -350,6 +350,55 @@ try {
     const decoded = await viewer.load(buffer, { cleanup: false });
     if (buffer.byteLength !== 40000 * 32 || !decoded.positions.every((x, i) => x === input.positions[i]))
       throw Error('Worker detached or misread the caller’s buffer');
+
+    // The URL reader owns the download. Split across row boundaries and
+    // include views into a larger buffer, just as a stream is free to do.
+    const { loadSplatUrl } = await import('/dist/sploot.js');
+    const wire = new Uint8Array(buffer);
+    let body, cancelled;
+    const response = (headers, pause = false) => {
+      cancelled = false;
+      let offset = 0;
+      body = new ReadableStream({
+        pull(controller) {
+          if (pause && offset) return;
+          if (offset === wire.length) return controller.close();
+          const part = wire.subarray(offset, offset + 31013);
+          offset += part.byteLength;
+          controller.enqueue(part);
+        },
+        cancel() { cancelled = true; },
+      }, { highWaterMark: 0 });
+      return new Response(body, { headers });
+    };
+    try {
+      for (const [size, encoding] of [[wire.length], [0], [66000], [wire.length + 64], [1e12], [66000, 'gzip']]) {
+        window.fetch = async () => response({
+          ...(size && { 'content-length': size }),
+          ...(encoding && { 'content-encoding': encoding }),
+        });
+        let received = 0;
+        const scene = await loadSplatUrl('/scene.splat', (loaded, total) => {
+          if (loaded <= received || total !== (encoding || loaded > size ? 0 : size)) throw Error('Invalid download progress');
+          received = loaded;
+        });
+        if (received !== wire.length || scene.count !== input.count || body.locked ||
+            !scene.positions.every((v, i) => v === input.positions[i])) throw Error('Damaged streamed scene');
+      }
+      for (const abort of [false, true]) {
+        window.fetch = async () => response({}, true);
+        const controller = new AbortController();
+        const reason = new Error('progress callback stopped');
+        const result = await loadSplatUrl('/scene.splat', () => {
+          if (abort) controller.abort(reason);
+          else throw reason;
+        }, controller.signal).catch(error => error);
+        if (result !== reason || !cancelled || body.locked) throw Error('Download did not release its reader');
+      }
+    } finally {
+      window.fetch = original;
+    }
+
     // The editor can abandon one count and start another. Use the same
     // thresholds, colour rules and first-match priority as the synchronous API.
     const cancel = new AbortController();
