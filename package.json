@@ -23,6 +23,7 @@
     "typecheck": "tsc --noEmit",
     "test:brushes": "node scripts/test-brushes.mjs",
     "test:camera": "node scripts/test-camera.mjs",
+    "test:loaders": "npm run build && node scripts/test-loaders.mjs",
     "test:scenes": "node scripts/test-scenes.mjs",
     "test:performance": "npm run build && node scripts/test-performance.mjs",
     "shaders:webgpu": "node scripts/compile-webgpu.mjs",

@@ -150,16 +150,24 @@ function quaternion(r: number[]): [number, number, number, number] {
   return [w, x, y, z];
 }
 
+// Each colour and log scale is a byte. Compute the exact float32 scale
+// and rounded colour once per code, shared by all SPZ versions.
+const scaleByByte = new Float32Array(256);
+const colorByByte = new Uint8Array(256);
+for (let i = 0; i < 256; i++) {
+  scaleByByte[i] = Math.exp(i / 16 - 10);
+  // SH DC scaled by 0.15 around 0.5, shown as 0.5 + C0 * dc.
+  const v = (0.5 + (0.28209479177387814 * (i / 255 - 0.5)) / 0.15) * 255;
+  colorByByte[i] = Math.max(0, Math.min(255, Math.round(v)));
+}
+
 function decode(a: Arrays): SplatData {
   const n = a.count;
   const positions = new Float32Array(n * 3);
   const scales = new Float32Array(n * 3);
   const rotations = new Float32Array(n * 4);
   const colors = new Uint8Array(n * 4);
-  const fixed = 1 / (1 << a.fractional);
-  // Colours are SH DC scaled by 0.15 around 0.5; shown as 0.5 + C0 * dc.
-  const C0 = 0.28209479177387814;
-  const toByte = (c: number) => Math.max(0, Math.min(255, Math.round((0.5 + (C0 * (c / 255 - 0.5)) / 0.15) * 255)));
+  const fixed = 2 ** -a.fractional;
   const { m, q: [pw, px, py, pz] } = toRdf(a.frame);
   const pv = new DataView(a.pos.buffer, a.pos.byteOffset, a.pos.byteLength);
   const { pos: u, rot } = a;
@@ -171,12 +179,12 @@ function decode(a: Arrays): SplatData {
       if (a.version === 1) p[k] = half(pv.getUint16(i * 6 + k * 2, true));
       else {
         const b = i * 9 + k * 3;
-        let x = u[b] | (u[b + 1] << 8) | (u[b + 2] << 16);
-        if (x & 0x800000) x |= ~0xffffff;  // sign-extend 24 bits
-        p[k] = x * fixed;
+        // Put bit 23 in the sign position, then shift back arithmetically.
+        const x = (u[b] << 8) | (u[b + 1] << 16) | (u[b + 2] << 24);
+        p[k] = (x >> 8) * fixed;
       }
-      scales[i * 3 + k] = Math.exp(a.scale[i * 3 + k] / 16 - 10);
-      colors[i * 4 + k] = toByte(a.color[i * 3 + k]);
+      scales[i * 3 + k] = scaleByByte[a.scale[i * 3 + k]];
+      colors[i * 4 + k] = colorByByte[a.color[i * 3 + k]];
     }
     for (let k = 0; k < 3; k++) positions[i * 3 + k] = m[k * 3] * p[0] + m[k * 3 + 1] * p[1] + m[k * 3 + 2] * p[2];
     colors[i * 4 + 3] = a.alpha[i];
