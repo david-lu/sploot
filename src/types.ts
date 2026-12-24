@@ -511,8 +511,12 @@ function allTips(tip: BrushTip, p: Partial<BrushSettings>): Partial<BrushSetting
 /** Ready-made looks; merge over `defaultBrush`. */
 export const brushPresets: Record<string, Partial<BrushSettings>> = {
   mixed: {
-    shape: 'dab',
-    tip: { sampleOpacity: 0.24, texture: 'charcoal', textureMode: 'multiply', textureScale: 1.69 },
+    shape: 'oil',
+    tip: {
+      sizeControl: 'pressure', minimumRoundness: 0.23, sizeJitter: 0.11, angleJitter: 0,
+      sampleOpacity: 0.05, sampleShape: 1, sampleShapeParts: { length: { amount: 1.037 } },
+      texture: 'charcoal', textureMode: 'multiply', textureScale: 1.34,
+    },
     rules: [
       { brush: 'none', when: [{ on: 'opacity', op: '<', value: 0.2 }] },
       { brush: 'watercolor', when: [{ on: 'opacity', op: '<', value: 0.4 }], tip: {

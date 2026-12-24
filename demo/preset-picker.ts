@@ -10,7 +10,7 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string,
 
 /** What each built-in preset is called here, and what it looks like. */
 const INFO: Record<string, [string, string]> = {
-  mixed: ['Mixed', 'Charcoal dabs, watercolour and dry brush'],
+  mixed: ['Mixed', 'Oil, watercolour and dry brush'],
   impressionist: ['Impressionist', 'Charcoal-grained splatter strokes, one brush throughout'],
   splatter: ['Splatter', 'Ink splats and spatter'],
   watercolor: ['Watercolour', 'Soft washes with pooled rims'],

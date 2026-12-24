@@ -135,7 +135,7 @@ Choose a style in **Preset** or pass its key to `viewer.setBrush()`. Try `?prese
 
 | Style | Preset key | Brushwork |
 | --- | --- | --- |
-| Mixed | `mixed` | Splats below 20% opacity disappear. Watercolour covers those from 20% to under 40%. Of the rest, splats longer than 2.5:1 get dry brush strokes and the others get charcoal-textured dabs. |
+| Mixed | `mixed` | Splats below 20% opacity disappear. Watercolour covers those from 20% to under 40%. Of the rest, splats longer than 2.5:1 get dry brush strokes and the others get charcoal-textured oil strokes. |
 | Impressionist | `impressionist` | Charcoal grain breaks up bright splatter strokes. |
 | Splatter | `splatter` | Scattered ink marks. |
 | Watercolour | `watercolor` | Soft washes with dark edges. |

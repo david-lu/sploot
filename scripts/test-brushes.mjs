@@ -55,8 +55,12 @@ try {
     ], id);
     if (id === 'mixed') {
       const brush = await page.evaluate(() => window.viewer.brush);
-      assert.equal(brush.shape, 'dab');
-      assert.deepEqual(brush.tip, { sampleOpacity: 0.24, texture: 'charcoal', textureMode: 'multiply', textureScale: 1.69 });
+      assert.equal(brush.shape, 'oil');
+      assert.deepEqual(brush.tip, {
+        sizeControl: 'pressure', minimumRoundness: 0.23, sizeJitter: 0.11, angleJitter: 0,
+        sampleOpacity: 0.05, sampleShape: 1, sampleShapeParts: { length: { amount: 1.037 } },
+        texture: 'charcoal', textureMode: 'multiply', textureScale: 1.34,
+      });
       assert.deepEqual(brush.rules.map(r => [r.brush, r.when[0].value]), [['none', 0.2], ['watercolor', 0.4], ['dry', 2.5]]);
       assert.deepEqual(brush.rules[1].tip, {
         sampleColor: 0.39, sampleOpacity: 0.38, sampleShapeJitter: 0.7,
@@ -313,7 +317,8 @@ try {
   });
   assert.deepEqual(shared, [true, true, true]);
 
-  // The original brush ids and named looks use the single-quad renderer.
+  // All stock brushes still draw one quad per splat. Mixed uses the
+  // per-dab shader for pressure-driven size, with no extra copies.
   // Read persisted legacy keys through the same migration as the preset menu.
   const legacySettings = await page.evaluate(async () => {
     const { resolvePreset, saveUserPreset } = await import('/demo/presets.ts');
@@ -328,7 +333,7 @@ try {
     const variants = [...builtInBrushes.filter(b => b.shape !== 'stamp'), ...Object.values(brushPresets)];
     const compatible = variants.filter(p => {
       const { copies, dabs, urls } = brushTips({ ...defaultBrush, ...p });
-      return copies === 1 && !dabs && !urls.length;
+      return copies === 1 && dabs === (p === brushPresets.mixed) && !urls.length;
     });
     const off = brushTips({ ...defaultBrush, rules: [{ off: true, brush: 'stamp', tip: window.viewer.brush.tip }] });
     return { count: compatible.length, main: old.tip, rule: old.rules[0].tip, custom: stored && resolvePreset('user:Custom').tip,
