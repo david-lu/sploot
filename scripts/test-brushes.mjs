@@ -57,8 +57,8 @@ try {
       const brush = await page.evaluate(() => window.viewer.brush);
       assert.equal(brush.shape, 'oil');
       assert.deepEqual(brush.tip, {
-        sizeControl: 'pressure', minimumRoundness: 0.23, sizeJitter: 0.11, angleJitter: 0,
-        sampleOpacity: 0.05, sampleShape: 1, sampleShapeParts: { length: { amount: 1.037 } },
+        brushName: 'Oil', size: 0.6, minimumRoundness: 0.23, width: 0.66, angle: 162, sizeJitter: 0, angleJitter: 0,
+        sampleOpacity: 0.15, sampleShape: 1, sampleShapeParts: { length: { amount: 1.037 }, width: { amount: 0.183 } },
         texture: 'charcoal', textureMode: 'multiply', textureScale: 1.34,
       });
       assert.deepEqual(brush.rules.map(r => [r.brush, r.when[0].value]), [['none', 0.2], ['watercolor', 0.4], ['dry', 2.5]]);
@@ -317,8 +317,7 @@ try {
   });
   assert.deepEqual(shared, [true, true, true]);
 
-  // All stock brushes still draw one quad per splat. Mixed uses the
-  // per-dab shader for pressure-driven size, with no extra copies.
+  // All stock brushes draw one quad per splat without per-dab dynamics.
   // Read persisted legacy keys through the same migration as the preset menu.
   const legacySettings = await page.evaluate(async () => {
     const { resolvePreset, saveUserPreset } = await import('/demo/presets.ts');
@@ -333,7 +332,7 @@ try {
     const variants = [...builtInBrushes.filter(b => b.shape !== 'stamp'), ...Object.values(brushPresets)];
     const compatible = variants.filter(p => {
       const { copies, dabs, urls } = brushTips({ ...defaultBrush, ...p });
-      return copies === 1 && dabs === (p === brushPresets.mixed) && !urls.length;
+      return copies === 1 && !dabs && !urls.length;
     });
     const off = brushTips({ ...defaultBrush, rules: [{ off: true, brush: 'stamp', tip: window.viewer.brush.tip }] });
     return { count: compatible.length, main: old.tip, rule: old.rules[0].tip, custom: stored && resolvePreset('user:Custom').tip,

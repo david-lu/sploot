@@ -513,8 +513,8 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
   mixed: {
     shape: 'oil',
     tip: {
-      sizeControl: 'pressure', minimumRoundness: 0.23, sizeJitter: 0.11, angleJitter: 0,
-      sampleOpacity: 0.05, sampleShape: 1, sampleShapeParts: { length: { amount: 1.037 } },
+      brushName: 'Oil', size: 0.6, minimumRoundness: 0.23, width: 0.66, angle: 162, sizeJitter: 0, angleJitter: 0,
+      sampleOpacity: 0.15, sampleShape: 1, sampleShapeParts: { length: { amount: 1.037 }, width: { amount: 0.183 } },
       texture: 'charcoal', textureMode: 'multiply', textureScale: 1.34,
     },
     rules: [
