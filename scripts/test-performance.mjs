@@ -196,6 +196,33 @@ try {
     await build;
     if (viewer.detailFarCount || viewer.drawn !== single) throw Error('Cancelled far copy was published');
 
+    // An environment toggle affects the incoming scene only. If the load
+    // fails, the detail edit on the visible scene still has to finish.
+    const incoming = parseSplat(cube(3));
+    incoming.environment = 1;
+    const abortLoad = new AbortController();
+    const replacement = viewer.setSplats(incoming, { signal: abortLoad.signal }).then(() => 'loaded', e => e.name);
+    const edit = viewer.setDetail({ enabled: true });
+    await viewer.showEnvironment(false);
+    abortLoad.abort();
+    await edit;
+    if (await replacement !== 'AbortError' || viewer.splatCount !== 1 || viewer.detailFarCount !== 1)
+      throw Error('Aborted replacement lost the visible detail edit');
+    await viewer.setDetail({ enabled: false });
+    await viewer.showEnvironment(true);
+
+    // Applying a preset updates both controls before either rebuild finishes.
+    const prepare = viewer.prepare;
+    let builds = 0;
+    viewer.prepare = function (...args) { builds++; return prepare.apply(this, args); };
+    try {
+      await Promise.all([viewer.setDetail({ enabled: true }), viewer.setSimplify(.4)]);
+    } finally {
+      delete viewer.prepare;
+    }
+    if (builds !== 1 || !viewer.detailFarCount || !viewer.simplifyStats) throw Error('Preset rebuilt an intermediate scene');
+    await viewer.setDetail({ enabled: false });
+
     // Roll swaps the long and short edges of the frustum without changing
     // depth. Capture immediately, before the next animation frame.
     const edge = parseSplat(cube(2));
