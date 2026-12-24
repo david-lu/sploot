@@ -606,7 +606,7 @@ async function check(page, url) {
     }
   });
   const result = await page.evaluate(async () => {
-    const { requestWebGPU, SplootViewer, createDemoScene, MeshLayer, boxGeometry, brushPresets } = await import('/dist/sploot.js');
+    const { requestWebGPU, SplootViewer, createDemoScene, MeshLayer, boxGeometry, brushPresets, effect } = await import('/dist/sploot.js');
     const { programs } = await import('/src/webgpu/programs.ts');
     const { variants } = await import('/src/webgpu/variants.ts');
     const { RadixSort } = await import('/src/webgpu/radix.ts');
@@ -841,6 +841,51 @@ async function check(page, url) {
         test.canvas.remove();
       }
     }
+    // Fine stripes on the left of a sharp boundary. The sky gives both
+    // backends identical input without any uncertainty from stroke coverage.
+    const ref = new SplootViewer(options);
+    const sky = new OffscreenCanvas(4096, 2).getContext('2d');
+    sky.fillStyle = '#555';
+    sky.fillRect(0, 0, 2048, 2);
+    sky.fillStyle = '#666';
+    for (let x = 0; x < 2048; x += 6) sky.fillRect(x, 0, 3, 2);
+    sky.fillStyle = '#ccc';
+    sky.fillRect(2048, 0, 2048, 2);
+    const stripes = await sky.canvas.convertToBlob();
+    for (const viewer of [ref, v]) {
+      const camera = viewer.controls.state;
+      viewer.controls.set({ yaw: 0, pitch: 0 });
+      await viewer.setSky(stripes);
+      const row = async (...effects) => {
+        viewer.setEffects(effects);
+        const data = await pixels(viewer);
+        return Array.from({ length: 640 }, (_, x) => data[4 * (640 * 200 + x)]);
+      };
+      const range = a => Math.max(...a.slice(270, 314)) - Math.min(...a.slice(270, 314));
+      const blur = effect('surfaceBlur');
+      const input = await row(), smooth = await row(blur);
+      if (range(input) < 14 || range(smooth) > 6 || smooth[319] > 103 || smooth[320] < 202)
+        throw Error(viewer.backend + ' surface blur lost the edge or left the stripes');
+      const half = await row({ ...blur, strength: 0.5 });
+      if (half.some((x, i) => Math.abs(x - (input[i] + smooth[i]) / 2) > 1))
+        throw Error('Surface blur strength did not mix with the original');
+      const wide = await row({ ...blur, threshold: 255 });
+      if (wide[320] > 185 || wide[639] < 202) throw Error('Wrong threshold or texture wrap');
+      const stops = effect('exposure', { exposure: 1 });
+      // (Twice the contrast first leaves the stripes nearer the threshold: about 10 levels to 5.)
+      if (range(await row(stops, blur)) <= range(await row(blur, stops)) + 2)
+        throw Error('Surface blur ignored effect order');
+      if (range(await row(blur, blur)) >= range(smooth)) throw Error('Missing second blur');
+      for (const off of [{ enabled: false }, { radius: 0 }, { threshold: 0 }, { strength: 0 }]) {
+        if ((await row({ ...blur, ...off })).some((x, i) => x !== input[i])) throw Error('Surface blur bypass failed');
+      }
+      viewer.setMode('splat');
+      if ((await row(blur)).some((x, i) => x !== input[i])) throw Error('Blur in plain splat mode');
+      viewer.setMode('sploot');
+      viewer.setBrush('impressionist');
+      viewer.controls.set(camera);
+      await viewer.setSky(null);
+    }
     // Exercise a native layer before any splats exist, then between strokes.
     const module = d.createShaderModule({
       code: `
@@ -883,7 +928,6 @@ async function check(page, url) {
       throw Error('Expected a red triangle before scene load, got ' + triangle.slice(center, center + 4));
     if (calls.slice(-5).join() !== 'depth0,depth1,over,color1,color0') throw Error('Wrong layer order: ' + calls);
     const data = createDemoScene();
-    const ref = new SplootViewer(options);
     await v.setSplats(data);
     await ref.setSplats(data);
     v.frontToBack = false;

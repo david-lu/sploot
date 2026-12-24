@@ -1,9 +1,11 @@
 import type { DepthResolutionKey } from './depth-resolution';
+import { EffectStack } from './effect-passes';
+import type { ColorEffect } from './grade';
 import { animationUniforms, type AnimationStep } from './animation';
 import { COV_SCALE, type PackedSplats } from './pack';
 import {
   aoBlurFrag, aoFrag, countFrag, countVert, gapCompositeFrag, gapFarFrag, gapMaskFrag, gapNearFrag, gapReachFrag, gapReachInitFrag, gapSeedFrag, gradeFrag, jumpFloodFrag, markOpaqueFrag, occludeFrag, occludeVert,
-  layerSplitFrag, paperFrag, paperVert, projectFrag, projectVert, strokeFragWith, strokeVertWith,
+  layerSplitFrag, paperFrag, paperVert, projectFrag, projectVert, strokeFragWith, strokeVertWith, surfaceBlurFrag, surfaceHalveFrag,
 } from './shaders';
 import { MAX_LAYER_PARTS, RANK_TABLE, type Layer, type LayerDrawContext, type LayerSplats } from './layers';
 import { defaultBrush, type BrushSettings, type FillOptions } from './types';
@@ -402,9 +404,10 @@ export class StrokeRenderer {
   private canOcclude: boolean;
   /** Float textures can be filtered (smooth occluder lookups). */
   private floatLinear: boolean;
-  /** Effects 3D LUT (see grade.ts); null = none. */
-  private lut: WebGLTexture;
-  private lutSize = 0;
+  private effects: EffectStack<WebGLTexture>;
+  private blurPost?: ReturnType<typeof link>;
+  private halvePost?: ReturnType<typeof link>;
+  private effectBuffers = new Map<number, Target>();
   /** Pass 1 output: each splat's stroke in screen space, 1024 splats per row. */
   private strokeTex: [WebGLTexture, WebGLTexture];
   /** Smoothed occlusion per splat, this frame's and last frame's (swapped each frame). */
@@ -572,7 +575,7 @@ export class StrokeRenderer {
     this.canOcclude = !!gl.getExtension('EXT_color_buffer_float') && !!gl.getExtension('EXT_float_blend');
     this.floatLinear = !!gl.getExtension('OES_texture_float_linear');
     this.halfTargets = !!gl.getExtension('EXT_color_buffer_float');
-    this.lut = gl.createTexture()!;
+    this.effects = new EffectStack((data, size) => this.uploadLUT(data, size), tex => gl.deleteTexture(tex));
 
     const corners = new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]);
     const quad = gl.createBuffer()!;
@@ -913,16 +916,24 @@ export class StrokeRenderer {
    * entries (red fastest, see `bakeEffectsLUT`), or null for none.
    */
   setGradeLUT(lut: Uint8Array | null, size = 33) {
+    this.effects.setLUT(lut, size);
+  }
+
+  setEffects(effects: ColorEffect[]) {
+    this.effects.set(effects);
+  }
+
+  private uploadLUT(lut: Uint8Array, size: number) {
     const gl = this.gl;
-    this.lutSize = lut ? size : 0;
-    if (!lut) return;
-    gl.bindTexture(gl.TEXTURE_3D, this.lut);
+    const tex = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_3D, tex);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, size, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, lut);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
     for (const w of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(gl.TEXTURE_3D, w, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    return tex;
   }
 
   /**
@@ -997,8 +1008,6 @@ export class StrokeRenderer {
   render(frame: FrameParams) {
     const gl = this.gl;
     const k = Math.min(Math.max(frame.resolution ?? 1, 0.1), 1);
-    // Effects are part of the painting: plain Gaussians (splat mode) show as they are.
-    const grading = this.lutSize > 0 && frame.brush.shape !== 'splat';
     // The scene is drawn offscreen, then presented through a final pass that
     // scales it up, grades it and cross-fades it with the previous frame.
     const target = (this.low = this.ensureTarget(this.low, Math.round(frame.width * k), Math.round(frame.height * k), this.halfTargets));
@@ -1013,25 +1022,52 @@ export class StrokeRenderer {
     this.timer.begin('grade');
     const fade = this.havePrev && !sizeChanged && prev && prev.w === out.w && prev.h === out.h
       ? Math.min(Math.max(frame.fade ?? 0, 0), 1) : 0;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, out.fbo);
-    gl.viewport(0, 0, frame.width, frame.height);
     gl.disable(gl.BLEND);
-    const { u, program } = this.post;
-    gl.useProgram(program);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, target.tex);
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_3D, this.lut);
-    gl.uniform1i(u.uScene, 0);
-    gl.uniform1i(u.uLut, 1);
-    gl.uniform1f(u.uLutSize, Math.max(this.lutSize, 2));
-    gl.uniform1i(u.uUseLut, grading ? 1 : 0);
-    gl.activeTexture(gl.TEXTURE2);
-    gl.bindTexture(gl.TEXTURE_2D, fade > 0 && prev ? prev.tex : null);
-    gl.uniform1i(u.uPrev, 2);
-    gl.uniform1f(u.uFade, fade);
     gl.bindVertexArray(this.paperVao);
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    const used = new Set<number>();
+    const scratch = (i: number, size: number) => {
+      used.add(i);
+      const buffer = this.ensureTarget(this.effectBuffers.get(i) ?? null, Math.ceil(target.w / size), Math.ceil(target.h / size), this.halfTargets);
+      this.effectBuffers.set(i, buffer);
+      return buffer;
+    };
+    this.effects.render(f.brush.shape !== 'splat', target, out, f.pxScale, scratch, pass => {
+      const { u, program } = pass.blur ? (this.blurPost ??= link(gl, paperVert, surfaceBlurFrag))
+        : pass.halve ? (this.halvePost ??= link(gl, paperVert, surfaceHalveFrag)) : this.post;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, pass.target.fbo);
+      gl.viewport(0, 0, pass.target.w, pass.target.h);
+      gl.useProgram(program);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, pass.source.tex);
+      gl.uniform1i(u.uScene, 0);
+      if (pass.halve) {
+        gl.uniform2fv(u.uSpread, pass.halve);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        return;
+      }
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_3D, pass.table?.texture ?? null);
+      gl.uniform1i(u.uLut, 1);
+      gl.uniform1f(u.uLutSize, pass.table?.size ?? 2);
+      gl.uniform1i(u.uUseLut, pass.table ? 1 : 0);
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, fade > 0 && prev ? prev.tex : null);
+      gl.uniform1i(u.uPrev, 2);
+      gl.uniform1f(u.uFade, pass.target === out ? fade : 0);
+      if (pass.blur) {
+        gl.activeTexture(gl.TEXTURE3);
+        gl.bindTexture(gl.TEXTURE_2D, (pass.coarse ?? pass.source).tex);
+        gl.uniform1i(u.uCoarse, 3);
+        gl.uniform4fv(u.uBlur, pass.blur);
+      }
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    });
+    for (const [i, buffer] of this.effectBuffers) {
+      if (used.has(i)) continue;
+      gl.deleteFramebuffer(buffer.fbo);
+      gl.deleteTexture(buffer.tex);
+      this.effectBuffers.delete(i);
+    }
     gl.bindVertexArray(null);
     gl.activeTexture(gl.TEXTURE0);
 
@@ -1103,6 +1139,8 @@ export class StrokeRenderer {
     else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.bindFramebuffer(gl.FRAMEBUFFER, low.fbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, low.tex, 0);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -2228,7 +2266,7 @@ export class StrokeRenderer {
     this.masks.dispose();
     this.mapTex.forEach((t) => gl.deleteTexture(t));
     gl.deleteFramebuffer(this.fbo);
-    for (const t of [this.low, ...this.present]) {
+    for (const t of [this.low, ...this.present, ...this.effectBuffers.values()]) {
       if (!t) continue;
       gl.deleteFramebuffer(t.fbo);
       gl.deleteTexture(t.tex);
@@ -2259,6 +2297,8 @@ export class StrokeRenderer {
     this.strokePending.forEach((p) => gl.deleteProgram(p));
     gl.deleteProgram(this.paper.program);
     gl.deleteProgram(this.post.program);
+    if (this.blurPost) gl.deleteProgram(this.blurPost.program);
+    if (this.halvePost) gl.deleteProgram(this.halvePost.program);
     this.freeGap();
     if (this.gapProgs) for (const prog of Object.values(this.gapProgs)) gl.deleteProgram(prog.program);
     gl.deleteProgram(this.occlude.program);
@@ -2268,7 +2308,7 @@ export class StrokeRenderer {
       gl.deleteTexture(this.depth.color);
       gl.deleteTexture(this.depth.whole);
     }
-    gl.deleteTexture(this.lut);
+    this.effects.setLUT(null);
   }
 }
 

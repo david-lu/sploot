@@ -1,10 +1,7 @@
 /**
- * Colour effects for the finished picture, stacked like After Effects'
- * effects: an ordered list, each applied to the result of the ones above
- * it, each with its own on/off switch. All of them are colour-to-colour
- * maps, so the whole stack is baked into one 3D lookup table, which the
- * renderer applies to the final image in a single pass (any number of
- * effects costs the same).
+ * Effects for the finished picture, applied top first. Consecutive colour
+ * adjustments share one 3D lookup table. Filters that sample neighbouring
+ * pixels separate the tables (see effect-passes.ts).
  */
 
 /** A curve point, input → output, both 0-1. */
@@ -128,10 +125,21 @@ export interface HueSaturationEffect extends EffectBase, HueAdjust { type: 'hueS
 export interface TintEffect extends EffectBase { type: 'tint'; black: string; white: string; amount: number }
 /** Limit each channel to `levels` values (2-32), for a flat, poster-like palette. */
 export interface PosterizeEffect extends EffectBase { type: 'posterize'; levels: number }
+/** Smooth similar colours in the painting while preserving contrasting edges. */
+export interface SurfaceBlurEffect extends EffectBase {
+  type: 'surfaceBlur';
+  /** Distance to sample on each side, in CSS pixels (0–24). */
+  radius: number;
+  /** Maximum RGB difference, measured as the root mean square across channels (0–255). */
+  threshold: number;
+  /** Blend with the incoming picture (0–1). */
+  strength: number;
+}
 
 export type ColorEffect =
   | ExposureEffect | BrightnessContrastEffect | WhiteBalanceEffect | VibranceEffect
-  | LevelsEffect | CurvesEffect | ColorBalanceEffect | ColorGradeEffect | HueSaturationEffect | TintEffect | PosterizeEffect;
+  | LevelsEffect | CurvesEffect | ColorBalanceEffect | ColorGradeEffect | HueSaturationEffect | TintEffect | PosterizeEffect
+  | SurfaceBlurEffect;
 export type ColorEffectType = ColorEffect['type'];
 
 /** Every effect type with its display name, in menu order. */
@@ -147,12 +155,13 @@ export const effectTypes: { type: ColorEffectType; name: string }[] = [
   { type: 'hueSaturation', name: 'Hue / saturation' },
   { type: 'tint', name: 'Tint' },
   { type: 'posterize', name: 'Posterize' },
+  { type: 'surfaceBlur', name: 'Surface blur' },
 ];
 
 const tone = (): ToneBalance => ({ cyanRed: 0, magentaGreen: 0, yellowBlue: 0 });
 const line = (): CurvePoint[] => [[0, 0], [1, 1]];
 
-/** A fresh effect of this type that changes nothing yet. */
+/** A fresh effect with the same starting values as the editor. */
 export function defaultEffect<T extends ColorEffectType>(type: T): Extract<ColorEffect, { type: T }> {
   const all: { [K in ColorEffectType]: Extract<ColorEffect, { type: K }> } = {
     exposure: { type: 'exposure', exposure: 0, gamma: 1 },
@@ -170,6 +179,7 @@ export function defaultEffect<T extends ColorEffectType>(type: T): Extract<Color
     hueSaturation: { type: 'hueSaturation', range: null, hue: 0, saturation: 0, lightness: 0 },
     tint: { type: 'tint', black: '#1d2433', white: '#f4e6c8', amount: 1 },
     posterize: { type: 'posterize', levels: 6 },
+    surfaceBlur: { type: 'surfaceBlur', radius: 4, threshold: 40, strength: 1 },
   };
   return all[type];
 }
@@ -320,10 +330,10 @@ export function upgradeEffects(effects: ColorEffect[]): ColorEffect[] {
 
 /** Whether the stack changes nothing (empty, all off, or all neutral). */
 export function isIdentity(effects: ColorEffect[]) {
-  // Tint and Posterize change the picture at their defaults; the rest are neutral there.
   return upgradeEffects(effects).every((e) =>
     e.enabled === false ||
-    (e.type === 'hueSaturation' ? !e.hue && !e.saturation && !e.lightness :
+    (e.type === 'surfaceBlur' ? !(e.radius > 0 && e.threshold > 0 && e.strength > 0) :
+    e.type === 'hueSaturation' ? !e.hue && !e.saturation && !e.lightness :
     e.type === 'colorGrade' ? e.amount <= 0 || (!e.paletteMix && !e.exposure && !e.contrast && !e.saturation && !e.temperature && !e.tint &&
       (['r', 'g', 'b'] as const).every(k => e.lift[k] === 0 && e.gamma[k] === 1 && e.gain[k] === 1)) :
     e.type === 'tint' ? e.amount <= 0 :
@@ -458,7 +468,7 @@ function colorGrade(e: ColorGradeEffect): (c: RGB) => RGB {
 }
 
 /** One effect as a colour map (0-1 rgb). Anything it needs ahead of time (curves) is prepared once. */
-function compile(e: ColorEffect): (c: RGB) => RGB {
+function compile(e: Exclude<ColorEffect, SurfaceBlurEffect>): (c: RGB) => RGB {
   switch (e.type) {
     case 'colorGrade': return colorGrade(e);
     case 'exposure': {
@@ -540,9 +550,9 @@ function compile(e: ColorEffect): (c: RGB) => RGB {
   }
 }
 
-/** Bake the effects, top first, into an RGBA8 3D lookup table of `size`³ entries (red fastest). */
+/** Bake colour adjustments into an RGBA8 3D LUT (red fastest). Spatial filters require the renderer and are skipped. */
 export function bakeEffectsLUT(effects: ColorEffect[], size = 33): Uint8Array {
-  const steps = upgradeEffects(effects).filter((e) => e.enabled !== false).map(compile);
+  const steps = upgradeEffects(effects).filter((e) => e.type !== 'surfaceBlur').filter((e) => e.enabled !== false).map(compile);
   const out = new Uint8Array(size * size * size * 4);
   let o = 0;
   for (let bi = 0; bi < size; bi++) for (let gi = 0; gi < size; gi++) for (let ri = 0; ri < size; ri++) {

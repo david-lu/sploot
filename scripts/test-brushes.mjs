@@ -278,6 +278,18 @@ try {
     palette: [0x19, 0x60, 0x99], active: true, legacy: true,
     monochrome: true, warm: true, neutral: true, bypass: true, grey: 128, oneStop: 175,
   });
+  await page.getByRole('button', { name: '+ Add effect', exact: true }).click();
+  await page.getByPlaceholder('Search effects…').fill('surface blur');
+  await page.keyboard.press('Enter');
+  const blur = page.locator('.fx').filter({ hasText: 'Surface blur' });
+  for (const [name, value] of [['Radius', '6.5 px'], ['Threshold', '52'], ['Strength', '75%']]) {
+    const field = blur.getByRole('spinbutton', { name });
+    await field.fill(value);
+    await field.press('Enter');
+  }
+  await page.waitForFunction(() => window.viewer.effects.at(-1)?.strength === 0.75);
+  const withBlur = [...withGrade, { type: 'surfaceBlur', radius: 6.5, threshold: 52, strength: 0.75 }];
+  assert.deepEqual(await getEffects(), withBlur);
   const download = page.waitForEvent('download');
   await page.getByText('Export settings', { exact: true }).click();
   const path = await (await download).path();
@@ -301,7 +313,7 @@ try {
   await page.locator('.settings-file input[type=file]').first().setInputFiles(path);
   await page.waitForFunction(() => window.viewer.brush.tip?.brushName === 'Test brush');
   assert.deepEqual(await state(), saved);
-  assert.deepEqual(await getEffects(), withGrade);
+  assert.deepEqual(await getEffects(), withBlur);
   assert.deepEqual(await page.evaluate(() => window.viewer.animation), animation);
   assert.equal(await amount('Move').inputValue(), '±5%');
 

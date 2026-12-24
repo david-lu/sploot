@@ -315,6 +315,8 @@ try {
   }
   for (const name of [
     'grade',
+    'surfaceBlur',
+    'surfaceHalve',
     'paper',
     'markOpaque',
     'gapComposite',

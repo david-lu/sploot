@@ -512,7 +512,7 @@ function characterPanel(container: HTMLElement) {
     const body = el('div', { className: 'body' });
     container.append(groupOf(title, openByDefault, body));
     return body;
-  }, el);
+  }, el, 'layer');
 }
 
 /** Whether Fey’s hair swings (see dynamics.ts; remembered between visits). */

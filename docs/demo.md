@@ -78,6 +78,12 @@ Click any of the five swatches to change the colour at that brightness, from bla
 
 Drag a wheel toward a colour to tint the shadows (**Lift**), midtones (**Gamma**) or highlights (**Gain**). Drag the number below a wheel to adjust all three channels together. Double-click the wheel to reset it. For precise adjustments, open **RGB channels**. Editing a look changes the menu to **Custom**. Save the scene preset or share the link to keep the values.
 
+### Surface blur
+
+Select **Effects → + Add effect → Surface blur** to soften fine brush texture while keeping edges sharp. Start with **Radius** at 4 px and **Threshold** at 40. Increase Radius for broader areas of smooth colour. Lower Threshold if outlines soften, or raise it if too much detail survives. Reduce **Strength** to bring back some brush texture. Click **fx** to compare with the original.
+
+Card order matters. Put Surface blur above a contrast adjustment to smooth fine variations before the adjustment brings them out. Put it below to protect the edges the adjustment creates.
+
 ### Animation
 
 Sploot and Monet animate brush strokes at 6 fps by default. Turn off **Animate strokes** to keep them still.

@@ -14,7 +14,7 @@ import {
   type SplootViewer,
   type ToneBalance,
 } from '../src';
-import { scrubNumber } from './scrub-number';
+import { percent, scrubNumber } from './scrub-number';
 import { sortable } from './sortable';
 import { searchMenu } from './popup';
 import { colorGradeControls } from './color-grade';
@@ -68,6 +68,7 @@ const EFFECT_NOTES: Record<ColorEffect['type'], string> = {
   hueSaturation: 'Hue, saturation and lightness, of all colours or one range of hues',
   tint: 'Map darks and lights to two colours',
   posterize: 'Fewer levels per channel, flat bands of colour',
+  surfaceBlur: 'Smooth brush texture and noise while keeping contrasting edges sharp',
 };
 
 /**
@@ -79,7 +80,7 @@ const EFFECT_NOTES: Record<ColorEffect['type'], string> = {
  * of effects and a way to set them will do: the viewer's, for the whole
  * picture, or a layer's, for it alone.)
  */
-export function buildEffectsUI(viewer: Pick<SplootViewer, 'effects' | 'setEffects'>, section: Section, el: El) {
+export function buildEffectsUI(viewer: Pick<SplootViewer, 'effects' | 'setEffects'>, section: Section, el: El, scope: 'picture' | 'layer' = 'picture') {
   // The panel edits a local copy; changes go to the viewer at most once per frame.
   let effects: ColorEffect[] = structuredClone(viewer.effects);
   let open: boolean[] = effects.map(() => false);
@@ -120,7 +121,9 @@ export function buildEffectsUI(viewer: Pick<SplootViewer, 'effects' | 'setEffect
   // + Add effect: a searchable menu, like the preset picker's.
   const add = el('button', { type: 'button', className: 'add-effect', title: 'Add an effect at the bottom of the stack', ariaHasPopup: 'listbox' },
     el('span', { textContent: '+ Add effect' }), el('span', { className: 'scene-chevron', ariaHidden: 'true' }));
-  add.onclick = () => searchMenu(add, effectTypes.map((t) => ({ value: t.type, label: t.name, note: EFFECT_NOTES[t.type] })), (type) => {
+  // A character layer grades its material before there is an image to sample.
+  const available = effectTypes.filter(t => scope === 'picture' || t.type !== 'surfaceBlur');
+  add.onclick = () => searchMenu(add, available.map((t) => ({ value: t.type, label: t.name, note: EFFECT_NOTES[t.type] })), (type) => {
     effects.push(defaultEffect(type as ColorEffect['type']));
     open.push(true);
     commit();
@@ -273,6 +276,22 @@ export function buildEffectsUI(viewer: Pick<SplootViewer, 'effects' | 'setEffect
       }
       case 'posterize':
         return [slider('Levels', 2, 32, 1, 6, () => e.levels, (v) => (e.levels = v), 'Values per colour channel')];
+      case 'surfaceBlur': {
+        const reset = defaultEffect('surfaceBlur');
+        const control = (key: 'radius' | 'threshold' | 'strength', label: string, max: number, step: number, title: string) => {
+          const input = scrubNumber({
+            label, value: e[key], reset: reset[key], min: 0, max, step, slider: true,
+            ...(key === 'strength' ? percent : key === 'radius' ? { format: (v: number) => `${v} px` } : {}),
+            onChange: v => { e[key] = v; commit(); },
+          });
+          return el('label', { className: 'grade-adjust', title }, label, input.el);
+        };
+        return [
+          control('radius', 'Radius', 24, 0.5, 'How far the blur reaches on each side, in pixels'),
+          control('threshold', 'Threshold', 255, 1, 'Lower values protect subtle edges. Raise it to blend more colours.'),
+          control('strength', 'Strength', 1, 0.01, 'How much of the smoothed picture to mix in'),
+        ];
+      }
     }
   }
 

@@ -201,7 +201,7 @@ See the [brush library](demo.md#brush-library) for importing tips, textures and 
 
 ## Effects
 
-Colour effects for the finished picture, in sploot mode only (splat mode shows the plain Gaussians as they are), as an ordered stack like After Effects' Effect Controls: each effect works on the result of the ones above it, any effect can appear more than once, and `enabled: false` switches one off without losing its settings.
+Effects apply to the finished picture in sploot mode. Each effect works on the result of the ones above it. Any effect can appear more than once, and `enabled: false` switches one off without losing its settings. Splat mode shows the plain Gaussians.
 
 ```ts
 import { colorGradePresets, effect, hueSpan } from 'sploot';
@@ -209,6 +209,7 @@ import { colorGradePresets, effect, hueSpan } from 'sploot';
 viewer.setEffects('vivid');      // Restore the two Hue / saturation cards used by every built-in brush preset.
 viewer.setEffects('warm film');  // Other stacks include spring wash, rose mist, faded, cool night, noir and sepia.
 viewer.setEffects([
+  effect('surfaceBlur', { radius: 4, threshold: 40, strength: 0.75 }),
   effect('exposure', { exposure: 0.2 }),
   effect('curves', { rgb: [[0, 0], [0.25, 0.2], [0.75, 0.82], [1, 1]], b: [[0, 0.08], [1, 0.95]] }),
   effect('colorBalance', { shadows: { yellowBlue: 0.2 }, highlights: { cyanRed: 0.15 } }),
@@ -233,10 +234,17 @@ viewer.effects;                   // the current stack
 | `hueSaturation` | `range` (null for all colours or a span such as `hueSpan('blues')`), `hue`, `saturation`, `lightness` |
 | `tint` | `black`, `white` (hex), `amount` |
 | `posterize` | `levels` per channel (2-32) |
+| `surfaceBlur` | `radius` (0–24 CSS px, default 4), `threshold` (0–255, default 40), `strength` (0–1, default 1) |
 
 For a single grade, try `effect('colorGrade', { exposure: 0.2, lift: { b: 0.06 }, gain: { r: 1.08 } })` or `colorGradePresets['Teal & orange']()`. Each grade preset creates a fresh editable effect. Exposure and white balance operate in linear light. Contrast, saturation and the grading wheels work in display RGB. After contrast, the palette maps luminance through five colours at 0%, 25%, 50%, 75% and 100%. `paletteMix` blends the map into the image before saturation and the wheels. It defaults to zero. `amount` blends the entire grade.
 
-`effect(type, settings)` fills in the defaults; `defaultEffect(type)` and `effectTypes` (with display names) are exported too. However many effects are on, the stack is baked into one 33³ 3D lookup table applied in the final full-screen pass, so the frame cost stays the same. In the demo's Effects panel, add effects from the searchable **+ Add effect** menu or pick a thumbnail from the preset menu to replace the whole stack. Drag a card’s grip to reorder it or click **fx** to switch it off. In the curves editor, click to add a point. Drag it off the graph or double-click to remove it.
+Surface blur smooths nearby pixels of similar colour and leaves edges sharp. It gives more weight to close neighbours and ignores differences at or above `threshold`, measured as the root mean square of the red, green and blue differences. `strength` blends the result with the image entering the card. Setting any control to zero skips the effect.
+
+The blur takes 25 samples per pixel at any radius. For wider radii it reads them from a copy of the picture reduced to a half, a quarter and so on, down to 1/32 at the widest. Detail finer than those samples counts as a difference too, so thin strokes that contrast with their surroundings survive.
+
+Consecutive colour adjustments share one 33³ lookup table. An active Surface blur separates those groups. The renderer applies the next table in the same pass as the blur. `bakeEffectsLUT` alone skips spatial filters. Use `viewer.setEffects` to render the full stack.
+
+`effect(type, settings)` fills in the defaults. The library also exports `defaultEffect(type)` and `effectTypes` (with display names). In the demo's Effects panel, add effects from the searchable **+ Add effect** menu or pick a thumbnail from the preset menu to replace the whole stack. Drag a card’s grip to reorder it or click **fx** to switch it off. In the curves editor, click to add a point. Drag it off the graph or double-click to remove it.
 
 ## Fill gaps
 

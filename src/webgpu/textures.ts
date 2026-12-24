@@ -21,7 +21,6 @@ export class Textures {
   private mip: Pipeline;
   private vol?: Uint8Array;
   skyMode = 0;
-  lutSize = 0;
 
   constructor(
     private d: GPUDevice,

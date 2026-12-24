@@ -1,4 +1,6 @@
 import { resolutionTransitions } from '../depth-resolution';
+import { EffectStack } from '../effect-passes';
+import type { ColorEffect } from '../grade';
 import type { PackedSplats } from '../pack';
 import { RANK_TABLE, type Layer } from '../layers';
 import { GaussianCache, rankTable, strokeFeatures, type FrameParams } from '../renderer';
@@ -42,6 +44,7 @@ export class WebGPURenderer {
   sortLayered = false;
   private readonly p: Pipeline;
   private readonly textures: Textures;
+  private readonly effects: EffectStack<Target>;
   private readonly draws: Draws;
   private readonly models: Models;
   private detail = false;
@@ -78,6 +81,18 @@ export class WebGPURenderer {
     this.timer = new WebGPUTimer(device);
     this.p = new Pipeline(device, this.timer);
     this.textures = new Textures(device, () => this.onChange?.());
+    this.effects = new EffectStack((data, size) => {
+      const tex = device.createTexture({
+        label: 'colour grade',
+        dimension: '3d',
+        size: [size, size, size],
+        format: 'rgba8unorm',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      });
+      device.queue.writeTexture({ texture: tex }, data as Uint8Array<ArrayBuffer>,
+        { bytesPerRow: size * 4, rowsPerImage: size }, [size, size, size]);
+      return { tex, view: tex.createView() };
+    }, ({ tex }) => tex.destroy());
     this.draws = new Draws(device, this.timer);
     this.models = new Models(device);
   }
@@ -103,8 +118,10 @@ export class WebGPURenderer {
     this.textures.sky(s);
   }
   setGradeLUT(lut: Uint8Array | null, size = 33) {
-    if (lut) this.textures.write('uLut', size, size, 'rgba8unorm', lut, size);
-    this.textures.lutSize = lut ? size : 0;
+    this.effects.setLUT(lut, size);
+  }
+  setEffects(effects: ColorEffect[]) {
+    this.effects.set(effects);
   }
   setDetailSplats(ids: Uint16Array | null) {
     this.gaussians.invalidate();
@@ -519,12 +536,18 @@ export class WebGPURenderer {
     const out = p.target('frame' + this.swap, frame.width, frame.height, 'rgba8unorm');
     this.swap = 1 - this.swap;
     const prev = p.target('frame' + this.swap, frame.width, frame.height, 'rgba8unorm');
-    p.screen(
-      'grade',
-      out,
-      { uUseLut: +!!(t.lutSize && f.brush.shape !== 'splat'), uLutSize: t.lutSize, uFade: this.frame ? frame.fade : 0 },
-      { uLut: t.views.uLut, uScene: low.view, uPrev: prev.view }
-    );
+    this.effects.render(f.brush.shape !== 'splat', low, out, f.pxScale,
+      (i, size) => p.target('surface blur' + i, Math.ceil(w / size), Math.ceil(h / size)),
+      ({ source, target, table, coarse, blur, halve }) => {
+        if (halve) p.screen('surfaceHalve', target, { uSpread: halve }, { uScene: source.view });
+        else p.screen(blur ? 'surfaceBlur' : 'grade', target, {
+          uUseLut: +!!table, uLutSize: table?.size ?? 2, uBlur: blur,
+          uFade: target === out && this.frame ? frame.fade : 0,
+        }, {
+          uLut: table?.texture.view ?? t.views.uLut, uScene: source.view, uPrev: prev.view,
+          uCoarse: (coarse ?? source).view,
+        });
+      });
     const display = this.onFrame?.(p, frame, out) ?? out;
     const tex = this.context.getCurrentTexture();
     p.screen('present', { tex, view: tex.createView() }, {}, { image: display.view });
@@ -562,6 +585,7 @@ export class WebGPURenderer {
     this.compact = undefined;
     this.models.dispose();
     this.draws.dispose();
+    this.effects.setLUT(null);
     this.textures.dispose();
     this.timer.reset();
     this.p.dispose();

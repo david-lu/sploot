@@ -30,6 +30,7 @@ export {
   type HueSaturationEffect,
   type TintEffect,
   type PosterizeEffect,
+  type SurfaceBlurEffect,
   type CurvePoint,
   type HueAdjust,
   type HueRange,

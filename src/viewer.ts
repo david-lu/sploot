@@ -1,6 +1,6 @@
 import { normalizeDepthResolution, resolutionBands, type DepthResolutionOptions } from './depth-resolution';
 import { defaultAnimation, hasJitter, type AnimationOptions } from './animation';
-import { bakeEffectsLUT, effectPresets, isIdentity, upgradeEffects, type ColorEffect } from './grade';
+import { effectPresets, upgradeEffects, type ColorEffect } from './grade';
 import { OrbitControls } from './controls';
 import { prepareSplats } from './processing';
 import type { SimplifyOptions, SimplifyStats } from './simplify';
@@ -59,7 +59,7 @@ export interface ViewerOptions {
   pixelRatio?: number;
   /** 'sploot' paints brush strokes (default); 'splat' shows the plain Gaussians. */
   mode?: RenderMode;
-  /** Colour effects for the finished picture (see `setEffects`), or a name from `effectPresets`. */
+  /** Effects for the finished picture (see `setEffects`), or a name from `effectPresets`. */
   effects?: ColorEffect[] | string;
   /**
    * Resolution multiplier while the camera moves, e.g. 1: on high-DPI
@@ -743,7 +743,7 @@ export class SplootViewer {
   }
 
   /**
-   * Colour effects for the finished picture, in sploot mode only (splat
+   * Effects for the finished picture, in sploot mode only (splat
    * mode shows the plain Gaussians as they are), stacked like After
    * Effects': applied top first, each to the result of the ones above,
    * skipping any with `enabled: false` (see `ColorEffect`).
@@ -756,7 +756,7 @@ export class SplootViewer {
       if (!preset) throw new Error(`sploot: unknown effects preset "${effects}"`);
       this.effects = preset();
     } else this.effects = upgradeEffects(structuredClone(effects));
-    this.renderer.setGradeLUT(isIdentity(this.effects) ? null : bakeEffectsLUT(this.effects));
+    this.renderer.setEffects(this.effects);
     this.dirty = true;
   }
 
@@ -1499,7 +1499,7 @@ export class SplootViewer {
     renderer.countStrokes = previous.countStrokes;
     renderer.timer.enabled = previous.timer.enabled;
     renderer.sortLayered = !!this.sortLayers;
-    renderer.setGradeLUT(isIdentity(this.effects) ? null : bakeEffectsLUT(this.effects));
+    renderer.setEffects(this.effects);
     if (this.skyImage) renderer.setSky(this.skyImage);
     this.contextLost = false;
     const d = this.drawn;

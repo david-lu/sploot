@@ -1858,13 +1858,76 @@ void main() {
 }
 `;
 
+// A bilateral blur of any radius for 25 taps. The taps are a 5×5 B-spline
+// spread over the blur's reach, read from a copy of the picture shrunk until
+// they sit about a texel apart, so that between them they still see all of
+// it (see surfaceHalveFrag). Each is weighed by how far the pixels it stands
+// for are from this pixel's own colour at full size, which keeps edges as
+// sharp as they were. The weight reaches zero at the threshold, including at
+// edges of equal luminance.
+// (Blurring one axis at a time with the taps spread out costs about the
+// same, but each pixel then only averages along its own row and column,
+// which combs edges and streaks texture.)
+const surfaceBlur = /* glsl */ `
+uniform sampler2D uCoarse;
+uniform vec4 uBlur; // tap spacing in uCoarse's texels, inverse squared colour cutoff, strength, 1 if uCoarse is shrunk
+#define TAP(dx, dy, kernel) c = texture(uCoarse, vUV + vec2(dx, dy) * stepUV); d = c.rgb - center.rgb; w = max(0.0, 1.0 - (dot(d, d) + c.a * uBlur.w) * uBlur.y); w *= w * kernel; sum += c.rgb * w; weight += w;
+vec4 smoothSurface(vec4 center) {
+  vec2 stepUV = uBlur.x / vec2(textureSize(uCoarse, 0));
+  vec3 sum = center.rgb * 36.0, d;
+  float weight = 36.0, w;
+  vec4 c;
+  TAP(-2.0, -2.0, 1.0) TAP(-1.0, -2.0, 4.0) TAP(0.0, -2.0, 6.0) TAP(1.0, -2.0, 4.0) TAP(2.0, -2.0, 1.0)
+  TAP(-2.0, -1.0, 4.0) TAP(-1.0, -1.0, 16.0) TAP(0.0, -1.0, 24.0) TAP(1.0, -1.0, 16.0) TAP(2.0, -1.0, 4.0)
+  TAP(-2.0, 0.0, 6.0) TAP(-1.0, 0.0, 24.0) TAP(1.0, 0.0, 24.0) TAP(2.0, 0.0, 6.0)
+  TAP(-2.0, 1.0, 4.0) TAP(-1.0, 1.0, 16.0) TAP(0.0, 1.0, 24.0) TAP(1.0, 1.0, 16.0) TAP(2.0, 1.0, 4.0)
+  TAP(-2.0, 2.0, 1.0) TAP(-1.0, 2.0, 4.0) TAP(0.0, 2.0, 6.0) TAP(1.0, 2.0, 4.0) TAP(2.0, 2.0, 1.0)
+  return vec4(mix(center.rgb, sum / weight, uBlur.z), center.a);
+}
+`;
+
 /**
- * Final pass: scale the offscreen frame to the canvas through the
- * colour-grade 3D LUT, cross-faded with the previous frame (uFade) while the
- * picture settles (new draw order, sharpening after the camera stops).
+ * Halves a picture for the surface blur's taps: each texel is the mean of
+ * four, with their mean squared distance from it in alpha (uSpread.x 1: plus
+ * the spread they each already carry, from the halving before). A mean
+ * alone can't tell a flat patch from fine detail that averages to the same
+ * colour, and the blur would wash thin strokes into what is around them.
+ * The blur reads between these texels, and halfway from one flat colour to
+ * the next is a colour that is in neither. So the last halving (uSpread.y 1)
+ * also counts a quarter of the squared distance to the most different
+ * texel beside it, as much as a blend of the two can hide.
  */
-export const gradeFrag = /* glsl */ `#version 300 es
+export const surfaceHalveFrag = /* glsl */ `#version 300 es
 precision highp float;
+precision highp sampler2D;
+uniform sampler2D uScene;
+uniform vec2 uSpread;
+in vec2 vUV;
+out vec4 fragColor;
+void main() {
+  vec2 h = 0.5 / vec2(textureSize(uScene, 0));
+  vec4 a = texture(uScene, vUV - h), b = texture(uScene, vUV + vec2(h.x, -h.y));
+  vec4 c = texture(uScene, vUV + vec2(-h.x, h.y)), d = texture(uScene, vUV + h);
+  vec3 mean = (a.rgb + b.rgb + c.rgb + d.rgb) * 0.25;
+  vec3 da = a.rgb - mean, db = b.rgb - mean, dc = c.rgb - mean, dd = d.rgb - mean;
+  float spread = dot(da, da) + dot(db, db) + dot(dc, dc) + dot(dd, dd) + uSpread.x * (a.a + b.a + c.a + d.a);
+  if (uSpread.y > 0.5) {
+    // (Halfway between two source texels, a tap is the mean of the four that make the texel beside this one.)
+    vec2 x = vec2(4.0 * h.x, 0.0), y = vec2(0.0, 4.0 * h.y);
+    da = texture(uScene, vUV - x).rgb - mean, db = texture(uScene, vUV + x).rgb - mean;
+    dc = texture(uScene, vUV - y).rgb - mean, dd = texture(uScene, vUV + y).rgb - mean;
+    spread += max(max(dot(da, da), dot(db, db)), max(dot(dc, dc), dot(dd, dd)));
+  }
+  fragColor = vec4(mean, 0.25 * spread);
+}
+`;
+
+// A blur applies the next colour table in the same pass. Only the last pass
+// blends in the previous frame while the picture settles.
+function gradeShader(blur: boolean) {
+  return /* glsl */ `#version 300 es
+precision highp float;
+precision highp sampler2D;
 precision highp sampler3D;
 uniform sampler2D uScene;
 uniform sampler3D uLut;
@@ -1874,13 +1937,18 @@ uniform sampler2D uPrev;
 uniform float uFade;
 in vec2 vUV;
 out vec4 fragColor;
+${blur ? surfaceBlur : ''}
 void main() {
   vec4 c = texture(uScene, vUV);
+  ${blur ? 'c = smoothSurface(c);' : ''}
   if (uUseLut == 1) c.rgb = texture(uLut, c.rgb * ((uLutSize - 1.0) / uLutSize) + 0.5 / uLutSize).rgb;
   if (uFade > 0.0) c = mix(c, texture(uPrev, vUV), uFade);
   fragColor = c;
 }
 `;
+}
+export const gradeFrag = gradeShader(false);
+export const surfaceBlurFrag = gradeShader(true);
 
 /**
  * Front-to-back strokes (see drawStrokes in renderer.ts): marks the depth
