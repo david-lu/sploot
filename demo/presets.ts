@@ -33,7 +33,8 @@ export interface Look {
 
 /** The look of the built-in presets, and of one of yours saved without it. */
 export const defaultLook: Look = {
-  animation: defaultAnimation,
+  // Keep large sky strokes as steady as small ones in both demos.
+  animation: { ...defaultAnimation, turnBy: 'screen', sizeBy: 'screen' },
   cleanup: {
     on: true, bleed: 0.5, floaters: 'remove', floaterMethod: defaultCleanup.floaterMethod,
     floaterSize: defaultCleanup.floaterSize, floaterSupport: defaultCleanup.floaterSupport, floaterStd: defaultCleanup.floaterStd,
@@ -91,7 +92,7 @@ export function presetLook(value: string): Look {
   const l = value.startsWith(USER) ? userPresets()[value.slice(USER.length)]?.look : undefined;
   const d = defaultLook;
   return {
-    animation: l?.animation === null ? null : { ...defaultAnimation, ...l?.animation },
+    animation: l?.animation === undefined ? d.animation : l.animation,
     cleanup: { ...d.cleanup, ...l?.cleanup },
     simplify: { ...d.simplify, ...l?.simplify },
   };

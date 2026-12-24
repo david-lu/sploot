@@ -1,3 +1,4 @@
+import { defaultAnimation, hasJitter, type AnimationOptions } from './animation';
 import { prepareCleanup, type CleanupOptions, type CleanupStats } from './cleanup';
 import { bakeEffectsLUT, effectPresets, isIdentity, upgradeEffects, type ColorEffect } from './grade';
 import { OrbitControls } from './controls';
@@ -22,39 +23,7 @@ import { brushPresets, defaultBrush, defaultFill, type BrushSettings, type FillO
 
 const SPLAT_BRUSH: Partial<BrushSettings> = { shape: 'splat', rules: [], tip: { opacity: 1, opacityGamma: 1, sampleColor: 0 } };
 
-/**
- * Strokes redrawn a little differently several times a second, like
- * hand-drawn animation frames ("boiling" lines). On each step every stroke
- * gets new random changes, each anywhere between minus and plus its setting,
- * always from the stroke's own pose (strokes shake in place, never drift).
- */
-export interface AnimationOptions {
-  /** Steps per second (default 6). */
-  fps: number;
-  /** Turn, up to ± this many degrees (default 1). */
-  turn: number;
-  /** Move, up to ± this × the stroke's width, along and across it (default 0.04), with `moveBy: 'width'`. */
-  move: number;
-  /**
-   * What Move is measured in: `'width'`, a share of each stroke's own width
-   * (`move`), so big strokes move more; or `'screen'` (default), CSS pixels
-   * (`movePx`), the same for every stroke whatever its size.
-   */
-  moveBy: 'width' | 'screen';
-  /** Move, up to ± this many CSS px, along and across the stroke (default 0.4), with `moveBy: 'screen'`. */
-  movePx: number;
-  /** Size, up to ± this × itself (default 0.02: 98-102%). */
-  size: number;
-  /** Curve (for brushes that bend), up to ± this × the stroke's width of bow at its middle (default 0.08). */
-  curve: number;
-  /** Hue, turned up to ± this many degrees (default 3). */
-  hue: number;
-  /** Saturation, up to ± this × itself (default 0.05). */
-  saturation: number;
-  /** Brightness, up to ± this × itself (default 0). */
-  brightness: number;
-}
-export const defaultAnimation: AnimationOptions = { fps: 6, turn: 1, move: 0.04, moveBy: 'screen', movePx: 0.4, size: 0.02, curve: 0.08, hue: 3, saturation: 0.05, brightness: 0 };
+export { defaultAnimation, type AnimationOptions } from './animation';
 
 /** Sorting only near the view (see ViewerOptions.sortNearViewOnly): how far past the screen's edges it reaches, radians. */
 const NEAR_VIEW_ANGLE = (20 * Math.PI) / 180;
@@ -1272,7 +1241,7 @@ export class SplootViewer {
     const settling = !still && now < this.settleUntil;
     // Animating: a new picture at each step.
     const a = this.animation;
-    const anim = a && this.mode === 'sploot' && [a.turn, a.moveBy === 'screen' ? a.movePx : a.move, a.size, a.curve, a.hue, a.saturation, a.brightness].some((v) => v > 0) ? a : null;
+    const anim = a && this.mode === 'sploot' && hasJitter(a) ? a : null;
     if (anim) {
       const step = Math.floor((now * Math.min(Math.max(anim.fps, 0.1), 60)) / 1000);
       if (step !== this.boilStep) {

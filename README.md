@@ -46,6 +46,8 @@ The generated WGSL in `src/webgpu/programs.ts` and `src/webgpu/variants.ts` come
 
 The demo opens on eggman's Utrecht canal from SuperSplat (streamed, ≈1.5M splats by default). You start on the wharf with warm haze in the distance and the Impressionist preset in charcoal. Picking the canal restores that look unless a link supplies its own. Sploot and Monet animate brush strokes at 6 fps by default. Turn off **Animate strokes** in the **Animate** section to keep them still.
 
+In **Animate**, **Turn**, **Move** and **Size** each have a **Screen** or **Object** switch. The demos start all three at ±0.4 CSS px in Screen mode. Move shifts the centre along and across the stroke. Turn and Size measure how far the tip on the longer axis moves, so a large sky stroke turns through a smaller angle and changes size by a smaller percentage. Each setting applies independently from the original pose. Object mode uses degrees for Turn, a percentage of stroke width for Move and a percentage of stroke size for Size. Switching back restores the amount you set in that mode.
+
 Open the scene panel at the top left to choose a SuperSplat sample or load your own file or URL. Alongside Utrecht, the picker offers a path through a ginkgo grove (≈1.2M splats by default), [Autumn at Cobb Cave](https://superspl.at/scene/0d2b285b) by whitephoenixstudios, sunrise on Ko Yao Yai beach, the Roman ruins of Jerash in Jordan, splatmania's Cyborg girl and eggman's Van Gogh sunflowers display in Sydney. Each sample ships with a thumbnail rendered by sploot at its opening view (`public/thumbs/`). If a thumbnail is missing, the picker can show the last view saved in this browser.
 
 Cobb Cave loads all 5M splats together (59.6 MB), so devices with a smaller splat budget can't open it. Cyborg girl also loads in one piece (200k splats, 4.8 MB). The other samples stream at multiple levels of detail.
@@ -188,12 +190,19 @@ viewer.setBrush({                                   // first matching rule picks
 });
 viewer.setBrush('hatching');                        // switch preset
 viewer.setMode('splat');                            // plain Gaussians for reference; 'sploot' for strokes
-viewer.setAnimation({ fps: 6, turn: 1, moveBy: 'screen', movePx: 0.4, size: 0.02, curve: 0.08, hue: 3, saturation: 0.05, brightness: 0 });
-// 6 times a second every stroke is redrawn turned up to ±1°, moved up to ±0.4 CSS px on screen,
-// resized up to ±2%, bowed up to ±8% of its width, its hue turned up to ±3° and its saturation
-// changed up to ±5%, at random, from its own pose and colour (these are the defaults); null stops it
-viewer.setAnimation({ moveBy: 'width', move: 0.04 });  // move each stroke by up to ±4% of its own width instead
+viewer.setAnimation({
+  fps: 6,
+  turnBy: 'screen', turnPx: 0.4,
+  moveBy: 'screen', movePx: 0.4,
+  sizeBy: 'screen', sizePx: 0.4,
+  curve: 0.08, hue: 3, saturation: 0.05, brightness: 0,
+});
+viewer.setAnimation({ turnBy: 'object', turn: 1 }); // ±1°. Move and Size stay in pixels.
+viewer.setAnimation({ moveBy: 'object', move: 0.04, sizeBy: 'object', size: 0.02 });
+viewer.setAnimation(null); // stop animation
 ```
+
+For compatibility, the library's `defaultAnimation` and older saved looks use Object for Turn and Size. Move defaults to Screen and still accepts `moveBy: 'width'` for Object. On very small strokes, Turn is limited to ±90° and Size to ±95%. Curve remains a fraction of stroke width for brushes that bend.
 
 Calling `load()` or `setSplats()` supersedes any earlier pending scene request. Pass `{ signal: controller.signal }` to cancel explicitly. The viewer checks for cancellation after file reads, decoding and worker preparation. A superseded request rejects with `AbortError`. The previous scene remains active if preparation fails.
 

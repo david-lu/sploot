@@ -196,7 +196,7 @@ uniform vec4 uBoil;
 // ... and its colour: hue (radians), saturation and brightness (× themselves).
 uniform vec3 uBoilColour;
 uniform uint uBoilStep;
-uniform float uBoilPx;  // move by this many pixels (instead of uBoil.y × width)
+uniform vec3 uBoilPx;  // turn, move, size in render pixels. Each replaces its uBoil component.
 // Each brush's own settings, per slot (1-8: the rules; 0: the default brush).
 // Width and length multipliers, angle (radians), 1 = angle on screen /
 // 0 = from the splat's direction.
@@ -387,16 +387,29 @@ void emit(vec4 clip, vec2 alongPx, vec2 acrossPx, vec4 color, vec3 tint, int sty
   // hand-drawn frames. Each change is uniformly random between minus and plus
   // its setting, new every step and always from the stroke's own pose (so
   // strokes shake in place, never drift). (Not the plain Gaussian splats.)
-  if ((any(greaterThan(uBoil, vec4(0.0))) || any(greaterThan(uBoilColour, vec3(0.0))) || uBoilPx > 0.0) && style != 3) {
+  if (style != 3 && (any(greaterThan(uBoil, vec4(0.0))) || any(greaterThan(uBoilColour, vec3(0.0))) || any(greaterThan(uBoilPx, vec3(0.0))))) {
     uint i = uint(gl_FragCoord.y) * 1024u + uint(gl_FragCoord.x);
     uint h = i ^ hash(uBoilStep * 0x632be5abu + 0x2545f491u);
     vec2 dirA = normalize(alongPx + vec2(1e-9, 0.0)), dirC = normalize(acrossPx + vec2(0.0, 1e-9));
-    float width = 2.0 * length(acrossPx);
-    // Moved by up to uBoil.y × its width (or uBoilPx pixels), along it and across it.
-    centre += (dirA * (rnd(h, 22u) * 2.0 - 1.0) + dirC * (rnd(h, 23u) * 2.0 - 1.0)) * (uBoil.y * width + uBoilPx) * k;
-    float turn = (rnd(h, 20u) * 2.0 - 1.0) * uBoil.x;
-    float grow = max(1.0 + (rnd(h, 21u) * 2.0 - 1.0) * uBoil.z, 0.05);
-    mat2 R = mat2(cos(turn), sin(turn), -sin(turn), cos(turn));
+    centre += (dirA * (rnd(h, 22u) * 2.0 - 1.0) + dirC * (rnd(h, 23u) * 2.0 - 1.0)) * (uBoil.y * size.y + uBoilPx.y) * k;
+    // Measure both changes at the longer axis's tip, before either transform.
+    // The transverse axis can be longer, especially for rotated stamps.
+    float invRadius = 2.0 / max(max(size.x, size.y), 1e-5);
+    float turn = rnd(h, 20u) * 2.0 - 1.0;
+    float c, s;
+    if (uBoilPx.x > 0.0) {
+      // A tip moving by d traces a chord d = 2r sin(angle/2). Recover
+      // cos and sin directly, limiting tiny strokes to a quarter turn.
+      float halfSin = turn * min(0.5 * uBoilPx.x * invRadius, 0.70710678);
+      c = 1.0 - 2.0 * halfSin * halfSin;
+      s = 2.0 * halfSin * sqrt(1.0 - halfSin * halfSin);
+    } else {
+      c = cos(turn * uBoil.x);
+      s = sin(turn * uBoil.x);
+    }
+    float scale = min(uBoil.z + uBoilPx.z * invRadius, 0.95);
+    float grow = 1.0 + (rnd(h, 21u) * 2.0 - 1.0) * scale;
+    mat2 R = mat2(c, s, -s, c);
     alongPx = R * alongPx * grow;
     acrossPx = R * acrossPx * grow;
     size *= grow;

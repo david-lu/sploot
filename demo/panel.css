@@ -411,6 +411,16 @@ summary.tip-head:hover { color: #6b6156; }
 .row:has(> .label-help) { grid-template-columns: 128px 1fr 38px; }
 .row.wide:has(> .label-help) { grid-template-columns: 128px 1fr; }
 .row.volume-slider:has(> .label-help) { grid-template-columns: 128px 1fr 46px; }
+.animation { container-type: inline-size; }
+.animation .row, .animation .row.jitter { grid-template-columns: clamp(var(--label-min, 74px), 100cqi - 191px, 100px) minmax(0, 1fr) auto; }
+.row.jitter { --label-min: 54px; }
+.row.jitter > .scrub { grid-column: 2; }
+.row.jitter .segmented { margin: 0; }
+.row.jitter .segmented button { padding-inline: 2px; }
+@container (width < 245px) {
+  .row.jitter .segmented { padding: 2px; gap: 1px; }
+  .row.jitter .segmented button { padding: 4px 1px; font-size: 11px; }
+}
 
 .hint-line { margin: -2px 0 6px; color: var(--muted); font-size: 11px; text-align: right; font-variant-numeric: tabular-nums; }
 

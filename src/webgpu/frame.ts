@@ -1,3 +1,4 @@
+import { animationUniforms } from '../animation';
 import { shadowMatrix } from './shadow';
 import type { BrushTips } from '../brushes/packing';
 import { SHAPES } from '../brushes/packing';
@@ -43,8 +44,7 @@ export function common(f: FrameParams, detail: boolean): Uniforms {
 
 export function projection(f: FrameParams, t: BrushTips, jitterByColour: boolean): Uniforms {
   const b = f.brush,
-    k = f.pxScale,
-    bo = f.boil;
+    k = f.pxScale;
   const boxes = ruleBoxes(t.rules);
   const sizes = b.brushSizes.slice(0, 8).map((x) => Math.max(x, 0.1) * k);
   return {
@@ -74,17 +74,7 @@ export function projection(f: FrameParams, t: BrushTips, jitterByColour: boolean
     uPaint: t.paint,
     uThin: clamp(b.thinning ?? 0),
     uJitterByColour: +jitterByColour,
-    uBoil: bo
-      ? [
-          (clamp(bo.turn, 0, 90) * Math.PI) / 180,
-          bo.moveBy === 'screen' ? 0 : clamp(bo.move, 0, 2),
-          clamp(bo.size, 0, 0.95),
-          clamp(bo.curve, 0, 2),
-        ]
-      : undefined,
-    uBoilPx: bo?.moveBy === 'screen' ? clamp(bo.movePx ?? 0, 0, 200) * k : 0,
-    uBoilColour: bo ? [(clamp(bo.hue, 0, 180) * Math.PI) / 180, clamp(bo.saturation), clamp(bo.brightness)] : undefined,
-    uBoilStep: bo?.step,
+    ...animationUniforms(f.boil, k),
   };
 }
 

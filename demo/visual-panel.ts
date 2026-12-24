@@ -362,53 +362,77 @@ export function buildVisualPanel(o: VisualPanelOptions) {
   );
 
   // Animation: the strokes redrawn a little differently, a few times a second.
-  const anim = { ...defaultAnimation };
+  animSection.classList.add('animation');
+  const anim = { ...defaultAnimation, ...defaultLook.animation };
   const animOn = el('input', { type: 'checkbox', checked: !!defaultLook.animation });
   const animRows: HTMLElement[] = [];
   const animInputs: [AnimKey, ScrubNumber, number][] = [];
-  // (The Move row not in use stays grayed out with them: see moveBy.)
-  let syncMove = () => {};
+  const syncSpaces: (() => void)[] = [];
   const animate = () => {
     viewer.setAnimation(animOn.checked ? anim : null);
     animRows.forEach((r) => r.classList.toggle('inactive', !animOn.checked));
-    syncMove();
+    for (const sync of syncSpaces) sync();
   };
   animOn.onchange = animate;
-  type AnimKey = 'fps' | 'turn' | 'move' | 'movePx' | 'size' | 'curve' | 'hue' | 'saturation' | 'brightness';
-  const animRow = (key: AnimKey, label: string, min: number, max: number, step: number, format: (v: number) => string, title: string, scale = 1) => {
+  type Transform = 'turn' | 'move' | 'size';
+  type AnimKey = Transform | `${Transform}Px` | 'fps' | 'curve' | 'hue' | 'saturation' | 'brightness';
+  const animInput = (key: AnimKey, label: string, min: number, max: number, step: number, format: (v: number) => string, scale = 1) => {
     const scrub = scrubNumber({
       value: anim[key] * scale, min, max, step, reset: defaultAnimation[key] * scale, label, format,
       parse: (t) => { const v = parseFloat(t.replace(/^[\s±+]+/, '')); return Number.isFinite(v) ? v : undefined; },
       onChange: (v) => { anim[key] = v / scale; animate(); },
     });
     animInputs.push([key, scrub, scale]);
-    const row = el('div', { className: 'row', title }, el('label', { textContent: label }), scrub.el);
-    animRows.push(row);
-    return row;
+    return scrub.el;
   };
-  animRow('fps', 'Speed', 1, 24, 1, (v) => `${v} fps`, 'Steps per second: each step, every stroke gets new random changes. Low is a slow, hand-drawn boil, high a fast shimmer');
-  animRow('turn', 'Turn', 0, 30, 0.5, (v) => `±${v}°`, 'Each step a stroke is turned by a random angle up to this, either way');
-  // Move by: a share of each stroke's width (big strokes move more) or screen pixels (all alike).
-  const moveByButtons = (['width', 'screen'] as const).map((by) => {
-    const b = el('button', { type: 'button', role: 'radio', textContent: by === 'width' ? 'Stroke width' : 'Screen px',
-      title: by === 'width' ? 'Move each stroke by a share of its own width: big strokes move more, small ones less' : 'Move every stroke by the same number of pixels on screen, whatever its size' });
-    b.onclick = () => { anim.moveBy = by; moveBy(); animate(); };
-    return b;
-  });
-  const moveByRow = withHelpButton(el('div', { className: 'row wide' },
-    el('label', { textContent: 'Move by' }), el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: 'Move by' }, ...moveByButtons)),
-    'What Move is measured in. Stroke width: each stroke moves by a share of its own width, so big strokes move more and small ones barely. Screen px: every stroke moves by the same number of pixels, whatever its size.');
-  animRows.push(moveByRow);
-  const moveRow = animRow('move', 'Move', 0, 100, 1, (v) => `±${v}% width`, 'Each step a stroke is moved by up to this share of its own width, along it and across it', 100);
-  const movePxRow = animRow('movePx', 'Move', 0, 40, 0.1, (v) => `±${+v.toFixed(1)} px`, 'Each step a stroke is moved by up to this many pixels on screen, along it and across it, whatever its size');
-  const moveBy = () => {
-    moveByButtons.forEach((b, i) => b.setAttribute('aria-checked', String((i === 0 ? 'width' : 'screen') === anim.moveBy)));
-    moveRow.classList.toggle('inactive', !animOn.checked || anim.moveBy === 'screen');
-    movePxRow.classList.toggle('inactive', !animOn.checked || anim.moveBy !== 'screen');
+  const animRow = (key: AnimKey, label: string, min: number, max: number, step: number, format: (v: number) => string, title: string, scale = 1) => {
+    animRows.push(el('div', { className: 'row', title }, el('label', { textContent: label }),
+      animInput(key, label, min, max, step, format, scale)));
   };
-  syncMove = moveBy;
-  moveBy();
-  animRow('size', 'Size', 0, 50, 1, (v) => `±${v}%`, 'Each step a stroke is drawn up to this much bigger or smaller', 100);
+  const jitterRow = (key: Transform, label: string, objectHelp: string, screenHelp: string) => {
+    const mode = `${key}By` as const;
+    const screen = animInput(`${key}Px`, label, 0, 40, 0.1, v => `±${+v.toFixed(1)} px`);
+    const object = key === 'turn'
+      ? animInput(key, label, 0, 30, 0.5, v => `±${v}°`)
+      : animInput(key, label, 0, key === 'move' ? 100 : 50, 1, v => `±${v}%`, 100);
+    const spaces = (['screen', 'object'] as const).map(space => {
+      const pixel = space === 'screen';
+      const button = el('button', { type: 'button', role: 'radio', textContent: pixel ? 'Screen' : 'Object',
+        title: pixel ? screenHelp : objectHelp });
+      button.onclick = () => { anim[mode] = space; animate(); };
+      button.onkeydown = e => {
+        if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const other = spaces[pixel ? 1 : 0];
+        other.click();
+        other.focus();
+      };
+      return button;
+    });
+    syncSpaces.push(() => {
+      // Older saved looks call object movement 'width'.
+      const pixel = anim[mode] === 'screen';
+      screen.hidden = !pixel;
+      object.hidden = pixel;
+      spaces.forEach((button, i) => {
+        const selected = (i === 0) === pixel;
+        button.setAttribute('aria-checked', String(selected));
+        button.tabIndex = selected ? 0 : -1;
+      });
+    });
+    animRows.push(withHelpButton(el('div', { className: 'row jitter' },
+      el('label', { textContent: label }), screen, object,
+      el('div', { className: 'segmented small', role: 'radiogroup', ariaLabel: `${label} space` }, ...spaces)),
+      `${screenHelp}\n\n${objectHelp}`));
+  };
+  animRow('fps', 'Speed', 1, 24, 1, (v) => `${v} fps`, 'Steps per second. Low speeds give a slow, hand-drawn boil. Higher speeds give a fast shimmer.');
+  jitterRow('turn', 'Turn', 'Object rotates each stroke by up to this many degrees.',
+    'Screen limits how far the tip turns in pixels. Longer strokes turn through a smaller angle.');
+  jitterRow('move', 'Move', 'Object moves the centre along and across the stroke by a percentage of its width.',
+    'Screen moves the centre along and across the stroke by up to this many pixels.');
+  jitterRow('size', 'Size', 'Object grows or shrinks each stroke by a percentage of its size.',
+    'Screen grows or shrinks each stroke evenly. The tip on its longer axis moves by up to this many pixels.');
   animRow('curve', 'Curve', 0, 100, 1, (v) => `±${v}% width`, 'Each step a stroke bends more or less, by up to this share of its width at its middle (brushes that bend only)', 100);
   animRow('hue', 'Hue', 0, 60, 1, (v) => `±${v}°`, 'Each step a stroke\'s colour is turned round the colour wheel by up to this, either way');
   animRow('saturation', 'Saturation', 0, 50, 1, (v) => `±${v}%`, 'Each step a stroke\'s colour gets up to this much more or less saturated', 100);
@@ -656,10 +680,10 @@ export function buildVisualPanel(o: VisualPanelOptions) {
   });
   // Set them (and the panel).
   const setLook = (l: Look, prepared = false) => {
-    Object.assign(anim, defaultAnimation, l.animation);
+    // Saved looks without space selectors retain the original degree and percentage units.
+    Object.assign(anim, defaultAnimation, l.animation ?? defaultLook.animation);
     animOn.checked = !!l.animation;
     for (const [k, scrub, scale] of animInputs) scrub.set((anim[k] as number) * scale);
-    moveBy();
     animate();
     o.look?.set(l, prepared);
   };

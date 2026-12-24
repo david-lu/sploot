@@ -101,6 +101,22 @@ try {
   await dialog.locator('.brush-tile[title="Test brush"]').waitFor();
   await page.keyboard.press('Escape');
   console.log('Brush saved');
+  // Each amount survives switching units. Export a mix of the two spaces.
+  const space = label => page.getByRole('radiogroup', { name: label + ' space' });
+  const amount = label => page.locator('.animation').getByRole('spinbutton', { name: label, exact: true });
+  for (const label of ['Turn', 'Move', 'Size']) {
+    assert.equal(await amount(label).inputValue(), '±0.4 px');
+    await amount(label).press('ArrowUp');
+    await space(label).getByText('Object').click();
+    assert.equal(await amount(label).inputValue(), { Turn: '±1°', Move: '±4%', Size: '±2%' }[label]);
+    await amount(label).press('ArrowUp');
+    await space(label).getByText('Object').press('ArrowLeft');
+    assert.equal(await amount(label).inputValue(), '±0.5 px');
+  }
+  await space('Move').getByText('Object').click();
+  assert.equal(await amount('Move').inputValue(), '±5%');
+  const animation = await page.evaluate(() => window.viewer.animation);
+  assert.deepEqual([animation.turnBy, animation.moveBy, animation.sizeBy], ['screen', 'object', 'screen']);
   const download = page.waitForEvent('download');
   await page.getByText('Export settings', { exact: true }).click();
   const path = await (await download).path();
@@ -124,6 +140,8 @@ try {
   await page.locator('.settings-file input[type=file]').first().setInputFiles(path);
   await page.waitForFunction(() => window.viewer.brush.tip?.brushName === 'Test brush');
   assert.deepEqual(await state(), saved);
+  assert.deepEqual(await page.evaluate(() => window.viewer.animation), animation);
+  assert.equal(await amount('Move').inputValue(), '±5%');
 
   const shared = await page.evaluate(async () => {
     const { writeLook, readLook, decodeLook } = await import('/demo/share.ts');
@@ -181,12 +199,59 @@ try {
   });
   assert.deepEqual(descriptor, [1, 'Sketch / Dry', 0.45, 0.5, 2, 'Paper', 'color-burn', 'pressure', 0.2, 0.8]);
 
+  // Read the actual projected tip at the same animation step, varying the
+  // camera distance and render resolution independently. Use CSS pixels.
+  const jitter = await page.evaluate(async () => {
+    const { SplootViewer, parseSplat } = await import('/src/index.ts');
+    const canvas = document.body.appendChild(document.createElement('canvas'));
+    canvas.style.cssText = 'width:256px;height:128px';
+    const v = new SplootViewer({ canvas, pixelRatio: 2, fov: 90, brush: 'impressionist', colorSampling: false });
+    const data = new ArrayBuffer(32);
+    new Float32Array(data).set([0.6, 0.16, 0.05], 3);
+    new Uint8Array(data).set([100, 175, 235, 255, 255, 128, 128, 128], 24);
+    await v.setSplats(parseSplat(data), { fit: false });
+    const gl = v.renderer.gl;
+    function tip(settings) {
+      v.setAnimation(null);
+      if (settings) v.setAnimation({ turn: 0, movePx: 0, size: 0, curve: 0, hue: 0, saturation: 0, ...settings });
+      v.draw(1400, true);
+      const raw = new Uint32Array(4);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, v.renderer.fbo);
+      gl.readBuffer(gl.COLOR_ATTACHMENT0);
+      gl.readPixels(0, 0, 1, 1, gl.RGBA_INTEGER, gl.UNSIGNED_INT, raw);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+      const centre = new Float32Array(raw.buffer), axes = new Float16Array(raw.buffer);
+      return [(centre[0] + axes[4]) * 128, (centre[1] + axes[5]) * 64];
+    }
+    function measure(distance, scale) {
+      v.controls.set({ target: [0, 0, 0], distance, yaw: 0, pitch: 0 });
+      v.setRenderScale(scale);
+      const [x, y] = tip(null);
+      return [{ turnBy: 'screen', turnPx: 2 }, { movePx: 2 }, { sizeBy: 'screen', sizePx: 2 },
+        { turn: 8 }, { moveBy: 'object', move: 0.2 }, { size: 0.2 }, { moveBy: 'width', move: 0.2 }].map(settings => {
+        const [tx, ty] = tip(settings);
+        return Math.hypot(tx - x, ty - y);
+      });
+    }
+    const result = [measure(1, 1), measure(10, 1), measure(1, 0.5)];
+    v.dispose();
+    canvas.remove();
+    return result;
+  });
+  const [near, far, reduced] = jitter;
+  for (let i = 0; i < 3; i++) {
+    assert.ok(near[i] > 0.5 && Math.abs(far[i] - near[i]) < 0.12 && Math.abs(reduced[i] - near[i]) < 0.12, JSON.stringify(jitter));
+    assert.ok(near[i + 3] > 7 * far[i + 3] && far[i + 3] > 0, JSON.stringify(jitter));
+  }
+  assert.equal(near[4], near[6]);
+
   // Measure coverage on a white background. Catch a missed GPU upload,
   // wrong mask polarity, stale texture slots and snapshot races.
   console.log('Round-tripped settings');
   const coverage = await page.evaluate(async () => {
     const v = window.viewer;
     const { head, textureMap } = v.brush.tip;
+    v.setAnimation(null); // Compare brush masks with identical stroke poses.
     v.setEffects([]);
     v.setBackground('#ffffff', 0);
     v.controls.set({ target: [0, 0, 0], distance: 1.2, yaw: 0, pitch: 0 });
