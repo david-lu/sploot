@@ -100,7 +100,8 @@ export function sceneSession(options: Options) {
       const scene = reload ?? await resolve(selection, signal, initial);
       signal.throwIfAborted();
       const { source, down } = scene;
-      const look = !reload && sc?.look && !initial?.shared ? await decodeLook(sc.look) : null;
+      // A sample's own look is only what the page opens in: picking a scene keeps your settings.
+      const look = initial && !initial.shared && sc?.look ? await decodeLook(sc.look) : null;
       signal.throwIfAborted();
       const before = panel.getLook();
       const staged = look ? merge(defaultLook, look.look) : before;

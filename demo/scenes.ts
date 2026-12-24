@@ -14,7 +14,8 @@ export const sampleScenes = (thumbs: string): SceneInfo[] => {
     // Studio. Streamed SOG, in 3 levels of detail (0.75M-3M splats); 1.5M by default. It
     // starts on the canal's wharf, looking along it, in its own look: Impressionist with
     // charcoal tips, warmed and lifted, a warm haze far off, gaps filled, grainy paper.
-    // The default scene.
+    // The default scene. The look is what the page opens in; picking the scene later keeps
+    // the settings you have.
     {
       id: 'utrecht',
       title: 'Utrecht canal',

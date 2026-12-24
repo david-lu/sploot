@@ -11,7 +11,7 @@ export interface SceneInfo {
   url: string;
   camera?: Parameters<SplootViewer['controls']['set']>[0];
   fov?: number;
-  /** The look it comes with, as a share link's `look` parameter (see share.ts): set when it's picked. */
+  /** The look it comes with, as a share link's `look` parameter (see share.ts): set when the page opens on it without a look of the link's, never when it's picked. */
   look?: string;
   /** A picture of it for the list, shipped with the page (painted by sploot: see the demo's scenes). */
   thumb?: string;
