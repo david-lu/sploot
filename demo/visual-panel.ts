@@ -363,7 +363,7 @@ export function buildVisualPanel(o: VisualPanelOptions) {
 
   // Animation: the strokes redrawn a little differently, a few times a second.
   const anim = { ...defaultAnimation };
-  const animOn = el('input', { type: 'checkbox', checked: false });
+  const animOn = el('input', { type: 'checkbox', checked: !!defaultLook.animation });
   const animRows: HTMLElement[] = [];
   const animInputs: [AnimKey, ScrubNumber, number][] = [];
   // (The Move row not in use stays grayed out with them: see moveBy.)
@@ -757,13 +757,15 @@ export function buildVisualPanel(o: VisualPanelOptions) {
   // share.ts): the brush and its rules, effects, volumetric, the look,
   // Rendering's look settings and the background. Not Rendering's speed
   // settings, which suit the device.
+  // Version 1 links and settings omit animation when it is off.
+  const sharedLookDefaults: Look = { ...defaultLook, animation: null };
   function shareState() {
     return {
       preset: presets.value || undefined,
       brush: diff(viewer.brush, defaultBrush),
       effects: diff(viewer.effects, []),
       volumetric: diff(viewer.volumetric, defaultVolumetric),
-      look: diff(getLook(), defaultLook),
+      look: diff(getLook(), sharedLookDefaults),
       render: diff(getShareRender(), defaultRender),
       sky: background.shareSky() ?? undefined,
     };
@@ -776,7 +778,7 @@ export function buildVisualPanel(o: VisualPanelOptions) {
     const p = typeof st.preset === 'string' ? st.preset : '';
     fillPresets(p.startsWith(USER) ? (p.slice(USER.length) in userPresets() ? p : '') : p in brushPresets ? p : '');
     syncBrush();
-    setLook(merge(defaultLook, st.look), prepared);
+    setLook(merge(sharedLookDefaults, st.look), prepared);
     setShareRender(merge(defaultRender, st.render));
     const s = st.sky as ShareSky | undefined;
     if (s && (s.kind === 'colour' || s.kind === 'scene' || (s.kind === 'hdri' && typeof s.id === 'string'))) background.share(s);

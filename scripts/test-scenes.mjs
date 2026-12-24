@@ -22,15 +22,6 @@ try {
       await server.listen();
       if (root === 'monet') await checkMoves(page, server.resolvedUrls.local[0]);
       await check(page, 'http://127.0.0.1:' + server.httpServer.address().port);
-      // The original canal look leaves occlusion off. Its strokes should
-      // keep the same paint between camera moves.
-      if (root === '.') await page.evaluate(async () => {
-        const { sampleScenes } = await import('/demo/scenes.ts');
-        const { decodeLook } = await import('/demo/share.ts');
-        const canal = sampleScenes('').find(s => s.id === 'utrecht');
-        const saved = await decodeLook(canal.look);
-        if (!saved || saved.look?.animation || saved.render?.occlusion) throw Error('Expected a stable Utrecht starting look');
-      });
       console.log(root === '.' ? 'Sploot' : 'Monet', 'scene lifecycle passed');
     } finally {
       await page.close();
@@ -94,6 +85,9 @@ async function check(page, base) {
   await page.addStyleTag({ content: '#stage { width:390px; height:280px }' });
   const card = page.locator('.scene-card .scene-title');
   await page.waitForFunction(() => document.querySelector('.scene-title')?.textContent === 'red.splat');
+  const animate = page.getByRole('checkbox', { name: 'Animate strokes' });
+  assert.ok(await animate.isChecked());
+  assert.equal(await page.evaluate(() => viewer.animation?.fps), 6);
   const drop = (name, bytes) => page.evaluate(({ name, bytes }) => {
     const dataTransfer = new DataTransfer();
     dataTransfer.items.add(new File([new Uint8Array(bytes)], name));
@@ -357,6 +351,37 @@ async function check(page, base) {
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   assert.match(await page.locator('#loading').textContent(), /download interrupted/);
   assert.equal(await card.textContent(), 'lod-meta.json');
+
+  // A share link must preserve an explicit opt-out despite the new default.
+  await animate.evaluate(input => input.click());
+  assert.equal(await page.evaluate(() => viewer.animation), null);
+  const still = await copy('#share');
+  await page.goto(base + '/?' + still);
+  await page.waitForFunction(() => window.viewer?.splatCount);
+  assert.equal(await animate.isChecked(), false);
+  assert.equal(await page.evaluate(() => viewer.animation), null);
+
+  // Use the local SOG fixture to test Utrecht after its own look has applied.
+  await page.route('**/dda0fc0c/v1/lod-meta.json', route => route.fulfill({
+    headers: { 'Access-Control-Allow-Origin': '*' },
+    json: { lodLevels: 1, counts: [1], filenames: [base + '/levels/coarse/meta.json'],
+      tree: { lods: { 0: { file: 0 } } } },
+  }));
+  const canal = base + '/?scene=utrecht';
+  await page.goto(canal);
+  await page.waitForFunction(() => document.querySelector('.scene-card .scene-title')?.textContent === 'Utrecht canal');
+  assert.ok(await animate.isChecked());
+  assert.equal(await page.evaluate(() => viewer.animation?.fps), 6);
+  assert.equal(await page.evaluate(() => viewer.occlusion), false);
+
+  // A saved preset with animation off wins over the scene's opening look.
+  await page.evaluate(() => localStorage.setItem('sploot.presets', JSON.stringify({
+    Still: { look: { animation: null } },
+  })));
+  await page.goto(canal + (monet ? '&style=' : '&preset=') + 'user:Still');
+  await page.waitForFunction(() => document.querySelector('.scene-card .scene-title')?.textContent === 'Utrecht canal');
+  assert.equal(await animate.isChecked(), false);
+  assert.equal(await page.evaluate(() => viewer.animation), null);
 
   assert.deepEqual(errors, []);
 }

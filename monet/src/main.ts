@@ -905,4 +905,4 @@ setInterval(() => {
   ].join('\n');
 }, 100);
 
-void session.initial(params, 'ginkgo', !!shared);
+void session.initial(params, 'ginkgo', !!shared || params.get('style') === start.value);

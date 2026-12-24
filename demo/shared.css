@@ -29,7 +29,7 @@
 .scene-initial { font: 600 17px/1 Georgia, serif; color: #fffaf2; text-shadow: 0 1px 2px #0002; }
 .scene-text { display: grid; min-width: 0; }
 .scene-title { font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.scene-meta { font-size: 11.5px; color: #8a7d6e; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.scene-meta { font-size: 11.5px; color: #8a7d6e; text-wrap: balance; overflow-wrap: anywhere; }
 .scene-picker.open .scene-chevron { transform: rotate(-135deg) translate(-2px, -2px); }
 .scene-pop {
   position: absolute; z-index: 30; left: -4px; right: -4px; top: calc(100% + 6px);

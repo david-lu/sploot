@@ -14,7 +14,7 @@ export const sampleScenes = (thumbs: string): SceneInfo[] => {
     // Studio. Streamed SOG, in 3 levels of detail (0.75M-3M splats); 1.5M by default. It
     // starts on the canal's wharf, looking along it, in its own look: Impressionist with
     // charcoal tips, warmed and lifted, a warm haze far off, gaps filled, grainy paper.
-    // The default scene. Leave Animate off so the strokes stay still between camera moves.
+    // The default scene.
     {
       id: 'utrecht',
       title: 'Utrecht canal',
@@ -36,17 +36,18 @@ export const sampleScenes = (thumbs: string): SceneInfo[] => {
       thumb: painted('ginkgo'),
       camera: { target: [5.6717, -2.2739, -7.9189], distance: 8.1215, yaw: 0.224, pitch: -0.01552 },
     },
-    // "Calico Tanks Trail, Red Rock Canyon, Las Vegas NV" on SuperSplat (superspl.at/scene/19312f07),
-    // captured with an XGRIDS PortalCam. Streamed SOG, in 7 levels of detail (0.3M-19M splats);
-    // 1.2M by default. It starts up the trail, among the boulders.
+    // "Autumn at Cobb Cave - Lost Valley - Buffalo National River" by whitephoenixstudios
+    // (superspl.at/scene/0d2b285b). One SOG (v3), 5M splats. SuperSplat's opening
+    // view spans 87° across, about 65° high on a landscape window.
     {
-      id: 'calico',
-      title: 'Calico Tanks, Red Rock Canyon',
-      credit: 'SuperSplat',
-      url: 'https://d28zzqy0iyovbz.cloudfront.net/19312f07/v1/lod-meta.json',
-      thumb: painted('calico'),
-      camera: { target: [39.386, -0.797, 0.554], distance: 9, yaw: 1.5359, pitch: -0.0243 },
-      fov: 60,
+      id: 'cobb-cave',
+      title: 'Autumn at Cobb Cave',
+      credit: 'whitephoenixstudios · SuperSplat',
+      size: '59.6 MB',
+      url: 'https://d28zzqy0iyovbz.cloudfront.net/0d2b285b/v1/meta.json',
+      thumb: painted('cobb-cave'),
+      camera: { target: [-6.289, -6.224, 26.6957], distance: 3.4641, yaw: 0.26089, pitch: 0.09295 },
+      fov: 65,
     },
     // "Ko Yao Yai beach" by truefields, on SuperSplat (superspl.at/scene/106d9869): shot
     // handheld at sunrise. Streamed SOG (v3), in 5 levels of detail (0.6M-10M splats);

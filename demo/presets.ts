@@ -33,7 +33,7 @@ export interface Look {
 
 /** The look of the built-in presets, and of one of yours saved without it. */
 export const defaultLook: Look = {
-  animation: null,
+  animation: defaultAnimation,
   cleanup: {
     on: true, bleed: 0.5, floaters: 'remove', floaterMethod: defaultCleanup.floaterMethod,
     floaterSize: defaultCleanup.floaterSize, floaterSupport: defaultCleanup.floaterSupport, floaterStd: defaultCleanup.floaterStd,
@@ -91,7 +91,7 @@ export function presetLook(value: string): Look {
   const l = value.startsWith(USER) ? userPresets()[value.slice(USER.length)]?.look : undefined;
   const d = defaultLook;
   return {
-    animation: l?.animation ? { ...defaultAnimation, ...l.animation } : null,
+    animation: l?.animation === null ? null : { ...defaultAnimation, ...l?.animation },
     cleanup: { ...d.cleanup, ...l?.cleanup },
     simplify: { ...d.simplify, ...l?.simplify },
   };
