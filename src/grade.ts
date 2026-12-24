@@ -106,6 +106,10 @@ export interface ColorGradeEffect extends EffectBase {
   /** Each -1 to 1. At -1 contrast gives mid-grey and saturation gives monochrome. */
   contrast: number;
   saturation: number;
+  /** Gradient map at black, 25%, 50%, 75% and white (CSS hex). */
+  palette?: [string, string, string, string, string];
+  /** Strength of the gradient map, 0 to 1. Omitted on older grades. */
+  paletteMix?: number;
   /** Shadow offsets, -0.5 to 0.5. Neutral 0. */
   lift: GradeChannels;
   /** Midtone gamma, 0.2 to 5. Neutral 1. */
@@ -159,6 +163,7 @@ export function defaultEffect<T extends ColorEffectType>(type: T): Extract<Color
     curves: { type: 'curves', rgb: line(), r: line(), g: line(), b: line() },
     colorGrade: {
       type: 'colorGrade', exposure: 0, temperature: 0, tint: 0, contrast: 0, saturation: 0,
+      palette: ['#000000', '#404040', '#808080', '#bfbfbf', '#ffffff'], paletteMix: 0,
       lift: { r: 0, g: 0, b: 0 }, gamma: { r: 1, g: 1, b: 1 }, gain: { r: 1, g: 1, b: 1 }, amount: 1,
     },
     colorBalance: { type: 'colorBalance', shadows: tone(), midtones: tone(), highlights: tone(), preserveLuminosity: true },
@@ -189,67 +194,106 @@ export function effect<T extends ColorEffectType>(type: T, settings: Record<stri
 /** Starting points for a single Color grading card. Each call returns an editable copy. */
 export const colorGradePresets: Record<string, () => ColorGradeEffect> = {
   'Neutral': () => defaultEffect('colorGrade'),
+  'Pastel gouache': () => effect('colorGrade', {
+    palette: ['#44346e', '#8976a3', '#eda69c', '#ffdac7', '#fffdf6'], paletteMix: 0.42,
+    saturation: 0.24, gamma: { r: 1.06, g: 1.08, b: 1.12 },
+  }),
+  'Garden light': () => effect('colorGrade', {
+    palette: ['#091a38', '#146464', '#82af74', '#f9db78', '#fffef3'], paletteMix: 0.32,
+    saturation: 0.36, gamma: { r: 0.99, g: 1.04, b: 1.02 },
+  }),
   'Golden hour': () => effect('colorGrade', {
-    exposure: 0.18, temperature: 0.68, tint: 0.08, saturation: 0.12,
-    lift: { r: 0.025, g: 0.01 }, gain: { r: 1.06, g: 1.01, b: 0.93 },
+    palette: ['#200f36', '#743237', '#e7833b', '#ffcf76', '#fff7ee'], paletteMix: 0.38,
+    saturation: 0.24, gamma: { r: 1.05, g: 1.02, b: 0.98 },
   }),
   'Teal & orange': () => effect('colorGrade', {
-    contrast: 0.14, saturation: 0.08, lift: { r: -0.055, g: 0.055, b: 0.085 },
-    gamma: { r: 1.05, g: 0.99 }, gain: { r: 1.1, g: 1.02, b: 0.9 },
+    palette: ['#041a26', '#075267', '#987158', '#ffaf65', '#fff6e6'], paletteMix: 0.4,
+    saturation: 0.32, lift: { r: -0.03, g: 0.01, b: 0.02 }, gamma: { r: 0.96, g: 0.93, b: 0.95 },
   }),
   'Cool dusk': () => effect('colorGrade', {
-    exposure: -0.38, temperature: -0.58, tint: 0.12, saturation: -0.12,
-    lift: { g: 0.015, b: 0.075 }, gamma: { r: 0.91, g: 0.97, b: 1.06 },
+    palette: ['#080627', '#1f2568', '#5357ac', '#d887b0', '#ffdfaf'], paletteMix: 0.64,
+    saturation: 0.24, gamma: { r: 0.87, g: 0.92, b: 1.01 },
+  }),
+  'Salt air': () => effect('colorGrade', {
+    palette: ['#00224d', '#235b81', '#53b9ba', '#bae4d4', '#fff7de'], paletteMix: 0.43,
+    saturation: 0.25, gamma: { r: 1.08, g: 1.03, b: 0.98 },
   }),
   'Faded print': () => effect('colorGrade', {
-    contrast: -0.12, saturation: -0.24, lift: { r: 0.08, g: 0.06, b: 0.09 },
-    gain: { r: 1.02, g: 0.97, b: 0.89 },
+    palette: ['#362550', '#61474f', '#ac8c63', '#d8ce92', '#eedabb'], paletteMix: 0.38,
+    lift: { r: 0.04, g: 0.05, b: 0.06 }, gamma: { r: 0.99, g: 0.97, b: 0.91 },
   }),
-  'Vivid': () => effect('colorGrade', { contrast: 0.16, saturation: 0.32, exposure: 0.08 }),
+  'Vivid': () => effect('colorGrade', {
+    palette: ['#080825', '#092342', '#785d73', '#f3cb97', '#fffdf7'], paletteMix: 0.22,
+    saturation: 0.64, gamma: { r: 0.92, g: 0.93, b: 0.95 }, gain: { r: 0.97, g: 0.98, b: 0.97 },
+  }),
+  'Firelight': () => effect('colorGrade', {
+    palette: ['#0d091e', '#3c0c35', '#b62727', '#fe7829', '#ffe79b'], paletteMix: 0.72,
+    saturation: 0.1, gamma: { r: 0.86, g: 0.88, b: 0.93 }, gain: { r: 0.97 },
+  }),
+  'Moonlight': () => effect('colorGrade', {
+    palette: ['#060622', '#081634', '#10406c', '#368998', '#f4f0b8'], paletteMix: 0.82,
+    saturation: 0.08, gamma: { r: 0.8, g: 0.84, b: 0.94 },
+  }),
   'Bleach bypass': () => effect('colorGrade', {
-    contrast: 0.36, saturation: -0.64, temperature: -0.15, gamma: { r: 0.91, g: 0.95, b: 0.93 },
+    palette: ['#080c10', '#0f1720', '#626565', '#dfdccd', '#f7f8f8'], paletteMix: 0.68,
+    saturation: 0.15, gamma: { r: 0.88, g: 0.9, b: 0.94 },
   }),
   'Sepia': () => effect('colorGrade', {
-    saturation: -1, lift: { r: 0.055, g: 0.025 }, gamma: { r: 1.14, b: 0.87 },
-    gain: { r: 1.06, g: 0.97, b: 0.82 },
+    palette: ['#1d1419', '#4f3126', '#a46b44', '#dec195', '#fff7e2'], paletteMix: 1,
   }),
-  'Black & white': () => effect('colorGrade', { contrast: 0.22, saturation: -1 }),
+  'Cyanotype': () => effect('colorGrade', {
+    palette: ['#081136', '#0b2a61', '#196099', '#86c1d3', '#fcf9e9'], paletteMix: 1,
+  }),
+  'Black & white': () => effect('colorGrade', {
+    palette: ['#050505', '#212121', '#737373', '#d2d2d2', '#fafafa'], paletteMix: 0.84, saturation: -1,
+  }),
 };
+
+/** The two Hue / saturation cards from Utrecht's opening Impressionist look. */
+function vivid() {
+  return [
+    effect('hueSaturation', { saturation: 0.3, lightness: 0.12 }),
+    effect('hueSaturation', { range: hueSpan('blues'), saturation: -0.12, lightness: 0.23 }),
+  ];
+}
 
 /** Ready-made effect stacks. Each call gives fresh copies. */
 export const effectPresets: Record<string, () => ColorEffect[]> = {
+  vivid,
   none: () => [],
   'warm film': () => [
-    effect('whiteBalance', { temperature: 0.35 }),
-    effect('brightnessContrast', { contrast: 0.1 }),
-    effect('levels', { outBlack: 0.05 }),
-    effect('curves', { rgb: [[0, 0], [0.25, 0.21], [0.75, 0.8], [1, 1]], b: [[0, 0.08], [1, 0.92]] }),
-    effect('colorBalance', { shadows: { cyanRed: -0.15, yellowBlue: 0.2 }, highlights: { cyanRed: 0.2, yellowBlue: -0.25 } }),
+    effect('vibrance', { vibrance: 0.38 }),
+    effect('hueSaturation', { range: hueSpan('greens'), hue: -24 }),
+    colorGradePresets['Golden hour'](),
+  ],
+  'spring wash': () => [
+    ...vivid(),
+    effect('hueSaturation', { range: hueSpan('yellows'), hue: 6, saturation: -0.16, lightness: 0.03 }),
+    colorGradePresets['Garden light'](),
+  ],
+  'rose mist': () => [
+    effect('hueSaturation', { range: hueSpan('greens'), hue: 32, saturation: -0.18 }),
+    effect('vibrance', { vibrance: 0.5 }),
+    colorGradePresets['Pastel gouache'](),
   ],
   faded: () => [
-    effect('brightnessContrast', { contrast: -0.15 }),
-    effect('curves', { rgb: [[0, 0.12], [0.5, 0.52], [1, 0.92]] }),
-    effect('vibrance', { saturation: -0.35 }),
+    effect('curves', { rgb: [[0, 0.02], [0.25, 0.32], [0.75, 0.83], [1, 1]] }),
+    effect('hueSaturation', { range: hueSpan('reds'), hue: -7, saturation: 0.24 }),
+    colorGradePresets['Faded print'](),
   ],
   'cool night': () => [
-    effect('exposure', { exposure: -0.4 }),
-    effect('whiteBalance', { temperature: -0.45 }),
-    effect('curves', { rgb: [[0, 0], [0.3, 0.22], [1, 0.95]], b: [[0, 0.1], [1, 1]] }),
-    effect('vibrance', { saturation: -0.2 }),
+    effect('hueSaturation', { range: hueSpan('yellows'), lightness: 0.22 }),
+    effect('curves', { rgb: [[0, 0], [0.4, 0.35], [0.8, 0.76], [1, 1]] }),
+    colorGradePresets.Moonlight(),
   ],
   noir: () => [
-    effect('brightnessContrast', { contrast: 0.35 }),
-    effect('curves', { rgb: [[0, 0], [0.25, 0.17], [0.75, 0.85], [1, 1]] }),
-    effect('vibrance', { saturation: -1 }),
-  ],
-  vivid: () => [
-    effect('brightnessContrast', { contrast: 0.15 }),
-    effect('curves', { rgb: [[0, 0], [0.25, 0.22], [0.75, 0.79], [1, 1]] }),
-    effect('vibrance', { vibrance: 0.6 }),
+    effect('hueSaturation', { range: hueSpan('blues'), lightness: -0.38 }),
+    effect('hueSaturation', { range: hueSpan('yellows'), lightness: 0.18 }),
+    colorGradePresets['Black & white'](),
   ],
   sepia: () => [
-    effect('tint', { black: '#2a1a0c', white: '#f6e7c9', amount: 0.85 }),
-    effect('brightnessContrast', { contrast: 0.08 }),
+    effect('curves', { rgb: [[0, 0.05], [0.32, 0.37], [0.7, 0.79], [1, 1]] }),
+    colorGradePresets.Sepia(),
   ],
 };
 
@@ -280,7 +324,7 @@ export function isIdentity(effects: ColorEffect[]) {
   return upgradeEffects(effects).every((e) =>
     e.enabled === false ||
     (e.type === 'hueSaturation' ? !e.hue && !e.saturation && !e.lightness :
-    e.type === 'colorGrade' ? e.amount <= 0 || (!e.exposure && !e.contrast && !e.saturation && !e.temperature && !e.tint &&
+    e.type === 'colorGrade' ? e.amount <= 0 || (!e.paletteMix && !e.exposure && !e.contrast && !e.saturation && !e.temperature && !e.tint &&
       (['r', 'g', 'b'] as const).every(k => e.lift[k] === 0 && e.gamma[k] === 1 && e.gain[k] === 1)) :
     e.type === 'tint' ? e.amount <= 0 :
       e.type !== 'posterize' && JSON.stringify({ ...e, enabled: undefined }) === JSON.stringify(defaultEffect(e.type))));
@@ -384,6 +428,11 @@ function colorGrade(e: ColorGradeEffect): (c: RGB) => RGB {
     }
     return clamp01(v + (v - 0.5) * e.contrast);
   };
+  // Map display luminance smoothly through five colours before saturation
+  // and the wheels. Build the splines once, outside the 3D LUT loop.
+  const mix = clamp01(e.paletteMix ?? 0);
+  const stops = mix && e.palette?.length === 5 ? e.palette.map(hexToRgb) : null;
+  const ramp = stops && [0, 1, 2].map(i => sampleCurve(stops.map((rgb, j) => [j / 4, rgb[i]]), 1025));
   const amount = clamp01(e.amount);
   const channel = (key: keyof GradeChannels) => {
     const lift = e.lift[key], power = 1 / Math.max(0.2, e.gamma[key]), gain = e.gain[key];
@@ -395,8 +444,15 @@ function colorGrade(e: ColorGradeEffect): (c: RGB) => RGB {
   };
   const r = channel('r'), g = channel('g'), b = channel('b');
   return ([x, y, z]) => {
-    const R = balance(x, red), G = balance(y, green), B = balance(z, blue);
-    const grey = 0.2126 * R + 0.7152 * G + 0.0722 * B;
+    let R = balance(x, red), G = balance(y, green), B = balance(z, blue);
+    let grey = 0.2126 * R + 0.7152 * G + 0.0722 * B;
+    if (ramp) {
+      const i = Math.round(grey * 1024);
+      R += mix * (ramp[0][i] - R);
+      G += mix * (ramp[1][i] - G);
+      B += mix * (ramp[2][i] - B);
+      grey = 0.2126 * R + 0.7152 * G + 0.0722 * B;
+    }
     return [r(x, R, grey), g(y, G, grey), b(z, B, grey)];
   };
 }

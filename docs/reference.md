@@ -204,14 +204,16 @@ See the [brush library](demo.md#brush-library) for importing tips, textures and 
 Colour effects for the finished picture, in sploot mode only (splat mode shows the plain Gaussians as they are), as an ordered stack like After Effects' Effect Controls: each effect works on the result of the ones above it, any effect can appear more than once, and `enabled: false` switches one off without losing its settings.
 
 ```ts
-import { effect } from 'sploot';
+import { colorGradePresets, effect, hueSpan } from 'sploot';
 
-viewer.setEffects('warm film');   // presets: none, warm film, faded, cool night, noir, vivid, sepia
+viewer.setEffects('vivid');      // Restore the two Hue / saturation cards used by every built-in brush preset.
+viewer.setEffects('warm film');  // Other stacks include spring wash, rose mist, faded, cool night, noir and sepia.
 viewer.setEffects([
   effect('exposure', { exposure: 0.2 }),
   effect('curves', { rgb: [[0, 0], [0.25, 0.2], [0.75, 0.82], [1, 1]], b: [[0, 0.08], [1, 0.95]] }),
   effect('colorBalance', { shadows: { yellowBlue: 0.2 }, highlights: { cyanRed: 0.15 } }),
-  effect('hueSaturation', { ranges: { greens: { hue: -15, saturation: 0.3 } } }),
+  effect('hueSaturation', { range: hueSpan('greens'), hue: -15, saturation: 0.3 }),
+  colorGradePresets['Teal & orange'](),
   { ...effect('vibrance', { vibrance: 0.4 }), enabled: false },
 ]);
 viewer.setEffects(null);          // none
@@ -220,7 +222,7 @@ viewer.effects;                   // the current stack
 
 | Type | Settings |
 | --- | --- |
-| `colorGrade` | `exposure`, `contrast`, `saturation`, `temperature`, `tint`, per-channel `lift`, `gamma` and `gain` (each `{ r, g, b }`), `amount` (0–1) |
+| `colorGrade` | `exposure`, `contrast`, `saturation`, `temperature`, `tint`, per-channel `lift`, `gamma` and `gain` (each `{ r, g, b }`), `palette` (five hex colours), `paletteMix` (0–1), `amount` (0–1) |
 | `exposure` | `exposure` (stops), `gamma` |
 | `brightnessContrast` | `brightness`, `contrast` |
 | `whiteBalance` | `temperature`, `tint` |
@@ -228,13 +230,13 @@ viewer.effects;                   // the current stack
 | `levels` | `inBlack`, `inWhite`, `gamma`, `outBlack`, `outWhite` |
 | `curves` | `rgb`, `r`, `g`, `b`: points through a monotone cubic spline |
 | `colorBalance` | `shadows`, `midtones`, `highlights` (`cyanRed`, `magentaGreen`, `yellowBlue`), `preserveLuminosity` |
-| `hueSaturation` | `ranges`: `master`, `reds` … `magentas`, each `hue`, `saturation`, `lightness` |
+| `hueSaturation` | `range` (null for all colours or a span such as `hueSpan('blues')`), `hue`, `saturation`, `lightness` |
 | `tint` | `black`, `white` (hex), `amount` |
 | `posterize` | `levels` per channel (2-32) |
 
-For a single grade, try `effect('colorGrade', { exposure: 0.2, lift: { b: 0.06 }, gain: { r: 1.08 } })` or `colorGradePresets['Teal & orange']()`. Each grade preset creates a fresh editable effect. Exposure and white balance operate in linear light. Contrast, saturation and the grading wheels work in display RGB.
+For a single grade, try `effect('colorGrade', { exposure: 0.2, lift: { b: 0.06 }, gain: { r: 1.08 } })` or `colorGradePresets['Teal & orange']()`. Each grade preset creates a fresh editable effect. Exposure and white balance operate in linear light. Contrast, saturation and the grading wheels work in display RGB. After contrast, the palette maps luminance through five colours at 0%, 25%, 50%, 75% and 100%. `paletteMix` blends the map into the image before saturation and the wheels. It defaults to zero. `amount` blends the entire grade.
 
-`effect(type, settings)` fills in the defaults; `defaultEffect(type)` and `effectTypes` (with display names) are exported too. However many effects are on, the stack is baked into one 33³ 3D lookup table applied in the final full-screen pass, so the frame cost stays the same. In the demo's Effects panel, add effects from the searchable **+ Add effect** menu or replace them all with a ready-made stack from the **Preset…** menu (searchable too, each listing its effects), drag a card's grip to reorder, click **fx** to switch one off, and use the curves editor (click to add a point, drag it off the graph or double-click to remove it).
+`effect(type, settings)` fills in the defaults; `defaultEffect(type)` and `effectTypes` (with display names) are exported too. However many effects are on, the stack is baked into one 33³ 3D lookup table applied in the final full-screen pass, so the frame cost stays the same. In the demo's Effects panel, add effects from the searchable **+ Add effect** menu or pick a thumbnail from the preset menu to replace the whole stack. Drag a card’s grip to reorder it or click **fx** to switch it off. In the curves editor, click to add a point. Drag it off the graph or double-click to remove it.
 
 ## Fill gaps
 

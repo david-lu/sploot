@@ -13,13 +13,15 @@ const decimal = (v: number) => v.toFixed(2);
 export function colorGradeControls(grade: ColorGradeEffect, commit: () => void) {
   // Infer the name from the saved values. Bypass and Mix belong to the
   // card, so auditioning another look keeps both as the user set them.
+  const neutral = colorGradePresets.Neutral();
   const signature = (g: ColorGradeEffect) => JSON.stringify([g.exposure, g.temperature, g.tint, g.contrast, g.saturation,
+    g.palette ?? neutral.palette, g.paletteMix ?? 0,
     ...wheels.flatMap(({ key }) => channels.map(([ch]) => g[key][ch]))]);
   const names = Object.keys(colorGradePresets);
   const matches = new Map(names.map(name => [signature(colorGradePresets[name]()), name]));
   const select = el('select', { ariaLabel: 'Grade preset' },
     el('option', { value: '', textContent: 'Custom', disabled: true }),
-    ...names.map(name => el('option', { value: name, textContent: name })));
+    ...names.map(name => el('option', { value: name, textContent: name === 'Vivid' ? 'Vivid film' : name })));
   const syncName = () => { select.value = matches.get(signature(grade)) ?? ''; };
   const change = () => { syncName(); commit(); };
   const refresh: (() => void)[] = [];
@@ -37,16 +39,31 @@ export function colorGradeControls(grade: ColorGradeEffect, commit: () => void) 
     },
   });
   syncName();
-  const adjust = (key: 'exposure' | 'contrast' | 'saturation' | 'temperature' | 'tint' | 'amount', label: string, title: string) => {
+  const adjust = (key: 'exposure' | 'contrast' | 'saturation' | 'temperature' | 'tint' | 'paletteMix' | 'amount', label: string, title: string) => {
     const stops = key === 'exposure';
     const field = scrubNumber({
-      label, min: stops ? -4 : key === 'amount' ? 0 : -1, max: stops ? 4 : 1, step: 0.01, slider: true,
-      value: grade[key], reset: key === 'amount' ? 1 : 0, ...(stops ? { format: decimal } : percent),
+      label, min: stops ? -4 : key === 'amount' || key === 'paletteMix' ? 0 : -1, max: stops ? 4 : 1, step: 0.01, slider: true,
+      value: grade[key] ?? 0, reset: key === 'amount' ? 1 : 0, ...(stops ? { format: decimal } : percent),
       onChange: v => { grade[key] = v; change(); },
     });
-    refresh.push(() => field.set(grade[key]));
+    refresh.push(() => field.set(grade[key] ?? 0));
     return el('label', { className: 'grade-adjust', title }, label, field.el);
   };
+
+  const palette = el('div', { className: 'grade-palette' });
+  for (const [i, tone] of ['Blacks', 'Shadows', 'Midtones', 'Highlights', 'Whites'].entries()) {
+    const title = tone + ' palette colour';
+    const swatch = el('input', { type: 'color', title, ariaLabel: title });
+    const show = () => { swatch.value = (grade.palette ?? neutral.palette!)[i]; };
+    swatch.oninput = () => {
+      grade.palette ??= [...neutral.palette!];
+      grade.palette[i] = swatch.value;
+      change();
+    };
+    refresh.push(show);
+    show();
+    palette.append(swatch);
+  }
 
   const discs = el('div', { className: 'grade-wheels' });
   const rgb = el('div', { className: 'grade-rgb' });
@@ -133,6 +150,8 @@ export function colorGradeControls(grade: ColorGradeEffect, commit: () => void) 
   }
   return el('div', { className: 'grade-controls' },
     el('div', { className: 'grade-presets' }, select, step(-1, 'Previous grade preset'), step(1, 'Next grade preset')),
+    palette,
+    adjust('paletteMix', 'Palette', 'Blend in the five colours above, from shadows to highlights'),
     adjust('exposure', 'Exposure', 'Exposure in stops of light'),
     adjust('contrast', 'Contrast', 'Contrast around mid-grey'),
     adjust('saturation', 'Saturation', 'Set to −100% for black and white'),

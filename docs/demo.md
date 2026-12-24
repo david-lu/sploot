@@ -62,7 +62,7 @@ For a third-person character who can walk, jump and collide with the scenery, op
 1. **Pick a preset.** Type in the **Preset** menu to search. Try **Pencil** for fine lines or **Watercolour** for soft washes.
 2. **Choose a brush.** Under **Brush**, click the swatch on **Otherwise** to open the [brush library](#brush-library). Choose **Brush Settings** to change the mark.
 3. **Mix brushes.** Use **+ Add rule** to match splats by shape, opacity or colour. For example, *pencil when ratio > 10* applies the pencil head to long, narrow splats. The first matching rule wins. Drag the grip to reorder rules.
-4. **Adjust colour.** Under **Effects**, choose **+ Add effect** or start with a stack from **Preset…**. Drag the cards to reorder them or click **fx** to disable one.
+4. **Adjust colour.** Under **Effects**, the preset menu shows the active stack or **Preset…** after edits. Pick a thumbnail to replace the stack or use **+ Add effect** to keep the current effects. Drag the cards to reorder them or click **fx** to disable one.
 5. **Add depth.** Turn on **Volumetric** and click the gradient to add a keypoint. Lower the opacity near the lens to hide clutter, or tint distant splats to add haze.
 6. **Finish the painting.** Use **Rendering → Fill gaps** where paper shows through, or **Crease shading** to darken corners. Under **Simplify**, try **Merge splats** for bolder strokes or **Smooth colour** to even out blotches.
 
@@ -70,9 +70,11 @@ Drag a number up or down to adjust it. Hold Shift for larger steps or Ctrl/Cmd f
 
 ### Color grading
 
-Open **Effects → + Add effect → Color grading**. The menu inside the card starts at **Neutral**. Try **Golden hour**, **Teal & orange**, **Cool dusk**, **Faded print**, **Vivid**, **Bleach bypass**, **Sepia** or **Black & white**. Use the arrows to compare them. The card keeps your **Mix** setting and leaves the other effects alone.
+Open **Effects → + Add effect → Color grading**. The menu inside the card starts at **Neutral**. Try **Pastel gouache** for lavender shadows, **Teal & orange** for warm light against cool darks, or **Moonlight** for a night scene. Use the arrows to compare grades. The card keeps your **Mix** setting and leaves the other effects alone.
 
-![The nine grading choices on eggman’s Utrecht canal with the Mixed brush preset](color-grades.jpg)
+Click any of the five swatches to change the colour at that brightness, from black on the left to white on the right. **Palette** controls how strongly these colours replace the original ones. **Mix** blends the entire grade with the incoming picture.
+
+![The fifteen grading choices on eggman’s Utrecht canal with the Mixed brush preset](color-grades.jpg)
 
 Drag a wheel toward a colour to tint the shadows (**Lift**), midtones (**Gamma**) or highlights (**Gain**). Drag the number below a wheel to adjust all three channels together. Double-click the wheel to reset it. For precise adjustments, open **RGB channels**. Editing a look changes the menu to **Custom**. Save the scene preset or share the link to keep the values.
 
@@ -127,13 +129,13 @@ The importer uses [ag-psd](https://github.com/Agamnentzar/ag-psd/blob/master/CHA
 
 ## Built-in styles
 
-All built-in styles use Impressionist’s Hue/Saturation effect, with saturation at +0.30 and lightness at +0.12.
+All built-in styles use **Vivid**, the default Effects preset. It contains just Utrecht’s two Hue / saturation adjustments. **All colours** adds +0.30 saturation and +0.12 lightness. **Blues** then lowers saturation by 0.12 and raises lightness by 0.23.
 
 Choose a style in **Preset** or pass its key to `viewer.setBrush()`. Try `?preset=watercolor` in Sploot or `?style=pencil` in Monet to override a scene’s opening look. A viewer created without a brush uses `defaultBrush`.
 
 | Style | Preset key | Brushwork |
 | --- | --- | --- |
-| Mixed | `mixed` | Splats below 20% opacity disappear. Watercolour covers those from 20% to under 40%. Of the rest, splats longer than 3:1 get dry brush strokes and the others get splatter. |
+| Mixed | `mixed` | Splats below 20% opacity disappear. Watercolour covers those from 20% to under 40%. Of the rest, splats longer than 2.5:1 get dry brush strokes and the others get charcoal-textured dabs. |
 | Impressionist | `impressionist` | Charcoal grain breaks up bright splatter strokes. |
 | Splatter | `splatter` | Scattered ink marks. |
 | Watercolour | `watercolor` | Soft washes with dark edges. |

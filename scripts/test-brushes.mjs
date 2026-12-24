@@ -49,12 +49,20 @@ try {
     await page.locator('.preset-button').click();
     await page.getByLabel('Search presets', { exact: true }).fill(id);
     await page.keyboard.press('Enter');
-    assert.deepEqual(await page.evaluate(() => window.viewer.effects),
-      [{ type: 'hueSaturation', range: null, hue: 0, saturation: 0.3, lightness: 0.12 }], id);
+    assert.deepEqual(await page.evaluate(() => window.viewer.effects), [
+      { type: 'hueSaturation', range: null, hue: 0, saturation: 0.3, lightness: 0.12 },
+      { type: 'hueSaturation', range: { center: 240, width: 15, fade: 30 }, hue: 0, saturation: -0.12, lightness: 0.23 },
+    ], id);
     if (id === 'mixed') {
       const brush = await page.evaluate(() => window.viewer.brush);
-      assert.equal(brush.shape, 'splatter');
-      assert.deepEqual(brush.rules.map(r => [r.brush, r.when[0].value]), [['none', 0.2], ['watercolor', 0.4], ['dry', 3]]);
+      assert.equal(brush.shape, 'dab');
+      assert.deepEqual(brush.tip, { sampleOpacity: 0.24, texture: 'charcoal', textureMode: 'multiply', textureScale: 1.69 });
+      assert.deepEqual(brush.rules.map(r => [r.brush, r.when[0].value]), [['none', 0.2], ['watercolor', 0.4], ['dry', 2.5]]);
+      assert.deepEqual(brush.rules[1].tip, {
+        sampleColor: 0.39, sampleOpacity: 0.38, sampleShapeJitter: 0.7,
+        sampleShapeParts: { position: { jitter: 1 }, straightness: { jitter: 1 }, angle: { jitter: 1 } },
+        texture: 'charcoal', textureMode: 'and',
+      });
       assert.equal(brush.rules[2].tip.sampleShapeParts.width.amount, 0.769);
     }
   }
@@ -189,6 +197,19 @@ try {
   const getEffects = () => page.evaluate(() => window.viewer.effects);
   const beforeGrade = await getEffects();
   await page.locator('summary').filter({ hasText: /^Effects/ }).first().click();
+  // The default preset should be recoverable without stacking extra cards.
+  const stacks = page.getByRole('button', { name: 'Effect presets', exact: true });
+  assert.equal(await stacks.textContent(), 'Vivid');
+  await stacks.click();
+  const menu = page.locator('.menu-pop');
+  await menu.locator('.effect-preview').evaluateAll(images => Promise.all(images.map(img => img.decode())));
+  assert.match(await menu.getByRole('option', { selected: true }).textContent(), /^Vivid/);
+  await menu.getByRole('option', { name: /Warm film/ }).click();
+  assert.equal((await getEffects()).at(-1).type, 'colorGrade');
+  await stacks.click();
+  await menu.getByRole('option', { name: /Vivid/ }).click();
+  assert.deepEqual(await getEffects(), beforeGrade);
+
   await page.getByRole('button', { name: '+ Add effect', exact: true }).click();
   await page.getByPlaceholder('Search effects…').fill('color grading');
   await page.keyboard.press('Enter');
@@ -198,12 +219,24 @@ try {
   assert.equal(await gradePreset.inputValue(), 'Neutral');
   await mix.fill('40%');
   await mix.press('Enter');
+  const palette = card.getByRole('spinbutton', { name: 'Palette', exact: true });
+  const midtone = card.getByLabel('Midtones palette colour');
+  await gradePreset.selectOption('Cyanotype');
+  assert.equal(await palette.inputValue(), '100%');
+  await gradePreset.selectOption('Neutral');
+  assert.equal(await palette.inputValue(), '0%');
+  assert.equal(await midtone.inputValue(), '#808080');
   await gradePreset.selectOption('Teal & orange');
   await card.getByRole('button', { name: 'Next grade preset' }).click();
   assert.equal(await gradePreset.inputValue(), 'Cool dusk');
   await card.getByRole('button', { name: 'Previous grade preset' }).click();
   assert.equal(await gradePreset.inputValue(), 'Teal & orange');
   assert.equal(await mix.inputValue(), '40%');
+  await midtone.fill('#987650');
+  assert.equal(await gradePreset.inputValue(), '');
+  await palette.fill('35%');
+  await palette.press('Enter');
+  const originalLift = await page.evaluate(async () => (await import('/src/index.ts')).colorGradePresets['Teal & orange']().lift.r);
   await card.getByLabel('Lift color wheel').press('ArrowUp');
   assert.equal(await gradePreset.inputValue(), '');
   await card.getByText('RGB channels').click();
@@ -213,7 +246,9 @@ try {
   await page.waitForFunction(() => window.viewer.effects.at(-1)?.gamma?.r === 1.12);
   const withGrade = await getEffects();
   assert.deepEqual(withGrade.slice(0, -1), beforeGrade);
-  assert.ok(withGrade.at(-1).lift.r > -0.055);
+  assert.ok(withGrade.at(-1).lift.r > originalLift);
+  assert.equal(withGrade.at(-1).paletteMix, 0.35);
+  assert.equal(withGrade.at(-1).palette[2], '#987650');
   assert.equal(withGrade.at(-1).amount, 0.4);
   const gradeChecks = await page.evaluate(async () => {
     const { bakeEffectsLUT, colorGradePresets, effect, isIdentity } = await import('/src/index.ts');
@@ -222,14 +257,23 @@ try {
     const neutral = lut(colorGradePresets.Neutral());
     const warm = lut(colorGradePresets['Golden hour']());
     const mid = (5 ** 3 - 1) * 2;
+    const print = colorGradePresets.Cyanotype();
+    const old = colorGradePresets.Neutral();
+    delete old.palette;
+    delete old.paletteMix;
     return {
+      palette: Array.from(lut(print).slice(mid, mid + 3)),
+      active: !isIdentity([print]), legacy: isIdentity([old]) && lut(old).every((v, i) => v === neutral[i]),
       monochrome: grey.every((v, i) => i % 4 === 3 || v === grey[i - i % 4]),
       warm: warm[mid] > warm[mid + 2], neutral: isIdentity([colorGradePresets.Neutral()]),
       bypass: isIdentity([effect('colorGrade', { amount: 0, exposure: 1 })]),
       grey: neutral[mid], oneStop: lut(effect('colorGrade', { exposure: 1 }))[mid],
     };
   });
-  assert.deepEqual(gradeChecks, { monochrome: true, warm: true, neutral: true, bypass: true, grey: 128, oneStop: 175 });
+  assert.deepEqual(gradeChecks, {
+    palette: [0x19, 0x60, 0x99], active: true, legacy: true,
+    monochrome: true, warm: true, neutral: true, bypass: true, grey: 128, oneStop: 175,
+  });
   const download = page.waitForEvent('download');
   await page.getByText('Export settings', { exact: true }).click();
   const path = await (await download).path();

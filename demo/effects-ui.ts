@@ -42,9 +42,22 @@ function cardTitle(e: ColorEffect) {
   return e.type === 'hueSaturation' ? `${NAMES[e.type]} · ${HUE_RANGE_NAMES[namedHueRange(e.range) ?? 'custom']}` : NAMES[e.type];
 }
 
+/** Notes for the whole-stack preset menu, alongside Utrecht previews. */
+const PRESET_NOTES: Record<string, string> = {
+  vivid: 'Default · Hue / saturation for All colours and Blues',
+  none: 'Clear all effects',
+  'warm film': 'Copper sunlight and plum shadows',
+  'spring wash': 'Fresh greens and sunlit yellows',
+  'rose mist': 'Soft pinks and lavender shadows',
+  faded: 'Muted colours and soft blacks',
+  'cool night': 'Deep blues and moonlit highlights',
+  noir: 'Black and white with dark skies',
+  sepia: 'Brown ink and cream paper',
+};
+
 /** What each effect does, in the Add effect menu (searched too). */
 const EFFECT_NOTES: Record<ColorEffect['type'], string> = {
-  colorGrade: 'Exposure, contrast, saturation, white balance and colour wheels for lift, gamma and gain',
+  colorGrade: 'Palettes, exposure, contrast, saturation, white balance and colour wheels for lift, gamma and gain',
   exposure: 'Lighter or darker by stops, and gamma',
   brightnessContrast: 'Brightness and contrast',
   whiteBalance: 'Warmer or cooler, greener or pinker',
@@ -77,21 +90,33 @@ export function buildEffectsUI(viewer: Pick<SplootViewer, 'effects' | 'setEffect
     requestAnimationFrame(() => {
       queued = false;
       viewer.setEffects(effects);
+      showPreset();
     });
   };
 
   const body = section('Effects', false, true);
-  // Preset: a searchable menu of ready-made stacks, each noted with the effects in it.
-  const preset = el('button', { type: 'button', className: 'add-effect', title: 'Replace the effects with a ready-made stack', ariaHasPopup: 'listbox' },
-    el('span', { textContent: 'Preset…' }), el('span', { className: 'scene-chevron', ariaHidden: 'true' }));
-  const typeName = new Map(effectTypes.map((t) => [t.type, t.name]));
-  preset.onclick = () => searchMenu(preset, Object.keys(effectPresets).map((name) => {
-    const stack = effectPresets[name]().map((e) => typeName.get(e.type) ?? e.type);
-    return { value: name, label: name, note: stack.length ? stack.join(' · ') : 'No effects' };
-  }), (name) => {
+  // Show the active preset even after a brush change or a settings import.
+  const label = (name: string) => name[0].toUpperCase() + name.slice(1);
+  const presetName = el('span');
+  const preset = el('button', {
+    type: 'button', className: 'add-effect', title: 'Replace the effects with a ready-made stack',
+    ariaLabel: 'Effect presets', ariaHasPopup: 'listbox',
+  }, presetName, el('span', { className: 'scene-chevron', ariaHidden: 'true' }));
+  const presets = Object.entries(effectPresets).map(([name, create]) => ({
+    value: name, label: label(name), note: PRESET_NOTES[name], stack: JSON.stringify(create()),
+    image: () => el('img', { className: 'effect-preview', alt: '',
+      src: new URL(`./effect-thumbs/${name.replace(/ /g, '-')}.webp`, import.meta.url).href }),
+  }));
+  let current: string | undefined;
+  function showPreset() {
+    const stack = JSON.stringify(effects, (key, v) => key === 'enabled' && v === true ? undefined : v);
+    current = presets.find(p => p.stack === stack)?.value;
+    presetName.textContent = current ? label(current) : 'Preset…';
+  }
+  preset.onclick = () => searchMenu(preset, presets, (name) => {
     viewer.setEffects(name);
     sync(true);
-  }, { placeholder: 'Search effect presets…', width: 280 });
+  }, { placeholder: 'Search effect presets…', current, width: 310 });
   // + Add effect: a searchable menu, like the preset picker's.
   const add = el('button', { type: 'button', className: 'add-effect', title: 'Add an effect at the bottom of the stack', ariaHasPopup: 'listbox' },
     el('span', { textContent: '+ Add effect' }), el('span', { className: 'scene-chevron', ariaHidden: 'true' }));
@@ -511,6 +536,7 @@ export function buildEffectsUI(viewer: Pick<SplootViewer, 'effects' | 'setEffect
   /** Redraw from `viewer.effects` (`fold`: all cards closed, e.g. after a preset). */
   function sync(fold = false) {
     effects = structuredClone(viewer.effects);
+    showPreset();
     if (fold || open.length !== effects.length) open = effects.map(() => false);
     render();
   }

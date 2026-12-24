@@ -1,5 +1,5 @@
 import type { BrushMask, MaskMode, textureModes, textures } from './brushes/catalog';
-import { effect, type ColorEffect } from './grade';
+import { effectPresets, type ColorEffect } from './grade';
 import type { Volumetric } from './volumetric';
 
 /**
@@ -511,14 +511,16 @@ function allTips(tip: BrushTip, p: Partial<BrushSettings>): Partial<BrushSetting
 /** Ready-made looks; merge over `defaultBrush`. */
 export const brushPresets: Record<string, Partial<BrushSettings>> = {
   mixed: {
-    shape: 'splatter',
-    tip: { sampleOpacity: 0.55, texture: 'charcoal', textureScale: 0.27 },
+    shape: 'dab',
+    tip: { sampleOpacity: 0.24, texture: 'charcoal', textureMode: 'multiply', textureScale: 1.69 },
     rules: [
       { brush: 'none', when: [{ on: 'opacity', op: '<', value: 0.2 }] },
       { brush: 'watercolor', when: [{ on: 'opacity', op: '<', value: 0.4 }], tip: {
-        sampleColor: 1, sampleOpacity: 0.74, sampleShapeJitter: 0.11, texture: 'charcoal', textureMode: 'and',
+        sampleColor: 0.39, sampleOpacity: 0.38, sampleShapeJitter: 0.7,
+        sampleShapeParts: { position: { jitter: 1 }, straightness: { jitter: 1 }, angle: { jitter: 1 } },
+        texture: 'charcoal', textureMode: 'and',
       } },
-      { brush: 'dry', when: [{ on: 'ratio', op: '>', value: 3 }], tip: {
+      { brush: 'dry', when: [{ on: 'ratio', op: '>', value: 2.5 }], tip: {
         shapeDynamics: false, scattering: false, colorDynamics: false, transfer: false,
         width: 0.33, sampleOpacity: 0.46, sampleShape: 1, sampleShapeParts: { width: { amount: 0.769 } },
         texture: 'charcoal',
@@ -582,7 +584,5 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
   },
 };
 
-// Give each built-in its own copy of Impressionist's colour grade.
-for (const preset of Object.values(brushPresets)) {
-  preset.effects = [effect('hueSaturation', { saturation: 0.3, lightness: 0.12 })];
-}
+// Give each built-in its own editable copy of the default Effects preset.
+for (const preset of Object.values(brushPresets)) preset.effects = effectPresets.vivid();
