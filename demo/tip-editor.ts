@@ -1,4 +1,4 @@
-import { brushHeads, defaultTip, maskModes, textureModes, textures, type BrushMask, type BrushShape, type BrushTip } from '../src';
+import { brushHeads, maskModes, textureModes, textures, tipDefaults, type BrushMask, type BrushShape, type BrushTip, type GaussianShapePart } from '../src';
 import { validMask } from '../src/brushes/masks';
 import { drawTextureSwatch } from './texture-swatches';
 import { library } from './brush-library';
@@ -13,7 +13,7 @@ const degrees = { format: (v: number) => v + '°' };
 const titleCase = (v: string) => v === 'and' ? 'AND' : v.replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 
 export const sections = [
-  ['Brush Tip Shape'], ['Shape Dynamics', 'shapeDynamics'], ['Scattering', 'scattering'],
+  ['Brush Tip Shape'], ['From Gaussians'], ['Shape Dynamics', 'shapeDynamics'], ['Scattering', 'scattering'],
   ['Texture', 'textureEnabled'], ['Dual Brush', 'dualBrush'], ['Color Dynamics', 'colorDynamics'],
   ['Transfer', 'transfer'], ['Brush Pose', 'brushPose'], ['Paint'],
 ] as const;
@@ -26,6 +26,67 @@ interface EditorOptions {
   choose: (dual: boolean) => void;
   importTexture: () => void;
   remove: (m: BrushMask) => void;
+}
+
+const shapeParts: [GaussianShapePart, string, string][] = [
+  ['length', 'Length', 'Follow the long axis of the projected splat.'],
+  ['width', 'Width', 'Follow the short axis of the projected splat.'],
+  ['angle', 'Angle', 'Turn the brush toward the splat’s long axis.'],
+  ['straightness', 'Straightness', 'Reduce brush bend and animated curve.'],
+  ['position', 'Position', 'Reduce animated movement away from the splat’s center.'],
+];
+
+function gaussianControls(t: Tip, defaults: Tip, set: (patch: BrushTip) => void, changes: (() => void)[]) {
+  const grid = (label: string, ...cells: HTMLElement[]) =>
+    el('div', { className: 'gaussian-row' }, el('span', { textContent: label }), ...cells);
+  const header = grid('', el('span', { textContent: 'Mix' }), el('span', { textContent: 'Jitter' }));
+  header.classList.add('gaussian-head');
+  const control = (name: string, jitter: boolean, read: () => number, reset: () => number, write: (v: number) => void,
+    part?: GaussianShapePart) => {
+    const slider = scrubNumber({
+      label: jitter ? name + ' jitter' : name, value: read(), get reset() { return reset(); },
+      min: 0, max: 1, step: part ? 0.001 : 0.01, snap: false, slider: true,
+      format: v => (jitter && v ? '±' : '') + Math.round(v * 1000) / 10 + '%',
+      parse: text => percent.parse(text.replace('±', '')), onChange: write,
+    });
+    const refresh = () => {
+      slider.set(read());
+      if (part) slider.el.classList.toggle('overridden', t.sampleShapeParts?.[part]?.[jitter ? 'jitter' : 'amount'] != null);
+    };
+    changes.push(refresh);
+    refresh();
+    return slider.el;
+  };
+  const main = (label: 'Color' | 'Opacity' | 'Shape') => {
+    const amount = `sample${label}` as const, jitter = `sample${label}Jitter` as const;
+    return grid(label,
+      control(label, false, () => t[amount], () => defaults[amount], v => set({ [amount]: v })),
+      control(label, true, () => t[jitter], () => defaults[jitter], v => set({ [jitter]: v })));
+  };
+  const details = el('details', { className: 'gaussian-parts', open: true },
+    el('summary', { textContent: 'Shape details' }));
+  for (const [part, label, title] of shapeParts) {
+    const field = (key: 'amount' | 'jitter') => {
+      const base = () => key === 'amount' ? t.sampleShape : t.sampleShapeJitter;
+      return control(label, key === 'jitter', () => t.sampleShapeParts?.[part]?.[key] ?? base(), base, v => {
+        const parts = { ...t.sampleShapeParts }, values = { ...parts[part] };
+        if (v === base()) delete values[key];
+        else values[key] = v;
+        if (Object.keys(values).length) parts[part] = values;
+        else delete parts[part];
+        set({ sampleShapeParts: Object.keys(parts).length ? parts : null });
+      }, part);
+    };
+    const row = grid(label, field('amount'), field('jitter'));
+    row.title = title;
+    details.append(row);
+  }
+  const reset = button('Reset parts to Shape', () => set({ sampleShapeParts: null }));
+  const sync = () => { reset.hidden = !t.sampleShapeParts; };
+  changes.push(sync);
+  sync();
+  details.append(reset);
+  return el('div', { className: 'gaussian-controls' }, header, main('Color'), main('Opacity'), main('Shape'), details);
 }
 
 export function tipEditor(opts: EditorOptions) {
@@ -100,7 +161,7 @@ export function tipEditor(opts: EditorOptions) {
     el('div', { className: 'brush-row', title }, el('span', { textContent: label }), control);
   const number = (key: Keys<number>, label: string, min = 0, max = 1, step = 0.01,
     show: { format?: (v: number) => string; parse?: (s: string) => number | undefined } = percent, title = '') => {
-    const n = scrubNumber({ label, min, max, step, value: t[key], reset: defaultTip[key], slider: true, ...show,
+    const n = scrubNumber({ label, min, max, step, value: t[key], reset: tipDefaults(shape)[key], slider: true, ...show,
       onChange: v => set({ [key]: v }) });
     changes.push(() => n.set(t[key]));
     return row(label, n.el, title);
@@ -120,6 +181,10 @@ export function tipEditor(opts: EditorOptions) {
   const pair = (...kids: HTMLElement[]) => el('div', { className: 'brush-pair' }, ...kids);
   const hint = (text: string) => el('p', { className: 'brush-note', textContent: text });
   const body = el('div', { className: 'brush-fields' });
+  const section = sections[opts.section][0];
+  if ((t.sampleShape || t.sampleShapeParts) && (section === 'Brush Tip Shape' || section === 'Shape Dynamics')) {
+    body.append(hint('From Gaussians → Shape details controls how much of the brush’s size, angle and bend you see.'));
+  }
   const textureTile = (kind: Tip['texture'], map?: BrushMask) => {
     const label = map?.name ?? titleCase(kind);
     const selected = kind === t.texture && (!map || map.png === t.textureMap?.png);
@@ -153,7 +218,7 @@ export function tipEditor(opts: EditorOptions) {
   const angle = (key: 'angle' | 'dualAngle' | 'textureAngle') => number(key, 'Angle', -180, 180, 1, degrees);
   const tipName = (id: BrushShape, mask: BrushMask | null, hardness: number) =>
     mask?.name || (id === 'stamp' && hardness === 0 ? 'Soft round' : brushHeads[id]?.name) || 'Choose tip';
-  switch (sections[opts.section][0]) {
+  switch (section) {
     case 'Brush Tip Shape': {
       const change = button(tipName(shape, t.head, t.hardness), () => opts.choose(false), 'brush-change');
       change.title = 'Choose brush tip';
@@ -229,12 +294,19 @@ export function tipEditor(opts: EditorOptions) {
       if (t.overridePressure) body.append(number('posePressure', 'Pressure'));
       body.append(hint('Tilt foreshortens the tip. Rotation turns it from its current angle. Use these values as pen inputs in dynamics and texture controls.'));
       break;
+    case 'From Gaussians':
+      body.append(gaussianControls(t, tipDefaults(shape), set, changes),
+        hint('Shape sets all five parts. Edit any value separately or Alt-click it to follow Shape again.'),
+        hint('Jitter varies each mix per splat, within 0–100%.'),
+        hint('Color samples the scene. Opacity follows the splat’s soft edges. Straightness removes bend. Position reduces animated movement.'));
+      break;
     case 'Paint': {
       const tint = el('input', { type: 'color', value: t.tint, ariaLabel: 'Tint' });
       tint.oninput = () => set({ tint: tint.value, tintAmount: t.tintAmount || 1 });
+      if (t.sampleOpacity === 1) body.append(hint('Lower Opacity in From Gaussians to use the brush’s opacity and curve.'));
       body.append(number('opacity', 'Opacity', 0, 5), number('flow', 'Flow'),
         number('opacityGamma', 'Opacity curve', 0.2, 2, 0.01, { format: v => v.toFixed(2) }),
-        number('sampleColor', 'From Gaussians'), row('Tint', tint), number('tintAmount', 'Tint amount'),
+        row('Tint', tint), number('tintAmount', 'Tint amount'),
         pair(check('noise', 'Noise'), check('wetEdges', 'Wet edges'), check('buildUp', 'Build-up')));
       if (['watercolor', 'flat', 'round', 'comet'].includes(shape)) {
         body.append(number('roughness', 'Roughness'), number('softness', 'Softness'), check('detail', 'Detail inside strokes', true));

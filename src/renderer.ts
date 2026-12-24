@@ -8,7 +8,7 @@ import {
 import { MAX_LAYER_PARTS, RANK_TABLE, type Layer, type LayerDrawContext, type LayerSplats } from './layers';
 import { defaultBrush, type BrushSettings, type FillOptions } from './types';
 import { textures, textureModes } from './brushes/catalog';
-import { MaskAtlas } from './brushes/masks';
+import { MaskAtlas, pencilStrip } from './brushes/masks';
 import { brushTips, SHAPES, type BrushTips } from './brushes/packing';
 import { ruleBoxes } from './rules';
 import { GpuSorter } from './gpusort';
@@ -686,7 +686,8 @@ export class StrokeRenderer {
     const gl = this.gl;
     if (gl.isContextLost() || !gl.isTexture(t)) return;
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
-    gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.R8, strip.width, strip.height, strip.layers, 0, gl.RED, gl.UNSIGNED_BYTE, img);
+    const source = strip === layout.pencil ? pencilStrip(img) : img;
+    gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.R8, strip.width, strip.height, strip.layers, 0, gl.RED, gl.UNSIGNED_BYTE, source);
     // Mipmaps per layer: small strokes average the scan instead of aliasing
     // on it, so they don't sparkle as they move.
     gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
@@ -2168,11 +2169,15 @@ export class StrokeRenderer {
     gl.uniform4fv(u.uTip, tips.tip);
     gl.uniform4fv(u.uTint, tips.tint);
     gl.uniform4fv(u.uJitter, tips.jitter);
-    gl.uniform1fv(u.uScatterExtent, tips.list.map(t => t.scatter));
+    gl.uniform4fv(u.uPaint, tips.paint);
     // A layer can keep its own colour without changing the other sets' brush.
-    const paint = st.ownColour && tips.sample ? tips.paint.slice() : tips.paint;
-    if (paint !== tips.paint) for (let k = 2; k < paint.length; k += 4) paint[k] = 0;
-    gl.uniform4fv(u.uPaint, paint);
+    const sampling = tips.stroke.uFromGaussian;
+    const from = st.ownColour && tips.sample ? sampling.slice() : sampling;
+    if (from !== sampling) for (let k = 0; k < from.length; k += 4) from[k] = from[k + 2] = 0;
+    gl.uniform4fv(u.uFromGaussian, from);
+    gl.uniform4fv(u.uGaussianShape, tips.gaussianShape);
+    gl.uniform4fv(u.uGaussianJitter, tips.gaussianJitter);
+    gl.uniform4fv(u.uGaussianPosition, tips.gaussianPosition);
     gl.uniform1f(u.uThin, Math.min(Math.max(b.thinning ?? 0, 0), 1));
     gl.uniform1f(u.uJitterByColour, this.jitterByColour ? 1 : 0);
     const anim = animationUniforms(f.boil, s);

@@ -15,6 +15,28 @@
  * (5, 11 and 12 paint scanned pencil marks), 13 cut-out, 14 hidden, 15 stamp.
  */
 
+// Shared by the stroke and Gaussian passes. Use the longer of the two
+// equivalent eigenvectors. On horizontal splats l1 - a is almost zero
+// and rounding it before normalising can turn a line by 90 degrees.
+const ellipseAxesGlsl = /* glsl */ `
+  float mid = 0.5 * (a + d);
+  float rad = length(vec2(0.5 * (a - d), b));
+  float l1 = mid + rad;
+  float l2 = max(mid - rad, 0.05);
+  vec2 major = a >= d ? vec2(l1 - d, b) : vec2(b, l1 - a);
+  major = dot(major, major) < 1e-12 ? vec2(1.0, 0.0) : normalize(major);
+`;
+
+// Project the peak opacity and draw its falloff with the same random mix.
+// The index belongs to the original splat, before sorting or dab copies.
+const gaussianMixGlsl = /* glsl */ `
+float gaussianMix(float amount, float jitter, uint i, uint channel) {
+  if (jitter <= 0.0) return amount;
+  float r = float(hash(i ^ hash(channel * 0x9e3779b9u + 0x85ebca6bu)) & 0xffffffu) / 16777216.0;
+  return clamp(amount + (2.0 * r - 1.0) * jitter, 0.0, 1.0);
+}
+`;
+
 const varyGlsl = /* glsl */ `vec3 vary(vec3 rgb, vec3 hsv) {
   float y = dot(rgb, vec3(0.299, 0.587, 0.114));
   vec2 iq = vec2(dot(rgb, vec3(0.596, -0.274, -0.322)), dot(rgb, vec3(0.211, -0.523, 0.312)));
@@ -201,13 +223,21 @@ uniform vec3 uBoilPx;  // turn, move, size in render pixels. Each replaces its u
 // Width and length multipliers, angle (radians), 1 = angle on screen /
 // 0 = from the splat's direction.
 uniform vec4 uTip[9];
-uniform float uScatterExtent[9];
+uniform vec4 uFromGaussian[9]; // colour, opacity, colour jitter, opacity jitter
+uniform vec4 uGaussianShape[9]; // length, width, angle, straightness
+uniform vec4 uGaussianJitter[9];
+uniform vec4 uGaussianPosition[9]; // position, position jitter, separate shape channels
 uniform vec4 uTint[9];    // tint colour (rgb) and amount, Photoshop's Color blend
 uniform vec4 uJitter[9];  // size, angle (radians), colour; bend
-uniform vec4 uPaint[9];   // opacity, opacity curve, colour from the Gaussians
+uniform vec4 uPaint[9];   // opacity, opacity curve, scatter extent, tint jitter
 
 // The slot of the rule that picked this splat's brush (0 = none).
 int slot = 0;
+// The original projected ellipse, before the brush changes its pose.
+vec4 gShape;
+float gPosition;
+vec2 gMajor, gRadii;
+float gAlpha;
 
 // The low-resolution Gaussian render (see occludeVert): per pixel, its
 // opacity and the mean and spread of the depth it sits at, and its colour.
@@ -265,6 +295,7 @@ uint hash(uint x) {
 float rnd(uint i, uint k) {
   return float(hash(i ^ hash(k * 0x9e3779b9u + 0x85ebca6bu)) & 0xffffffu) / 16777216.0;
 }
+${gaussianMixGlsl}
 // Smooth value noise over colour space, 0-1: the same colour always gets the
 // same value, and close colours close values (no jumps inside a patch whose
 // colours differ by a hair). Rescaled so its spread is near a uniform's.
@@ -415,7 +446,9 @@ void emit(vec4 clip, vec2 alongPx, vec2 acrossPx, vec4 color, vec3 tint, int sty
     size *= grow;
     // Curve: bend is the bow at the middle in half-widths, so × 2 for widths.
     // (Only brushes that bend: the procedural ones and the long scans.)
-    if (style != 4 && (style <= 8 || style == 12 || style == 15)) bend = clamp(bend + (rnd(h, 24u) * 2.0 - 1.0) * 2.0 * uBoil.w, -2.5, 2.5);
+    if (style != 4 && (style != 5 || uJitter[slot].w > 0.0) && (style <= 8 || style == 12 || style == 15)) {
+      bend = clamp(bend + (rnd(h, 24u) * 2.0 - 1.0) * 2.0 * uBoil.w, -2.5, 2.5);
+    }
     // Colour: hue turned, saturation and brightness scaled, the same for the
     // stroke's second tint so the two keep their difference.
     if (any(greaterThan(uBoilColour, vec3(0.0)))) {
@@ -424,6 +457,21 @@ void emit(vec4 clip, vec2 alongPx, vec2 acrossPx, vec4 color, vec3 tint, int sty
       tint = vary(tint, shift);
     }
   }
+  if (any(greaterThan(gShape.xyz, vec3(0.0)))) {
+    // An ellipse has no preferred end. Mix unit directions on the shorter
+    // turn and radii separately so opposite axes never cancel each other.
+    vec2 target = dot(alongPx, gMajor) < 0.0 ? -gMajor : gMajor;
+    vec2 dir = normalize(mix(alongPx * (2.0 / size.x), target, gShape.z));
+    size = mix(size, 2.0 * gRadii, gShape.xy);
+    alongPx = dir * (0.5 * size.x);
+    acrossPx = vec2(-dir.y, dir.x) * (0.5 * size.y);
+    // Undo fading for size limits and thinning as the stroke returns to
+    // its natural footprint. Keep scene visibility and volume attenuation.
+    color.a = mix(color.a, gAlpha, min(gShape.x, gShape.y));
+  }
+  centre = mix(centre, clip.xy / clip.w, gPosition);
+  bend *= 1.0 - gShape.w;
+  if (color.a < 1.0 / 255.0) { cull(); return; }
   if (gBlur > 0.0 && style != 3) {
     uint i = uint(gl_FragCoord.y) * 1024u + uint(gl_FragCoord.x);
     // Jittered, by the splat (so steady): each stroke blurred by its own
@@ -445,7 +493,7 @@ void emit(vec4 clip, vec2 alongPx, vec2 acrossPx, vec4 color, vec3 tint, int sty
   }
   // Off screen only if the whole quad is (with room for padding, bend and
   // ragged edges), so big strokes don't pop in at the edges while panning.
-  vec2 ext = (size.y * abs(uScatterExtent[slot]) + abs(alongPx) * 1.6 + abs(acrossPx) * 3.5 + 4.0 + gBlur) * k;
+  vec2 ext = (size.y * abs(uPaint[slot].z) + abs(alongPx) * 1.6 + abs(acrossPx) * 3.5 + 4.0 + gBlur) * k;
   if (any(greaterThan(abs(centre) - ext, vec2(1.0)))) { cull(); return; }
   o0 = uvec4(floatBitsToUint(centre.x), floatBitsToUint(centre.y),
              packHalf2x16(alongPx * k), packHalf2x16(acrossPx * k));
@@ -523,12 +571,14 @@ void main() {
 
   vec4 paint = uPaint[slot];
   vec4 jit = uJitter[slot];
+  vec4 sampling = uFromGaussian[slot];
+  float opacityMix = gaussianMix(sampling.y, sampling.w, i, 51u);
   // Dissolve strokes approaching the near plane instead of cutting them.
   float near = uProj[3][2] / (uProj[2][2] - 1.0);
   float fade = volume * detail * smoothstep(near, near * 20.0, -cam.z);
   fade *= backFade(t1.w, p);
   fade *= 1.0 - smoothstep(2.5 * clip.w, 3.5 * clip.w, offset);
-  float alpha = min(pow(col.a, paint.y) * paint.x, 1.0) * fade;
+  float alpha = mix(min(pow(col.a, paint.y) * paint.x, 1.0), col.a, opacityMix) * fade;
   if (alpha < 1.0 / 255.0) { cull(); return; }
 
   // Project the 3D covariance to a 2D one in pixels (EWA splatting).
@@ -552,12 +602,7 @@ void main() {
   float b = cov[0][1];
   float d = cov[1][1] + 0.3;
 
-  float mid = 0.5 * (a + d);
-  float rad = length(vec2(0.5 * (a - d), b));
-  float l1 = mid + rad;
-  float l2 = max(mid - rad, 0.05);
-  vec2 major = vec2(b, l1 - a);
-  major = dot(major, major) < 1e-10 ? (a >= d ? vec2(1.0, 0.0) : vec2(0.0, 1.0)) : normalize(major);
+${ellipseAxesGlsl}
 
   // Colour from the Gaussian render. Overlapping transparent splats average
   // into one even colour in the Gaussian render, but painted one by one as
@@ -573,7 +618,8 @@ void main() {
     vec2 e1 = major * sqrt(l1) * k;
     vec2 e2 = vec2(-major.y, major.x) * sqrt(l2) * k;
     // Colour sampling (this brush's sampleColor; 0 with it turned off).
-    if (paint.z > 0.0) {
+    float colorMix = gaussianMix(sampling.x, sampling.z, i, 50u);
+    if (colorMix > 0.0) {
       vec4 g0, g1, g2, g3, g4;
       float v0 = visible(c, z, g0);
       float v1 = 0.6 * visible(c + e1, z, g1);
@@ -586,7 +632,7 @@ void main() {
       // render's opacity there, so paper doesn't bleed in; where the render is
       // nearly empty, the splat keeps its own colour.
       vec4 g = (v0 + 0.25) * g0 + (v1 + 0.15) * g1 + (v2 + 0.15) * g2 + (v3 + 0.15) * g3 + (v4 + 0.15) * g4;
-      col.rgb = mix(col.rgb, g.rgb / max(g.a, 1e-3), paint.z * smoothstep(0.0, 0.05, g.a));
+      col.rgb = mix(col.rgb, g.rgb / max(g.a, 1e-3), colorMix * smoothstep(0.0, 0.05, g.a));
     }
     // Ambient occlusion at the splat's centre: creases and corners darker.
     if (uAOStrength > 0.0) col.rgb *= mix(1.0, texture(uAO, c * 0.5 + 0.5).r, uAOStrength);
@@ -647,12 +693,27 @@ void main() {
   vec3 tint = vary(col.rgb, hsv2);
   vec2 minor = vec2(-major.y, major.x);
 
-  if (style == 3) {
-    // Reference mode keeps the original opacity, with camera fades but
-    // without the brush opacity curve or extra stroke occlusion.
-    float s1 = min(3.0 * sqrt(l1), 1024.0);
-    float s2 = min(3.0 * sqrt(l2), 1024.0);
-    emit(clip, s1 * major, s2 * minor, vec4(col.rgb, col.a * see * fade), col.rgb, 3, vec2(2.0 * s1, 2.0 * s2), 0.0);
+  vec4 pos = uGaussianPosition[slot];
+  vec4 variation = uGaussianJitter[slot];
+  gShape = uGaussianShape[slot];
+  gPosition = pos.x;
+  if (pos.y > 0.0 || any(greaterThan(variation, vec4(0.0)))) {
+    // A single Shape jitter keeps the parts together until customised.
+    uint separate = uint(pos.z);
+    gShape.x = gaussianMix(gShape.x, variation.x, i, 52u);
+    gShape.y = gaussianMix(gShape.y, variation.y, i, 52u + separate);
+    gShape.z = gaussianMix(gShape.z, variation.z, i, 52u + 2u * separate);
+    gShape.w = gaussianMix(gShape.w, variation.w, i, 52u + 3u * separate);
+    gPosition = gaussianMix(gPosition, pos.y, i, 52u + 4u * separate);
+  }
+  gAlpha = alpha * lineSeen;
+  gMajor = major;
+  if (style == 3 || any(greaterThan(gShape.xyz, vec3(0.0)))) gRadii = min(3.0 * sqrt(vec2(l1, l2)), vec2(1024.0));
+  if (style == 3 || all(greaterThanEqual(gShape, vec4(1.0)))) {
+    // Same three-sigma quad as the reference render. Painted tips retain
+    // their own colour and ink, with no brush stretch or random direction.
+    if (style == 3) { color = vec4(col.rgb, col.a * see * fade); tint = col.rgb; }
+    emit(clip, gRadii.x * major, gRadii.y * minor, color, tint, style, 2.0 * gRadii, 0.0);
     return;
   }
 
@@ -672,12 +733,10 @@ void main() {
     float r2 = 2.0 * sqrt(l2) * spread;
     float over = 2.0 * r1 / uMaxWidth;
     if (over > 1.0) { alpha /= over * over; r1 /= over; r2 /= over; }
-    if (alpha < 1.0 / 255.0) { cull(); return; }
     float natural = r1 * r2;
     r1 = max(r1, uMinWidth);
     r2 = max(r2, uMinWidth);
     alpha *= thinFade(i, natural / (r1 * r2));
-    if (alpha < 1.0 / 255.0) { cull(); return; }
     color.a = alpha;
     mat2 axes = stampAxes(r1 * major, r2 * minor, uv);
     emit(clip, axes[0], axes[1], color, tint, 4, vec2(2.0 * r1, 2.0 * r2), 0.0);
@@ -771,7 +830,6 @@ void main() {
     hw = max(hw, 0.5 * uMinWidth);
     hl = max(hl, 0.5 * uMinWidth);
     alpha *= thinFade(i, natural / (hw * hl));
-    if (alpha < 1.0 / 255.0) { cull(); return; }
     float bend = style <= 8 || style == 12 || style == 15 ? clamp(jit.w * (rnd(i, 5u) * 2.0 - 1.0) * 0.25 * hl / hw, -1.0, 1.0) : 0.0;
     color.a = alpha;
     vec2 uv = stamp ? vec2(dot(rd, major), dot(rd, minor)) : vec2(1.0, 0.0);
@@ -799,7 +857,6 @@ void main() {
   // becoming huge solid strokes.
   float over = max(2.0 * sAcross / uMaxWidth, 2.0 * sAlong / uMaxLength);
   if (over > 1.0) alpha /= over * over;
-  if (alpha < 1.0 / 255.0) { cull(); return; }
 
   float halfW = 0.5 * w;
   float halfL = max(sAlong, halfW * uMinAspect);
@@ -827,7 +884,6 @@ void main() {
   if (uOcclude == 1) o2.x = packHalf2x16(vec2(line.x, -1.0 - line.y));
   halfL = mix(halfL, ownLength, line.y);
   alpha *= line.x;
-  if (alpha < 1.0 / 255.0) { cull(); return; }
 
   // Bend is relative to the stroke length, expressed in half-widths.
   float bend = clamp(jit.w * (rnd(i, 5u) * 2.0 - 1.0) * 0.25 * halfL / halfW, -2.5, 2.5);
@@ -873,11 +929,13 @@ uniform bool uReverse;
 uniform vec4 uPaintA[9];  // per brush slot: bristles, bristle density, roughness, dryness
 uniform ivec2 uBrushSet[5];  // first layer and count: oil, sweep, dry (long); dab, splatter (round)
 uniform ivec2 uPencilSet[2];  // first layer and count: single lines, bundles
+uniform vec4 uFromGaussian[9]; // colour, opacity, colour jitter, opacity jitter
 uniform vec4 uTextureA[9];  // per brush slot: texture kind, mode, scale, angle (see strokeFrag)
 uniform vec4 uTextureB[9];  // per brush slot: texture depth, angle from the screen
 uniform vec2 uViewport;
 
 out vec2 vUV;
+flat out float vFalloff;
 #ifdef V_SLIM
 // The stroke's index: the fragment shader reads its colour, size, style and
 // the rest from pass 1's output itself (see unpackStroke in strokeFrag), as
@@ -927,6 +985,7 @@ uint hash(uint x) {
   return x;
 }
 
+${gaussianMixGlsl}
 vec4 unpack8(uint u) {
   return vec4(float(u & 0xffu), float((u >> 8) & 0xffu), float((u >> 16) & 0xffu), float(u >> 24)) / 255.0;
 }
@@ -965,6 +1024,8 @@ void main() {
   if (!(size.y > 0.0)) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }
   int style = int((b.y >> 24) & 15u);
   int brushSlot = int(b.y >> 28);
+  vec4 sampling = uFromGaussian[brushSlot];
+  vFalloff = gaussianMix(sampling.y, sampling.w, aIndex, 51u);
   float uRoughness = uPaintA[brushSlot].z;
   vec2 bendBlur = unpackHalf2x16(b.w);
   float bend = bendBlur.x;
@@ -1178,6 +1239,7 @@ flat in vec2 vStrokePattern;
 #endif
 
 in vec2 vUV;
+flat in float vFalloff;
 #ifdef V_SLIM
 // The stroke's own values, read from pass 1's output by its index (see
 // unpackStroke) instead of handed on by the vertex shader.
@@ -1783,6 +1845,9 @@ void main() {
 #endif
   fragColor = textured(c);
 #endif
+  // Fade the actual ink (including textures) at the edges. At full Shape
+  // the brush coordinates span ±3 standard deviations on each axis.
+  if (vFalloff > 0.0) fragColor *= mix(1.0, exp(-4.5 * dot(vUV, vUV)), vFalloff);
 }
 `;
 
@@ -1993,12 +2058,7 @@ void main() {
   float a = cov[0][0] + 0.3 + uBlur;
   float d = cov[1][1] + 0.3 + uBlur;
   float blurKeep = sqrt(max(det0, 1e-12) / max(a * d - b * b, 1e-12));
-  float mid = 0.5 * (a + d);
-  float rad = length(vec2(0.5 * (a - d), b));
-  float l1 = mid + rad;
-  float l2 = max(mid - rad, 0.05);
-  vec2 major = vec2(b, l1 - a);
-  major = dot(major, major) < 1e-12 ? (a >= d ? vec2(1.0, 0.0) : vec2(0.0, 1.0)) : normalize(major);
+${ellipseAxesGlsl}
 
   alpha *= blurKeep;
   // Splats far bigger than the biggest stroke fade out in pass 1. Faint ones

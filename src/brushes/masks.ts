@@ -1,4 +1,40 @@
 import type { BrushMask } from './catalog';
+import layout from './layout.json';
+
+/** Centre each column of graphite before upload so Bend controls the
+ * curvature. Leave the scratch and crosshatch layers in the strip alone. */
+export function pencilStrip(image: HTMLImageElement) {
+  const { width, height, families: { line: [first, count] } } = layout.pencil;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = image.naturalHeight;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+  ctx.drawImage(image, 0, 0);
+  const src = ctx.getImageData(0, first * height, width, count * height).data;
+  const dst = ctx.createImageData(width, count * height);
+  const stride = width * 4;
+  for (let layer = 0; layer < count; layer++) {
+    for (let x = 0; x < width; x++) {
+      const start = layer * height * stride + 4 * x;
+      let ink = 0, moment = 0;
+      for (let y = 0; y < height; y++) {
+        const a = src[start + y * stride];
+        ink += a;
+        moment += y * a;
+      }
+      const shift = ink ? moment / ink - (height - 1) / 2 : 0;
+      for (let y = 0; y < height; y++) {
+        const i = start + y * stride;
+        const sy = y + shift, row = Math.floor(sy), j = start + row * stride;
+        const a = row < 0 || row >= height - 1 ? 0 : src[j] + (sy - row) * (src[j + stride] - src[j]);
+        dst.data[i] = dst.data[i + 1] = dst.data[i + 2] = a;
+        dst.data[i + 3] = 255;
+      }
+    }
+  }
+  ctx.putImageData(dst, 0, first * height);
+  return canvas;
+}
 
 /** Limit both decoding work on settings from links and GPU storage per active brush. */
 export const MASK_SIZE = 512;

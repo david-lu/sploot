@@ -1,4 +1,4 @@
-import { brushHeads, builtInBrushes, defaultTip, type BrushMask, type BrushPreset, type BrushShape, type BrushTip } from '../src';
+import { brushHeads, builtInBrushes, tipDefaults, type BrushMask, type BrushPreset, type BrushShape, type BrushTip } from '../src';
 import { button, el } from './brush-controls';
 import { imageTypes, readBrushFile } from './brush-import';
 import { addBrushes, library, libraryReady, removeItem } from './brush-library';
@@ -10,8 +10,9 @@ type Tip = Required<BrushTip>;
 type Page = 'brushes' | 'settings' | 'dual' | 'head';
 type Target = 'head' | 'texture' | 'abr';
 
-export function compact(t: Tip): BrushTip | undefined {
-  const entries = Object.entries(t).filter(([key, value]) => value !== defaultTip[key as keyof Tip]);
+function compact(t: Tip, shape: BrushShape): BrushTip | undefined {
+  const defaults = tipDefaults(shape);
+  const entries = Object.entries(t).filter(([key, value]) => value !== defaults[key as keyof Tip]);
   return entries.length ? Object.fromEntries(entries) : undefined;
 }
 
@@ -24,7 +25,7 @@ function protectTexture(t: Tip): BrushTip {
  * can be saved as a reusable brush without saving the entire scene look. */
 export function openBrushStudio(initial: BrushShape, start: BrushTip | undefined, settings: boolean,
   change: (shape: BrushShape, tip?: BrushTip) => void, context: string, target?: Target | File[]) {
-  let shape = initial, t = { ...defaultTip, ...start };
+  let shape = initial, t = { ...tipDefaults(initial), ...start };
   let page: Page = settings ? 'settings' : 'brushes', section = 0;
   const hadLibrary = library.length > 0;
   let importing = false;
@@ -42,7 +43,7 @@ export function openBrushStudio(initial: BrushShape, start: BrushTip | undefined
   const reset = button('Reset', () => {
     const selected = library.flatMap(e => 'brush' in e ? [e.brush] : []).find(b => b.name === t.brushName && b.shape === shape);
     const preset = selected ?? builtInBrushes.find(b => b.name === t.brushName && b.shape === shape);
-    t = { ...defaultTip, ...preset?.tip, head: t.head, brushName: t.brushName };
+    t = { ...tipDefaults(shape), ...preset?.tip, head: t.head, brushName: t.brushName };
     update();
     render();
   });
@@ -54,7 +55,7 @@ export function openBrushStudio(initial: BrushShape, start: BrushTip | undefined
     status.title = message;
   };
   function update(apply = true) {
-    if (apply) change(shape, compact(t));
+    if (apply) change(shape, compact(t, shape));
     title.textContent = brushName(shape, t);
     title.title = title.textContent;
     livePreview(image, shape, { ...t });
@@ -69,6 +70,21 @@ export function openBrushStudio(initial: BrushShape, start: BrushTip | undefined
     }
   }
 
+  function switchTip(next: BrushShape) {
+    // Keep paint and rule adjustments. A fresh Pencil line always
+    // starts straight, with the splat's shape and opacity.
+    const settings = compact(t, shape);
+    if (next === 'pencil' && settings) {
+      delete settings.bend;
+      delete settings.angleJitter;
+      delete settings.sampleShape;
+      delete settings.sampleOpacity;
+      delete settings.sampleShapeParts;
+      delete settings.sampleShapeJitter;
+      delete settings.sampleOpacityJitter;
+    }
+    return { ...tipDefaults(next), ...settings };
+  }
   function pick(b: BrushPreset) {
     if (page === 'dual') {
       edit({ dualBrush: true, dualShape: b.shape, dualHead: b.tip?.head ?? null, dualAngle: b.tip?.angle ?? 0,
@@ -77,6 +93,7 @@ export function openBrushStudio(initial: BrushShape, start: BrushTip | undefined
       return;
     }
     if (page === 'head') {
+      t = switchTip(b.shape);
       shape = b.shape;
       edit({ head: b.tip?.head ?? null, brushName: b.name, hardness: b.tip?.hardness ?? 1 });
       show('settings');
@@ -86,7 +103,7 @@ export function openBrushStudio(initial: BrushShape, start: BrushTip | undefined
     // A stock head keeps the current paint and per-rule adjustments.
     // A library preset carries its own brush settings.
     const keep = builtIn && b.shape !== 'stamp' && shape !== 'stamp' && !t.brushName;
-    const tip = keep ? { ...t } : { ...defaultTip, ...b.tip, ...protectTexture(t) };
+    const tip = keep ? switchTip(b.shape) : { ...tipDefaults(b.shape), ...b.tip, ...protectTexture(t) };
     if (keep && b.tip?.texture && tip.texture === 'none' && !tip.protectTexture) tip.texture = b.tip.texture;
     shape = b.shape;
     t = { ...tip, brushName: builtIn && shape !== 'stamp' ? '' : b.name };
@@ -121,7 +138,7 @@ export function openBrushStudio(initial: BrushShape, start: BrushTip | undefined
       if (!label || builtInBrushes.some(b => b.name === label) || library.some(e => 'brush' in e && e.brush.name === label)) {
         tell('Choose a unique brush name.'); return;
       }
-      const preset: BrushPreset = { name: label, group: 'My brushes', shape, tip: compact({ ...t, brushName: label }) };
+      const preset: BrushPreset = { name: label, group: 'My brushes', shape, tip: compact({ ...t, brushName: label }, shape) };
       submit.disabled = true;
       const stored = await addBrushes({ brushes: [preset], textures: [] }).catch(() => false);
       done();
@@ -167,13 +184,13 @@ export function openBrushStudio(initial: BrushShape, start: BrushTip | undefined
         if (!kept) notes.add('Storage unavailable. These items will last until reload.');
         if (!dialog.open) return;
         if (batch.brushes.length) {
-          if (page === 'settings') page = section === 4 ? 'dual' : 'brushes';
+          if (page === 'settings') page = sections[section][0] === 'Dual Brush' ? 'dual' : 'brushes';
           pick(batch.brushes[0]);
         } else {
           edit({ texture: 'custom', textureEnabled: true, textureMap: batch.textures[0],
             textureMode: 'multiply', textureAngle: 0, textureScale: 1, textureDepth: 1 });
           page = 'settings';
-          section = 3;
+          section = sections.findIndex(([name]) => name === 'Texture');
         }
         render();
       }
@@ -297,7 +314,7 @@ export function openBrushStudio(initial: BrushShape, start: BrushTip | undefined
   dialog.ondrop = e => {
     e.preventDefault();
     dialog.classList.remove('dropping');
-    if (e.dataTransfer?.files.length) void load([...e.dataTransfer.files], page === 'settings' && section === 3 ? 'texture' : 'head');
+    if (e.dataTransfer?.files.length) void load([...e.dataTransfer.files], page === 'settings' && sections[section][0] === 'Texture' ? 'texture' : 'head');
   };
   dialog.onkeydown = e => e.stopPropagation();
   dialog.onclose = () => { unobserve(dialog); dialog.remove(); };

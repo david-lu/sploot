@@ -4,7 +4,7 @@ import pencilUrl from '../brushes/pencil.png?inline';
 import charcoalUrl from '../brushes/charcoal.png?inline';
 import grainUrl from '../brushes/noise.png?inline';
 import layout from '../brushes/layout.json';
-import { MASK_SIZE } from '../brushes/masks';
+import { MASK_SIZE, pencilStrip } from '../brushes/masks';
 import type { SkyImage } from '../sky';
 import { Pipeline, type Bindings } from './pipeline';
 
@@ -151,7 +151,8 @@ export class Textures {
     await img.decode();
     if (this.disposed) return;
     const { width, height, layers } = strip ?? { width: img.width, height: img.height, layers: 1 };
-    this.images(key, width, height, layers, (_, i) => ({ source: img, origin: [0, i * height] }), !!strip);
+    const source = strip === layout.pencil ? pencilStrip(img) : img;
+    this.images(key, width, height, layers, (_, i) => ({ source, origin: [0, i * height] }), !!strip);
     this.invalidate();
   }
 

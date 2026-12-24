@@ -6,12 +6,12 @@ const PREVIEW_W = 240, PREVIEW_H = 56;
 
 /**
  * A brush sample like Photoshop's: the brush head (one splat, painted as a
- * single stroke) on the left, then a stroke: an S-curve drawn as a run of
- * overlapping splats that swell in the middle and taper at both ends, so
- * each brush shows its mark and how it lays down a stroke.
+ * single stroke) on the left, then a stroke. Pencil line uses one long
+ * splat so you can see its actual bend and angle. The other brushes
+ * follow an S-curve that swells in the middle and tapers at both ends.
  */
-function previewSplats(): SplatData {
-  const n = 28;
+function previewSplats(pencil: boolean): SplatData {
+  const n = pencil ? 1 : 28;
   const d: SplatData = {
     count: n + 1,
     positions: new Float32Array((n + 1) * 3),
@@ -22,7 +22,12 @@ function previewSplats(): SplatData {
   // The frame is about 1.92 across either side of the middle and 0.45 up and down.
   const x0 = -0.9, x1 = 1.85, mid = (x0 + x1) / 2, half = (x1 - x0) / 2, amp = 0.17;
   const y = (x: number) => amp * Math.sin(((x - mid) / half) * Math.PI);
-  for (let i = 0; i < n; i++) {
+  if (pencil) {
+    d.positions.set([mid, 0, 0]);
+    d.scales.set([0.56, 0.04, 0.005]);
+    d.rotations.set([1, 0, 0, 0]);
+    d.colors.set([34, 31, 28, 235]);
+  } else for (let i = 0; i < n; i++) {
     const t = (i + 0.5) / n;
     const x = x0 + (x1 - x0) * t;
     const slope = (amp * Math.PI / half) * Math.cos(((x - mid) / half) * Math.PI);
@@ -71,9 +76,9 @@ let backend: SplootViewer['backend'] = 'webgl2';
 export function setPreviewBackend(selected: SplootViewer['backend']) {
   backend = selected;
 }
-let renderer: Promise<SplootViewer> | undefined;
+let renderer: Promise<{ viewer: SplootViewer; pencil: boolean }> | undefined;
 let queue = Promise.resolve();
-async function previewViewer() {
+async function previewViewer(pencil: boolean) {
   const webgpu = backend === 'webgpu' ? await requestWebGPU() : null;
   const host = document.createElement('div');
   Object.assign(host.style, { position: 'fixed', left: '-10000px', top: '0', width: `${PREVIEW_W}px`, height: `${PREVIEW_H}px` });
@@ -82,9 +87,9 @@ async function previewViewer() {
   try {
     viewer = new SplootViewer({ webgpu, container: host, pixelRatio: 2, grain: 0.15, up: [0, 1, 0] });
     viewer.setBackground('#fffdf9', 0.15);
-    await viewer.setSplats(previewSplats(), { fit: false });
+    await viewer.setSplats(previewSplats(pencil), { fit: false });
     viewer.controls.set({ target: [0, 0, 0], distance: 1.25, yaw: 0, pitch: 0 });
-    return viewer;
+    return { viewer, pencil };
   } catch (error) {
     viewer?.dispose();
     host.remove();
@@ -112,10 +117,16 @@ function draw(img: HTMLImageElement, shape: BrushShape, tip?: BrushTip, preset?:
       if (shape === 'none') url = nonePreview();
       else {
         clearTimeout(idleTimer);
-        const viewer = await (renderer ??= previewViewer());
+        const pencil = shape === 'pencil';
+        const scene = await (renderer ??= previewViewer(pencil));
+        const { viewer } = scene;
         try {
           if (stale()) return;
-          viewer.setBrush({ shape, rules: [], thinning: 0, brushSizes: [], tip: { ...tip, sampleColor: 0 } });
+          if (scene.pencil !== pencil) {
+            await viewer.setSplats(previewSplats(pencil), { fit: false });
+            scene.pencil = pencil;
+          }
+          viewer.setBrush({ shape, rules: [], thinning: 0, brushSizes: [], tip: { ...tip, sampleColor: 0, sampleColorJitter: 0 } });
           url = await viewer.snapshot();
         } finally { releaseLater(viewer); }
       }

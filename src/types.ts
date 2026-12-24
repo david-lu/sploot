@@ -41,8 +41,8 @@ export interface SplatData {
  * splotches with pooled edges.
  *
  * Pencils, scanned pencil marks in the splat's colour (a grey `tint` makes them graphite):
- * `pencil`, a single line along the splat, at most `pencilWidth` thick (for long
- * ones); `scratch`, a bundle of strokes over it (in between); `crosshatch`, a
+ * `pencil`, a single straight line along the splat, `scratch`, a bundle of
+ * strokes over it, and `crosshatch`, a
  * bundle laid at 45° to the tip's angle (on screen) and, where the colour is
  * dark, another across it (round ones).
  * Cut-outs, flat shapes stretched over the splat, made to be solid with a
@@ -84,7 +84,7 @@ export type BrushControl = 'off' | 'pressure' | 'tilt' | 'rotation' | 'wheel' | 
  * One brush's own settings, like Photoshop's brush panel: the shape of its
  * strokes (Brush Tip Shape), how much they vary (Shape and Color Dynamics)
  * and their colour. The default brush (`BrushSettings.tip`) and every rule
- * have one; anything left out takes its value from `defaultTip`.
+ * have one. See `tipDefaults` for the defaults by shape.
  */
 export interface BrushTip {
   /** For stamp brushes, null gives a computed round tip. */
@@ -185,12 +185,12 @@ export interface BrushTip {
    * splat's direction to the screen angle.
    */
   angleLock?: number;
-  /** How much strokes curve, 0-1. Default 0.25. */
+  /** How much strokes curve, 0-1. Default 0.25, or 0 for pencil. */
   bend?: number;
 
   /** Random size variation per stroke, 0-2. Default 0.35. */
   sizeJitter?: number;
-  /** Random rotation per stroke, up to ± this many degrees. Default 9. */
+  /** Random rotation per stroke, up to ± this many degrees. Default 9, or 0 for pencil. */
   angleJitter?: number;
   /** Hue, saturation and brightness variation per stroke, plus unmixed-paint streaks within one, 0-1. Default 0.35. */
   colorJitter?: number;
@@ -203,6 +203,16 @@ export interface BrushTip {
    * blotch. 0 keeps every splat's own colour.
    */
   sampleColor?: number;
+  /** Blend from the brush's opacity response to the splat's opacity and Gaussian falloff, 0-1. Default 1 for pencil, otherwise 0. */
+  sampleOpacity?: number;
+  /** Blend from the brush's angle, bend and size to the projected Gaussian ellipse, 0-1. Default 1 for pencil, otherwise 0. */
+  sampleShape?: number;
+  /** Random variation of the Gaussian mix on each splat, ±0–1, clamped to the slider range. */
+  sampleColorJitter?: number;
+  sampleOpacityJitter?: number;
+  sampleShapeJitter?: number;
+  /** Individual amounts and jitters inherit Shape until overridden. */
+  sampleShapeParts?: Partial<Record<GaussianShapePart, { amount?: number; jitter?: number }>> | null;
   /** Tint colour (CSS hex), blended like Photoshop's Color mode: its hue and saturation, the splat's lightness. */
   tint?: string;
   /** How much of the tint, 0-1. Default 0. */
@@ -267,6 +277,9 @@ export interface BrushTip {
   textureDepth?: number;
 }
 
+/** How much a brush follows each part of the projected ellipse. */
+export type GaussianShapePart = 'length' | 'width' | 'angle' | 'straightness' | 'position';
+
 /** A brush tip's settings when left out. */
 export const defaultTip: Required<BrushTip> = {
   head: null, brushName: '',
@@ -296,6 +309,9 @@ export const defaultTip: Required<BrushTip> = {
   angleJitter: 9,
   colorJitter: 0.35,
   sampleColor: 0.7,
+  sampleOpacity: 0,
+  sampleShape: 0,
+  sampleColorJitter: 0, sampleOpacityJitter: 0, sampleShapeJitter: 0, sampleShapeParts: null,
   tint: '#3a3d45',
   tintAmount: 0,
   opacity: 1,
@@ -316,6 +332,12 @@ export const defaultTip: Required<BrushTip> = {
   textureFrom: 'stroke',
   textureDepth: 0.5,
 };
+
+const pencilTip = { ...defaultTip, bend: 0, angleJitter: 0, sampleOpacity: 1, sampleShape: 1 };
+/** Pencil line follows the splat by default. Other tips keep their own shape and opacity response. */
+export function tipDefaults(shape: BrushShape) {
+  return shape === 'pencil' ? pencilTip : defaultTip;
+}
 
 /**
  * One test of a splat, strictly `value op threshold`. What it tests:
@@ -391,7 +413,7 @@ export interface BrushSettings {
   /** Clamp on final stroke length, px. */
   maxLength: number;
 
-  /** Most a pencil line may be thick, CSS px. */
+  /** Maximum pencil thickness in CSS px at sampleShape 0, before width and jitter. */
   pencilWidth: number;
   /** The default brush's own settings: shape, jitter and colour of its strokes (rules have their own). */
   tip?: BrushTip;

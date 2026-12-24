@@ -51,6 +51,38 @@ try {
   const state = () => page.evaluate(() => window.viewer.brush);
   await page.locator('.otherwise .brush-pick').click();
   assert.equal(await dialog.locator('.brush-tile').count(), 20);
+  const gaussianControls = () => dialog.getByRole('button', { name: 'From Gaussians', exact: true }).click();
+  const slider = name => dialog.getByRole('spinbutton', { name, exact: true });
+  const pencil = dialog.locator('.brush-tile[title="Pencil line"]');
+  await pencil.click();
+  const line = await pencil.locator('img').evaluate(async img => {
+    await img.decode();
+    const w = img.naturalWidth, h = img.naturalHeight;
+    const ctx = new OffscreenCanvas(w, h).getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    const data = ctx.getImageData(0, 0, w, h).data;
+    let columns = 0, deviation = 0;
+    for (let x = Math.ceil(w / 3); x < w; x++) {
+      let ink = false;
+      for (let y = 0; y < h; y++) if (data[(y * w + x) * 4] < 200) {
+        ink = true;
+        deviation = Math.max(deviation, Math.abs(y - h / 2));
+      }
+      if (ink) columns++;
+    }
+    return [columns / w, deviation / h];
+  });
+  assert.ok(line[0] > 0.25 && line[1] < 0.08, 'Expected a straight line in the pencil tile');
+  await dialog.getByRole('button', { name: 'Brush Settings', exact: true }).click();
+  await gaussianControls();
+  // Switching stock heads preserves Impressionist's color mix.
+  assert.deepEqual(await Promise.all(['Color', 'Opacity', 'Shape'].map(s => slider(s).inputValue())), ['37%', '100%', '100%']);
+  await slider('Shape').press('ArrowDown');
+  assert.equal((await state()).tip.sampleShape, 0.99);
+  assert.equal(await slider('Opacity').inputValue(), '100%');
+  await dialog.getByRole('button', { name: 'Reset', exact: true }).click();
+  assert.equal(await slider('Shape').inputValue(), '100%');
+  await dialog.getByRole('button', { name: 'Brushes', exact: true }).click();
   await dialog.getByText('Import ABR', { exact: true }).click();
   assert.match(await choose('library.abr', legacy()), /Imported 2/);
   const first = await state();
@@ -95,6 +127,10 @@ try {
   await dialog.locator('.brush-change').click();
   await dialog.getByText('L tip', { exact: true }).first().click();
   assert.equal((await state()).tip.dualHead.width, 4);
+  await gaussianControls();
+  for (const name of ['Color', 'Opacity', 'Shape']) await slider(name).press('ArrowUp');
+  const tip = (await state()).tip;
+  assert.deepEqual([tip.sampleColor, tip.sampleOpacity, tip.sampleShape], [0.71, 0.01, 0.01]);
   await dialog.getByText('Save as brush…').click();
   await dialog.getByLabel('Brush name').fill('Test brush');
   await dialog.getByRole('button', { name: 'Save', exact: true }).click();

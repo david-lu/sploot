@@ -1,5 +1,5 @@
 import { MAX_RULES } from '../rules';
-import { defaultTip, type BrushControl, type BrushSettings, type BrushTip, type BrushShape } from '../types';
+import { tipDefaults, type BrushControl, type BrushSettings, type BrushTip, type BrushShape, type GaussianShapePart } from '../types';
 import { brushHeads, dynamicsGroups, maskModes, textures, textureModes, type BrushMask, type DynamicsGroup } from './catalog';
 import { validMask } from './masks';
 
@@ -15,11 +15,12 @@ function control(value: BrushControl, steps: number) {
   return value === 'fade' ? -Math.max(steps, 1) : value === 'pressure' ? 1 : value === 'tilt' ? 2 : value === 'rotation' ? 3 : value === 'wheel' ? 4 : 0;
 }
 
-function resolve(tip?: BrushTip) {
-  const t = { ...defaultTip, ...tip };
+function resolve(shape: BrushShape, tip?: BrushTip) {
+  const defaults = tipDefaults(shape);
+  const t = { ...defaults, ...tip };
   for (const group of Object.keys(dynamicsGroups) as DynamicsGroup[]) {
     if (t[group] === false) for (const key of dynamicsGroups[group]) {
-      Object.assign(t, { [key]: typeof t[key] === 'number' ? (key === 'count' ? 1 : 0) : defaultTip[key] });
+      Object.assign(t, { [key]: typeof t[key] === 'number' ? (key === 'count' ? 1 : 0) : defaults[key] });
     }
   }
   if (!t.textureEnabled || (t.texture === 'custom' && !validMask(t.textureMap))) t.texture = 'none';
@@ -34,12 +35,14 @@ export function activeRules(b: BrushSettings) {
  * Names match the corresponding vec4 arrays in the stroke shaders. */
 export function brushTips(b: BrushSettings, sampleColour = true) {
   const rules = activeRules(b);
-  const list = [b.tip, ...rules.map(r => r.off ? undefined : r.tip)].map(resolve);
+  const list = [resolve(b.shape, b.tip), ...rules.map(r => resolve(r.brush, r.off ? undefined : r.tip))];
   const shapes = [b.shape, ...rules.map(r => r.brush)];
   const vec4 = () => new Float32Array(4 * (MAX_RULES + 1));
   const tip = vec4(), tint = vec4(), jitter = vec4(), paint = vec4();
+  const gaussianShape = vec4(), gaussianJitter = vec4(), gaussianPosition = vec4();
   const detail = new Float32Array(MAX_RULES + 1);
   const stroke = {
+    uFromGaussian: vec4(),
     uPaintA: vec4(), uPaintB: vec4(), uTextureA: vec4(), uTextureB: vec4(), uPattern: vec4(), uDepthRange: vec4(),
     uControl: vec4(), uDabControl: vec4(), uPose: vec4(), uDab: vec4(), uShapeDynamics: vec4(), uFlip: vec4(), uTransfer: vec4(), uColorDynamics: vec4(),
     uHead: vec4(), uFinish: vec4(), uDual: vec4(), uDualDab: vec4(), uDualTip: vec4(),
@@ -72,7 +75,17 @@ export function brushTips(b: BrushSettings, sampleColour = true) {
     const n = hex ? parseInt(hex, 16) : 0;
     tint.set([(n >> 16) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255, hex ? clamp(t.tintAmount) : 0], i);
     jitter.set([Math.max(t.sizeJitter, 0), Math.max(t.angleJitter, 0) * rad, Math.max(t.colorJitter, 0), Math.max(t.bend, 0)], i);
-    paint.set([Math.max(t.opacity, 0), Math.max(t.opacityGamma, 0.01), sampleColour ? clamp(t.sampleColor) : 0, clamp(t.tintJitter)], i);
+    paint.set([Math.max(t.opacity, 0), Math.max(t.opacityGamma, 0.01), t.scatter, clamp(t.tintJitter)], i);
+    if (shapes[k] !== 'splat') {
+      stroke.uFromGaussian.set([sampleColour ? clamp(t.sampleColor) : 0, clamp(t.sampleOpacity),
+        sampleColour ? clamp(t.sampleColorJitter) : 0, clamp(t.sampleOpacityJitter)], i);
+      const parts = t.sampleShapeParts;
+      const amount = (part: GaussianShapePart) => clamp(parts?.[part]?.amount ?? t.sampleShape);
+      const variation = (part: GaussianShapePart) => clamp(parts?.[part]?.jitter ?? t.sampleShapeJitter);
+      gaussianShape.set([amount('length'), amount('width'), amount('angle'), amount('straightness')], i);
+      gaussianJitter.set([variation('length'), variation('width'), variation('angle'), variation('straightness')], i);
+      gaussianPosition.set([amount('position'), variation('position'), +!!parts, 0], i);
+    }
     stroke.uPaintA.set([clamp(t.bristles), Math.max(t.bristleDensity, 0.01), clamp(t.roughness), clamp(t.dryness)], i);
     stroke.uPaintB.set([clamp(t.impasto), clamp(t.softness), clamp(t.wash), clamp(t.rim)], i);
     detail[k] = +t.detail;
@@ -109,7 +122,8 @@ export function brushTips(b: BrushSettings, sampleColour = true) {
       stroke.uDualTip.set([t.dualAngle * rad, clamp(t.dualRoundness, 0.01), clamp(t.dualHardness), cut(t.dualShape)], i);
     }
   });
-  const sample = sampleColour && list.some(t => t.sampleColor > 0);
-  return { rules, shapes, list, sample, tip, tint, jitter, paint, detail, stroke, urls, copies, dabs, finish };
+  const sample = sampleColour && list.some(t => t.sampleColor > 0 || t.sampleColorJitter > 0);
+  return { rules, shapes, list, sample, tip, tint, jitter, paint, gaussianShape, gaussianJitter, gaussianPosition,
+    detail, stroke, urls, copies, dabs, finish };
 }
 export type BrushTips = ReturnType<typeof brushTips>;

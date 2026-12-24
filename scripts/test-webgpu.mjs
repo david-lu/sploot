@@ -487,6 +487,70 @@ async function native(page, url) {
   console.log('Native WebGPU with WebGL disabled passed');
 }
 
+async function pencilLines(page, url) {
+  await page.route('**/fixture.html', r => r.fulfill({
+    contentType: 'text/html', body: '<style>body{margin:0;width:440px;height:600px}</style>',
+  }));
+  await page.goto(url + 'fixture.html');
+  const results = await page.evaluate(async () => {
+    const { requestWebGPU, SplootViewer } = await import('/dist/sploot.js');
+    const ctx = new OffscreenCanvas(440, 600).getContext('2d');
+    const rows = Array.from({ length: 10 }, (_, i) => i);
+    const results = [];
+    for (const webgpu of [null, await requestWebGPU()]) {
+      const v = new SplootViewer({ webgpu, pixelRatio: 1, grain: 0, up: [0, 1, 0], fov: 90, colorSampling: false });
+      // These horizontal ellipses used to turn vertical when l1 - a
+      // rounded to a tiny nonzero value. Exercise both faint and solid ink.
+      await v.setSplats({
+        count: rows.length, positions: new Float32Array(rows.flatMap(i => [0, (4.5 - i) / 5, 0])),
+        scales: new Float32Array(rows.flatMap(() => [0.21, 0.05, 0.002])),
+        rotations: new Float32Array(rows.flatMap(() => [1, 0, 0, 0])),
+        colors: new Uint8Array(rows.flatMap(i => [0, 0, 0, i % 2 ? 115 : 255])),
+      }, { fit: false });
+      v.setBackground('#ffffff', 0);
+      v.controls.set({ target: [0, 0, 0], distance: 1, yaw: 0, pitch: 0 });
+      async function pixels(brush) {
+        v.setBrush({ rules: [], thinning: 0, ...brush });
+        const img = new Image();
+        img.src = await v.snapshot();
+        await img.decode();
+        ctx.drawImage(img, 0, 0);
+        return ctx.getImageData(0, 0, 440, 600).data;
+      }
+      const reference = await pixels({ shape: 'splat', tip: { opacityGamma: 1 } });
+      const tip = { angle: 45, angleLock: 1, bend: 0.6, opacity: 3, opacityGamma: 0.5, sampleColor: 0 };
+      const painted = await pixels({ shape: 'oil', rules: [{ brush: 'pencil', when: [{ on: 'ratio', op: '>', value: 2 }], tip }] });
+      const solid = await pixels({ shape: 'pencil', tip: { ...tip, sampleOpacity: 0 } });
+      const manual = await pixels({ shape: 'pencil', tip: { ...tip, sampleShape: 0, sampleOpacity: 0 } });
+      let excess = 0, faded = 0, moved = 0;
+      for (let i = 0; i < reference.length; i += 4) {
+        excess = Math.max(excess, reference[i] - painted[i]);
+        if (painted[i] - solid[i] > 10) faded++;
+        if (Math.abs(solid[i] - manual[i]) > 10) moved++;
+      }
+      const minSpan = Math.min(...rows.map(row => {
+        let columns = 0;
+        for (let x = 130; x < 310; x++) {
+          let ink = 0, moment = 0;
+          for (let y = -29; y < 30; y++) {
+            const a = 255 - painted[4 * ((row * 60 + 30 + y) * 440 + x)];
+            ink += a;
+            moment += (y + 0.5) * a;
+          }
+          if (ink > 30 && Math.abs(moment / ink) < 1) columns++;
+        }
+        return columns;
+      }));
+      results.push({ backend: v.backend, excess, minSpan, faded, moved });
+      v.dispose();
+    }
+    return results;
+  });
+  assert.deepEqual(results.map(r => r.backend), ['webgl2', 'webgpu']);
+  for (const r of results) assert.ok(r.excess <= 2 && r.minSpan > 150 && r.faded > 1000 && r.moved > 1000, JSON.stringify(r));
+  console.log('Pencil alignment and Gaussian falloff', results);
+}
+
 async function check(page, url) {
   await page.route('**/fixture.html', (r) =>
     r.fulfill({ contentType: 'text/html', body: '<style>html,body{margin:0;width:640px;height:400px}</style>' })
@@ -1212,6 +1276,7 @@ async function benchmark(page, url, scene, backend) {
 try {
   await run('.', startup);
   await run('.', native);
+  await run('.', pencilLines);
   await run('.', check);
   await run('monet', character);
   await run('monet', switchMonet);

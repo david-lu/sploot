@@ -93,6 +93,10 @@ Shared links store the scene, detail, mode and camera in `scene` or `url`, `lod`
 
 Open the swatch on a rule or **Otherwise** in Sploot or Monet. Search by name or group, then click a brush to use it. The preview shows one tip and a short stroke drawn with the scene renderer. The scene updates while you edit.
 
+**Brush Settings → From Gaussians** has three independent sliders for each brush. **Color** samples the rendered scene around each splat. **Opacity** brings in the splat’s own opacity and soft edges. **Shape** aligns the stroke with the projected splat and matches its size.
+
+**Pencil line** starts with Opacity and Shape at 100%. Lower Shape to use the brush’s own angle, bend and proportions. Lower Opacity to bring back the opacity multiplier and curve in **Paint**. Other brushes start with both sliders at 0%.
+
 <img src="brush-library.png" alt="Searchable brush library with tip and stroke previews" width="42%"> <img src="brush-settings.png" alt="Brush Settings with texture controls and a live preview" width="42%">
 
 - **+ Tip** imports PNG, JPEG or WebP images. A transparent cut-out uses its alpha channel. An opaque image uses dark ink on white. Use the tip selector under **Brush Tip Shape** to change just the tip and keep the other settings.

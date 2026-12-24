@@ -62,6 +62,7 @@ export {
 export {
   defaultBrush,
   defaultTip,
+  tipDefaults,
   brushPresets,
   defaultFill,
   type FillOptions,
@@ -73,6 +74,7 @@ export {
   type ChannelRange,
   type BrushRule,
   type BrushTip,
+  type GaussianShapePart,
   type BrushControl,
   type BrushShape,
   type SplatData,

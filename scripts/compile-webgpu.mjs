@@ -98,13 +98,14 @@ function program(label, sources, defines = []) {
     if (defines.includes('S_DABS')) {
       // Dabs can change colour, opacity, size and seed at each step. Retain
       // these values instead of reading the original splat in the fragment.
-      // Pack three flat floats together to leave room for the two dab inputs.
+      // Pack four flat floats together to leave room for the two dab inputs.
       src = src
-        .replace(/flat (in|out) float vWhole;/g, 'flat $1 vec3 vStrength;')
-        .replace(/flat (in|out) float v(Blur|Gain);/g, '')
+        .replace(/flat (in|out) float vWhole;/g, 'flat $1 vec4 vStrength;')
+        .replace(/flat (in|out) float v(Blur|Gain|Falloff);/g, '')
         .replace(/\bvWhole\b/g, 'vStrength.x')
         .replace(/\bvBlur\b/g, 'vStrength.y')
-        .replace(/\bvGain\b/g, 'vStrength.z');
+        .replace(/\bvGain\b/g, 'vStrength.z')
+        .replace(/\bvFalloff\b/g, 'vStrength.w');
     }
     if (label === 'gauss' && stage === 'vertex')
       resources += bind('gaussianExtra', 'readonly buffer Extra { uvec2 extra[]; }');
