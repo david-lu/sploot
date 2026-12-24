@@ -98,6 +98,18 @@ try {
         tilesOut.data.colors.filter((_, i) => i % 4 === 0).join() !== '7,13,80,40')
       throw Error('Smoothing crossed layers, missed a neighbour or reordered tied cells');
 
+    // Dense cells need stable descending weights, including when just one
+    // byte differs or an entire cell has ties. Exercise both key sort paths.
+    const { sortByCell } = await import('/src/simplify.ts');
+    for (const n of [4095, 4096, 8193]) {
+      const ids = Uint32Array.from({ length: n }, (_, i) => i);
+      const keys = Float64Array.from(ids, i => (i % 11) * 2 ** 42 + i % 3);
+      const weights = Float32Array.from(ids, i => [1, 1 + (i % 31) * 2 ** -23, (i * 41 % 257) / 19][i % 3]);
+      const expected = ids.slice().sort((a, b) => keys[a] - keys[b] || weights[b] - weights[a]);
+      sortByCell(keys, weights, ids, new Uint32Array(n));
+      if (ids.some((id, i) => id !== expected[i])) throw Error('Dense cell weight order changed');
+    }
+
     // Count only the quantities a rule uses. Switching a cached scene
     // from ratio to rank should still compute its missing ranks.
     const pair = parseSplat(cube(2));
