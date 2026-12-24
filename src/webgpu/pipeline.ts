@@ -32,6 +32,27 @@ for (const name of ['blit', 'present'])
     fragment: name === 'blit' ? blit : blit.replace('linear, uv', 'linear, vec2f(uv.x,1-uv.y)'),
   };
 
+// Resolve each overlap once. The weights of the visible fragments are
+// premultiplied by coverage. Both estimates matter at subpixel silhouettes
+// where only one of the two sampling grids may have hit a stroke.
+programs.resolveBand = {
+  fields: {},
+  bindings: { nearPaint: 1, farPaint: 2, nearWeight: 3, farWeight: 4, imageSampler: 5 },
+  words: 0,
+  fragment: /* wgsl */ `
+@group(0) @binding(1) var nearPaint: texture_2d<f32>;
+@group(0) @binding(2) var farPaint: texture_2d<f32>;
+@group(0) @binding(3) var nearWeight: texture_2d<f32>;
+@group(0) @binding(4) var farWeight: texture_2d<f32>;
+@group(0) @binding(5) var linear: sampler;
+@fragment fn main(@location(0) uv:vec2f) -> @location(0) vec4f {
+  let a = textureSample(nearPaint, linear, uv);
+  let b = textureSample(farPaint, linear, uv);
+  let w = textureSample(nearWeight, linear, uv).ra + textureSample(farWeight, linear, uv).ra;
+  return mix(a, b, clamp(w.x / max(w.y, 0.00001), 0.0, 1.0));
+}`,
+};
+
 export type Blend = 'over' | 'under' | undefined;
 export type Depth = 'mark' | 'test' | 'mesh' | 'write';
 export function blend(mode: Blend): GPUBlendState | undefined {

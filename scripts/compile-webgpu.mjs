@@ -1,5 +1,5 @@
 import { dabPlan, dabVertex } from './webgpu-dabs.mjs';
-import { projectionSources } from './webgpu-projection.mjs';
+import { depthProjection, featherStroke, projectionSources } from './webgpu-projection.mjs';
 // Generate WGSL offline. The browser never ships a compiler. Both renderers
 // use the same brush equations, rules, scan sampling and character paint.
 import { readFileSync, writeFileSync, mkdtempSync, rmSync, mkdirSync } from 'node:fs';
@@ -90,6 +90,7 @@ function program(label, sources, defines = []) {
       .replace(/unpack8/g, 'unpackColor8')
       .replace(/^#version.*|^precision .*;|\/\/.*$/gm, '')
       .replace(/\b(highp|mediump|lowp)\s+/g, '');
+    if (sources.vertex === sploot.strokeVert) src = featherStroke(src, stage);
     if (stage === 'vertex' && defines.includes('S_DABS')) {
       resources += bind('dabIDs', 'readonly buffer Dabs { uint dabIDs[]; }');
       src = dabVertex(src);
@@ -260,14 +261,14 @@ void main(){
 const programs = {};
 const full = (name) => (programs[name] = program(name, { fragment: sploot[name + 'Frag'] }));
 try {
-  programs.project = program('project', { compute: sploot.projectFrag });
+  programs.project = program('project', { compute: depthProjection(sploot.projectFrag) });
   programs.dabPlan = program('dabPlan', { compute: dabPlan(sploot.strokeVert) });
   const shared = projectionSources(sploot);
   programs.ellipses = program('ellipses', { compute: shared.prepare });
   const gaussian = { vertex: shared.vertex, fragment: sploot.occludeFrag };
   programs.gauss = program('gauss', gaussian, ['OMIT_UNDERPAINT']);
   programs.gaussWhole = program('gauss', gaussian);
-  programs.projectShared = program('projectShared', { compute: shared.projection });
+  programs.projectShared = program('projectShared', { compute: depthProjection(shared.projection) });
   const styles = [
     'S_PROCEDURAL',
     'S_GAUSS',

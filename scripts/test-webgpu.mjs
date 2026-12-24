@@ -45,6 +45,26 @@ async function startup(page, url) {
   };
   await page.goto(scene);
   await checkRenderer('WebGPU');
+  const toggle = page.getByRole('checkbox', { name: 'Splat resolution by depth' });
+  assert.equal(await toggle.isChecked(), false);
+  assert.equal(await page.evaluate(() => viewer.depthResolutionOptions.enabled), false);
+  await toggle.check();
+  const editor = page.locator('details').filter({ has: page.locator('.depth-bar') });
+  await editor.getByText('+ Add').click();
+  await editor.getByRole('radio', { name: '25%' }).click();
+  const blend = editor.getByRole('spinbutton', { name: 'Blend width' });
+  await blend.click();
+  await blend.fill('30%');
+  await blend.press('Enter');
+  const profile = await page.evaluate(() => viewer.depthResolutionOptions);
+  assert.deepEqual(profile, { enabled: true, keys: [{ depth: 4, scale: 0.5 }, { depth: 8, scale: 0.25, blend: 0.3 }] });
+  await page.reload();
+  await checkRenderer('WebGPU');
+  assert.deepEqual(await page.evaluate(() => viewer.depthResolutionOptions), profile);
+  await editor.locator('.depth-tabs button').last().press('Delete');
+  assert.equal(await editor.locator('.depth-tabs button').count(), 1);
+  await toggle.uncheck();
+
   // Open a different scene without editing the address bar. Switch twice
   // and verify the actual camera and brush on each fresh renderer.
   await page.route(url + 'next.splat', route => route.fulfill({ contentType: 'application/octet-stream', body: splat }));
@@ -233,6 +253,48 @@ async function native(page, url) {
     };
     const delta = (x, y) => x.reduce((s, c, i) => s + Math.abs(c - y[i]), 0) / (640 * 400 * 3);
     const original = await pixels();
+    if (v.depthResolutionOptions.enabled) throw Error('Depth resolution must start disabled');
+
+    // A tiny positive threshold forces all visible splats through the
+    // separate low-res attachment, including the per-stroke pixel filter.
+    const size = (name, w, h) => {
+      const target = v.renderer.p.targets.get(name)?.tex;
+      if (target?.width !== w || target?.height !== h)
+        throw Error(`Wrong ${name} dimensions: ${target?.width} × ${target?.height}`);
+    };
+    for (const sampling of [false, true]) {
+      v.setColorSampling(sampling);
+      v.setDepthResolution({ enabled: false });
+      v.setRenderScale(0.5);
+      const half = await pixels();
+      v.setRenderScale(1);
+      v.setDepthResolution({ enabled: true, keys: [{ depth: 0, scale: 0.5 }] });
+      if (delta(half, await pixels()) !== 0) throw Error('Uniform half resolution differs from render scale');
+      size('scene', 320, 200);
+      v.setDepthResolution({ keys: [{ depth: 0.0001, scale: 0.5 }] });
+      const difference = delta(half, await pixels());
+      if (difference > 0.1) throw Error('Wrong half-resolution stroke projection: ' + difference);
+      size('splat band 1', 320, 200);
+    }
+    const focus = v.controls.distance;
+    v.setDepthResolution({ keys: [
+      { depth: focus * 1.1, scale: 0.25 }, { depth: focus * 0.8, scale: 0.75 }, { depth: focus, scale: 0.5 },
+    ] });
+    const forward = await pixels();
+    size('splat band 1', 480, 300);
+    size('splat band 2', 320, 200);
+    size('splat band 3', 160, 100);
+    v.frontToBack = false;
+    const reverse = await pixels();
+    if (delta(forward, reverse) > 1) throw Error('Depth bands composited out of order');
+    v.frontToBack = true;
+    v.setFill({ gaps: 12, backfill: true });
+    await pixels();
+    v.setFill({ gaps: 0, backfill: false });
+    v.setDepthResolution({ enabled: false });
+    if (delta(original, await pixels()) > 0.1 || v.renderer.p.targets.has('splat band 1'))
+      throw Error('Disabling depth resolution did not restore the original frame');
+
     const depth = d.createTexture({
       size: [8, 8],
       format: 'depth24plus',
@@ -350,6 +412,65 @@ async function native(page, url) {
     v.removeLayer(layer);
     if (delta(base, await pixels()) > 1) throw Error('Custom layer remained after removal');
     textures.forEach((t) => t.destroy());
+
+    // All centres lie at the switch. A hard cut changes every splat between
+    // consecutive frames. A blended cut should keep the same coverage and
+    // change only slightly, in both draw directions.
+    const n = 256;
+    const plane = {
+      count: n, positions: new Float32Array(3 * n), rotations: new Float32Array(4 * n),
+      scales: new Float32Array(3 * n).fill(0.04), colors: new Uint8Array(4 * n).fill(255),
+    };
+    for (let i = 0; i < n; i++) {
+      plane.positions.set([((i & 15) - 7.5) * 0.2, ((i >> 4) - 7.5) * 0.2, 0], i * 3);
+      plane.rotations[4 * i] = 1;
+      plane.colors[4 * i + 3] = 192;
+    }
+    await v.setSplats(plane);
+    v.setBackground('#000000', 0);
+    v.controls.set({ target: [0, 0, 0], yaw: 0, pitch: 0, distance: 4 });
+    const at = (depth, blend) => {
+      v.setDepthResolution({ enabled: true, keys: [{ depth, scale: 0.5, blend }] });
+      return pixels();
+    };
+    const brightness = a => a.reduce((s, c, i) => s + (i % 4 === 0 ? c : 0), 0);
+    for (const ftb of [true, false]) {
+      v.frontToBack = ftb;
+      const lo = await at(3.99, 0), hi = await at(4.01, 0);
+      const hard = delta(lo, hi);
+      const soft = delta(await at(3.99, 0.4), await at(4.01, 0.4));
+      if (hard < 0.1 || soft > hard * 0.2) throw Error('Abrupt resolution cut: ' + [ftb, hard, soft]);
+      const ratio = brightness(await at(4, 0.4)) / ((brightness(lo) + brightness(hi)) / 2);
+      if (Math.abs(ratio - 1) > 0.07) throw Error('Opacity changed across resolution seam: ' + ratio);
+    }
+    // At the midpoint, swapping the resolutions should leave the same
+    // checkerboard. Per-stroke fades let the closer layer dominate where
+    // many opaque splats overlap, especially along contrasting edges.
+    plane.scales.fill(0.06);
+    for (let i = 0; i < n; i++) {
+      const value = (i + (i >> 4)) % 2 ? 255 : 0;
+      plane.colors.set([value, value, value, 255], 4 * i);
+    }
+    const layers = 16;
+    const repeat = a => {
+      const out = new a.constructor(layers * a.length);
+      for (let i = 0; i < layers; i++) out.set(a, i * a.length);
+      return out;
+    };
+    await v.setSplats({
+      count: layers * n, positions: repeat(plane.positions), rotations: repeat(plane.rotations),
+      scales: repeat(plane.scales), colors: repeat(plane.colors),
+    });
+    v.controls.set({ target: [0, 0, 0], yaw: 0, pitch: 0, distance: 4 });
+    for (const ftb of [true, false]) {
+      v.frontToBack = ftb;
+      const hard = delta(await at(3.99, 0), await at(4.01, 0));
+      const midpoint = await at(4, 0.8);
+      v.setDepthResolution({ keys: [{ depth: 0, scale: 0.5 }, { depth: 4, scale: 1, blend: 0.8 }] });
+      const change = delta(midpoint, await pixels());
+      if (hard < 0.1 || change > hard * 0.1)
+        throw Error('Biased resolution blend on dense splats: ' + [ftb, hard, change]);
+    }
     for (let i = 0; i < 240 && !preview.src; i++) await new Promise((r) => setTimeout(r, 16));
     await preview.decode();
     if (preview.naturalWidth < 200) throw Error('Missing WebGPU brush preview');

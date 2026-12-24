@@ -1,3 +1,4 @@
+import type { DepthResolutionKey } from './depth-resolution';
 import { animationUniforms, type AnimationStep } from './animation';
 import { COV_SCALE, type PackedSplats } from './pack';
 import {
@@ -221,6 +222,8 @@ export interface FrameParams {
    * the picture keeps its look, only softer. Used while the camera moves.
    */
   resolution?: number;
+  /** WebGPU only. Sorted depth intervals, starting at the camera. */
+  resolutionBands?: readonly DepthResolutionKey[];
   /**
    * Cross-fade weight of the previous frame, 0-1 (default 0). Rendering a
    * few frames with a decaying fade smooths over changes such as a new draw

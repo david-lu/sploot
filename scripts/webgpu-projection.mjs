@@ -1,3 +1,5 @@
+import { MAX_RESOLUTION_KEYS } from '../src/depth-resolution.ts';
+
 // The Gaussian prepass owns the stroke and next-history textures until
 // projection overwrites them. Borrow those targets and the compact order
 // buffer for the quad attributes. Only covariance needs new storage.
@@ -93,4 +95,65 @@ ${between(occludeVert, '  gl_Position = vec4(0.0, 0.0, 2.0, 1.0);', '  float det
 `
   );
   return { prepare, vertex, projection };
+}
+
+// Project once, in the pixel coordinates of the actual colour attachment
+// for each splat. Keep NDC, world-space distances and Gaussian samples shared.
+// Scale the covariance *before* adding the 0.3 pixel reconstruction filter.
+export function depthProjection(source) {
+  const start = source.indexOf('void emit(');
+  if (start < 0) throw Error('Missing stroke projection');
+  const scale = `
+uniform vec4 uResolutionSteps[${MAX_RESOLUTION_KEYS}];
+vec2 rasterScale = vec2(1.0);
+`;
+  const body = source.slice(start)
+    .replace(/\b(uFocal|uViewport)\b/g, '($1 * rasterScale)')
+    .replace(/\b(uMinWidth|uMaxWidth|uMaxLength|uPencilWidth|uBoilPx|uVolBlurPx|uSizes\[\w+\])/g, '($1 * rasterScale.x)')
+    .replace('  vec4 clip = uProj * cam;', `
+  for (int band = 0; band < ${MAX_RESOLUTION_KEYS}; band++) {
+    vec4 stepInfo = uResolutionSteps[band];
+    if (stepInfo.y == 0.0 || -cam.z <= stepInfo.x) break;
+    // Both draws share the same continuously varying projected footprint.
+    if (-cam.z < stepInfo.w) {
+      rasterScale = mix(rasterScale, stepInfo.yz, smoothstep(stepInfo.x, stepInfo.w, -cam.z));
+      break;
+    }
+    rasterScale = stepInfo.yz;
+  }
+  vec4 clip = uProj * cam;`)
+    .replace('  float a = sharedCov.x', `
+  sharedCov *= rasterScale.xxy * rasterScale.xyy;
+  float a = sharedCov.x`);
+  return source.slice(0, start) + scale + body;
+}
+
+// Accumulate the visible transition weight with the same coverage and order
+// as the paint. Fading individual strokes makes dense surfaces turn opaque
+// long before the intended fade is finished. Only transition passes bind
+// the second colour attachment.
+export function featherStroke(source, stage) {
+  if (stage === 'vertex') {
+    return `
+uniform usampler2D uSplats;
+uniform vec4 uBandAxis;
+uniform vec2 uBandFade;
+flat out float vBandWeight;
+` + source.replace('  uvec4 a = texelFetch(uStroke0, tc, 0);', `
+  vBandWeight = 0.0;
+  if (uBandFade.y > uBandFade.x) {
+    vec3 pos = uintBitsToFloat(texelFetch(uSplats, ivec2(2 * tc.x, tc.y), 0).xyz);
+    float depth = dot(pos, uBandAxis.xyz) + uBandAxis.w;
+    vBandWeight = smoothstep(uBandFade.x, uBandFade.y, depth);
+  }
+  uvec4 a = texelFetch(uStroke0, tc, 0);`);
+  }
+  return `
+flat in float vBandWeight;
+layout(location = 1) out vec4 bandWeight;
+` + source.replace('void main()', 'void paintStroke()') + `
+void main() {
+  paintStroke();
+  bandWeight = vec4(fragColor.a * vBandWeight, 0.0, 0.0, fragColor.a);
+}`;
 }

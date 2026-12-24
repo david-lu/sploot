@@ -65,6 +65,21 @@ fn gaussian(@builtin(global_invocation_id) id:vec3u) {
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) id:vec3u) {
   let i=id.x;
+  // Resolution intervals have no intervening meshes. Split each interval
+  // into the same number of packets so opaque marking stays local to it.
+  if((p.flags&32u)!=0u){
+    let batches=p.flags>>8u;
+    let band=i/batches;
+    // Even intervals are the cores. Each odd interval is drawn twice,
+    // using the exact same range (including any compacted dab tokens).
+    if(band>p.parts){return;}
+    let start=boundary(band);
+    var end=visible;
+    if(band<p.parts){end=boundary(band+1u);}
+    let j=i%batches;
+    packet(4u+i,start+(end-start)*j/batches,start+(end-start)*(j+1u)/batches,p.copies);
+    return;
+  }
   if(i<p.parts){packet(4u+i,boundary(i),boundary(i+1u),p.copies);}
   let ns=p.flags>>8u;
   if(i>=p.parts && i<p.parts+ns){
@@ -114,6 +129,7 @@ export class Draws {
     layered: boolean,
     reverse: boolean,
     batches: number,
+    byResolution: boolean,
     gaussian: { order: GPUBuffer; trim: boolean; reverse: boolean; marks: boolean } | null
   ) {
     const v = f.view;
@@ -122,6 +138,7 @@ export class Draws {
       +layered |
       (+reverse << 1) |
       (batches << 8) |
+      (+byResolution << 5) |
       (gaussian?.marks ? 4 : 0) |
       (gaussian?.trim && !layered ? 8 : 0) |
       (gaussian?.reverse ? 16 : 0);

@@ -18,6 +18,7 @@ import {
   type AmbientOcclusion,
   type BrushSettings,
   type DetailOptions,
+  type DepthResolutionOptions,
   type FillOptions,
   type SortMode,
   type SplootViewer,
@@ -26,6 +27,7 @@ import { percent, scrubNumber, type ScrubNumber } from './scrub-number';
 import { ruleEditor } from './rule-editor';
 import { setPreviewBackend } from './brush-picker';
 import { buildEffectsUI } from './effects-ui';
+import { buildDepthResolutionUI } from './depth-resolution-ui';
 import { buildVolumetricUI } from './volumetric-ui';
 import { diff, merge, readSettings, settingsJson } from './share';
 import { USER, defaultLook, deleteUserPreset, presetLook, resolvePreset, saveUserPreset, userPresets, type Look } from './presets';
@@ -443,6 +445,7 @@ export function buildVisualPanel(o: VisualPanelOptions) {
   );
   animate();
   // Resolution: the share of the canvas's pixels across that's rendered, then scaled up.
+  let depthUI: ReturnType<typeof buildDepthResolutionUI> | undefined;
   const SCALES: [number, string][] = [[1, 'Full'], [0.75, '¾'], [0.5, '½'], [0.33, '⅓'], [0.25, '¼']];
   const SCALE_KEY = 'sploot-render-scale';
   const scaleNote = el('div', { className: 'hint-line' });
@@ -454,6 +457,7 @@ export function buildVisualPanel(o: VisualPanelOptions) {
   // Only a resolution you picked other than Full is kept.
   const setScale = (v: number, save = false) => {
     viewer.setRenderScale(v);
+    depthUI?.refresh();
     scaleButtons.forEach((b, i) => b.setAttribute('aria-checked', String(SCALES[i][0] === v)));
     const c = viewer.canvas;
     scaleNote.textContent = `${Math.round(c.width * v)} × ${Math.round(c.height * v)} px`;
@@ -484,6 +488,7 @@ export function buildVisualPanel(o: VisualPanelOptions) {
   });
   const setSort = (m: SortMode, save = false) => {
     viewer.sortMode = m;
+    depthUI?.refresh();
     sortButtons.forEach((b, i) => b.setAttribute('aria-checked', String(SORTS[i][0] === m)));
     if (save) {
       try {
@@ -562,7 +567,7 @@ export function buildVisualPanel(o: VisualPanelOptions) {
     if (!detail.enabled || !near) detailNote.textContent = '';
     else if (buildingDetail) detailNote.textContent = 'Making the far copy…';
     else if (far) detailNote.textContent = `Far copy: ${far.toLocaleString()} splats for the scene's ${near.toLocaleString()}`;
-    else detailNote.textContent = 'The far copy exceeds this GPU’s limit. Try a coarser level or increase Far coarseness.';
+    else detailNote.textContent = 'The far copy exceeds this GPU’s limit. Increase Merge amount and try again.';
   };
   const applyDetail = async (o: Partial<DetailOptions>) => {
     Object.assign(detail, o);
@@ -579,27 +584,27 @@ export function buildVisualPanel(o: VisualPanelOptions) {
   };
   const detailOn = el('input', { type: 'checkbox', checked: detail.enabled });
   detailOn.onchange = () => void applyDetail({ enabled: detailOn.checked });
-  const detailAt = scrubNumber({ value: detail.distance, min: 0.05, max: 2, step: 0.05, reset: defaultDetail.distance, label: 'Switch at',
+  const detailAt = scrubNumber({ value: detail.distance, min: 0.05, max: 2, step: 0.05, reset: defaultDetail.distance, label: 'Merge distance',
     format: (v) => `${v.toFixed(2)}×`, onChange: (v) => void applyDetail({ distance: v }) });
   const detailBand = scrubNumber({ value: detail.band, min: 0.05, max: 1, step: 0.05, reset: defaultDetail.band, label: 'Blend', ...percent,
     onChange: (v) => void applyDetail({ band: v }) });
-  const detailCoarse = scrubNumber({ value: detail.coarseness, min: 0.2, max: 1, step: 0.05, reset: defaultDetail.coarseness, label: 'Far coarseness', live: false,
+  const detailCoarse = scrubNumber({ value: detail.coarseness, min: 0.2, max: 1, step: 0.05, reset: defaultDetail.coarseness, label: 'Merge amount', live: false,
     format: (v) => v.toFixed(2), onChange: (v) => void applyDetail({ coarseness: v }) });
   const detailRows = el('div', { className: 'sky-rows' },
     help(el('div', { className: 'row', title: 'How far from the camera the coarse copy takes over, as a share of the size of the scene (half its width, leaving out far stragglers and the sky). Lower: more of the scene is coarse, and faster.' },
-      el('label', { textContent: 'Switch at' }), detailAt.el)),
+      el('label', { textContent: 'Merge distance' }), detailAt.el)),
     help(el('div', { className: 'row', title: 'How gradually it changes over: the width of the cross-fade, as a share of the switch distance. Over it the near splats fade out as the coarse ones fade in, both fully there at the switch distance, so there\'s no hard edge or see-through band.' },
       el('label', { textContent: 'Blend' }), detailBand.el)),
     help(el('div', { className: 'row', title: 'How coarse the far copy is: the scene merged into fewer, bigger splats, as Cleanup & simplify\'s Merge splats does. Higher: fewer splats far off (faster), blotchier there. Changing it makes the copy again.' },
-      el('label', { textContent: 'Far coarseness' }), detailCoarse.el)),
+      el('label', { textContent: 'Merge amount' }), detailCoarse.el)),
     detailNote,
   );
   detailRows.classList.toggle('inactive', !detail.enabled);
   if (detail.enabled || JSON.stringify(detail) !== JSON.stringify(defaultDetail)) void viewer.setDetail(detail).then(showDetailNote);
   // Its own section, after Rendering (its checkbox on the title line).
   const detailRowsAll = [
-    help(el('label', { className: 'check', title: 'Draw the scene\'s own splats near the camera and a coarser copy of them (fewer, bigger splats) further off, as games do with levels of detail. Decided region by region (the scene is cut into a grid of cells), not splat by splat, and faded between over a band, so there\'s no hard cut. Far off only the coarse copy is sorted and drawn: faster on big scenes. Making the copy takes a moment when it\'s turned on or the scene changes.' },
-      detailOn, 'Draw distance')),
+    help(el('label', { className: 'check', title: 'Replace distant regions with fewer, larger splats. This can erase fine detail and takes a moment to build. Leave it off to change only pixel resolution.' },
+      detailOn, 'Merge distant splats')),
     detailRows,
   ];
   const unavailable = !navigator.gpu || (o.renderer.requested === 'webgpu' && viewer.backend !== 'webgpu');
@@ -670,7 +675,8 @@ export function buildVisualPanel(o: VisualPanelOptions) {
       fpsOn, 'Show frame rate'),
     fillGroup,
   );
-  section('Draw distance', false, false).append(...detailRowsAll);
+  depthUI = buildDepthResolutionUI(viewer, section('Splat resolution by depth', false, false), el);
+  section('Merge distant splats', false, false).append(...detailRowsAll);
 
   // A preset's look beyond the brush (see Look): Animate, and the page's
   // own part (the demo's Cleanup & simplify), or the defaults for that.
@@ -692,11 +698,12 @@ export function buildVisualPanel(o: VisualPanelOptions) {
   // suit a device (a share link leaves them out, as the link's opener has
   // their own). Setting them keeps them, as picking them does.
   const deviceChecks = { motion, nearViewSort, pacing, frontToBack, gaussiansFrontToBack, slimVaryings, textureDerivatives, showFrameRate: fpsOn };
-  type DeviceRender = { resolution: number; sorting: SortMode; detail: DetailOptions } & Record<keyof typeof deviceChecks, boolean>;
+  type DeviceRender = { resolution: number; sorting: SortMode; detail: DetailOptions; depthResolution: DepthResolutionOptions } & Record<keyof typeof deviceChecks, boolean>;
   const getDeviceRender = (): DeviceRender => ({
     resolution: viewer.renderScale,
     sorting: viewer.sortMode,
     detail: { ...detail },
+    depthResolution: viewer.depthResolutionOptions,
     ...(Object.fromEntries(Object.entries(deviceChecks).map(([k, box]) => [k, box.checked])) as Record<keyof typeof deviceChecks, boolean>),
   });
   const setDeviceRender = (d: unknown) => {
@@ -706,6 +713,7 @@ export function buildVisualPanel(o: VisualPanelOptions) {
     if (scale !== undefined) setScale(scale, true);
     const sort = SORTS.find(([m]) => m === r.sorting)?.[0];
     if (sort) setSort(sort, true);
+    if (r.depthResolution && typeof r.depthResolution === 'object') depthUI?.set(r.depthResolution);
     // Distance detail: what the file has of it, the rest as it is.
     if (r.detail && typeof r.detail === 'object') {
       const o: Partial<DetailOptions> = {};
@@ -774,6 +782,7 @@ export function buildVisualPanel(o: VisualPanelOptions) {
   function refresh() {
     rules.refreshShares();
     background.refresh();
+    depthUI?.refresh();
     showDetailNote();
   }
 

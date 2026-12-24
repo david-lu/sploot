@@ -1,3 +1,4 @@
+import { normalizeDepthResolution, resolutionBands, type DepthResolutionOptions } from './depth-resolution';
 import { defaultAnimation, hasJitter, type AnimationOptions } from './animation';
 import { prepareCleanup, type CleanupOptions, type CleanupStats } from './cleanup';
 import { bakeEffectsLUT, effectPresets, isIdentity, upgradeEffects, type ColorEffect } from './grade';
@@ -76,6 +77,8 @@ export interface ViewerOptions {
    * or high-DPI canvases, where the cost is mostly the number of pixels.
    */
   renderScale?: number;
+  /** Optional per-depth raster scales. Disabled by default. See setDepthResolution. */
+  depthResolution?: Partial<DepthResolutionOptions>;
   /**
    * Occlusion (default false): fade strokes the surfaces in front of them hide,
    * by how much of their splat the plain Gaussian render shows. Off, they
@@ -247,6 +250,8 @@ export class SplootViewer {
   get gpuDevice(): GPUDevice | null {
     return 'device' in this.renderer ? this.renderer.device : null;
   }
+  private depthResolution = normalizeDepthResolution({});
+  private bands = resolutionBands(this.depthResolution);
   private sorter: DepthSorter;
   private data: SplatData | null = null;
   /**
@@ -373,6 +378,7 @@ export class SplootViewer {
     this.pixelRatio = opts.pixelRatio;
     this.motionPixelRatio = opts.motionPixelRatio ?? null;
     if (opts.renderScale) this.setRenderScale(opts.renderScale);
+    if (opts.depthResolution) this.setDepthResolution(opts.depthResolution);
     if (opts.occlusion) this.setOcclusion(true);
     if (opts.colorSampling === false) this.setColorSampling(false);
     if (opts.fill) this.setFill(opts.fill);
@@ -575,6 +581,22 @@ export class SplootViewer {
     this.simplifyOpt = simplify;
     if (this.pending) this.pending.simplify = simplify;
     await this.rebuild();
+  }
+
+  /** Set independent raster scales along the view direction. No scene rebuild or merging. */
+  setDepthResolution(options: Partial<DepthResolutionOptions>) {
+    this.depthResolution = normalizeDepthResolution(options, this.depthResolution);
+    this.bands = resolutionBands(this.depthResolution);
+    this.dirty = true;
+  }
+
+  get depthResolutionOptions(): Readonly<DepthResolutionOptions> {
+    return this.depthResolution;
+  }
+
+  /** A depth cut requires a single depth-sorted stream of splats. */
+  get supportsDepthResolution() {
+    return this.backend === 'webgpu' && this.sortsOnGPU && !this.sortLayers && !this.layers.length;
   }
 
   /**
@@ -1297,7 +1319,8 @@ export class SplootViewer {
       pxScale: cssPx,
       background: this.background,
       grain: this.grain,
-      resolution,
+      resolution: this.bands.length === 1 ? resolution * this.bands[0].scale : resolution,
+      resolutionBands: this.bands.length > 1 && this.supportsDepthResolution ? this.bands : undefined,
       fade: layersMoving ? 0 : fade,
       sky: this.hasSky ? {
         ray: skyRayMatrix(view, proj, this.controls.up),

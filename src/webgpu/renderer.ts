@@ -1,3 +1,4 @@
+import { resolutionTransitions } from '../depth-resolution';
 import type { PackedSplats } from '../pack';
 import { RANK_TABLE, type Layer } from '../layers';
 import { GaussianCache, rankTable, strokeFeatures, type FrameParams } from '../renderer';
@@ -269,19 +270,33 @@ export class WebGPURenderer {
     // Unused targets are released on submit, so reuse only consecutive frames.
     if (!order || !gaussian) this.gaussians.invalidate();
     const reuse = !!order && gaussian && this.gaussians.reuse(f, tips, underpaint, this.gaussiansFrontToBack, this.sortLayered);
-    // The interleaved character benefits from more frequent opaque marks.
-    // For plain scenes four passes save full-screen reads and writes.
-    const batches = marks ? (parts.length ? 8 : 4) : 1;
+    // The depth cuts and projection use the same camera axis. Only split a
+    // single sorted stream. Mesh insertion and explicit back layers have
+    // their own ordering constraints.
+    const bands = order && !this.layers.length && !this.sortLayered && f.resolutionBands?.length
+      ? resolutionTransitions(f.resolutionBands).map(({ start, end, scale }, index) => ({
+          index, start, end,
+          width: Math.max(1, Math.round(f.width * scale)),
+          height: Math.max(1, Math.round(f.height * scale)),
+        }))
+      : undefined;
+    // Partition the sorted stream into disjoint cores and overlaps.
+    const cuts = bands ? bands.slice(1).flatMap(b => [b.start, b.end]) : parts.map(x => x.depth);
+    if (bands && !ftb) cuts.reverse();
+    // Two passes per resolution interval, four for a plain scene. The
+    // interleaved character benefits from more frequent opaque marks.
+    const batches = marks ? (bands ? 2 : parts.length ? 8 : 4) : 1;
     if (order)
       this.draws.prepare(
         p.encoder,
         f,
         this.drawCount,
         tips.copies,
-        parts.map((x) => x.depth),
+        cuts,
         this.sortLayered,
         ftb,
         batches,
+        !!bands,
         gaussian && !reuse ? { order, trim, reverse: this.gaussiansFrontToBack, marks: gaussMarks } : null
       );
     const map = f.castShadow?.map;
@@ -307,6 +322,9 @@ export class WebGPURenderer {
         {
           ...values,
           ...projection(f, tips, this.jitterByColour),
+          uResolutionSteps: bands
+            ?.filter((b) => b.start > 0 || b.width !== f.width || b.height !== f.height)
+            .flatMap((b) => [b.start, b.width / f.width, b.height / f.height, b.end]),
           uCount: this.count,
           uOcclude: +sampling,
           uSeenK: this.seen ? Math.min(1, Math.max(0, f.settle ?? 1)) : 1,
@@ -324,7 +342,7 @@ export class WebGPURenderer {
     }
     const depth =
       models.depth ??
-      (marks || models.unplaced.length ? p.target('opaque marks', f.width, f.height, 'depth24plus') : undefined);
+      (!bands && (marks || models.unplaced.length) ? p.target('opaque marks', f.width, f.height, 'depth24plus') : undefined);
     const mode = ftb ? 'under' : 'over';
     const dabs = tips.dabs || tips.finish || tips.list.some((b) => b.dualBrush);
     const simple = strokeFeatures(tips).every((feature) =>
@@ -361,7 +379,65 @@ export class WebGPURenderer {
         this.draws.packets,
         compact.total
       );
-      this.dabs.run(p, stroke, res, 4, parts.length + batches);
+      this.dabs.run(p, stroke, res, 4, bands ? (cuts.length + 1) * batches : parts.length + batches);
+    }
+    if (bands) {
+      const into = surface(target);
+      const v = f.view;
+      const axis = [-v[2], -v[6], -v[10], -v[14]];
+      let load = !ftb && !gaps;
+      type Band = (typeof bands)[number];
+      // A transition and its adjacent core can reuse the same scratch
+      // texture: resolve it to mip zero before starting the next interval.
+      const paint = (band: Band, interval: number, transition?: Band) => {
+        const { width, height, index } = band;
+        const full = width === f.width && height === f.height;
+        const direct = full && !transition;
+        const color = direct ? into : p.target(full ? 'transition full' : 'splat band ' + index, width, height);
+        const weight = transition ? p.target('blend weight ' + index, width, height, 'rgba8unorm') : undefined;
+        const targets = weight ? [color, weight] : [color];
+        const mask = marks && !transition ? p.target('band marks ' + index, width, height, 'depth24plus') : undefined;
+        const bind = p.render(shader, targets.map(t => t.tex.format), {
+          ...stroke,
+          uViewport: [width / 2, height / 2],
+          uBandAxis: axis,
+          uBandFade: transition && [transition.start, transition.end],
+        }, res, mode, mask ? 'test' : undefined);
+        let pass = p.pass(targets, direct && load, mask, true);
+        bind(pass);
+        for (let i = 0; i < batches; i++) {
+          if (i && mask) {
+            pass.end();
+            this.mark(mask, color);
+            pass = p.pass(targets, true, mask);
+            bind(pass);
+          }
+          this.draws.draw(pass, 4 + interval * batches + i);
+        }
+        pass.end();
+        return { color, weight };
+      };
+      for (let i = 0; i <= cuts.length; i++) {
+        const interval = ftb ? i : cuts.length - i;
+        const index = Math.ceil(interval / 2);
+        const band = bands[index];
+        if (interval % 2 === 0) {
+          const { color } = paint(band, i);
+          if (color !== into) p.screen('blit', into, {}, { image: color.view }, load ? mode : undefined);
+        } else {
+          if (band.start === band.end) continue;
+          // Both images contain the same strokes at normal opacity. Blend
+          // the completed images once, preserving depth order on both sides.
+          const near = paint(bands[index - 1], i, band);
+          const far = paint(band, i, band);
+          p.screen('resolveBand', into, {}, {
+            nearPaint: near.color.view, farPaint: far.color.view,
+            nearWeight: near.weight!.view, farWeight: far.weight!.view,
+          }, load ? mode : undefined);
+        }
+        load = true;
+      }
+      return whole;
     }
     const bind = order && p.render(shader, [target.tex.format], stroke, res, mode, depth ? 'test' : undefined);
     for (const [set, own] of models.sets) {

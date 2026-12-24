@@ -442,6 +442,25 @@ To watch the frame rate, the demo shows one in the picture's top-right corner (R
 
 For more speed, raise `thinning` toward 1, set `simplify` when loading, or lower `pixelRatio`.
 
+### Splat resolution by depth
+
+Splat resolution by depth is off by default. To enable it, check **Splat resolution by depth** just below **Rendering**. The demo remembers your choice on this device. Click the bar to add a point, drag it to set the depth, then choose a resolution. Drag a point off the bar to remove it. **Bar range** changes how much depth the editor shows.
+
+Each point marks the center of a transition. **Blend width** sets its total width as a percentage of that depth. At 4 units, the default 80% blends from 2.4 to 5.6 units. Set it to 0% for a hard cut. Wider transitions draw more splats twice. The renderer limits the width so two transitions never overlap.
+
+This example moves from full resolution to 75% around 3 units, then to half width and height around 7 units. Depth is measured along the camera's forward axis.
+
+```ts
+viewer.setDepthResolution({
+  enabled: true,
+  keys: [{ depth: 3, scale: 0.75, blend: 0.4 }, { depth: 7, scale: 0.5, blend: 0.3 }],
+});
+```
+
+Up to four points are supported. Scales are relative to the current render size. Inside the blend, both resolutions render the same depth interval at normal opacity. Each records how much the visible strokes should contribute to the transition. The renderer uses those weights to mix the two images once per pixel, so a stack of opaque splats follows the same transition as an isolated stroke. WebGPU composites the bands in depth order before filling gaps and applying colour effects. Multiple bands require GPU sorting and a scene without interleaved layers or a separate back layer. Otherwise the viewer keeps the ordinary render scale.
+
+A single point at depth 0 applies to the whole frame on either backend. With a scale of 0.5 it renders a quarter as many pixels. **Merge distant splats** is a separate setting that replaces distant regions with fewer, larger splats and can lose fine detail. Leave it off to retain the original splats.
+
 ## Supported formats
 
 `viewer.load` decodes PLY, SPLAT and SPZ inputs of at least 1 MiB in a worker. Starting another load or aborting the supplied `signal` stops that worker. You can reuse an `ArrayBuffer` you pass in. A failed import leaves the current scene in place.

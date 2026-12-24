@@ -452,3 +452,16 @@ canvas.volume-bar { display: block; width: 100%; margin: 4px 0 0; touch-action: 
 /* A section's on/off checkbox on its title line (checksIntoTitles in popup.ts) */
 .group > summary > .title-check { margin: 0; cursor: pointer; }
 .group > summary > .title-help { margin-left: 2px; text-transform: none; letter-spacing: 0; font-weight: 400; }
+
+/* Splat resolution by depth */
+.depth-bar { position: relative; margin: 4px 9px 0; height: 46px; touch-action: none; cursor: copy; user-select: none; }
+.depth-strip { display: flex; height: 26px; border-radius: 4px; overflow: hidden; }
+.depth-strip span { display: grid; place-items: center; font: 600 11px system-ui, sans-serif; overflow: hidden; }
+.depth-tabs button { position: absolute; top: 27px; padding: 0; margin-left: -8px; width: 16px; height: 18px;
+  background: #988977; cursor: grab; clip-path: polygon(50% 0, 100% 40%, 100% 100%, 0 100%, 0 40%); }
+.depth-tabs button::after { content: ''; position: absolute; inset: 2px; background: #fff9ef; clip-path: inherit; }
+.depth-tabs button[aria-pressed=true] { z-index: 1; background: #ab4e28; }
+.depth-tabs button[aria-pressed=true]::after { background: #edb58f; }
+.depth-tabs button:focus-visible::after { background: var(--ink); }
+.depth-axis { display: flex; align-items: center; justify-content: space-between; color: var(--muted); font-size: 11px; margin: 0 4px 6px; }
+.depth-axis .scrub { width: 44px; font-size: 12px; }
