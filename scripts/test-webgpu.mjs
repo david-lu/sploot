@@ -487,7 +487,7 @@ async function native(page, url) {
   console.log('Native WebGPU with WebGL disabled passed');
 }
 
-async function pencilLines(page, url) {
+async function pencilHead(page, url) {
   await page.route('**/fixture.html', r => r.fulfill({
     contentType: 'text/html', body: '<style>body{margin:0;width:440px;height:600px}</style>',
   }));
@@ -503,7 +503,7 @@ async function pencilLines(page, url) {
       // rounded to a tiny nonzero value. Exercise both faint and solid ink.
       await v.setSplats({
         count: rows.length, positions: new Float32Array(rows.flatMap(i => [0, (4.5 - i) / 5, 0])),
-        scales: new Float32Array(rows.flatMap(() => [0.21, 0.05, 0.002])),
+        scales: new Float32Array(rows.flatMap(() => [0.21, 0.032, 0.002])),
         rotations: new Float32Array(rows.flatMap(() => [1, 0, 0, 0])),
         colors: new Uint8Array(rows.flatMap(i => [0, 0, 0, i % 2 ? 115 : 255])),
       }, { fit: false });
@@ -541,14 +541,41 @@ async function pencilLines(page, url) {
         }
         return columns;
       }));
-      results.push({ backend: v.backend, excess, minSpan, faded, moved });
+      // Measure the ink on a round splat. A line mask can align perfectly
+      // on the long splats above while still failing to cover a round one.
+      await v.setSplats({
+        count: 1, positions: new Float32Array(3), scales: new Float32Array([0.1, 0.1, 0.002]),
+        rotations: new Float32Array([1, 0, 0, 0]), colors: new Uint8Array([0, 0, 0, 255]),
+      }, { fit: false });
+      async function spread(sampleShapeParts) {
+        const data = await pixels({ shape: 'pencil', tip: { sampleShapeParts } });
+        let ink = 0, xx = 0, yy = 0;
+        for (let y = 0; y < 600; y++) for (let x = 0; x < 440; x++) {
+          const a = 255 - data[4 * (440 * y + x)];
+          ink += a;
+          xx += a * (x + 0.5 - 220) ** 2;
+          yy += a * (y + 0.5 - 300) ** 2;
+        }
+        return [Math.sqrt(xx / ink), Math.sqrt(yy / ink)];
+      }
+      const head = await spread(null);
+      const long = await spread({ length: { amount: 2 } });
+      // Also exercise the partial Shape path with jitter enabled.
+      const wide = await spread({ width: { amount: 2, jitter: 0.01 }, straightness: { amount: 0.5 } });
+      results.push({ backend: v.backend, excess, minSpan, faded, moved, head, long, wide });
       v.dispose();
     }
     return results;
   });
   assert.deepEqual(results.map(r => r.backend), ['webgl2', 'webgpu']);
-  for (const r of results) assert.ok(r.excess <= 2 && r.minSpan > 150 && r.faded > 1000 && r.moved > 1000, JSON.stringify(r));
-  console.log('Pencil alignment and Gaussian falloff', results);
+  for (const r of results) {
+    const [x, y] = r.head;
+    assert.ok(r.excess <= 2 && r.minSpan > 150 && r.faded > 1000 && r.moved > 1000, JSON.stringify(r));
+    assert.ok(x > 15 && Math.abs(x / y - 1) < 0.1, JSON.stringify(r));
+    assert.ok(Math.abs(r.long[0] / x - 2) < 0.1 && Math.abs(r.long[1] / y - 1) < 0.1, JSON.stringify(r));
+    assert.ok(Math.abs(r.wide[0] / x - 1) < 0.1 && Math.abs(r.wide[1] / y - 2) < 0.1, JSON.stringify(r));
+  }
+  console.log('Pencil head, Gaussian falloff and axis scaling', results);
 }
 
 async function check(page, url) {
@@ -1276,7 +1303,7 @@ async function benchmark(page, url, scene, backend) {
 try {
   await run('.', startup);
   await run('.', native);
-  await run('.', pencilLines);
+  await run('.', pencilHead);
   await run('.', check);
   await run('monet', character);
   await run('monet', switchMonet);

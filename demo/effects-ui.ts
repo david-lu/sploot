@@ -17,6 +17,7 @@ import {
 import { scrubNumber } from './scrub-number';
 import { sortable } from './sortable';
 import { searchMenu } from './popup';
+import { colorGradeControls } from './color-grade';
 
 type El = <K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -43,6 +44,7 @@ function cardTitle(e: ColorEffect) {
 
 /** What each effect does, in the Add effect menu (searched too). */
 const EFFECT_NOTES: Record<ColorEffect['type'], string> = {
+  colorGrade: 'Exposure, contrast, saturation, white balance and colour wheels for lift, gamma and gain',
   exposure: 'Lighter or darker by stops, and gamma',
   brightnessContrast: 'Brightness and contrast',
   whiteBalance: 'Warmer or cooler, greener or pinker',
@@ -181,6 +183,8 @@ export function buildEffectsUI(viewer: Pick<SplootViewer, 'effects' | 'setEffect
 
   function controls(e: ColorEffect): Node[] {
     switch (e.type) {
+      case 'colorGrade':
+        return [colorGradeControls(e, commit)];
       case 'exposure':
         return [
           slider('Exposure', -2, 2, 0.01, 0, () => e.exposure, (v) => (e.exposure = v), 'In stops'),

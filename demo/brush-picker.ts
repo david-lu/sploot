@@ -6,12 +6,11 @@ const PREVIEW_W = 240, PREVIEW_H = 56;
 
 /**
  * A brush sample like Photoshop's: the brush head (one splat, painted as a
- * single stroke) on the left, then a stroke. Pencil line uses one long
- * splat so you can see its actual bend and angle. The other brushes
- * follow an S-curve that swells in the middle and tapers at both ends.
+ * single stroke) on the left, then a stroke. The pencil shows a round
+ * point and a straight run of dabs. Other brushes follow an S-curve.
  */
 function previewSplats(pencil: boolean): SplatData {
-  const n = pencil ? 1 : 28;
+  const n = 28;
   const d: SplatData = {
     count: n + 1,
     positions: new Float32Array((n + 1) * 3),
@@ -20,14 +19,9 @@ function previewSplats(pencil: boolean): SplatData {
     colors: new Uint8Array((n + 1) * 4),
   };
   // The frame is about 1.92 across either side of the middle and 0.45 up and down.
-  const x0 = -0.9, x1 = 1.85, mid = (x0 + x1) / 2, half = (x1 - x0) / 2, amp = 0.17;
+  const x0 = -0.9, x1 = 1.85, mid = (x0 + x1) / 2, half = (x1 - x0) / 2, amp = pencil ? 0 : 0.17;
   const y = (x: number) => amp * Math.sin(((x - mid) / half) * Math.PI);
-  if (pencil) {
-    d.positions.set([mid, 0, 0]);
-    d.scales.set([0.56, 0.04, 0.005]);
-    d.rotations.set([1, 0, 0, 0]);
-    d.colors.set([34, 31, 28, 235]);
-  } else for (let i = 0; i < n; i++) {
+  for (let i = 0; i < n; i++) {
     const t = (i + 0.5) / n;
     const x = x0 + (x1 - x0) * t;
     const slope = (amp * Math.PI / half) * Math.cos(((x - mid) / half) * Math.PI);
@@ -35,14 +29,14 @@ function previewSplats(pencil: boolean): SplatData {
     const step = ((x1 - x0) / n) * Math.hypot(1, slope);
     const width = 0.014 + 0.05 * Math.sin(Math.PI * t) ** 0.7;
     d.positions.set([x, y(x), -i * 0.0005], i * 3);
-    d.scales.set([step * 1.1, width, 0.005], i * 3);
+    d.scales.set([pencil ? width : step * 1.1, width, 0.005], i * 3);
     d.rotations.set([Math.cos(a / 2), 0, 0, Math.sin(a / 2)], i * 4);
     d.colors.set([34, 31, 28, 235], i * 4);
   }
   // The head: one splat, at 45° in a square at the left.
   const a = Math.PI / 4;
   d.positions.set([-1.47, 0, 0.001], n * 3);
-  d.scales.set([0.2, 0.1, 0.005], n * 3);
+  d.scales.set(pencil ? [0.12, 0.12, 0.005] : [0.2, 0.1, 0.005], n * 3);
   d.rotations.set([Math.cos(a / 2), 0, 0, Math.sin(a / 2)], n * 4);
   d.colors.set([34, 31, 28, 235], n * 4);
   return d;

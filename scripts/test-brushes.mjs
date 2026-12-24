@@ -40,6 +40,24 @@ try {
   const url = 'http://127.0.0.1:' + server.httpServer.address().port + '/?url=/sample.splat&up=y';
   await page.goto(url);
   await page.addStyleTag({ content: '#stage { width:220px; height:160px }' });
+  // Every preset restores the same colour treatment. End on Impressionist
+  // for the stock brush switching checks below.
+  const builtIns = await page.evaluate(async () => Object.keys((await import('/src/index.ts')).brushPresets));
+  assert.ok(builtIns.includes('mixed') && builtIns.includes('impressionist'));
+  for (const id of [...builtIns.filter(id => id !== 'impressionist'), 'impressionist']) {
+    await page.evaluate(() => window.viewer.setEffects(null));
+    await page.locator('.preset-button').click();
+    await page.getByLabel('Search presets', { exact: true }).fill(id);
+    await page.keyboard.press('Enter');
+    assert.deepEqual(await page.evaluate(() => window.viewer.effects),
+      [{ type: 'hueSaturation', range: null, hue: 0, saturation: 0.3, lightness: 0.12 }], id);
+    if (id === 'mixed') {
+      const brush = await page.evaluate(() => window.viewer.brush);
+      assert.equal(brush.shape, 'splatter');
+      assert.deepEqual(brush.rules.map(r => [r.brush, r.when[0].value]), [['none', 0.2], ['watercolor', 0.4], ['dry', 3]]);
+      assert.equal(brush.rules[2].tip.sampleShapeParts.width.amount, 0.769);
+    }
+  }
   const dialog = page.locator('.brush-studio');
   const choose = async (name, buffer) => {
     await dialog.locator('input[type=file]').setInputFiles({ name, mimeType: 'application/octet-stream', buffer });
@@ -53,26 +71,26 @@ try {
   assert.equal(await dialog.locator('.brush-tile').count(), 20);
   const gaussianControls = () => dialog.getByRole('button', { name: 'From Gaussians', exact: true }).click();
   const slider = name => dialog.getByRole('spinbutton', { name, exact: true });
-  const pencil = dialog.locator('.brush-tile[title="Pencil line"]');
+  const pencil = dialog.locator('.brush-tile[title="Pencil head"]');
   await pencil.click();
-  const line = await pencil.locator('img').evaluate(async img => {
+  const head = await pencil.locator('img[src]').evaluate(async img => {
     await img.decode();
     const w = img.naturalWidth, h = img.naturalHeight;
     const ctx = new OffscreenCanvas(w, h).getContext('2d');
     ctx.drawImage(img, 0, 0);
     const data = ctx.getImageData(0, 0, w, h).data;
-    let columns = 0, deviation = 0;
-    for (let x = Math.ceil(w / 3); x < w; x++) {
-      let ink = false;
+    let left = w, right = 0, top = h, bottom = 0, ink = 0;
+    for (let x = 0; x < w * 0.29; x++) {
       for (let y = 0; y < h; y++) if (data[(y * w + x) * 4] < 200) {
-        ink = true;
-        deviation = Math.max(deviation, Math.abs(y - h / 2));
+        left = Math.min(left, x); right = Math.max(right, x);
+        top = Math.min(top, y); bottom = Math.max(bottom, y);
+        ink++;
       }
-      if (ink) columns++;
     }
-    return [columns / w, deviation / h];
+    return { aspect: (right - left) / (bottom - top), ink };
   });
-  assert.ok(line[0] > 0.25 && line[1] < 0.08, 'Expected a straight line in the pencil tile');
+  assert.ok(head.ink > 400 && Math.abs(head.aspect - 1) < 0.2, JSON.stringify(head));
+  assert.equal((await state()).tip.texture ?? 'none', 'none');
   await dialog.getByRole('button', { name: 'Brush Settings', exact: true }).click();
   await gaussianControls();
   // Switching stock heads preserves Impressionist's color mix.
@@ -82,6 +100,18 @@ try {
   assert.equal(await slider('Opacity').inputValue(), '100%');
   await dialog.getByRole('button', { name: 'Reset', exact: true }).click();
   assert.equal(await slider('Shape').inputValue(), '100%');
+  for (const name of ['Width', 'Length']) {
+    await slider(name).fill('200%');
+    await slider(name).press('Enter');
+    await slider(name).press('ArrowUp');
+    assert.equal(await slider(name).inputValue(), '200%');
+    assert.equal(await slider(name + ' jitter').getAttribute('aria-valuemax'), '1');
+  }
+  assert.deepEqual((await state()).tip.sampleShapeParts, { width: { amount: 2 }, length: { amount: 2 } });
+  assert.equal(await slider('Angle').getAttribute('aria-valuemax'), '1');
+  await dialog.getByRole('button', { name: 'Reset parts to Shape' }).click();
+  assert.equal(await slider('Length').inputValue(), '100%');
+  assert.equal(await slider('Width').inputValue(), '100%');
   await dialog.getByRole('button', { name: 'Brushes', exact: true }).click();
   await dialog.getByText('Import ABR', { exact: true }).click();
   assert.match(await choose('library.abr', legacy()), /Imported 2/);
@@ -153,6 +183,53 @@ try {
   assert.equal(await amount('Move').inputValue(), '±5%');
   const animation = await page.evaluate(() => window.viewer.animation);
   assert.deepEqual([animation.turnBy, animation.moveBy, animation.sizeBy], ['screen', 'object', 'screen']);
+
+  // Grade presets affect one card and keep its Mix. Check that custom
+  // wheel values also survive settings export and import.
+  const getEffects = () => page.evaluate(() => window.viewer.effects);
+  const beforeGrade = await getEffects();
+  await page.locator('summary').filter({ hasText: /^Effects/ }).first().click();
+  await page.getByRole('button', { name: '+ Add effect', exact: true }).click();
+  await page.getByPlaceholder('Search effects…').fill('color grading');
+  await page.keyboard.press('Enter');
+  const card = page.locator('.fx').filter({ hasText: 'Color grading' });
+  const gradePreset = card.getByRole('combobox', { name: 'Grade preset' });
+  const mix = card.getByRole('spinbutton', { name: 'Mix' });
+  assert.equal(await gradePreset.inputValue(), 'Neutral');
+  await mix.fill('40%');
+  await mix.press('Enter');
+  await gradePreset.selectOption('Teal & orange');
+  await card.getByRole('button', { name: 'Next grade preset' }).click();
+  assert.equal(await gradePreset.inputValue(), 'Cool dusk');
+  await card.getByRole('button', { name: 'Previous grade preset' }).click();
+  assert.equal(await gradePreset.inputValue(), 'Teal & orange');
+  assert.equal(await mix.inputValue(), '40%');
+  await card.getByLabel('Lift color wheel').press('ArrowUp');
+  assert.equal(await gradePreset.inputValue(), '');
+  await card.getByText('RGB channels').click();
+  const gamma = card.getByRole('spinbutton', { name: 'Gamma red' });
+  await gamma.fill('1.12');
+  await gamma.press('Enter');
+  await page.waitForFunction(() => window.viewer.effects.at(-1)?.gamma?.r === 1.12);
+  const withGrade = await getEffects();
+  assert.deepEqual(withGrade.slice(0, -1), beforeGrade);
+  assert.ok(withGrade.at(-1).lift.r > -0.055);
+  assert.equal(withGrade.at(-1).amount, 0.4);
+  const gradeChecks = await page.evaluate(async () => {
+    const { bakeEffectsLUT, colorGradePresets, effect, isIdentity } = await import('/src/index.ts');
+    const lut = grade => bakeEffectsLUT([grade], 5);
+    const grey = lut(colorGradePresets['Black & white']());
+    const neutral = lut(colorGradePresets.Neutral());
+    const warm = lut(colorGradePresets['Golden hour']());
+    const mid = (5 ** 3 - 1) * 2;
+    return {
+      monochrome: grey.every((v, i) => i % 4 === 3 || v === grey[i - i % 4]),
+      warm: warm[mid] > warm[mid + 2], neutral: isIdentity([colorGradePresets.Neutral()]),
+      bypass: isIdentity([effect('colorGrade', { amount: 0, exposure: 1 })]),
+      grey: neutral[mid], oneStop: lut(effect('colorGrade', { exposure: 1 }))[mid],
+    };
+  });
+  assert.deepEqual(gradeChecks, { monochrome: true, warm: true, neutral: true, bypass: true, grey: 128, oneStop: 175 });
   const download = page.waitForEvent('download');
   await page.getByText('Export settings', { exact: true }).click();
   const path = await (await download).path();
@@ -176,6 +253,7 @@ try {
   await page.locator('.settings-file input[type=file]').first().setInputFiles(path);
   await page.waitForFunction(() => window.viewer.brush.tip?.brushName === 'Test brush');
   assert.deepEqual(await state(), saved);
+  assert.deepEqual(await getEffects(), withGrade);
   assert.deepEqual(await page.evaluate(() => window.viewer.animation), animation);
   assert.equal(await amount('Move').inputValue(), '±5%');
 

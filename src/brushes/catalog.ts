@@ -32,7 +32,7 @@ export const brushHeads = {
   round: { style: 1, name: 'Round', group: 'Paint' },
   comet: { style: 2, name: 'Comet', group: 'Paint' },
   watercolor: { style: 4, name: 'Watercolor', group: 'Paint' },
-  pencil: { style: 5, name: 'Pencil line', group: 'Pencil' },
+  pencil: { style: 5, name: 'Pencil head', group: 'Pencil' },
   crosshatch: { style: 11, name: 'Crosshatch', group: 'Pencil' },
   scratch: { style: 12, name: 'Scratch', group: 'Pencil' },
   circle: { style: 13, cut: 1, name: 'Circle', group: 'Cut-outs' },

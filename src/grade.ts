@@ -93,6 +93,28 @@ export interface ColorBalanceEffect extends EffectBase {
   highlights: ToneBalance;
   preserveLuminosity: boolean;
 }
+/** Independent RGB controls for one grading wheel. */
+export interface GradeChannels { r: number; g: number; b: number }
+/** Primary colour correction. Exposure and white balance operate on linear light. */
+export interface ColorGradeEffect extends EffectBase {
+  type: 'colorGrade';
+  /** Stops, -4 to 4. */
+  exposure: number;
+  /** Each -1 to 1. Positive values warm the picture or shift it toward magenta. */
+  temperature: number;
+  tint: number;
+  /** Each -1 to 1. At -1 contrast gives mid-grey and saturation gives monochrome. */
+  contrast: number;
+  saturation: number;
+  /** Shadow offsets, -0.5 to 0.5. Neutral 0. */
+  lift: GradeChannels;
+  /** Midtone gamma, 0.2 to 5. Neutral 1. */
+  gamma: GradeChannels;
+  /** Highlight multipliers, 0 to 4. Neutral 1. */
+  gain: GradeChannels;
+  /** Blend with the incoming picture, 0 to 1. */
+  amount: number;
+}
 /**
  * Hue, saturation and lightness for one colour range: all colours (`range`
  * null) or the hues in `range`. For another range, add another effect.
@@ -105,11 +127,12 @@ export interface PosterizeEffect extends EffectBase { type: 'posterize'; levels:
 
 export type ColorEffect =
   | ExposureEffect | BrightnessContrastEffect | WhiteBalanceEffect | VibranceEffect
-  | LevelsEffect | CurvesEffect | ColorBalanceEffect | HueSaturationEffect | TintEffect | PosterizeEffect;
+  | LevelsEffect | CurvesEffect | ColorBalanceEffect | ColorGradeEffect | HueSaturationEffect | TintEffect | PosterizeEffect;
 export type ColorEffectType = ColorEffect['type'];
 
 /** Every effect type with its display name, in menu order. */
 export const effectTypes: { type: ColorEffectType; name: string }[] = [
+  { type: 'colorGrade', name: 'Color grading' },
   { type: 'exposure', name: 'Exposure' },
   { type: 'brightnessContrast', name: 'Brightness & contrast' },
   { type: 'whiteBalance', name: 'White balance' },
@@ -134,6 +157,10 @@ export function defaultEffect<T extends ColorEffectType>(type: T): Extract<Color
     vibrance: { type: 'vibrance', vibrance: 0, saturation: 0 },
     levels: { type: 'levels', inBlack: 0, inWhite: 1, gamma: 1, outBlack: 0, outWhite: 1 },
     curves: { type: 'curves', rgb: line(), r: line(), g: line(), b: line() },
+    colorGrade: {
+      type: 'colorGrade', exposure: 0, temperature: 0, tint: 0, contrast: 0, saturation: 0,
+      lift: { r: 0, g: 0, b: 0 }, gamma: { r: 1, g: 1, b: 1 }, gain: { r: 1, g: 1, b: 1 }, amount: 1,
+    },
     colorBalance: { type: 'colorBalance', shadows: tone(), midtones: tone(), highlights: tone(), preserveLuminosity: true },
     hueSaturation: { type: 'hueSaturation', range: null, hue: 0, saturation: 0, lightness: 0 },
     tint: { type: 'tint', black: '#1d2433', white: '#f4e6c8', amount: 1 },
@@ -158,6 +185,36 @@ export function effect<T extends ColorEffectType>(type: T, settings: Record<stri
   }
   return e as unknown as Extract<ColorEffect, { type: T }>;
 }
+
+/** Starting points for a single Color grading card. Each call returns an editable copy. */
+export const colorGradePresets: Record<string, () => ColorGradeEffect> = {
+  'Neutral': () => defaultEffect('colorGrade'),
+  'Golden hour': () => effect('colorGrade', {
+    exposure: 0.18, temperature: 0.68, tint: 0.08, saturation: 0.12,
+    lift: { r: 0.025, g: 0.01 }, gain: { r: 1.06, g: 1.01, b: 0.93 },
+  }),
+  'Teal & orange': () => effect('colorGrade', {
+    contrast: 0.14, saturation: 0.08, lift: { r: -0.055, g: 0.055, b: 0.085 },
+    gamma: { r: 1.05, g: 0.99 }, gain: { r: 1.1, g: 1.02, b: 0.9 },
+  }),
+  'Cool dusk': () => effect('colorGrade', {
+    exposure: -0.38, temperature: -0.58, tint: 0.12, saturation: -0.12,
+    lift: { g: 0.015, b: 0.075 }, gamma: { r: 0.91, g: 0.97, b: 1.06 },
+  }),
+  'Faded print': () => effect('colorGrade', {
+    contrast: -0.12, saturation: -0.24, lift: { r: 0.08, g: 0.06, b: 0.09 },
+    gain: { r: 1.02, g: 0.97, b: 0.89 },
+  }),
+  'Vivid': () => effect('colorGrade', { contrast: 0.16, saturation: 0.32, exposure: 0.08 }),
+  'Bleach bypass': () => effect('colorGrade', {
+    contrast: 0.36, saturation: -0.64, temperature: -0.15, gamma: { r: 0.91, g: 0.95, b: 0.93 },
+  }),
+  'Sepia': () => effect('colorGrade', {
+    saturation: -1, lift: { r: 0.055, g: 0.025 }, gamma: { r: 1.14, b: 0.87 },
+    gain: { r: 1.06, g: 0.97, b: 0.82 },
+  }),
+  'Black & white': () => effect('colorGrade', { contrast: 0.22, saturation: -1 }),
+};
 
 /** Ready-made effect stacks. Each call gives fresh copies. */
 export const effectPresets: Record<string, () => ColorEffect[]> = {
@@ -223,6 +280,8 @@ export function isIdentity(effects: ColorEffect[]) {
   return upgradeEffects(effects).every((e) =>
     e.enabled === false ||
     (e.type === 'hueSaturation' ? !e.hue && !e.saturation && !e.lightness :
+    e.type === 'colorGrade' ? e.amount <= 0 || (!e.exposure && !e.contrast && !e.saturation && !e.temperature && !e.tint &&
+      (['r', 'g', 'b'] as const).every(k => e.lift[k] === 0 && e.gamma[k] === 1 && e.gain[k] === 1)) :
     e.type === 'tint' ? e.amount <= 0 :
       e.type !== 'posterize' && JSON.stringify({ ...e, enabled: undefined }) === JSON.stringify(defaultEffect(e.type))));
 }
@@ -313,9 +372,39 @@ export function hueSpanWeight(span: HueSpan | null, h: number): number {
 /** Saturation change, -1 (grey) to 1, as Photoshop's Hue/Saturation. */
 const saturate = (s: number, ds: number) => (ds < 0 ? s * (1 + Math.max(ds, -1)) : clamp01(s + (1 - s) * s * ds * 1.5 + s * ds * 0.5));
 
+// Match the editor's primary grade. Convert sRGB only when exposure or
+// white balance changes, and prepare the channel factors once per LUT.
+function colorGrade(e: ColorGradeEffect): (c: RGB) => RGB {
+  const light = 2 ** e.exposure, warm = 0.25 * e.temperature, tint = 0.08 * e.tint;
+  const red = light * (1 + warm + tint), green = light * (1 - 0.2 * e.tint), blue = light * (1 - warm + tint);
+  const balance = (v: number, scale: number) => {
+    if (scale !== 1) {
+      const linear = scale * (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+      v = clamp01(linear <= 0.0031308 ? linear * 12.92 : 1.055 * linear ** (1 / 2.4) - 0.055);
+    }
+    return clamp01(v + (v - 0.5) * e.contrast);
+  };
+  const amount = clamp01(e.amount);
+  const channel = (key: keyof GradeChannels) => {
+    const lift = e.lift[key], power = 1 / Math.max(0.2, e.gamma[key]), gain = e.gain[key];
+    return (original: number, v: number, grey: number) => {
+      v = clamp01(v + (v - grey) * e.saturation);
+      v = clamp01(gain * (v + lift * (1 - v))) ** power;
+      return original + (v - original) * amount;
+    };
+  };
+  const r = channel('r'), g = channel('g'), b = channel('b');
+  return ([x, y, z]) => {
+    const R = balance(x, red), G = balance(y, green), B = balance(z, blue);
+    const grey = 0.2126 * R + 0.7152 * G + 0.0722 * B;
+    return [r(x, R, grey), g(y, G, grey), b(z, B, grey)];
+  };
+}
+
 /** One effect as a colour map (0-1 rgb). Anything it needs ahead of time (curves) is prepared once. */
 function compile(e: ColorEffect): (c: RGB) => RGB {
   switch (e.type) {
+    case 'colorGrade': return colorGrade(e);
     case 'exposure': {
       const k = Math.pow(2, e.exposure), inv = 1 / Math.max(e.gamma, 0.01);
       return ([r, g, b]) => [Math.pow(clamp01(r * k), inv), Math.pow(clamp01(g * k), inv), Math.pow(clamp01(b * k), inv)];

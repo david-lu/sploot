@@ -29,8 +29,8 @@ interface EditorOptions {
 }
 
 const shapeParts: [GaussianShapePart, string, string][] = [
-  ['length', 'Length', 'Follow the long axis of the projected splat.'],
-  ['width', 'Width', 'Follow the short axis of the projected splat.'],
+  ['length', 'Length', '100% matches the splat’s length. 200% doubles it.'],
+  ['width', 'Width', '100% matches the splat’s width. 200% doubles it.'],
   ['angle', 'Angle', 'Turn the brush toward the splat’s long axis.'],
   ['straightness', 'Straightness', 'Reduce brush bend and animated curve.'],
   ['position', 'Position', 'Reduce animated movement away from the splat’s center.'],
@@ -45,7 +45,8 @@ function gaussianControls(t: Tip, defaults: Tip, set: (patch: BrushTip) => void,
     part?: GaussianShapePart) => {
     const slider = scrubNumber({
       label: jitter ? name + ' jitter' : name, value: read(), get reset() { return reset(); },
-      min: 0, max: 1, step: part ? 0.001 : 0.01, snap: false, slider: true,
+      min: 0, max: !jitter && (part === 'length' || part === 'width') ? 2 : 1,
+      step: part ? 0.001 : 0.01, snap: false, slider: true,
       format: v => (jitter && v ? '±' : '') + Math.round(v * 1000) / 10 + '%',
       parse: text => percent.parse(text.replace('±', '')), onChange: write,
     });
@@ -297,7 +298,7 @@ export function tipEditor(opts: EditorOptions) {
     case 'From Gaussians':
       body.append(gaussianControls(t, tipDefaults(shape), set, changes),
         hint('Shape sets all five parts. Edit any value separately or Alt-click it to follow Shape again.'),
-        hint('Jitter varies each mix per splat, within 0–100%.'),
+        hint('Length and Width match the splat at 100% and double at 200%. Jitter varies the mix per splat.'),
         hint('Color samples the scene. Opacity follows the splat’s soft edges. Straightness removes bend. Position reduces animated movement.'));
       break;
     case 'Paint': {

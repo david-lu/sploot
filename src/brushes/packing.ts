@@ -80,7 +80,8 @@ export function brushTips(b: BrushSettings, sampleColour = true) {
       stroke.uFromGaussian.set([sampleColour ? clamp(t.sampleColor) : 0, clamp(t.sampleOpacity),
         sampleColour ? clamp(t.sampleColorJitter) : 0, clamp(t.sampleOpacityJitter)], i);
       const parts = t.sampleShapeParts;
-      const amount = (part: GaussianShapePart) => clamp(parts?.[part]?.amount ?? t.sampleShape);
+      const shape = clamp(t.sampleShape);
+      const amount = (part: GaussianShapePart) => clamp(parts?.[part]?.amount ?? shape, 0, part === 'length' || part === 'width' ? 2 : 1);
       const variation = (part: GaussianShapePart) => clamp(parts?.[part]?.jitter ?? t.sampleShapeJitter);
       gaussianShape.set([amount('length'), amount('width'), amount('angle'), amount('straightness')], i);
       gaussianJitter.set([variation('length'), variation('width'), variation('angle'), variation('straightness')], i);

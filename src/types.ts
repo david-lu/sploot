@@ -40,9 +40,9 @@ export interface SplatData {
  * Procedural: `flat`, `round`, `comet`: oil-style strokes. `watercolor`: transparent
  * splotches with pooled edges.
  *
- * Pencils, scanned pencil marks in the splat's colour (a grey `tint` makes them graphite):
- * `pencil`, a single straight line along the splat, `scratch`, a bundle of
- * strokes over it, and `crosshatch`, a
+ * Pencils, in the splat's colour (use a grey `tint` for graphite):
+ * `pencil`, a round graphite dab with a grainy edge, `scratch`, a scanned
+ * bundle of strokes, and `crosshatch`, a
  * bundle laid at 45° to the tip's angle (on screen) and, where the colour is
  * dark, another across it (round ones).
  * Cut-outs, flat shapes stretched over the splat, made to be solid with a
@@ -211,7 +211,7 @@ export interface BrushTip {
   sampleColorJitter?: number;
   sampleOpacityJitter?: number;
   sampleShapeJitter?: number;
-  /** Individual amounts and jitters inherit Shape until overridden. */
+  /** Parts inherit Shape and its jitter. Length and width amounts above 1 scale the projected dimension, up to 2. */
   sampleShapeParts?: Partial<Record<GaussianShapePart, { amount?: number; jitter?: number }>> | null;
   /** Tint colour (CSS hex), blended like Photoshop's Color mode: its hue and saturation, the splat's lightness. */
   tint?: string;
@@ -334,7 +334,7 @@ export const defaultTip: Required<BrushTip> = {
 };
 
 const pencilTip = { ...defaultTip, bend: 0, angleJitter: 0, sampleOpacity: 1, sampleShape: 1 };
-/** Pencil line follows the splat by default. Other tips keep their own shape and opacity response. */
+/** The pencil head follows the splat by default. Other tips keep their own shape and opacity response. */
 export function tipDefaults(shape: BrushShape) {
   return shape === 'pencil' ? pencilTip : defaultTip;
 }
@@ -510,22 +510,29 @@ function allTips(tip: BrushTip, p: Partial<BrushSettings>): Partial<BrushSetting
 
 /** Ready-made looks; merge over `defaultBrush`. */
 export const brushPresets: Record<string, Partial<BrushSettings>> = {
-  /**
-   * Scanned oil strokes; the faintest splats hidden, pencil for very long
-   * ones, noisy watercolour for faint ones, charcoal dry brush for the
-   * longest, blots for the roundest. (The defaults, with saturation up 0.15.)
-   */
-  mixed: { effects: [effect('hueSaturation', { saturation: 0.15 })] },
+  mixed: {
+    shape: 'splatter',
+    tip: { sampleOpacity: 0.55, texture: 'charcoal', textureScale: 0.27 },
+    rules: [
+      { brush: 'none', when: [{ on: 'opacity', op: '<', value: 0.2 }] },
+      { brush: 'watercolor', when: [{ on: 'opacity', op: '<', value: 0.4 }], tip: {
+        sampleColor: 1, sampleOpacity: 0.74, sampleShapeJitter: 0.11, texture: 'charcoal', textureMode: 'and',
+      } },
+      { brush: 'dry', when: [{ on: 'ratio', op: '>', value: 3 }], tip: {
+        shapeDynamics: false, scattering: false, colorDynamics: false, transfer: false,
+        width: 0.33, sampleOpacity: 0.46, sampleShape: 1, sampleShapeParts: { width: { amount: 0.769 } },
+        texture: 'charcoal',
+      } },
+    ],
+  },
   /**
    * Impressionist: splatter strokes, one brush throughout, with charcoal
    * grain, bristles and relief, strong opacity and half the colour from the
-   * splats' own; fewer tiny splats thinned out. Its look: saturation up 0.3
-   * and lightness up 0.12.
+   * splats' own; fewer tiny splats thinned out.
    */
   impressionist: {
     ...single,
     shape: 'splatter',
-    effects: [effect('hueSaturation', { saturation: 0.3, lightness: 0.12 })],
     thinning: 0.25,
     tip: {
       width: 0.85, length: 1.05, bend: 0.47, sizeJitter: 0, colorJitter: 0.36, sampleColor: 0.37, opacity: 1.44,
@@ -574,3 +581,8 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
     },
   },
 };
+
+// Give each built-in its own copy of Impressionist's colour grade.
+for (const preset of Object.values(brushPresets)) {
+  preset.effects = [effect('hueSaturation', { saturation: 0.3, lightness: 0.12 })];
+}

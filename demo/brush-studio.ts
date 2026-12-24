@@ -71,8 +71,8 @@ export function openBrushStudio(initial: BrushShape, start: BrushTip | undefined
   }
 
   function switchTip(next: BrushShape) {
-    // Keep paint and rule adjustments. A fresh Pencil line always
-    // starts straight, with the splat's shape and opacity.
+    // Keep paint and rule adjustments. A fresh pencil head starts
+    // with the splat's shape and opacity.
     const settings = compact(t, shape);
     if (next === 'pencil' && settings) {
       delete settings.bend;
@@ -104,6 +104,9 @@ export function openBrushStudio(initial: BrushShape, start: BrushTip | undefined
     // A library preset carries its own brush settings.
     const keep = builtIn && b.shape !== 'stamp' && shape !== 'stamp' && !t.brushName;
     const tip = keep ? switchTip(b.shape) : { ...tipDefaults(b.shape), ...b.tip, ...protectTexture(t) };
+    // The pencil already has its own grain. A carried-over halftone
+    // (e.g. Impressionist's charcoal) would punch out the fine edge.
+    if (keep && b.shape === 'pencil' && !tip.protectTexture) tip.texture = 'none';
     if (keep && b.tip?.texture && tip.texture === 'none' && !tip.protectTexture) tip.texture = b.tip.texture;
     shape = b.shape;
     t = { ...tip, brushName: builtIn && shape !== 'stamp' ? '' : b.name };

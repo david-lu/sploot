@@ -61,12 +61,20 @@ For a third-person character who can walk, jump and collide with the scenery, op
 
 1. **Pick a preset.** Type in the **Preset** menu to search. Try **Pencil** for fine lines or **Watercolour** for soft washes.
 2. **Choose a brush.** Under **Brush**, click the swatch on **Otherwise** to open the [brush library](#brush-library). Choose **Brush Settings** to change the mark.
-3. **Mix brushes.** Use **+ Add rule** to match splats by shape, opacity or colour. For example, *pencil when ratio > 10* draws long, narrow splats as pencil lines. The first matching rule wins. Drag the grip to reorder rules.
+3. **Mix brushes.** Use **+ Add rule** to match splats by shape, opacity or colour. For example, *pencil when ratio > 10* applies the pencil head to long, narrow splats. The first matching rule wins. Drag the grip to reorder rules.
 4. **Adjust colour.** Under **Effects**, choose **+ Add effect** or start with a stack from **Preset…**. Drag the cards to reorder them or click **fx** to disable one.
 5. **Add depth.** Turn on **Volumetric** and click the gradient to add a keypoint. Lower the opacity near the lens to hide clutter, or tint distant splats to add haze.
 6. **Finish the painting.** Use **Rendering → Fill gaps** where paper shows through, or **Crease shading** to darken corners. Under **Simplify**, try **Merge splats** for bolder strokes or **Smooth colour** to even out blotches.
 
 Drag a number up or down to adjust it. Hold Shift for larger steps or Ctrl/Cmd for finer ones. Click to type or Alt-click to restore a default.
+
+### Color grading
+
+Open **Effects → + Add effect → Color grading**. The menu inside the card starts at **Neutral**. Try **Golden hour**, **Teal & orange**, **Cool dusk**, **Faded print**, **Vivid**, **Bleach bypass**, **Sepia** or **Black & white**. Use the arrows to compare them. The card keeps your **Mix** setting and leaves the other effects alone.
+
+![The nine grading choices on eggman’s Utrecht canal with the Mixed brush preset](color-grades.jpg)
+
+Drag a wheel toward a colour to tint the shadows (**Lift**), midtones (**Gamma**) or highlights (**Gain**). Drag the number below a wheel to adjust all three channels together. Double-click the wheel to reset it. For precise adjustments, open **RGB channels**. Editing a look changes the menu to **Custom**. Save the scene preset or share the link to keep the values.
 
 ### Animation
 
@@ -95,7 +103,9 @@ Open the swatch on a rule or **Otherwise** in Sploot or Monet. Search by name or
 
 **Brush Settings → From Gaussians** has three independent sliders for each brush. **Color** samples the rendered scene around each splat. **Opacity** brings in the splat’s own opacity and soft edges. **Shape** aligns the stroke with the projected splat and matches its size.
 
-**Pencil line** starts with Opacity and Shape at 100%. Lower Shape to use the brush’s own angle, bend and proportions. Lower Opacity to bring back the opacity multiplier and curve in **Paint**. Other brushes start with both sliders at 0%.
+In **Shape details**, set **Length** and **Width** independently. At 100% each matches the projected splat. At 200% it doubles that dimension. Alt-click a value to follow Shape again.
+
+**Pencil head** puts down a small round dab with a grainy graphite edge. Opacity and Shape start at 100%, so long splats stretch the dab along their own axis. Lower Shape to use the brush’s proportions, angle and bend. Lower Opacity to bring back the multiplier and curve in **Paint**.
 
 <img src="brush-library.png" alt="Searchable brush library with tip and stroke previews" width="42%"> <img src="brush-settings.png" alt="Brush Settings with texture controls and a live preview" width="42%">
 
@@ -117,12 +127,14 @@ The importer uses [ag-psd](https://github.com/Agamnentzar/ag-psd/blob/master/CHA
 
 ## Built-in styles
 
+All built-in styles use Impressionist’s Hue/Saturation effect, with saturation at +0.30 and lightness at +0.12.
+
 Choose a style in **Preset** or pass its key to `viewer.setBrush()`. Try `?preset=watercolor` in Sploot or `?style=pencil` in Monet to override a scene’s opening look. A viewer created without a brush uses `defaultBrush`.
 
 | Style | Preset key | Brushwork |
 | --- | --- | --- |
-| Mixed | `mixed` | Oil, pencil, watercolour, dry brush and blots, with a 0.15 saturation boost. |
-| Impressionist | `impressionist` | Charcoal-grained splatter with saturation up 0.3 and lightness up 0.12. |
+| Mixed | `mixed` | Splats below 20% opacity disappear. Watercolour covers those from 20% to under 40%. Of the rest, splats longer than 3:1 get dry brush strokes and the others get splatter. |
+| Impressionist | `impressionist` | Charcoal grain breaks up bright splatter strokes. |
 | Splatter | `splatter` | Scattered ink marks. |
 | Watercolour | `watercolor` | Soft washes with dark edges. |
 | Pencil | `pencil` | Lines on long splats, crosshatching on round ones and scratches in between. |

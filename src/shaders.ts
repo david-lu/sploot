@@ -11,8 +11,8 @@
  * pencil lines, with the main brush in between.
  *
  * Style ids: 0 flat, 1 round, 2 comet, 3 plain Gaussian, 4 watercolour, 5 pencil
- * line, 6-10 scanned (oil, sweep, dry, dab, splatter), 11 crosshatch, 12 scratch
- * (5, 11 and 12 paint scanned pencil marks), 13 cut-out, 14 hidden, 15 stamp.
+ * head, 6-10 scanned (oil, sweep, dry, dab, splatter), 11 crosshatch, 12 scratch,
+ * 13 cut-out, 14 hidden, 15 stamp.
  */
 
 // Shared by the stroke and Gaussian passes. Use the longer of the two
@@ -700,15 +700,23 @@ ${ellipseAxesGlsl}
   if (pos.y > 0.0 || any(greaterThan(variation, vec4(0.0)))) {
     // A single Shape jitter keeps the parts together until customised.
     uint separate = uint(pos.z);
-    gShape.x = gaussianMix(gShape.x, variation.x, i, 52u);
-    gShape.y = gaussianMix(gShape.y, variation.y, i, 52u + separate);
+    // Shared Shape jitter stays in 0..1. For customised dimensions,
+    // normalise to that interval before jittering, then restore 0..2.
+    float extent = 1.0 + pos.z;
+    gShape.x = extent * gaussianMix(gShape.x / extent, variation.x / extent, i, 52u);
+    gShape.y = extent * gaussianMix(gShape.y / extent, variation.y / extent, i, 52u + separate);
     gShape.z = gaussianMix(gShape.z, variation.z, i, 52u + 2u * separate);
     gShape.w = gaussianMix(gShape.w, variation.w, i, 52u + 3u * separate);
     gPosition = gaussianMix(gPosition, pos.y, i, 52u + 4u * separate);
   }
   gAlpha = alpha * lineSeen;
   gMajor = major;
-  if (style == 3 || any(greaterThan(gShape.xyz, vec3(0.0)))) gRadii = min(3.0 * sqrt(vec2(l1, l2)), vec2(1024.0));
+  if (style == 3 || any(greaterThan(gShape.xyz, vec3(0.0)))) {
+    // Beyond 100% scale the Gaussian axis itself. Extrapolating the
+    // blend with the original brush could shrink a broad tip or flip it.
+    gRadii = min(3.0 * sqrt(vec2(l1, l2)), vec2(1024.0)) * max(gShape.xy, vec2(1.0));
+    gShape.xy = min(gShape.xy, vec2(1.0));
+  }
   if (style == 3 || all(greaterThanEqual(gShape, vec4(1.0)))) {
     // Same three-sigma quad as the reference render. Painted tips retain
     // their own colour and ink, with no brush stretch or random direction.
@@ -810,11 +818,11 @@ ${ellipseAxesGlsl}
     float hw = sAcross * sizeJitter;
     float hl = sAlong;
     if (style == 5) {
-      // A pencil line: the scanned line kept at most as thick as the scan has
-      // it (the layer is 4:1) and as the pencil width (its graphite takes about
-      // 0.4 of the layer's height), a little longer than the splat.
-      hl *= 1.1;
-      hw = min(hw, min(0.25 * hl, 2.5 * uPencilWidth * sizeJitter * tip.x));
+      // Start with a round point at Shape 0. Undo the scan length bias.
+      // emit() blends each axis independently toward the projected splat.
+      float radius = min(2.0 * sqrt(l2), 0.5 * uPencilWidth) * sizeJitter;
+      hl = radius * (tip.y / 1.1);
+      hw = radius * tip.x;
     } else if (style == 11 && aniso < 0.5) {
       // Crosshatch on a round splat: laid at 45°, the same way
       // across the picture, over the whole ellipse. (Long ones keep their
@@ -928,7 +936,7 @@ uniform int uLast;
 uniform bool uReverse;
 uniform vec4 uPaintA[9];  // per brush slot: bristles, bristle density, roughness, dryness
 uniform ivec2 uBrushSet[5];  // first layer and count: oil, sweep, dry (long); dab, splatter (round)
-uniform ivec2 uPencilSet[2];  // first layer and count: single lines, bundles
+uniform ivec2 uPencilSet[2];  // first layer and count: graphite tips, bundles
 uniform vec4 uFromGaussian[9]; // colour, opacity, colour jitter, opacity jitter
 uniform vec4 uTextureA[9];  // per brush slot: texture kind, mode, scale, angle (see strokeFrag)
 uniform vec4 uTextureB[9];  // per brush slot: texture depth, angle from the screen
@@ -1409,10 +1417,8 @@ vec4 scanned() {
   return vec4(vColor.rgb * a, a);
 }
 
-// Pencils: scanned pencil marks in the splat's colour, coloured pencil (a
-// grey tint makes them graphite). A line is one scanned line; scratch a scanned bundle of
-// strokes; crosshatch a bundle along hatchAngle and, on darker colours, a
-// second one across it.
+// The pencil head deposits a round, grainy dab in the splat's colour.
+// Scratch and crosshatch use scanned bundles of strokes.
 float pencilInk(vec2 uv, float layer, uint h) {
   float fade = vBlur > 0.0 ? outsideFade(uv) : 1.0;
   uv = vec2((h & 0x100000u) != 0u ? -uv.x : uv.x, (h & 0x200000u) != 0u ? -uv.y : uv.y);

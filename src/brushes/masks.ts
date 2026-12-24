@@ -1,33 +1,35 @@
 import type { BrushMask } from './catalog';
 import layout from './layout.json';
 
-/** Centre each column of graphite before upload so Bend controls the
- * curvature. Leave the scratch and crosshatch layers in the strip alone. */
+/** Use the old line slots for round graphite tips. The other slots hold
+ * the scanned bundles for Scratch and Crosshatch. Both renderers and dual
+ * brushes use this strip, including its mipmaps on small splats. */
 export function pencilStrip(image: HTMLImageElement) {
   const { width, height, families: { line: [first, count] } } = layout.pencil;
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = image.naturalHeight;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+  const ctx = canvas.getContext('2d')!;
   ctx.drawImage(image, 0, 0);
-  const src = ctx.getImageData(0, first * height, width, count * height).data;
   const dst = ctx.createImageData(width, count * height);
-  const stride = width * 4;
+  // Keep the grain fixed across reloads. Each layer has a different
+  // distribution of bare paper, increasingly visible toward the rim.
+  let seed = 17;
+  const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
+  const grain = new Float32Array(height);
   for (let layer = 0; layer < count; layer++) {
-    for (let x = 0; x < width; x++) {
-      const start = layer * height * stride + 4 * x;
-      let ink = 0, moment = 0;
-      for (let y = 0; y < height; y++) {
-        const a = src[start + y * stride];
-        ink += a;
-        moment += y * a;
-      }
-      const shift = ink ? moment / ink - (height - 1) / 2 : 0;
-      for (let y = 0; y < height; y++) {
-        const i = start + y * stride;
-        const sy = y + shift, row = Math.floor(sy), j = start + row * stride;
-        const a = row < 0 || row >= height - 1 ? 0 : src[j] + (sy - row) * (src[j + stride] - src[j]);
-        dst.data[i] = dst.data[i + 1] = dst.data[i + 2] = a;
+    for (let y = 0; y < height; y++) {
+      for (let i = 0; i < grain.length; i++) grain[i] = random();
+      const v = (y + 0.5) / height;
+      for (let x = 0; x < width; x++) {
+        // The atlas is 4:1. Measure grain and radius in tip coordinates.
+        const u = (x + 0.5) / width;
+        const r = Math.hypot(2 * u - 1, 2 * v - 1);
+        const tooth = grain[Math.floor(u * height)];
+        const edge = (0.66 - r) * 6 + (tooth - 0.5) * 2.8 + random() - 0.5;
+        const coverage = Math.min(1, Math.max(0, edge));
+        const i = ((layer * height + y) * width + x) * 4;
+        dst.data[i] = dst.data[i + 1] = dst.data[i + 2] = 255 * coverage * (0.75 + 0.25 * tooth);
         dst.data[i + 3] = 255;
       }
     }

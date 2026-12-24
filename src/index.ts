@@ -5,6 +5,7 @@ export { builtInBrushes, brushHeads, maskModes, textureModes, textures, type Bru
 export {
   effectTypes,
   effectPresets,
+  colorGradePresets,
   defaultEffect,
   effect,
   hueRanges,
@@ -24,6 +25,8 @@ export {
   type LevelsEffect,
   type CurvesEffect,
   type ColorBalanceEffect,
+  type ColorGradeEffect,
+  type GradeChannels,
   type HueSaturationEffect,
   type TintEffect,
   type PosterizeEffect,
