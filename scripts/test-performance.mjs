@@ -23,6 +23,7 @@ try {
       RANK_TABLE, simplifySplats, elongationRanks, ruleShares,
     } = await import('/dist/sploot.js');
     const { detailWeights } = await import('/src/detail.ts');
+    const { selectRank } = await import('/src/sample.ts');
     const { DepthSorter } = await import('/src/sorter.ts');
     function cube(n) {
       const b = new ArrayBuffer(n * 32), f = new Float32Array(b), u = new Uint8Array(b);
@@ -35,6 +36,17 @@ try {
       }
       return b;
     }
+    // The camera and simplifier must pick exactly the same sample as a
+    // numeric sort, including ties and the typed array's special values.
+    for (const n of [1, 32, 33, 34, 257]) {
+      for (const f of [i => i, i => n - i, i => Math.min(i, n - i), i => i * 37 % 13,
+        i => [0, -0, NaN, Infinity, -Infinity][i % 5]]) {
+        const values = Float64Array.from({ length: n }, (_, i) => f(i));
+        const sorted = values.slice().sort();
+        for (let k = 0; k < n; k++)
+          if (!Object.is(selectRank(values.slice(), k), sorted[k])) throw Error(`Wrong rank ${k} of ${n}`);
+      }
+    }
     // Rotation bytes cover both signed extremes and the zero quaternion.
     const bytes = cube(2);
     new Uint8Array(bytes).set([0,255,128,129], 28);
@@ -44,6 +56,16 @@ try {
     if (parseSplat(bytes).rotations.some((v, i) => v !== expectedRotation[i])) throw Error('Incorrect rotation decoding');
 
     const viewer = new SplootViewer({ framePacing: false, mode: 'splat', grain: 0, frontToBack: false });
+    // Only the points in front of the eye count toward the 20-point
+    // minimum and the 10th percentile. Leave the scratch array half empty.
+    const cone = parseSplat(cube(200));
+    cone.positions.fill(0);
+    viewer.controls.set({ target: [0, 0, -1], distance: 1, yaw: 0, pitch: 0 });
+    for (const n of [19, 20, 100]) {
+      for (let i = 0; i < n; i++) cone.positions[i * 3 + 2] = i - n;
+      await viewer.setSplats(cone, { fit: false });
+      if (viewer.sceneDepth() !== (n < 20 ? null : 1 + Math.floor(.1 * (n - 1)))) throw Error('Wrong scene depth');
+    }
     const d = parseSplat(cube(6));
     d.positions.set([100,0,0, -100,0,0, 0,100,0, 0,-100,0, 0,0,100, 0,0,-100]);
     await viewer.setSplats(d);
@@ -86,6 +108,27 @@ try {
     // in the back layer keep their input order and colours.
     const tiles = parseSplat(cube(8192));
     const layers = new Uint8Array(tiles.count);
+    // Exercise the overflow path's neighbourhoods at a small stride.
+    // Repeated keys must stay together and every output gets all 27 taps.
+    const { smoothingWindows } = await import('/src/simplify.ts');
+    const stride = 16, maxKeys = 123;
+    const sampleKeys = Float64Array.from({ length: 2048 }, (_, i) => (2047 - i) >> 1);
+    const indices = Uint32Array.from(sampleKeys, (_, i) => 2047 - i);
+    let next = 0;
+    for (const { start, stop, ranges } of smoothingWindows(sampleKeys, indices, stride, maxKeys)) {
+      const at = i => sampleKeys[indices[i]];
+      if (start !== next || stop <= start || (start && at(start) === at(start - 1))) throw Error('Split smoothing cell');
+      const covered = new Set();
+      for (const [lo, hi] of ranges) for (let i = lo; i < hi; i++) covered.add(at(i));
+      if (covered.size > maxKeys) throw Error('Too many smoothing cells');
+      for (let i = start; i < stop; i++) for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++)
+        for (let z = -1; z <= 1; z++) {
+          const key = at(i) + x * stride * stride + y * stride + z;
+          if (key >= 0 && key <= 1023 && !covered.has(key)) throw Error('Missing neighbour across smoothing windows');
+        }
+      next = stop;
+    }
+    if (next !== indices.length) throw Error('Dropped smoothing cells');
     tiles.scales.fill(.001);
     for (let i = 0; i < tiles.count; i++) {
       const k = i % 4;
@@ -93,10 +136,38 @@ try {
       tiles.colors.set([[0,20,80,40][k],0,0,255], 4 * i);
       layers[i] = Number(k >= 2);
     }
+    // A foreground view may have larger backing arrays. With smoothing
+    // alone it still gets an independent, exact-size result in input order.
+    const prefix = { ...tiles, count: 4, elongationRank: Float32Array.of(.4, .3, .2, .1, 1) };
+    for (const smoothTolerance of [0, .15]) {
+      const out = await simplifySplats(prefix, layers, { smoothColor: .5, smoothTolerance, amount: 0 });
+      if (out.data.count !== 4 || out.backLayer.join() !== '0,0,1,1' || !(out.stats.cell > 0))
+        throw Error('Smoothing lost the active prefix or the cell size');
+      const red = out.data.colors.filter((_, i) => i % 4 === 0);
+      if (red.join() !== (smoothTolerance ? '7,13,80,40' : '0,20,80,40')) throw Error('Wrong smoothed prefix');
+      for (const [key, size] of Object.entries({ positions: 3, scales: 3, rotations: 4, elongationRank: 1, colors: 4 })) {
+        const values = out.data[key];
+        if (values.length !== size * 4 || values.buffer === prefix[key].buffer ||
+            ((!smoothTolerance || key !== 'colors') && values.some((x, i) => x !== prefix[key][i])))
+          throw Error('Smoothing changed the active array for ' + key);
+      }
+    }
     const tilesOut = await simplifySplats(tiles, layers, { smoothColor: .5, smoothTolerance: .15, amount: .5, colorTolerance: 0 });
     if (tilesOut.data.count !== 4 || tilesOut.backLayer.join() !== '0,0,1,1' ||
         tilesOut.data.colors.filter((_, i) => i % 4 === 0).join() !== '7,13,80,40')
       throw Error('Smoothing crossed layers, missed a neighbour or reordered tied cells');
+
+    // Dense cells need stable descending weights, including when just one
+    // byte differs or an entire cell has ties. Exercise both key sort paths.
+    const { sortByCell } = await import('/src/simplify.ts');
+    for (const n of [4095, 4096, 8193]) {
+      const ids = Uint32Array.from({ length: n }, (_, i) => i);
+      const keys = Float64Array.from(ids, i => (i % 11) * 2 ** 42 + i % 3);
+      const weights = Float32Array.from(ids, i => [1, 1 + (i % 31) * 2 ** -23, (i * 41 % 257) / 19][i % 3]);
+      const expected = ids.slice().sort((a, b) => keys[a] - keys[b] || weights[b] - weights[a]);
+      sortByCell(keys, weights, ids, new Uint32Array(n));
+      if (ids.some((id, i) => id !== expected[i])) throw Error('Dense cell weight order changed');
+    }
 
     // Count only the quantities a rule uses. Switching a cached scene
     // from ratio to rank should still compute its missing ranks.
