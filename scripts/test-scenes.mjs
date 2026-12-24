@@ -383,5 +383,26 @@ async function check(page, base) {
   assert.equal(await animate.isChecked(), false);
   assert.equal(await page.evaluate(() => viewer.animation), null);
 
+  // SuperSplat 94186e0b has no top-level counts. Two regions can share
+  // one file, and a region need not have an entry for every level.
+  await page.route('**/levels/regions/lod-meta.json', route => route.fulfill({ json: {
+    lodLevels: 2, filenames: ['../fine/meta.json', '../coarse/meta.json'],
+    tree: { children: [
+      { lods: { 0: { file: 0, offset: 0, count: 1 }, 1: { file: 1, offset: 0, count: 1 } } },
+      { lods: { 0: { file: 0, offset: 1, count: 1 } } },
+    ] },
+  } }));
+  const derived = await page.evaluate(async () => {
+    let levels;
+    await viewer.load('/levels/regions/lod-meta.json', {
+      maxSplats: 1,
+      lod(counts, suggested) {
+        levels = { counts, suggested };
+        return suggested;
+      },
+    });
+    return { ...levels, loaded: viewer.raw.count };
+  });
+  assert.deepEqual(derived, { counts: [2, 1], suggested: 1, loaded: 1 });
   assert.deepEqual(errors, []);
 }

@@ -55,7 +55,7 @@ interface LodNode {
 }
 
 interface LodMeta {
-  counts: number[];
+  counts?: number[];
   lodLevels: number;
   filenames: string[];
   tree: LodNode;
@@ -100,8 +100,7 @@ async function loadScene(url: string, opts: SogOptions, signal: AbortSignal, dev
     return data;
   }
 
-  if (!Array.isArray(json.counts) || !json.counts.length || !json.counts.every(n => Number.isSafeInteger(n) && n >= 0))
-    throw new Error('sploot: invalid SOG level counts');
+  const counts = levelCounts(json);
   const base = new URL(url, location.href);
   const environment = opts.environment !== false && json.environment;
   const skyUrl = environment && isSogUrl(environment) ? new URL(environment, base).href : null;
@@ -119,17 +118,14 @@ async function loadScene(url: string, opts: SogOptions, signal: AbortSignal, dev
   const needSkyCount = typeof opts.lod === 'function' || (opts.lod == null && opts.capacity != null);
   const sky = skyUrl && needSkyCount ? await manifest(skyUrl) : null;
   const reserved = sky?.count ?? 0;
-  const suggested = pickLevel(json.counts, Math.min(opts.maxSplats ?? 1.5e6, (opts.capacity ?? Infinity) - reserved));
-  const lod = typeof opts.lod === 'function' ? opts.lod(json.counts, suggested, reserved) : opts.lod ?? suggested;
-  if (!Number.isInteger(lod) || lod < 0 || lod >= json.lodLevels || lod >= json.counts.length)
-    throw new Error(`sploot: no LOD ${lod} (0-${json.counts.length - 1})`);
+  const suggested = pickLevel(counts, Math.min(opts.maxSplats ?? 1.5e6, (opts.capacity ?? Infinity) - reserved));
+  const lod = typeof opts.lod === 'function' ? opts.lod(counts, suggested, reserved) : opts.lod ?? suggested;
+  if (!Number.isInteger(lod) || lod < 0 || lod >= counts.length)
+    throw new Error(`sploot: no LOD ${lod} (0-${counts.length - 1})`);
   const files = new Set<number>();
-  const walk = (n: LodNode) => {
-    const l = n.lods?.[lod];
-    if (l) files.add(l.file);
-    n.children?.forEach(walk);
-  };
-  walk(json.tree);
+  visitLods(json.tree, lods => {
+    if (lods[lod]) files.add(lods[lod].file);
+  });
   const urls = [...files].sort((a, b) => a - b).map(f => {
     const name = json.filenames[f];
     if (!Number.isInteger(f) || typeof name !== 'string' || !name) throw new Error('sploot: invalid SOG part reference');
@@ -165,6 +161,34 @@ async function loadScene(url: string, opts: SogOptions, signal: AbortSignal, dev
   await eachPart(i => decodePart(urls[i], manifests[i], data, offsets[i], progress, device, signal));
   if (skyUrl) data.environment = manifests[files.size].count;
   return data;
+}
+
+function visitLods(node: LodNode, visit: (lods: NonNullable<LodNode['lods']>) => void) {
+  if (node.lods) visit(node.lods);
+  node.children?.forEach(child => visitLods(child, visit));
+}
+
+function levelCounts({ counts, lodLevels, tree }: LodMeta): number[] {
+  // Older SuperSplat manifests only give counts per region. Regions can
+  // share a file and some omit the coarsest levels, so sum each range.
+  if (counts === undefined) {
+    const totals: number[] = [];
+    visitLods(tree, lods => {
+      for (const [key, { count }] of Object.entries(lods)) {
+        const level = Number(key);
+        if (!Number.isSafeInteger(level) || level < 0 || level >= lodLevels || !Number.isSafeInteger(count) || count < 0)
+          throw new Error('sploot: invalid SOG level counts');
+        totals[level] = (totals[level] ?? 0) + count;
+      }
+    });
+    counts = totals;
+  }
+  if (!Array.isArray(counts) || !counts.length || counts.length !== lodLevels)
+    throw new Error('sploot: invalid SOG level counts');
+  for (const count of counts) {
+    if (!Number.isSafeInteger(count) || count < 0) throw new Error('sploot: invalid SOG level counts');
+  }
+  return counts;
 }
 
 function pickLevel(counts: number[], max: number) {
