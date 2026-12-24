@@ -54,13 +54,6 @@ function workerMain() {
       positions = msg.positions;
       count = msg.count;
       back = msg.back ?? null;
-      // Cleanup returns flags even when every splat is in front. A common
-      // layer bit cannot affect sort order, so skip it on every camera turn.
-      if (back) {
-        let i = 0;
-        while (i < count && !back[i]) i++;
-        if (i === count) back = null;
-      }
       detail = msg.detail ?? null;
       center = msg.center ?? [0, 0, 0];
       coreRadius = msg.coreRadius ?? 0;

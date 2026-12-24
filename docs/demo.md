@@ -64,7 +64,7 @@ For a third-person character who can walk, jump and collide with the scenery, op
 3. **Mix brushes.** Use **+ Add rule** to match splats by shape, opacity or colour. For example, *pencil when ratio > 10* draws long, narrow splats as pencil lines. The first matching rule wins. Drag the grip to reorder rules.
 4. **Adjust colour.** Under **Effects**, choose **+ Add effect** or start with a stack from **Preset…**. Drag the cards to reorder them or click **fx** to disable one.
 5. **Add depth.** Turn on **Volumetric** and click the gradient to add a keypoint. Lower the opacity near the lens to hide clutter, or tint distant splats to add haze.
-6. **Finish the painting.** Use **Rendering → Fill gaps** where paper shows through, or **Crease shading** to darken corners. Under **Cleanup & simplify**, try **Merge splats** for bolder strokes or **Smooth colour** to even out blotches.
+6. **Finish the painting.** Use **Rendering → Fill gaps** where paper shows through, or **Crease shading** to darken corners. Under **Simplify**, try **Merge splats** for bolder strokes or **Smooth colour** to even out blotches.
 
 Drag a number up or down to adjust it. Hold Shift for larger steps or Ctrl/Cmd for finer ones. Click to type or Alt-click to restore a default.
 
@@ -82,7 +82,7 @@ For SuperSplat scenes without sky splats, the scene sky can use the background c
 
 ## Save or share
 
-- **Save a preset.** Select **+ New preset…** and name it. Use **Save** to update it in this browser. Presets include brushes, animation, effects, volumetric settings and cleanup. Camera, Background and Rendering stay separate.
+- **Save a preset.** Select **+ New preset…** and name it. Use **Save** to update it in this browser. Presets include brushes, animation, effects, volumetric settings and simplification. Camera, Background and Rendering stay separate.
 - **Save a PNG.** Click the camera button at the bottom right to save the current view at full canvas resolution.
 - **Share a link.** The link button copies the scene, view and appearance. Local scene files can't travel in a link. Send the file separately or host it and open its URL before sharing.
 - **Export settings.** Save a JSON file to transfer settings and brush masks to another browser. The scene and view stay separate.

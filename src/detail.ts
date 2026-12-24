@@ -57,7 +57,7 @@ const MAX_CHUNKS = 32767;
  * percentiles: a sky dome or far stragglers would make every cell huge),
  * cubic, with splats outside it in the cells at its edges. Empty cells are
  * dropped; each kept one's box is what its splats (of either set) fill.
- * `nearBack` / `farBack` (back-layer flags, see cleanup) are joined the same
+ * `nearBack` / `farBack` (environment flags) are joined the same
  * way. The environment, if any, is left at the end of the near set as it
  * was, and the far set has none of its own.
  */

@@ -46,7 +46,7 @@ const viewer = new SplootViewer({
 await viewer.setSplats(createDemoScene());
 ```
 
-For a Y-down capture, replace the last line with `await viewer.load('/scene.ply', { up: [0, -1, 0] })`. The [library reference](docs/reference.md) covers supported formats, brush rules, effects, layers and [cleanup](docs/cleanup.md).
+For a Y-down capture, replace the last line with `await viewer.load('/scene.ply', { up: [0, -1, 0] })`. The [library reference](docs/reference.md) covers supported formats, brush rules, effects, layers and [simplification](docs/reference.md#simplify-merge-similar-splats).
 
 ### WebGPU
 

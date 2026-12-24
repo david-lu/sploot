@@ -1,6 +1,5 @@
 import { normalizeDepthResolution, resolutionBands, type DepthResolutionOptions } from './depth-resolution';
 import { defaultAnimation, hasJitter, type AnimationOptions } from './animation';
-import { prepareCleanup, type CleanupOptions, type CleanupStats } from './cleanup';
 import { bakeEffectsLUT, effectPresets, isIdentity, upgradeEffects, type ColorEffect } from './grade';
 import { OrbitControls } from './controls';
 import { prepareSplats } from './processing';
@@ -183,12 +182,6 @@ export interface LoadOptions {
   fit?: boolean;
   up?: Vec3;
   /**
-   * Load-time cleanup (see `cleanupSplats`): drops near-invisible splats and
-   * draws background, sky bleed and floaters behind the foreground.
-   * On by default for `load()`, off by default for `setSplats()`. `false` disables it.
-   */
-  cleanup?: Partial<CleanupOptions> | boolean;
-  /**
    * Merge nearby, similar splats into fewer, bigger ones (see `simplifySplats`).
    * A number is the amount, 0 (off, the default) to 1 (very coarse).
    */
@@ -268,21 +261,16 @@ export class SplootViewer {
   private detailOrdered: Uint8Array | null = null;
   private detailRadius = 0;
   private lastDetail: { eye: number[]; at: number; band: number; gpu: boolean; ordered: Uint8Array | null } | null = null;
-  private raw: SplatData | null = null;
+  /** Original scene, before any optional merging or colour smoothing. */
+  protected raw: SplatData | null = null;
   private envShown = true;
   // One pending replacement. Edits can rebuild the visible scene while it loads.
   private pending?: LoadOptions;
   private sceneAbort?: AbortController;
   private processing = new AbortController();
   private revision = 0;
-  private cleanupDirty = false;
-  /** The last cleanup's stats (the scene's core: centre and radius), null without cleanup. */
-  protected stats: CleanupStats | null = null;
   private simplifyStatsValue: SimplifyStats | null = null;
-  private cleanupOpt: Partial<CleanupOptions> | boolean = false;
   private simplifyOpt: Partial<SimplifyOptions> | number = 0;
-  /** The scene's splats after cleanup (and its back layer), before simplifying; a new object for each new scene. */
-  protected cleaned: { data: SplatData; back: Uint8Array | null } | null = null;
   /** Drawing a snapshot (see `snapshot`): overlays drawn in `afterDraw` leave it out. */
   protected snapshotting = false;
   private lastTick = 0;
@@ -443,7 +431,7 @@ export class SplootViewer {
     this.raf = requestAnimationFrame(this.frame);
   }
 
-  /** Splats currently drawn (after cleanup). */
+  /** Splats currently drawn. */
   get splatCount() {
     return this.data?.count ?? 0;
   }
@@ -470,11 +458,6 @@ export class SplootViewer {
     else if (this.pending) this.retireProcessing();
   }
 
-  /** Result of the last cleanup, or null if it was off. */
-  get cleanupStats(): CleanupStats | null {
-    return this.stats;
-  }
-
   /** Result of the last simplify pass, or null if it was off. */
   get simplifyStats(): SimplifyStats | null {
     return this.simplifyStatsValue;
@@ -482,7 +465,7 @@ export class SplootViewer {
 
   /** Load a URL, File/Blob or ArrayBuffer. A newer load or setSplats supersedes this one with AbortError. */
   async load(src: string | Blob | ArrayBuffer, opts: LoadOptions = {}): Promise<SplatData> {
-    return this.replaceScene({ ...opts, cleanup: opts.cleanup ?? true }, async signal => {
+    return this.replaceScene({ ...opts }, async signal => {
       const data = typeof src === 'string'
         ? await loadSplatUrl(src, opts.onProgress, signal, { ...opts, device: this.gpuDevice, capacity: this.gpuMaxSplats })
         : await decodeScene(src, src instanceof File ? src.name : '', signal);
@@ -500,7 +483,7 @@ export class SplootViewer {
    * Display splats you built or parsed yourself. Resolves once they are on
    * screen. Throws if they're more than this GPU can draw (`gpuMaxSplats`).
    */
-  async setSplats(data: SplatData, opts: Pick<LoadOptions, 'fit' | 'up' | 'cleanup' | 'simplify' | 'signal'> = {}) {
+  async setSplats(data: SplatData, opts: Pick<LoadOptions, 'fit' | 'up' | 'simplify' | 'signal'> = {}) {
     await this.replaceScene({ ...opts }, () => data);
   }
 
@@ -527,7 +510,7 @@ export class SplootViewer {
       for (;;) {
         const revision = this.revision;
         const job = AbortSignal.any([signal, this.processing.signal]);
-        const prepared = await this.prepare(raw, request, null, job).catch(error => {
+        const prepared = await this.prepare(raw, request.simplify, job).catch(error => {
           if (revision === this.revision) throw error;
           return null;
         });
@@ -566,14 +549,6 @@ export class SplootViewer {
       scene: { count, scales, colors, elongationRank },
       rules: rules.map(({ brush, when, off }) => ({ brush, when, off })),
     }, signal);
-  }
-
-  /** Re-run cleanup on the current scene with new options (or `false` to show it raw). */
-  async setCleanup(cleanup: Partial<CleanupOptions> | boolean) {
-    this.cleanupOpt = cleanup;
-    this.cleanupDirty = true;
-    if (this.pending) this.pending.cleanup = cleanup;
-    await this.rebuild();
   }
 
   /** Re-run the merge pass with a new amount or options (0 = off). */
@@ -634,39 +609,23 @@ export class SplootViewer {
   private async rebuild() {
     this.retireProcessing();
     if (!this.raw || this.disposed) return;
-    const cached = this.cleanupDirty ? null : this.cleaned;
     const signal = this.processing.signal;
     try {
-      const prepared = await this.prepare(this.raw, { cleanup: this.cleanupOpt, simplify: this.simplifyOpt }, cached, signal);
+      const prepared = await this.prepare(this.raw, this.simplifyOpt, signal);
       if (!signal.aborted) this.commit(prepared);
     } catch (error) {
       if (!signal.aborted) throw error;
     }
   }
 
-  /** All worker results stay local until the request can commit, including
-   * the cleaned data Monet uses for physics and the stats shown by the UI. */
-  private async prepare(raw: SplatData, { cleanup = false, simplify = 0 }: LoadOptions,
-    cached: SplootViewer['cleaned'], signal: AbortSignal) {
+  /** Keep worker results local until this request can commit. */
+  private async prepare(raw: SplatData, simplify: LoadOptions['simplify'], signal: AbortSignal) {
     let packed: PackedSplats | undefined;
-    const so: Partial<SimplifyOptions> = typeof simplify === 'number' ? { amount: simplify } : simplify;
+    const so: Partial<SimplifyOptions> = typeof simplify === 'number' ? { amount: simplify } : simplify ?? {};
     const merge = (so.amount ?? 0) > 0 || (so.smoothColor ?? 0) > 0;
-    let stats = cached ? this.stats : null;
-    let cleaned = cached ?? { data: raw, back: null };
-    if (!cached && cleanup !== false) {
-      const res = await prepareCleanup(raw, cleanup === true ? {} : cleanup, signal,
-        !merge && !this.detailOpts.enabled && (this.envShown || !raw.environment));
-      packed = res.packed;
-      signal.throwIfAborted();
-      stats = res.stats;
-      cleaned = { data: res.data, back: res.backLayer.includes(1) ? res.backLayer : null };
-    }
-    let { data, back } = cleaned;
-    if (!this.envShown && data.environment) {
-      data = withoutEnvironment(data);
-      back = back && back.subarray(0, data.count);
-      if (back && !back.includes(1)) back = null;
-    }
+    let data = !this.envShown && raw.environment ? withoutEnvironment(raw) : raw;
+    // Only the explicit environment at the end of a streamed scene goes behind it.
+    let back: Uint8Array | null = data.environment ? new Uint8Array(data.count).fill(1, data.count - data.environment) : null;
     let simplifyStats: SimplifyStats | null = null;
     let detail: ReturnType<typeof buildDetail> | null = null;
     if (merge || (this.detailOpts.enabled && data.count)) {
@@ -688,7 +647,7 @@ export class SplootViewer {
         console.warn('sploot: distance detail is off for this scene: with its far copy, it is more splats than this GPU can draw');
     }
     packed ??= await packAsync(data, signal);
-    return { raw, data, back, detail, cleaned, stats, simplifyStats, packed, jitter: (so.smoothColor ?? 0) > 0 };
+    return { raw, data, back, detail, simplifyStats, packed, jitter: (so.smoothColor ?? 0) > 0 };
   }
 
   private commit(prepared: Awaited<ReturnType<SplootViewer['prepare']>>, request?: LoadOptions) {
@@ -702,13 +661,9 @@ export class SplootViewer {
     if (request) {
       this.retireProcessing(); // retire outstanding edits to the previous scene
       this.raw = prepared.raw;
-      this.cleanupOpt = request.cleanup ?? false;
       this.simplifyOpt = request.simplify ?? 0;
       if (request.up) this.controls.up = request.up;
     }
-    this.cleanupDirty = false;
-    this.cleaned = prepared.cleaned;
-    this.stats = prepared.stats;
     this.simplifyStatsValue = prepared.simplifyStats;
     this.renderer.jitterByColour = prepared.jitter;
     this.data = data;
@@ -724,8 +679,11 @@ export class SplootViewer {
       // Weights for where the camera is now (from then on, each frame).
       this.updateDetail(this.viewMatrix(), true);
     }
-    const s = this.stats;
-    this.sortLayers = drawnBack && s ? { back: drawnBack, center: s.center, coreRadius: s.coreRadius } : null;
+    this.sortLayers = null;
+    if (drawnBack) {
+      const { center, radius } = this.sceneFrame(prepared.raw);
+      this.sortLayers = { back: drawnBack, center, coreRadius: radius };
+    }
     this.renderer.sortLayered = !!this.sortLayers;
     this.workerHasSplats = false;
     this.sorter.cancel();  // (a sort still running is of the splats before)
@@ -738,7 +696,7 @@ export class SplootViewer {
 
   // --- For subclasses (monet's viewer adds physics and a third-person camera with these).
 
-  /** A new scene's splats are shown (`cleaned` and `stats` are its). */
+  /** The displayed splats have changed. Subclasses can read the original scene from `raw`. */
   protected splatsChanged() {}
 
   /** Every animation frame, before it's drawn (or not): `dt` seconds since the last (at most a quarter second). */
@@ -924,10 +882,17 @@ export class SplootViewer {
   fit() {
     const d = this.data;
     if (!d || !d.count) return;
-    const step = Math.max(1, Math.floor(d.count / 20000));
+    const { center, radius } = this.sceneFrame(d);
+    this.controls.set({ target: center, distance: radius / Math.sin(this.controls.fov / 2) });
+  }
+
+  /** Camera framing ignores any separately supplied environment. */
+  protected sceneFrame(d: SplatData) {
+    const count = d.count - (d.environment ?? 0) || d.count;
+    const step = Math.max(1, Math.floor(count / 20000));
     // Reuse one numeric sort buffer. Read radial distances from the
     // original triples, not the three independently sorted coordinates.
-    const sample = new Float64Array(Math.ceil(d.count / step));
+    const sample = new Float64Array(Math.ceil(count / step));
     const p = d.positions, middle = sample.length >> 1;
     const c: Vec3 = [0, 0, 0];
     for (let axis = 0; axis < 3; axis++) {
@@ -936,10 +901,7 @@ export class SplootViewer {
     }
     for (let i = 0, j = 0; i < sample.length; i++, j += step * 3)
       sample[i] = Math.hypot(p[j] - c[0], p[j + 1] - c[1], p[j + 2] - c[2]);
-    // Captures have far-flung background splats, so frame the median
-    // splat distance rather than the full extent.
-    const r = sample.sort()[middle] || 1;
-    this.controls.set({ target: c, distance: r / Math.sin(this.controls.fov / 2) });
+    return { center: c, radius: sample.sort()[middle] || 1 };
   }
 
   /** Force a redraw on the next frame. */

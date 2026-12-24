@@ -43,11 +43,8 @@ export interface CollisionSettings {
   /** Opacity, 0-1, a voxel needs to be solid (default 0.35): lower turns fainter splats (haze, thin leaves) solid too. */
   threshold: number;
   /**
-   * How far out the collision reaches, × the radius of the scene's core
-   * (default 2): splats that cleanup put in the far background (past the
-   * core) count up to this far from its centre. 1 leaves the background out.
-   * A scene that brings its own environment has no far background: all of
-   * it counts, whatever this is.
+   * Collision radius in multiples of the scene's median diameter (default 2).
+   * With a separate environment, the whole scene contributes except the environment.
    */
   reach: number;
 }

@@ -115,7 +115,7 @@ async function check(page, base) {
       window.release = null;
       Worker.prototype.postMessage = function (...args) {
         const job = args[0];
-        const match = stage === 'decode' ? job.source instanceof File : job.opts && (stage === 'cleanup' ? job.rotations : job.input);
+        const match = stage === 'decode' ? job.source instanceof File : job.opts && job.input;
         if (!match) return original.apply(this, args);
         Worker.prototype.postMessage = original;
         window.release = () => original.apply(this, args);
@@ -143,9 +143,9 @@ async function check(page, base) {
 
   await page.evaluate(() => {
     const v = window.viewer;
-    window.previous = [v.raw, v.cleaned, v.data, v.cleanupStats, v.simplifyStats, v.collisionFrom];
+    window.previous = [v.raw, v.data, v.simplifyStats, v.collisionFrom];
   });
-  await hold('cleanup');
+  await hold('simplify');
   await card.click();
   await page.locator('.scene-url').fill(base + '/missing.splat');
   await page.locator('.scene-url').press('Enter');
@@ -155,7 +155,7 @@ async function check(page, base) {
   assert.deepEqual(await colour(), [245, 30, 30]);
   assert.ok(await page.evaluate(() => {
     const v = window.viewer;
-    return [v.raw, v.cleaned, v.data, v.cleanupStats, v.simplifyStats, v.collisionFrom]
+    return [v.raw, v.data, v.simplifyStats, v.collisionFrom]
       .every((value, i) => value === window.previous[i]);
   }));
 

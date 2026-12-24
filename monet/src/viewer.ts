@@ -137,7 +137,7 @@ export class MonetViewer extends SplootViewer {
 
   private viewMode: CameraView;
   private collisionGrid: CollisionGrid | null = null;
-  /** The cleaned splats the collision is (being) built from. */
+  /** The original splats the collision is (being) built from. */
   private collisionFrom: object | null = null;
   /** Stops the build in progress (when another replaces it). */
   private collisionAbort: AbortController | null = null;
@@ -167,7 +167,7 @@ export class MonetViewer extends SplootViewer {
   /**
    * The collision of just the splats round the camera, built first to
    * measure the floor under it (see measureFirst), for the view until the
-   * whole scene's is in; and the cleaned splats the floor's been looked for
+   * whole scene's is in; and the original splats the floor's been looked for
    * in (so the view's known), and measured in.
    */
   private nearGrid: CollisionGrid | null = null;
@@ -232,7 +232,7 @@ export class MonetViewer extends SplootViewer {
     const s = this.sceneLoad.state;
     if (s === 'waiting' || s === 'loading') return false;
     if (s === 'failed' || !this.physics.enabled) return true;
-    return !!this.collisionGrid || !!this.collisionError || (!!this.cleaned && this.floorFrom === this.cleaned);
+    return !!this.collisionGrid || !!this.collisionError || (!!this.raw && this.floorFrom === this.raw);
   }
 
   /** Let the camera move or not by `ready`, show her once it can, and say where everything is. */
@@ -278,7 +278,7 @@ export class MonetViewer extends SplootViewer {
         onProgress: (l, t) => {
           opts.onProgress?.(l, t);
           if (!mine()) return;
-          // (Once it's all in, it's cleaned up and put on the GPU.)
+          // (Once it's all in, it's uploaded to the GPU.)
           const progress = t ? Math.min(l / t, 1) : undefined;
           this.sceneLoad = { state: 'loading', progress, since, note: progress === 1 ? 'preparing' : undefined };
           this.loadChanged();
@@ -400,12 +400,11 @@ export class MonetViewer extends SplootViewer {
       seen = [sides.side(m[0], m[1], tall * 0.2, sigma, -1), sides.side(m[0], m[1], tall * 0.2, sigma, 1),
         over ? sides.above(m[0], m[1] - tall / 2, sigma) : null];
     } else {
-      const src = this.cleaned;
+      const src = this.raw;
       if (!src) return;
       if (this.coloursFrom !== src) {
         this.coloursFrom = src;
-        const { data } = src, st = this.stats;
-        this.colours = new ColourVolume(data, data.count - (data.environment ?? 0), st ? { center: st.center, radius: st.coreRadius } : undefined);
+        this.colours = new ColourVolume(src, src.count - (src.environment ?? 0));
       }
       const vol = this.colours!;
       const reach = Math.max(sl.reach, 0.1) * H;
@@ -997,9 +996,9 @@ export class MonetViewer extends SplootViewer {
    * scene; the collision there stays until the new one is ready.
    */
   private ensureCollision(keep = false) {
-    const src = this.cleaned;
-    if (!src || !(this.physics.enabled || this.collisionShown) || this.collisionFrom === src) return;
-    this.collisionFrom = src;
+    const data = this.raw;
+    if (!data || !(this.physics.enabled || this.collisionShown) || this.collisionFrom === data) return;
+    this.collisionFrom = data;
     this.collisionAbort?.abort();
     const abort = (this.collisionAbort = new AbortController());
     if (!keep) {
@@ -1010,26 +1009,21 @@ export class MonetViewer extends SplootViewer {
     this.collisionError = null;
     this.onCollision?.(null);
     this.loadChanged();
-    // The scene itself: not its environment, nor its back layer, but for
-    // the far surroundings out to `reach` times the scene's core (the
-    // back layer within the core is haze and floaters).
-    const { data, back } = src;
-    const use = new Uint8Array(data.count);
+    // Build physics from the original scene. Collision reach only limits
+    // voxelisation and never changes which splats are drawn.
     const end = data.count - (data.environment ?? 0);
+    const use = new Uint8Array(data.count);
     const { threshold, reach } = this.collisionSettingsValue;
-    const st = this.stats;
-    const c = st?.center ?? [0, 0, 0], r0 = st?.coreRadius ?? Infinity, r1 = r0 * reach;
-    const p = data.positions;
-    let far = 0;
-    for (let i = 0; i < end; i++) {
-      if (!back || back[i] !== 1) { use[i] = 1; continue; }
-      const d = Math.hypot(p[i * 3] - c[0], p[i * 3 + 1] - c[1], p[i * 3 + 2] - c[2]);
-      use[i] = d > r0 && d <= r1 ? 1 : 0;
-      far += use[i];
-    }
-    // The surroundings count only joined to the scene: the ground running
-    // out to the hills, not the clouds.
-    const core = far && st ? { center: st.center, radius: r0 } : undefined;
+    const { center, radius } = this.sceneFrame(data);
+    const core = data.environment ? undefined : { center, radius: 2 * radius };
+    if (core) {
+      const limit2 = (core.radius * reach) ** 2;
+      const p = data.positions;
+      for (let i = 0; i < end; i++) {
+        const j = 3 * i;
+        if ((p[j] - center[0]) ** 2 + (p[j + 1] - center[1]) ** 2 + (p[j + 2] - center[2]) ** 2 <= limit2) use[i] = 1;
+      }
+    } else use.fill(1, 0, end);
     // (One voxel size for the whole scene's and the near one, so the floor's
     // found at the same height in both.)
     const voxel = 3 * (splatSize(data.positions, data.scales, use, data.count, core ?? null) ?? 0);
@@ -1037,10 +1031,10 @@ export class MonetViewer extends SplootViewer {
     this.collisionMeshing = this.collisionShown;
     // A new scene's floor under the camera first, on its own (two builds at
     // once, while the page is busy with the scene, can starve the small one).
-    const first = !keep && this.physics.enabled ? this.measureFirst(src, use, { threshold, voxel, up }, abort.signal) : Promise.resolve();
+    const first = !keep && this.physics.enabled ? this.measureFirst(data, use, { threshold, voxel, up }, radius, abort.signal) : Promise.resolve();
     void first.then(() => {
       if (this.disposed || abort.signal.aborted || this.collisionAbort !== abort) return;
-      this.buildAll(src, keep, abort, buildCollision(data, use, { threshold, core, voxel, up, mesh: this.collisionShown, signal: abort.signal }));
+      this.buildAll(data, keep, abort, buildCollision(data, use, { threshold, core, voxel, up, mesh: this.collisionShown, signal: abort.signal }));
     });
   }
 
@@ -1083,8 +1077,8 @@ export class MonetViewer extends SplootViewer {
    * where the camera is once its load's placed it (see `placed`), and built
    * again wider, or round where the camera's moved to, if that's not inside it.
    */
-  private async measureFirst(src: object, use: Uint8Array, opts: { threshold: number; voxel: number; up: Vec3 }, signal: AbortSignal) {
-    const { data } = this.cleaned!;
+  private async measureFirst(data: SplatData, use: Uint8Array, opts: { threshold: number; voxel: number; up: Vec3 },
+    radius: number, signal: AbortSignal) {
     // (Whoever loaded the scene places the camera once the load's resolved,
     // which may be a frame or more after the splats are in.)
     await this.placed;
@@ -1094,23 +1088,23 @@ export class MonetViewer extends SplootViewer {
       return Math.hypot(d[0] - up[0] * a, d[1] - up[1] * a, d[2] - up[2] * a);
     };
     // A tenth of the scene across to start with.
-    let reach = 0.1 * (this.stats?.coreRadius ?? this.controls.bounds?.radius ?? 10);
+    let reach = 0.2 * radius;
     try {
       for (let tries = 0; tries < 4; tries++) {
-        if (signal.aborted || this.collisionFrom !== src || this.collisionGrid) return;
+        if (signal.aborted || this.collisionFrom !== data || this.collisionGrid) return;
         const at = this.controls.eye();
         const near = new Uint8Array(data.count);
         for (let i = 0; i < data.count; i++) {
           if (use[i] && flat([p[i * 3] - at[0], p[i * 3 + 1] - at[1], p[i * 3 + 2] - at[2]]) <= reach) near[i] = 1;
         }
         const grid = await buildCollision(data, near, { ...opts, signal });
-        if (this.disposed || signal.aborted || this.collisionFrom !== src || this.collisionGrid) return;
+        if (this.disposed || signal.aborted || this.collisionFrom !== data || this.collisionGrid) return;
         this.physics.grid = grid;
         const h = this.physics.measure();
         this.physics.grid = null;
         this.nearGrid = grid;
         if (h === null) break;
-        this.measuredIn = src;
+        this.measuredIn = data;
         // (From where the camera is now to past the end of the boom.)
         const e = this.controls.eye();
         const need = flat([e[0] - at[0], e[1] - at[1], e[2] - at[2]]) + (this.boom + 0.5) * h + 3 * this.physics.radius(grid);
@@ -1121,7 +1115,7 @@ export class MonetViewer extends SplootViewer {
       if ((e as Error).name === 'AbortError') return;
       console.warn('monet: couldn\'t find the floor ahead of the collision:', e);
     }
-    this.floorFrom = src;
+    this.floorFrom = data;
     // (The boom as it'll be from the first frame shown, not eased out from
     // where the frames held back had it.)
     this.chase.reset();

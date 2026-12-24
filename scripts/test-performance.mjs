@@ -19,7 +19,7 @@ try {
   await page.goto(server.resolvedUrls.local[0] + 'fixture.html');
   const result = await page.evaluate(async benchmark => {
     const {
-      SplootViewer, cleanupSplats, parseSplat, packSplats, loadSogUrl, buildDetail,
+      SplootViewer, parseSplat, packSplats, loadSogUrl, buildDetail,
       RANK_TABLE, simplifySplats, elongationRanks, ruleShares,
     } = await import('/dist/sploot.js');
     const { detailWeights } = await import('/src/detail.ts');
@@ -56,34 +56,30 @@ try {
       if (detailWeights(chunks, [1 + i / 3200,0,0], 1, .5, weights)) sent = [...weights];
     }
     d.elongationRank = Float32Array.of(.1, .2, .3, .4, .5, .6);
+    // An isolated point, faint splats and two widely separated groups
+    // are all ordinary geometry unless the file declares an environment.
+    const street = new Uint8Array(cube(8192));
+    const coords = new Float32Array(street.buffer);
+    for (let i = 0; i < 8192; i++) {
+      coords[8*i] *= i < 4096 ? 1 : 100;
+      if (i % 10 === 0) street[32*i + 27] = 1;
+    }
+    coords[0] = 1000;
+    const unfiltered = await viewer.load(street.buffer);
+    if (viewer.data !== unfiltered || viewer.splatCount !== 8192 || viewer.sortLayers)
+      throw Error('Unlabelled geometry was filtered or assigned to a back layer');
+
     d.environment = 2;
     d.colors[7] = d.colors[19] = 0;
-    const cleaned = await cleanupSplats(d, { minOpacity: .1, background: false, floaters: 'keep', bleed: 0 });
-    if (![0, 2, 3, 5].every((j, i) => cleaned.data.elongationRank?.[i] === d.elongationRank[j]))
-      throw Error('Cleanup discarded or reordered the supplied brush ranks');
-    const check = { count: cleaned.data.count, environment: cleaned.data.environment,
-      original: d.positions.length, points: [...cleaned.data.positions] };
-
-    // A connected line and an isolated point. Dilation must protect the
-    // line endpoints without joining the point to the main component.
-    const line = parseSplat(cube(1002));
-    line.scales.fill(.0001);
-    for (let i = 0; i <= 1000; i++) line.positions.set([(i - 500) / 500, 0, 0], 3 * i);
-    line.positions.set([0,.25,0], 3003);
-    const pieces = await cleanupSplats(line, { background: false, bleed: 0, floaters: 'background' });
-    if (pieces.stats.floaters !== 1 || pieces.backLayer[1001] !== 1) throw Error('Incorrect connected components');
-
-    // Sky bleed needs the solid neighbours even when component removal is
-    // disabled. Environment splats provide the palette but no local colour.
-    const skyEdge = parseSplat(cube(30));
-    skyEdge.positions.fill(0);
-    skyEdge.colors.fill(255);
-    skyEdge.environment = 24;
-    skyEdge.colors[3] = 100;
-    for (let i = 1; i < 6; i++) skyEdge.colors.set([30,30,30,255], i * 4);
-    const bleed = await cleanupSplats(skyEdge, { floaters: 'keep', bleedMode: 'remove' });
-    if (bleed.stats.bleed !== 1 || bleed.data.count !== 29 || bleed.data.environment !== 24)
-      throw Error('Sky bleed or environment changed');
+    await viewer.setSplats(d);
+    if (viewer.data !== d || viewer.sortLayers?.back.join('') !== '000011')
+      throw Error('Explicit environment or original splats changed');
+    await viewer.showEnvironment(false);
+    if (viewer.splatCount !== 4 || viewer.sortLayers || viewer.data.elongationRank?.[3] !== d.elongationRank[3])
+      throw Error('Hiding the environment changed the scene');
+    await viewer.showEnvironment(true);
+    if (viewer.splatCount !== 6 || viewer.sortLayers?.back.join('') !== '000011')
+      throw Error('Environment was not restored');
 
     // Two adjacent z cells blend from 0 and 20 towards each other. The
     // colour falloff favours each splat's own cell. Equal-weight splats
@@ -305,7 +301,7 @@ try {
     dot.positions.fill(0);
     dot.colors.set([255,0,0,255]);
     dot.scales.fill(.4);
-    await viewer.setSplats(dot, { cleanup: true });
+    await viewer.setSplats(dot);
     await viewer.setDetail({ enabled: true });
     const gl = viewer.renderer.gl;
     const pixel = async () => {
@@ -340,7 +336,7 @@ try {
       identical = packed.data.every((v,i) => v === expected.data[i]);
       return upload(packed, ...args);
     };
-    await viewer.setSplats(input, { cleanup: { minOpacity: 0, floaters: 'keep', background: false, bleed: 0 } });
+    await viewer.setSplats(input);
     viewer.renderer.setSplats = upload;
     // Compare the packed rank lookup against a direct half-float decode.
     const ranks = new Float32Array(RANK_TABLE);
@@ -355,7 +351,7 @@ try {
       if (viewer.renderer.rankTable[i] !== ranks[i]) throw Error('Incorrect brush rank at bin ' + i);
     }
     const buffer = cube(40000);
-    const decoded = await viewer.load(buffer, { cleanup: false });
+    const decoded = await viewer.load(buffer);
     if (buffer.byteLength !== 40000 * 32 || !decoded.positions.every((x, i) => x === input.positions[i]))
       throw Error('Worker detached or misread the caller’s buffer');
 
@@ -463,7 +459,7 @@ try {
       metrics.rulesMs = Math.round(performance.now() - rulesStart);
       await new Promise(r => setTimeout(r, 100));
       metrics.rulesLongestTaskMs = Math.max(0, ...tasks);
-      await viewer.load(source.slice(0, 480000 * 32), { cleanup: false });
+      await viewer.load(source.slice(0, 480000 * 32));
       await new Promise(r => setTimeout(r, 100));
       tasks.length = 0;
       const detailStart = performance.now();
@@ -544,13 +540,12 @@ try {
     for (let i = 0; i < 120; i++) viewer.draw(t + i * 1000 / 60, false);
     if (viewer.framePace.every !== 1) throw Error('Idle animation steps throttled frame pacing');
     viewer.dispose();
-    return { radius, bounds, sent, check, turns, detailOrders, interim, rolled, peak, ordered, sky: sog.environment, before, after, recovered, identical, metrics };
+    return { radius, bounds, sent, turns, detailOrders, interim, rolled, peak, ordered, sky: sog.environment, before, after, recovered, identical, metrics };
   }, benchmark);
   assert.deepEqual(errors, []);
   assert.equal(Math.round(result.radius), 100);
   assert.deepEqual(result.bounds, { center: [0,0,0], radius: Math.hypot(100,100,100) });
   assert.deepEqual(result.sent, [0,1]);
-  assert.deepEqual(result.check, { count: 4, environment: 1, original: 18, points: [100,0,0, 0,100,0, 0,-100,0, 0,0,-100] });
   assert.deepEqual(result.turns, [[2048,0,10239,0,[0,1,9,10]], [8192,1024,9215,0,[1,9]]]);
   assert.deepEqual(result.detailOrders, [[1], [0], [1]]);
   assert.deepEqual(result.interim, [0, 1], 'retain far coverage until the near order arrives');

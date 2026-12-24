@@ -4,7 +4,7 @@
 
 - [Viewer](#viewer) · [Supported formats](#supported-formats) · [Camera](#camera) · [Sky](#sky)
 - [Brush settings](#brush-settings) · [Built-in styles](demo.md#built-in-styles) · [Effects](#effects) · [Fill gaps](#fill-gaps) · [Volumetric](#volumetric)
-- [Cleanup](#cleanup) · [Simplify](#simplify-merge-similar-splats) · [Layers](#layers-meshes-among-the-splats)
+- [Simplify](#simplify-merge-similar-splats) · [Layers](#layers-meshes-among-the-splats)
 - [WebGPU](#webgpu) · [Performance](#performance) · [Scripts and tests](#scripts)
 
 ## Viewer
@@ -142,7 +142,7 @@ await viewer.showEnvironment(false);     // hide the scene's own sky (see below)
 
 The panorama's centre faces the camera at yaw 0 and its top is the viewer's `up`. A `.hdr` is exposed and tone mapped (ACES); an ordinary image isn't tone mapped (exposure still scales it, clipped at white). Panoramas wider than 4096 px are shrunk as they load. The grain and vignette still go over the sky, and gap filling treats it like paper.
 
-Some streamed SuperSplat scenes ship their sky and far surroundings as a separate set of splats, named by `environment` in `lod-meta.json`. As in PlayCanvas, it is loaded with every level of detail and placed with the scene; its splats go at the end of the `SplatData` (`data.environment` says how many), cleanup draws them in the back layer and, since that is the scene's background, doesn't split any of the rest off as background by distance (which would take most of a long trail), and the camera's far plane reaches past them. Pass `environment: false` to `load()` to skip it.
+Some streamed SuperSplat scenes provide a separate sky and distant surroundings in the `environment` field of `lod-meta.json`. The viewer loads this set at every level of detail and draws it behind the scene. `data.environment` counts these splats at the end of the data. Pass `environment: false` to `load()` to skip them. All other splats use ordinary depth order.
 
 ## How strokes work
 
@@ -233,27 +233,9 @@ viewer.effects;                   // the current stack
 
 `viewer.setVolumetric({ enabled: true, keys })` sets splats' opacity and tint by their distance from the camera, with keypoints like a gradient's stops: fade out what's right in front of the lens, or tint the far distance toward a haze. The gradient runs from the camera out to `range` (default 4.45), a multiple of the camera's distance to what it orbits, measured along the view direction, so it keeps its place in the picture as you zoom; changing `range` stretches the whole gradient. Each keypoint has a `position` along it (0-1), an `opacity` multiplying each splat's own, and a `tint` (`{ color, amount }`, mixing the splat's colour toward it). Each can also have a `blur` (0-1, 1 is a 24 CSS px radius). Any of the three can be `null`, off: splats there keep their own opacity or colour, or stay sharp. Values blend between keypoints (`blend`: `'smooth'`, `'linear'` or `'step'`) and stay at the first and last one's beyond them. It's baked into a 256-sample lookup texture that the Gaussian render and the strokes both read by each splat's depth, so the colour sampling, occlusion and underpaint follow it; opacity and tint cost nothing measurable, and splats it fades out entirely are skipped. Blur is drawn stroke by stroke, not over the finished picture, so near things blur over what's behind them: each stroke is drawn as if blurred by its splat's amount (its quad grown by it, its outline box-blurred, scanned brushes read from a coarser mip, bristles and texture faded out), and strokes far smaller than their blur become a soft patch of their paint. Each stroke's blur is jittered (0.35× to 1.65×, and moved by about half of it), so neighbours' soft edges don't line up into even bars along a shape. A blurred stroke covers far more pixels, so only a share of them is drawn (always the same ones), each stronger, keeping about four overlapping anywhere: about 5-8 ms a frame on a 1M-splat scene at 1418×1536. The Gaussian render doesn't blur. The demo has it as a **Volumetric** section: a gradient bar (click to add a keypoint, drag one along to move it, off the bar to remove it), the selected keypoint's opacity, tint and blur, each on or off for that keypoint, and the range and blend.
 
-## Cleanup
-
-`viewer.load()` runs a load-time cleanup (in a worker, ~0.35 s for 1M splats). It needs only the splats:
-
-- drops near-invisible splats,
-- splits off the far background shell,
-- finds faint sky-coloured "bleed" splats on silhouettes,
-- removes floaters, by one of several methods (`floaterMethod`): `components` (default; small pieces floating free of the main body), `local` (see-through splats in a neighbourhood far less dense than the splats around them, below `floaterDensity` of it, 5% by default: haze over the ground), `combined` (both), `support` (splat-transform's `--filter-floaters`), `statistical` and `radius` (the classic point-cloud outlier filters),
-- draws the background and bleed in a back layer, so foreground strokes always paint over the sky; seen from outside, the near side of the sky dome is cut away.
-
-```ts
-await viewer.load(url, { cleanup: { bleed: 0.7, floaters: 'remove', floaterMethod: 'combined' } });  // or cleanup: false
-await viewer.setCleanup(false);   // re-run or disable on the loaded scene
-viewer.cleanupStats;              // what it did
-```
-
-See [the cleanup guide](cleanup.md) for how it works, how the floater methods compare on the sample scenes, and a survey of other cleanup methods. In the demo, **Cleanup & simplify → Find by** picks the floater method, with the chosen method's strictness setting (two for `combined`).
-
 ## Simplify (merge similar splats)
 
-`simplify` merges nearby splats of similar colour into fewer, bigger ones, so the painting uses fewer, bolder strokes. It runs after cleanup, in a worker, in about 0.5 s for the train scan:
+`simplify` merges nearby splats of similar colour into fewer, bigger ones, so the painting uses fewer, bolder strokes. It runs in a worker, in about 0.5 s for the train scan:
 
 - At 0.5 it turns 815k splats into 255k and the lettering still reads.
 - At 0.85 it leaves about 50k splats, for a loose, blocky study.
@@ -264,7 +246,7 @@ await viewer.setSimplify({ amount: 0.8, colorTolerance: 0.25 });  // 0 turns it 
 await viewer.setSimplify({ amount: 0, smoothColor: 0.6, smoothTolerance: 0.3 });  // smooth colour only
 ```
 
-`smoothColor` (0-1, default 0) evens out colour without removing any splats: each splat takes the average colour of the splats around it whose colour is within `smoothTolerance` (default: `colorTolerance`, merging's) of its own, closer ones counting more, so similar areas flatten into one colour while edges between different colours stay sharp. While it's on, each brush's colour jitter is keyed on the splat's (smoothed) colour instead of being random per stroke, so a smoothed patch shifts as one and different patches still vary. Its neighbourhood grows like `amount`'s. With both on, colours are smoothed first, then merged. In the demo they're under **Cleanup & simplify → Simplify**: the **Merge splats** and **Smooth colour** checkboxes, each with its own **Amount** and **Colour tolerance** (`colorTolerance` and `smoothTolerance`), each with a **?** that says what it does.
+`smoothColor` (0-1, default 0) evens out colour without removing any splats: each splat takes the average colour of the splats around it whose colour is within `smoothTolerance` (default: `colorTolerance`, merging's) of its own, closer ones counting more, so similar areas flatten into one colour while edges between different colours stay sharp. While it's on, each brush's colour jitter is keyed on the splat's (smoothed) colour instead of being random per stroke, so a smoothed patch shifts as one and different patches still vary. Its neighbourhood grows like `amount`'s. With both on, colours are smoothed first, then merged. In the demo they're under **Simplify** with the **Merge splats** and **Smooth colour** checkboxes, each with its own **Amount** and **Colour tolerance** (`colorTolerance` and `smoothTolerance`), each with a **?** that says what it does.
 
 How it works:
 - **Grid:** splats are bucketed into a 3D grid whose cells double in size with each doubling of distance beyond the median radius.

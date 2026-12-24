@@ -60,14 +60,6 @@ export {
   type SimplifyStats,
 } from './simplify';
 export {
-  cleanupSplats,
-  defaultCleanup,
-  type CleanupOptions,
-  type FloaterMethod,
-  type CleanupResult,
-  type CleanupStats,
-} from './cleanup';
-export {
   defaultBrush,
   defaultTip,
   brushPresets,

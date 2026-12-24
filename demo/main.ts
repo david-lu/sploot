@@ -4,7 +4,7 @@ import { sampleScenes } from './scenes';
 import { buildCameraUI } from './camera-ui';
 import { decodeLook, readLook, writeLook } from './share';
 import { USER, presetLook } from './presets';
-import { cleanupSettings } from './cleanup-ui';
+import { simplifySettings } from './simplify-ui';
 import { viewerFullscreen, screenshotButton, statusLine } from './stage-buttons';
 import { togglePopup } from './popup';
 import { buildVisualPanel, dockPanel, el, frameRate, isSkyFile, openSections, rememberOpen, rendererChoice, startPreset } from './visual-panel';
@@ -29,9 +29,7 @@ const viewer = new SplootViewer({
   mode: params.get('mode') === 'splat' ? 'splat' : 'sploot',
 });
 (window as unknown as { viewer: SplootViewer }).viewer = viewer;
-// Cleanup and simplify as scenes load (see cleanup-ui.ts); after they change
-// the splats, the panel (its rule shares) follows.
-const settings = cleanupSettings(viewer, params, () => panel.refresh());
+const settings = simplifySettings(viewer, params, () => panel.refresh());
 
 // The status line under the panel: a message, or the strokes drawn of the scene's splats (see stage-buttons.ts).
 const statusLineEl = statusLine(viewer, statusEl);
@@ -95,9 +93,8 @@ function buildAbout() {
 }
 
 buildAbout();
-// The panel's visual sections (see visual-panel.ts), with Cleanup &
-// simplify between Background and Rendering, and Stats at the end.
-let cleanup!: ReturnType<typeof settings.build>;
+// The panel's visual sections (see visual-panel.ts), with Simplify between Background and Rendering, and Stats at the end.
+let simplifyUI!: ReturnType<typeof settings.build>;
 const panel = buildVisualPanel({
   viewer,
   renderer,
@@ -107,8 +104,8 @@ const panel = buildVisualPanel({
   fps,
   preset: start.value,
   params,
-  afterBackground: (section) => { cleanup = settings.build(section('Cleanup & simplify', false, false)); },
-  look: { get: () => cleanup.get(), set: (l, prepared) => cleanup.set(l, prepared) },
+  afterBackground: (section) => { simplifyUI = settings.build(section('Simplify', false, false)); },
+  look: { get: () => simplifyUI.get(), set: (l, prepared) => simplifyUI.set(l, prepared) },
   onSplatsChanged: settings.drawStats,
   // A settings file carries the Camera menu's settings too (see camera-ui.ts).
   settings: { get: () => ({ camera: cameraUI.getSettings() }), apply: (st) => cameraUI.applySettings(st.camera) },

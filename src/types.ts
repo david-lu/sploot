@@ -26,8 +26,7 @@ export interface SplatData {
   /**
    * How many splats at the end are the scene's environment: the sky and far
    * surroundings a streamed SOG ships apart from its levels of detail
-   * (`environment` in `lod-meta.json`). Cleanup always draws them in the
-   * back layer.
+   * (`environment` in `lod-meta.json`). These splats draw in the back layer.
    */
   environment?: number;
 }

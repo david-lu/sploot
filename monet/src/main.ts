@@ -7,7 +7,7 @@ import { requestWebGPU, CAST_SHADOW_BLENDS, type CastShadowBlend, type ColorEffe
 import { buildVisualPanel, dockPanel, el, frameRate, isSkyFile, openSections, rememberOpen, rendererChoice, startPreset } from '../../demo/visual-panel';
 import { sceneSession } from '../../demo/scene-session';
 import { sampleScenes } from '../../demo/scenes';
-import { cleanupSettings } from '../../demo/cleanup-ui';
+import { simplifySettings } from '../../demo/simplify-ui';
 import { viewerFullscreen, screenshotButton, statusLine } from '../../demo/stage-buttons';
 import { stackPanels } from './panel-stack';
 import { percent, scrubNumber } from '../../demo/scrub-number';
@@ -77,10 +77,8 @@ viewer.loadCharacter().catch((e) => console.error("monet: couldn't load Fey", e)
 // --- The dock at the right: its panels stacked (see panel-stack.ts). The
 // style: the sploot demo's panel of visual settings (see demo/visual-panel.ts),
 // the same sections doing the same; and the character's own.
-// Cleanup and simplify as scenes load, as in the demo; after they change the
-// splats, the panel's rule shares follow (and the collision's built again).
-const settings = cleanupSettings(viewer, params, () => panel.refresh());
-let cleanup!: ReturnType<typeof settings.build>;
+const settings = simplifySettings(viewer, params, () => panel.refresh());
+let simplifyUI!: ReturnType<typeof settings.build>;
 const panel = buildVisualPanel({
   viewer,
   renderer,
@@ -90,9 +88,9 @@ const panel = buildVisualPanel({
   fps: frameRate(viewer, $('stage'), () => [{ name: 'character (animation, bones)', ms: viewer.characterMs }]),
   preset: start.value,
   params,
-  // The demo's Cleanup & simplify, between Background and Rendering (see cleanup-ui.ts).
-  afterBackground: (section) => { cleanup = settings.build(section('Cleanup & simplify', false, false)); },
-  look: { get: () => cleanup.get(), set: (l, prepared) => cleanup.set(l, prepared) },
+  // The demo's Simplify, between Background and Rendering (see simplify-ui.ts).
+  afterBackground: (section) => { simplifyUI = settings.build(section('Simplify', false, false)); },
+  look: { get: () => simplifyUI.get(), set: (l, prepared) => simplifyUI.set(l, prepared) },
   onSplatsChanged: () => settings.drawStats(),
   // A settings file (Export settings) carries hers and the physics' too, as a
   // link does. They're read as the page starts, so a file that changes them

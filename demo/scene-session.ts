@@ -1,6 +1,6 @@
 import type { OrbitState, SplootViewer } from '../src';
 import { applyViewParam, viewParam } from './camera-ui';
-import { processingOptions, type cleanupSettings } from './cleanup-ui';
+import { simplifyOptions, type simplifySettings } from './simplify-ui';
 import { openSource, sourceName, type Source } from './open-scene';
 import { defaultLook } from './presets';
 import { scenePicker, type SceneInfo, type Level } from './scene-picker';
@@ -20,7 +20,7 @@ type Scene = {
 interface Options {
   viewer: SplootViewer;
   panel: ReturnType<typeof buildVisualPanel>;
-  settings: ReturnType<typeof cleanupSettings>;
+  settings: ReturnType<typeof simplifySettings>;
   scenes: SceneInfo[];
   reloadOnFlip?: boolean;
   view?: () => 'first' | 'third';
@@ -104,9 +104,8 @@ export function sceneSession(options: Options) {
       signal.throwIfAborted();
       const before = panel.getLook();
       const staged = look ? merge(defaultLook, look.look) : before;
-      const processing = processingOptions(staged);
       await viewer.load(source.src, {
-        ...processing, fit: false, up: down ? [0, -1, 0] : [0, 1, 0], signal,
+        simplify: simplifyOptions(staged.simplify), fit: false, up: down ? [0, -1, 0] : [0, 1, 0], signal,
         lod(counts, suggested, environment) {
           const max = viewer.gpuMaxSplats - environment;
           const requested = scene.lod ?? initial?.lod ?? -1;
@@ -135,10 +134,8 @@ export function sceneSession(options: Options) {
       picker.setLevels(scene.levels, scene.lod ?? 0, i => select(selection, undefined, { ...scene, lod: i }, false));
       if (look) {
         // Live edits made during preparation also updated the pending viewer request.
-        const current = panel.getLook();
-        for (const key of ['cleanup', 'simplify'] as const) {
-          if (JSON.stringify(before[key]) !== JSON.stringify(current[key])) Object.assign(staged, { [key]: current[key] });
-        }
+        const { simplify } = panel.getLook();
+        if (JSON.stringify(before.simplify) !== JSON.stringify(simplify)) staged.simplify = simplify;
         panel.applyShareState({ ...look, look: staged }, true);
       }
       if (fit) {

@@ -4,7 +4,7 @@
  * Animate, Volumetric, Background and Rendering sections, with your saved
  * presets and what a share link carries of them. The page gives it the
  * viewer and where things go, and hooks for what is only its own: the demo's
- * Cleanup & simplify section (which goes between Background and Rendering,
+ * Simplify section (which goes between Background and Rendering,
  * and is part of a preset's look) and its Stats.
  */
 import {
@@ -106,9 +106,9 @@ export interface VisualPanelOptions {
   preset: string;
   /** The page's URL parameters: ?scale=, ?sort=, Rendering's switches (?occlusion=0 / 1…) and ?sky=. */
   params: URLSearchParams;
-  /** Makes the page's own sections between Background and Rendering (the demo's Cleanup & simplify). */
+  /** Makes the page's own sections between Background and Rendering (the demo's Simplify). */
   afterBackground?: (section: Section) => void;
-  /** The rest of a preset's look, beyond Animate, if the page has it (the demo's Cleanup & simplify); else the defaults. */
+  /** The rest of a preset's look, beyond Animate, if the page has it (the demo's Simplify); else the defaults. */
   look?: { get(): Omit<Look, 'animation'>; set(l: Look, prepared?: boolean): void };
   /** After the scene's own sky was shown or hidden, which changes the splats drawn (the demo's Stats). */
   onSplatsChanged?: () => void;
@@ -595,7 +595,7 @@ export function buildVisualPanel(o: VisualPanelOptions) {
       el('label', { textContent: 'Merge distance' }), detailAt.el)),
     help(el('div', { className: 'row', title: 'How gradually it changes over: the width of the cross-fade, as a share of the switch distance. Over it the near splats fade out as the coarse ones fade in, both fully there at the switch distance, so there\'s no hard edge or see-through band.' },
       el('label', { textContent: 'Blend' }), detailBand.el)),
-    help(el('div', { className: 'row', title: 'How coarse the far copy is: the scene merged into fewer, bigger splats, as Cleanup & simplify\'s Merge splats does. Higher: fewer splats far off (faster), blotchier there. Changing it makes the copy again.' },
+    help(el('div', { className: 'row', title: 'Controls how much detail to merge in the distant copy. Higher values draw fewer, larger splats and can make distant surfaces look blotchy. Changing this rebuilds the copy.' },
       el('label', { textContent: 'Merge amount' }), detailCoarse.el)),
     detailNote,
   );
@@ -679,10 +679,10 @@ export function buildVisualPanel(o: VisualPanelOptions) {
   section('Merge distant splats', false, false).append(...detailRowsAll);
 
   // A preset's look beyond the brush (see Look): Animate, and the page's
-  // own part (the demo's Cleanup & simplify), or the defaults for that.
+  // own part (the demo's Simplify), or the defaults for that.
   const getLook = (): Look => ({
     animation: animOn.checked ? { ...anim } : null,
-    ...(o.look?.get() ?? { cleanup: defaultLook.cleanup, simplify: defaultLook.simplify }),
+    ...(o.look?.get() ?? { simplify: defaultLook.simplify }),
   });
   // Set them (and the panel).
   const setLook = (l: Look, prepared = false) => {

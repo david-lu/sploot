@@ -222,7 +222,7 @@ async function native(page, url) {
     const preview = document.body.appendChild(new Image());
     livePreview(preview, 'oil', {});
     const standalone = await loadSogUrl(url);
-    const loaded = await v.load(new URL('lod-meta.json', url).href, { cleanup: false });
+    const loaded = await v.load(new URL('lod-meta.json', url).href);
     const v1 = await loadSogUrl(new URL('v1/meta.json', url).href, { device: d });
     const v3 = await loadSogUrl(new URL('v3/meta.json', url).href, { device: d });
     const clamp = x => Math.max(0, Math.min(255, Math.round(x * 255)));
@@ -735,7 +735,7 @@ async function check(page, url) {
           scales: new Float32Array(21).fill(.002).fill(.12, 18),
           rotations: Float32Array.from({ length: 28 }, (_, i) => +(i % 4 === 0)),
           colors: Uint8Array.from({ length: 28 }, (_, i) => i >= 24 || i % 4 === 3 ? 255 : 0),
-        }, { fit: false, cleanup: { bleed: 0, floaters: 'keep' } });
+        }, { fit: false });
         const peak = async (yaw) => {
           test.controls.set({ yaw, distance: 4, target: [0, 0, 0] });
           const img = await pixels(test);

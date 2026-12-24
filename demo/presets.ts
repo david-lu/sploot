@@ -1,4 +1,4 @@
-import { defaultAnimation, defaultBrush, defaultCleanup, type AnimationOptions, type BrushSettings, type FloaterMethod } from '../src';
+import { defaultAnimation, defaultBrush, type AnimationOptions, type BrushSettings } from '../src';
 
 const KEY = 'sploot.presets';
 /** Your presets' values in the preset menu (and the `preset` URL parameter) start with this. */
@@ -19,15 +19,12 @@ function migrate(v: unknown): void {
 }
 
 /**
- * The rest of a preset's look, kept by the demo: the Animate and Cleanup &
- * simplify sections (the brush, its effects and volumetric are in the brush
+ * The rest of a preset's look, kept by the demo: the Animate and Simplify sections (the brush, its effects and volumetric are in the brush
  * settings). Not the Camera, Background or Rendering sections.
  */
 export interface Look {
   /** Null: off. */
   animation: AnimationOptions | null;
-  cleanup: { on: boolean; bleed: number; floaters: 'keep' | 'background' | 'remove'; floaterMethod: FloaterMethod;
-    floaterSize: number; floaterSupport: number; floaterStd: number; floaterRadius: number; floaterDensity: number };
   simplify: { merge: boolean; amount: number; colorTolerance: number; smooth: boolean; smoothColor: number; smoothTolerance: number };
 }
 
@@ -35,11 +32,6 @@ export interface Look {
 export const defaultLook: Look = {
   // Keep large sky strokes as steady as small ones in both demos.
   animation: { ...defaultAnimation, turnBy: 'screen', sizeBy: 'screen' },
-  cleanup: {
-    on: true, bleed: 0.5, floaters: 'remove', floaterMethod: defaultCleanup.floaterMethod,
-    floaterSize: defaultCleanup.floaterSize, floaterSupport: defaultCleanup.floaterSupport, floaterStd: defaultCleanup.floaterStd,
-    floaterRadius: defaultCleanup.floaterRadius, floaterDensity: defaultCleanup.floaterDensity,
-  },
   simplify: { merge: false, amount: 0.5, colorTolerance: 0.15, smooth: false, smoothColor: 0.5, smoothTolerance: 0.15 },
 };
 
@@ -93,7 +85,6 @@ export function presetLook(value: string): Look {
   const d = defaultLook;
   return {
     animation: l?.animation === undefined ? d.animation : l.animation,
-    cleanup: { ...d.cleanup, ...l?.cleanup },
     simplify: { ...d.simplify, ...l?.simplify },
   };
 }
