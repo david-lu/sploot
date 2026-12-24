@@ -268,8 +268,8 @@ export class SplootViewer {
   // One pending replacement. Edits can rebuild the visible scene while it loads.
   private pending?: LoadOptions;
   private sceneAbort?: AbortController;
-  private processing = new AbortController();
-  private revision = 0;
+  private pendingBuild?: AbortController;
+  private activeEdit?: AbortController;
   private simplifyStatsValue: SimplifyStats | null = null;
   private simplifyOpt: Partial<SimplifyOptions> | number = 0;
   /** Drawing a snapshot (see `snapshot`): overlays drawn in `afterDraw` leave it out. */
@@ -456,7 +456,9 @@ export class SplootViewer {
     if (on === this.envShown) return;
     this.envShown = on;
     if (this.environmentCount) await this.rebuild();
-    else if (this.pending) this.retireProcessing();
+    // Only the replacement can have an environment. An edit to the
+    // visible scene must survive if that replacement never arrives.
+    else this.pendingBuild?.abort();
   }
 
   /** Result of the last simplify pass, or null if it was off. */
@@ -509,14 +511,15 @@ export class SplootViewer {
       // If the user edited processing settings mid-build, prepare the latest
       // settings from the decoded data without fetching the scene again.
       for (;;) {
-        const revision = this.revision;
-        const job = AbortSignal.any([signal, this.processing.signal]);
+        const build = this.pendingBuild = new AbortController();
+        const job = AbortSignal.any([signal, build.signal]);
         const prepared = await this.prepare(raw, request.simplify, job).catch(error => {
-          if (revision === this.revision) throw error;
+          if (!build.signal.aborted) throw error;
           return null;
         });
         check();
-        if (!prepared || revision !== this.revision) continue;
+        if (!prepared || build.signal.aborted) continue;
+        this.pendingBuild = undefined;
         this.commit(prepared, request);
         if (request.fit !== false) this.fit();
         return raw;
@@ -524,6 +527,7 @@ export class SplootViewer {
     } finally {
       if (this.pending === request) {
         this.pending = undefined;
+        this.pendingBuild = undefined;
         this.sceneAbort = undefined;
       }
     }
@@ -602,20 +606,26 @@ export class SplootViewer {
   }
 
   private retireProcessing() {
-    this.revision++;
-    this.processing.abort();
-    this.processing = new AbortController();
+    this.pendingBuild?.abort();
+    this.activeEdit?.abort();
   }
 
   private async rebuild() {
     this.retireProcessing();
     if (!this.raw || this.disposed) return;
-    const signal = this.processing.signal;
+    const edit = this.activeEdit = new AbortController();
+    const { signal } = edit;
     try {
+      // A preset can change simplification and distance detail in the same
+      // turn. Let the last edit win before cloning the scene into a worker.
+      await Promise.resolve();
+      if (signal.aborted) return;
       const prepared = await this.prepare(this.raw, this.simplifyOpt, signal);
       if (!signal.aborted) this.commit(prepared);
     } catch (error) {
       if (!signal.aborted) throw error;
+    } finally {
+      if (this.activeEdit === edit) this.activeEdit = undefined;
     }
   }
 
@@ -1510,7 +1520,7 @@ export class SplootViewer {
     this.disposed = true;
     this.sceneAbort?.abort();
     this.skyAbort?.abort();
-    this.processing.abort();
+    this.retireProcessing();
     this.canvas.removeEventListener('webglcontextlost', this.loseContext);
     this.canvas.removeEventListener('webglcontextrestored', this.restoreContext);
     this.skyImage?.image?.close();
