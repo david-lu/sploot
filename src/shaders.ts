@@ -414,6 +414,7 @@ float blurKeep(vec2 size, float b) {
 void emit(vec4 clip, vec2 alongPx, vec2 acrossPx, vec4 color, vec3 tint, int style, vec2 size, float bend) {
   vec2 k = 2.0 / uViewport;
   vec2 centre = clip.xy / clip.w;
+  vec2 restAlong = alongPx;
   // Animation: every step, each stroke is redrawn a little differently, like
   // hand-drawn frames. Each change is uniformly random between minus and plus
   // its setting, new every step and always from the stroke's own pose (so
@@ -458,9 +459,9 @@ void emit(vec4 clip, vec2 alongPx, vec2 acrossPx, vec4 color, vec3 tint, int sty
     }
   }
   if (any(greaterThan(gShape.xyz, vec3(0.0)))) {
-    // An ellipse has no preferred end. Mix unit directions on the shorter
-    // turn and radii separately so opposite axes never cancel each other.
-    vec2 target = dot(alongPx, gMajor) < 0.0 ? -gMajor : gMajor;
+    // Choose the nearer end of the ellipse from the resting stroke.
+    // Using the animated axis here flips the tip whenever it crosses 90°.
+    vec2 target = dot(restAlong, gMajor) < 0.0 ? -gMajor : gMajor;
     vec2 dir = normalize(mix(alongPx * (2.0 / size.x), target, gShape.z));
     size = mix(size, 2.0 * gRadii, gShape.xy);
     alongPx = dir * (0.5 * size.x);

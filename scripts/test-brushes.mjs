@@ -364,7 +364,7 @@ try {
 
   // Read the actual projected tip at the same animation step, varying the
   // camera distance and render resolution independently. Use CSS pixels.
-  const jitter = await page.evaluate(async () => {
+  const { jitter, turns } = await page.evaluate(async () => {
     const { SplootViewer, parseSplat } = await import('/src/index.ts');
     const canvas = document.body.appendChild(document.createElement('canvas'));
     canvas.style.cssText = 'width:256px;height:128px';
@@ -374,10 +374,10 @@ try {
     new Uint8Array(data).set([100, 175, 235, 255, 255, 128, 128, 128], 24);
     await v.setSplats(parseSplat(data), { fit: false });
     const gl = v.renderer.gl;
-    function tip(settings) {
+    function tip(settings, time = 1400) {
       v.setAnimation(null);
       if (settings) v.setAnimation({ turn: 0, movePx: 0, size: 0, curve: 0, hue: 0, saturation: 0, ...settings });
-      v.draw(1400, true);
+      v.draw(time, true);
       const raw = new Uint32Array(4);
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, v.renderer.fbo);
       gl.readBuffer(gl.COLOR_ATTACHMENT0);
@@ -396,10 +396,24 @@ try {
         return Math.hypot(tx - x, ty - y);
       });
     }
-    const result = [measure(1, 1), measure(10, 1), measure(1, 0.5)];
+    const jitter = [measure(1, 1), measure(10, 1), measure(1, 0.5)];
+    // A near-perpendicular oil tip can cross 90° with just 0.4 px of
+    // animation. Match the Gaussian angle but keep a custom brush width.
+    const turns = [1, 0.5].map(amount => {
+      v.setBrush({ shape: 'oil', tip: {
+        angle: 89.99, angleLock: 1, angleJitter: 0, sizeJitter: 0, sampleShape: 1,
+        sampleShapeParts: { width: { amount: 0.183 }, angle: { amount } },
+      } });
+      const [x, y] = tip(null);
+      return [{ turnBy: 'screen', turnPx: 0.4 }, { turn: 1 }].map(settings =>
+        Math.max(...[0, 200, 400, 600].map(time => {
+          const [tx, ty] = tip(settings, time);
+          return Math.abs(Math.atan2(x * ty - y * tx, x * tx + y * ty)) * 180 / Math.PI;
+        })));
+    });
     v.dispose();
     canvas.remove();
-    return result;
+    return { jitter, turns };
   });
   const [near, far, reduced] = jitter;
   for (let i = 0; i < 3; i++) {
@@ -407,6 +421,9 @@ try {
     assert.ok(near[i + 3] > 7 * far[i + 3] && far[i + 3] > 0, JSON.stringify(jitter));
   }
   assert.equal(near[4], near[6]);
+  const [locked, partial] = turns;
+  assert.deepEqual(locked, [0, 0], 'A Gaussian-aligned tip must keep its direction across animation steps');
+  assert.ok(partial.every(angle => angle > 0 && angle < 1), JSON.stringify(partial));
 
   // Measure coverage on a white background. Catch a missed GPU upload,
   // wrong mask polarity, stale texture slots and snapshot races.
