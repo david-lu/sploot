@@ -2088,7 +2088,9 @@ function markWalrus() {
   const edge = Math.max(Math.abs(dx) / Math.max(1, halfW - 46), Math.abs(dy) / Math.max(1, halfH - 85));
   const scale = Math.max(edge, -pin.z, 0.001);
   companion.style.transform = `translate(${halfW + dx / scale}px, ${halfH + dy / scale}px)`;
-  pointer.style.transform = edge > -pin.z ? `rotate(${Math.atan2(-dx, dy)}rad)` : '';
+  const offscreen = edge > -pin.z;
+  companion.classList.toggle('above', offscreen && dy < -0.25 * Math.abs(dx));
+  pointer.style.transform = offscreen ? `rotate(${Math.atan2(-dx, dy)}rad)` : '';
   setReadout(metres, d < 4.3 ? '' : d < 1000 ? Math.round(d) + ' m' : (d / 1000).toFixed(1) + ' km');
 }
 

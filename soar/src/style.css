@@ -63,19 +63,24 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #9cc8ea; fon
 /* (The picture and what's laid over it keep to the left of the options' panel: see panel.css for --panel-w.) */
 #app { position: fixed; inset: 0 var(--panel-w, 0px) 0 0; }
 #app canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+/* The sign and its pointer are hand-painted PNGs, drawn at four times this size. */
 #walrus-marker {
-  position: absolute; z-index: 1; width: 36px; height: 36px; left: -18px; top: -18px;
-  pointer-events: none; filter: drop-shadow(0 1px 2px #111b28b3);
+  position: absolute; z-index: 1; width: 40px; height: 46px; left: -20px; top: -23px;
+  pointer-events: none; background: url(./walrus-marker.png) center / contain no-repeat;
+  filter: drop-shadow(0 1px 1px #241a20bf);
 }
-#walrus-marker i { position: absolute; inset: -10px; }
+#walrus-marker i { position: absolute; inset: -12px 0; }
 #walrus-marker i::after {
-  content: ''; position: absolute; bottom: 0; left: 22px;
-  border-top: 7px solid #ffd895; border-inline: 6px solid transparent;
+  content: ''; position: absolute; bottom: 0; left: 50%; translate: -50% 0; width: 14px; height: 12px;
+  background: url(./walrus-pointer.png) center / contain no-repeat;
 }
 #walrus-marker span {
-  position: absolute; left: 50%; bottom: 47px; transform: translateX(-50%); padding: 1px 6px;
-  font-size: 12px; font-weight: bold; white-space: nowrap; background: #192435db; border-radius: 4px; color: #fff4d9;
+  position: absolute; left: 50%; bottom: 100%; translate: -50% 0;
+  font: bold 15px/1.1 Georgia, serif; font-variant-numeric: tabular-nums; white-space: nowrap;
+  color: #f7ecd2; -webkit-text-stroke: 2.5px #241a20; paint-order: stroke fill;
 }
+/* Keep the range clear of a pointer that's turned upwards. */
+#walrus-marker.above span { top: 100%; bottom: auto; }
 #walrus-marker span:empty { display: none; }
 #game-controls {
   position: fixed; bottom: 12px; left: 12px; right: calc(var(--panel-w, 0px) + 12px);
