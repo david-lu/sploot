@@ -1,3 +1,4 @@
+import { GRAVITY } from '../../monet/src/locomotion';
 import { HERO_HEIGHT } from './figureSize';
 import { blocked, crossesBlock } from './npcs';
 import { fixedBelow, type Vec3, type World } from './world';
@@ -54,6 +55,19 @@ const LANES = [0, 0.06, -0.06, 0.12, -0.12, 0.2, -0.2, 0.3, -0.3, 0.42, -0.42];
 // Aim for a 3 m/s sink. Charge one second in flight as much as one second
 // accelerating at 5 m/s², so a long detour doesn't win just by being slow.
 export const LAND_SINK = 3, TIME_COST = 5 ** 2;
+/** The most the flare can lift her and the most the guide pushes her down onto a roof (m/s²). */
+export const CUSHION_MAX = 2.5 * GRAVITY, SETTLE_MAX = 2 * GRAVITY;
+/** Average sink of an unhurried descent (m/s). */
+const EASY_SINK = 13;
+
+/** Whether she can lose this height in t seconds and still touch down at
+ * LAND_SINK. The descent is a cubic in time, so its hardest push down is
+ * at the start and its hardest flare at the end. */
+export function canDescend(t: number, height: number, sink: number) {
+  const mean = height / t;
+  return 6 * mean - 4 * sink - 2 * LAND_SINK <= SETTLE_MAX * t
+    && 6 * mean - 2 * sink - 4 * LAND_SINK <= CUSHION_MAX * t;
+}
 /** Leave enough time to fold and stop in the first room. */
 export const ENTRY_SPEED = 13, ENTRY_BRAKE = 12;
 
@@ -185,6 +199,15 @@ export function findLanding(world: World, p: Vec3, v: Vec3, drag: number, predic
   if (speed < 3 || v[1] > 3) return null;
   const interior = windowLanding(world, p, v, drag, predict);
   if (interior) return interior;
+  // Keep to an easy descent whenever one is in reach. Too high or too
+  // late for that, plunge and flare as hard as the suit allows.
+  const easy = (t: number, height: number) => height <= EASY_SINK * t;
+  return roofLanding(world, p, v, drag, predict, easy)
+    ?? roofLanding(world, p, v, drag, predict, (t, height) => !easy(t, height) && canDescend(t, height, -v[1]));
+}
+
+function roofLanding(world: World, p: Vec3, v: Vec3, drag: number, predict: Predict, inReach: (t: number, height: number) => boolean) {
+  const speed = Math.hypot(v[0], v[2]);
   const candidates: Candidate[] = [], top = p[1] - FLIGHT_CONTACT;
   for (const lane of LANES) {
     const dx = (v[0] + lane * v[2]) / speed, dz = (v[2] - lane * v[0]) / speed;
@@ -199,7 +222,7 @@ export function findLanding(world: World, p: Vec3, v: Vec3, drag: number, predic
       const ceiling = lane === 0 && v[1] >= -4 && t >= 1 ? p[1] + LEDGE : top;
       const y = fixedBelow(world, x, ceiling, z);
       const height = top - y;
-      if (y <= (world.bottom ?? -Infinity) || height > 13 * t) { last = -Infinity; continue; }
+      if (y <= (world.bottom ?? -Infinity) || !inReach(t, height)) { last = -Infinity; continue; }
       const model = (time: number) => approachCost(time, height, -v[1], speed, lane, drag);
       const end = model(t);
       const entry = Math.abs(last - y) >= 0.1;

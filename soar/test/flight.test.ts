@@ -699,6 +699,37 @@ describe('the auto-lander (Space held, coming in)', () => {
     expect(f.mode).toBe('ground');
   });
 
+  it('plunges onto a roof she is too high for and still flares to a soft touchdown', () => {
+    // Each is higher than an easy descent can lose before the roof ends.
+    for (const [height, back, depth] of [[50, 116, 20], [60, 116, 30], [40, 90, 30], [50, 90, 40], [70, 116, 40], [70, 150, 20]]) {
+      const w: World = { ...empty, bottom: -90, blocks: [{ kind: 'platform', min: [-30, 90, 0], max: [30, 100, depth] }] };
+      const f = come(w, [0, 100 + height, -back], [0, -14, 58]);
+      expect(f.mode).toBe('ground');
+      expect(f.pos[2]).toBeGreaterThan(0);
+      expect(f.pos[2]).toBeLessThan(depth);
+      expect(f.landing).toBe('run');
+      expect(f.landDrop).toBeLessThan(6);
+    }
+  });
+
+  it('keeps the brake open through a timed descent, never outrunning the plan', () => {
+    const w: World = { ...empty, bottom: -90, blocks: [{ kind: 'platform', min: [-30, 90, 0], max: [30, 100, 60] }] };
+    const f = flying(w, [0, 160, -116], [0, -14, 58]);
+    run(f, 0.6, space());
+    expect(f.landingMarker).not.toBeNull();
+    // The guide times the descent by quadratic drag with the brake open.
+    const drag = 0.0045 * (0.07 + 1.3), from = Math.hypot(f.vel[0], f.vel[2]);
+    let fastest = -Infinity, t = 0;
+    run(f, 8, keys({ brake: true }), g => {
+      t += DT;
+      if (g.mode === 'flying') fastest = Math.max(fastest, Math.hypot(g.vel[0], g.vel[2]) - from / (1 + drag * from * t));
+      return g.mode !== 'flying';
+    });
+    expect(fastest).toBeLessThan(0.5);
+    expect(f.mode).toBe('ground');
+    expect(f.landDrop).toBeLessThan(4);
+  });
+
   it('does not steer to an unreachable roof or hold the target after release', () => {
     const roof: World = { ...empty, bottom: -90, blocks: [
       { kind: 'platform', min: [8, 90, 55], max: [30, 100, 104] },

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { approachCost, findLanding, FLIGHT_CONTACT } from '../src/landingGuide';
-import { type Vec3 } from '../src/world';
+import { approachCost, canDescend, CUSHION_MAX, findLanding, FLIGHT_CONTACT, LAND_SINK, SETTLE_MAX } from '../src/landingGuide';
+import { type Vec3, type World } from '../src/world';
 import { empty } from './helpers';
 
 describe('choosing a braked approach', () => {
@@ -37,5 +37,44 @@ describe('choosing a braked approach', () => {
     });
     expect(best?.contact).toEqual(tried[1]);
     expect(best?.cost).toBe(1);
+  });
+
+  it('limits a descent by the push down at its start and the flare at its end', () => {
+    // The cubic through both heights and sinks. Positive acceleration is up.
+    const ends = (t: number, fall: number, from: number) => {
+      const mean = -fall / t;
+      return [(6 * mean + 4 * from + 2 * LAND_SINK) / t, (-6 * mean - 2 * from - 4 * LAND_SINK) / t];
+    };
+    for (const [t, from] of [[1.5, 14], [3, 14], [4, 6], [4, 20]]) {
+      let lo = 0, hi = 400;
+      for (let i = 0; i < 40; i++) {
+        const mid = (lo + hi) / 2;
+        if (canDescend(t, mid, from)) lo = mid;
+        else hi = mid;
+      }
+      const [start, end] = ends(t, lo, from);
+      expect(start).toBeGreaterThan(-SETTLE_MAX - 1e-6);
+      expect(end).toBeLessThan(CUSHION_MAX + 1e-6);
+      expect(Math.min(start + SETTLE_MAX, CUSHION_MAX - end)).toBeLessThan(1e-6);
+    }
+    expect(canDescend(4, 52, 14)).toBe(true);
+    expect(canDescend(4, 85, 14)).toBe(true);
+    expect(canDescend(4, 110, 14)).toBe(false);
+    expect(canDescend(1, 30, 14)).toBe(false);
+  });
+
+  it('plunges only when no easy descent is in reach', () => {
+    const roofs = (...tops: [number, number][]): World => ({ ...empty, bottom: -90, blocks: tops.map(([y, z]) => (
+      { kind: 'platform' as const, min: [-30, y - 10, z], max: [30, y, z + 30] })) });
+    const from: Vec3 = [0, 100, 0], glide: Vec3 = [0, -14, 58];
+    const any = (aim: Vec3) => ({ aim, contact: aim, lowest: 1, cost: 1 });
+    // 50 m down with three seconds to cover it.
+    const low = findLanding(roofs([50, 90]), from, glide, drag, any)!;
+    expect(low.contact[1]).toBe(50);
+    // The same roof, with a gentler one beyond it.
+    const both = findLanding(roofs([50, 90], [75, 125]), from, glide, drag, any)!;
+    expect(both.contact[1]).toBe(75);
+    // Out of reach even at the limits.
+    expect(findLanding(roofs([0, 40]), from, glide, drag, any)).toBeNull();
   });
 });

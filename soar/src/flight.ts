@@ -28,7 +28,15 @@ export { PHYSICS_STEP, SNEAK_SPEED };
 import { Inventory } from './inventory';
 import { CLIMB_TIME, LOWER_TIME, climbPosition, findLedge, lowerOverEdge, type Climb } from './ledge';
 import { continuesSlope, gripWall, WALL_LEAP, type WallClimb } from './wallClimb';
-import { type Approach, BODY_RADIUS, CLEAR, ENTRY_BRAKE, FLIGHT_CONTACT, FLIGHT_RADIUS, LAND_EVERY, LAND_LOOK, LAND_SINK, LEDGE, TIME_COST, clearFlight, clearRunout, entrySpeed, findLanding, roomToLand } from './landingGuide';
+import {
+  AIR_BRAKE, AOA_DIVE, AOA_FLARE, AOA_GLIDE, BANK_LEAD, BANK_LIMIT, BANK_MAX, BANK_RESPONSE, BODY_DRAG, BRAKE_DRAG,
+  BRAKE_RESPONSE, CAMBER_SPEED, DIVE_CAMBER, FLARE_CAMBER, K_AREA, K_PITCH, K_ROLL, K_SIDE, K_YAW, LEAN_LOAD, RECOVER_TIME,
+  SPIN_LAG, STICK, SUIT_OPENS, TORQUE_MAX, TUCK_RESPONSE, TURN_DAMP, TURN_RATE, TURN_SOFT, dragCoefficient, liftCoefficient,
+  steepness,
+} from './aero';
+export { RECOVER_TIME };
+import { FLIGHT_SIZE, FlightPath, packFlight } from './flightPath';
+import { type Approach, BODY_RADIUS, CLEAR, CUSHION_MAX, ENTRY_BRAKE, FLIGHT_CONTACT, FLIGHT_RADIUS, LAND_EVERY, LAND_LOOK, LAND_SINK, LEDGE, SETTLE_MAX, TIME_COST, clearFlight, clearRunout, entrySpeed, findLanding, roomToLand } from './landingGuide';
 import { Ragdoll, type RagName } from './ragdoll';
 import { Walrus } from './walrus';
 import { type Block, type Footing, type SurfaceHit, type Updraft, type Vec3, type World, blockBelow, fixedBelow, fixedFooting, floorBelow, hitBlock, movingBelow, streamAt, walkable } from './world';
@@ -82,22 +90,6 @@ const HEAD_RADIUS = 0.25;
 /** Footing tolerances (m) at a seam, on a step, and when catching a ledge on descent. */
 const SEAM = 0.12, FOOT_REACH = 0.3;
 
-// Aerodynamics, per unit mass: 0.5 · air density · wing area / mass.
-const K_AREA = 0.0045;
-const CL_SLOPE = 2.6; // per radian
-const CD0 = 0.07;
-const CD_INDUCED = 0.33;
-const AOA_DIVE = -0.36, AOA_GLIDE = 0.22, AOA_FLARE = 0.6;
-/** Extra lift coefficient from bowing the suit down or cupping it to pull up. */
-const DIVE_CAMBER = 1.2, FLARE_CAMBER = 1.8;
-/** Above this speed (m/s), the extra pitch rate from camber stops increasing. */
-const CAMBER_SPEED = 90;
-/** How fast (1/s) her pitch and bank commands follow the stick. */
-const STICK = 14, BANK_RESPONSE = 9;
-const BANK_MAX = 1.15;
-/** The air brake's extra drag coefficient. */
-const AIR_BRAKE = 1.3;
-const BRAKE_DRAG = K_AREA * (CD0 + AIR_BRAKE);
 /** Speeds relative to the landing surface (m/s). */
 const RUN_MIN_FORWARD = 3.5, ROLL_SPEED = 46, ROLL_DROP = 8;
 const PLANT_SPEED = 1.5, PLANT_DROP = 4.5;
@@ -280,30 +272,12 @@ const PIN_DISTANCE = 0.07, PIN_TIME = 2;
 const EXIT_ANGLES = [0, 1, -1, 2, -2, 3, -3, 4].map(turn => turn * Math.PI / 4);
 /** Seconds from contact (or the end of a tumble) to full control. A run-out remains steerable. */
 export const LANDING_TIME = { soft: 0.48, run: 0.23, roll: 0.62, brace: 0.38, fourpoint: 0.54, getup: 0.95 };
-/** How long she takes to come round in the air after a tumble (s): limbs gathered in, the suit spread again. */
-export const RECOVER_TIME = 1.8;
-/** How fast a full bank turns her, beyond the lift's turn (radians a second). */
-const TURN_RATE = 1.02;
-/** Share of the turn driven by the requested bank while her body rolls into it. */
-const BANK_LEAD = 0.35;
-/** How long that turn's rate takes to follow the bank (s): the momentum in a turn. */
-const SPIN_LAG = 0.12;
-/** The side force when she slips sideways through the air, per unit mass and (m/s)² and radian of slip: what makes her go where she points. */
-const K_SIDE = 0.03;
-/** Her attitude's stiffness (1/s²) in pitch (toward the angle of attack held), yaw (into the airflow) and roll (toward the bank held), and its damping (1/s). */
-const K_PITCH = 95, K_YAW = 55, K_ROLL = 75, TURN_DAMP = 13;
-/** The most the sideways load of a stream leans her (m/s² of it counted). */
-/** The most turning force on her (rad/s²; it saturates toward this), and the turning rate (rad/s) past which the air's resistance to it grows steeply. */
-const TORQUE_MAX = 60, TURN_SOFT = 5;
-const LEAN_LOAD = 1.2 * G;
-/** The steepest she'll bank, the keys and a stream's lean together. */
-const BANK_LIMIT = 1.3;
 /** The brake starts helping at LAND_FROM metres and has full authority at LAND_FULL.
  * Aim for LAND_SINK m/s at contact. Without a fixed target, allow more sink
- * per metre of height. Limit both the flare and the push down onto a roof. */
+ * per metre of height. The guide limits both the flare and the push down onto a roof. */
 export const LAND_FROM = 70;
-const LAND_FULL = 25, SINK_PER_M = 0.35, CUSHION = 30, CUSHION_MAX = 2.5 * G;
-const SETTLE = 10, SETTLE_MAX = 2 * G;
+const LAND_FULL = 25, SINK_PER_M = 0.35, CUSHION = 30;
+const SETTLE = 10;
 
 /** Total speed and downward speed in m/s. Check the impact before choosing a landing move. */
 export function landingFor(speed: number, drop: number): Exclude<Landing, 'getup'> | 'crash' {
@@ -329,6 +303,9 @@ function runoutSpeed(landing: Landing, roll: RollStyle, horizontal: number, indo
   return Math.min(horizontal, pace);
 }
 
+const WORLD_UP: Vec3 = [0, 1, 0];
+/** Seconds between solutions of her path ahead. */
+const PATH_EVERY = 0.125;
 const len = (v: Vec3) => Math.hypot(v[0], v[1], v[2]);
 const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const norm = (v: Vec3): Vec3 => { const l = len(v) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
@@ -451,6 +428,13 @@ export class Flyer {
   landingWarning: 'speed' | 'descent' | 'clearance' | null = null;
   /** The spot she's coming in on, once the auto-lander's found it on her path: held to while Space is. */
   private landingPlan: Approach | null = null;
+  /** The solver that reads her path ahead, made the first time it's wanted. */
+  private path?: FlightPath;
+  private nextPathScan = 0;
+  private pathFor = false;
+  /** Where the last solution came down, and how long from now. */
+  private pathSpot: Vec3 | null = null;
+  private pathIn = Infinity;
   /** Seconds to the frame. Keep the suit gathered until she plants inside. */
   get windowIn() {
     const via = this.landingPlan?.via;
@@ -1194,7 +1178,7 @@ export class Flyer {
 
   private updateSuit(dt: number) {
     this.recover = this.mode === 'flying' ? Math.max(0, this.recover - dt / RECOVER_TIME) : 0;
-    const opening = this.recover > 0 ? 6 * (1 - this.recover) ** 2 : this.walrusJump ? 12 : 6;
+    const opening = this.recover > 0 ? SUIT_OPENS * (1 - this.recover) ** 2 : this.walrusJump ? 12 : SUIT_OPENS;
     this.suit = ease(this.suit, this.mode === 'flying' ? 1 : 0, this.mode === 'flying' ? opening : this.mode === 'ground' || this.climbing ? 16 : 4, dt);
   }
 
@@ -1965,40 +1949,79 @@ export class Flyer {
     this.omega = [0, 0, 0]; this.spin = 0; this.lean = 0; this.bank = 0;
   }
 
+  /** Her flight as the state the equations of motion advance (flightPath.ts). */
+  flightState(out = new Float64Array(FLIGHT_SIZE)) {
+    return packFlight(out, this.pos, this.vel, this.bodyForward, this.bodyUp, this.omega,
+      this.aoa, this.pitch, this.lean, this.spin, this.tuck, this.airBrake, this.suit, this.recover);
+  }
+
   private clearLandingTarget() {
-    this.landAssist = this.guideBank = this.nextLandingScan = 0;
-    this.touchdown = null;
+    this.landAssist = this.guideBank = this.nextLandingScan = this.nextPathScan = 0;
+    this.touchdown = this.pathSpot = null;
     this.landingPlan = null;
     this.landHeight = this.landIn = Infinity;
     this.movingTarget = false;
   }
 
-  /** Predict the next surface on her current heading. The brake separately
+  /** Predict the next surface she meets with the controls held as they
+   * are, by integrating her equations of motion. The brake separately
    * searches for clear approaches to roofs and interior floors. */
-  private aimLanding(guided: boolean) {
-    const p = this.pos, v = this.vel, w = this.world, none = w.bottom ?? -Infinity;
-    this.touchdown = null; this.landHeight = this.landIn = Infinity;
-    this.movingTarget = false;
-    // (Looking down from above the higher end of each step along her path, so a steep path doesn't step through a
-    // roof between one look and the next.)
-    let was = p[1];
+  private aimLanding(guided: boolean, c: Controls, dt: number) {
+    const p = this.pos, w = this.world, none = w.bottom ?? -Infinity;
     // The brake uses a wider search for static roofs. Still predict moving
     // surfaces at the time of arrival, since we can't hold a point on them.
-    const project = !guided || (w.movingFloor && p[1] + LEDGE >= w.movingFloor.minHeight);
-    for (let t = LAND_EVERY; project && t <= LAND_LOOK; t += LAND_EVERY) {
-      const x = p[0] + v[0] * t, y = p[1] + v[1] * t, z = p[2] + v[2] * t, top = Math.max(y, was) + LEDGE;
-      was = y;
-      const fixed = fixedBelow(w, x, top, z);
-      const skin = movingBelow(w, x, top, z, t);
-      const fl = skin ? Math.max(fixed, skin.point[1]) : fixed;
-      if (fl >= top - 0.05) break;
-      if (fl > y - FLIGHT_CONTACT) {
-        this.movingTarget = fl > fixed;
-        if (guided && !this.movingTarget) break;
-        if (fl > none) { this.touchdown = [x, fl, z]; this.landHeight = p[1] - fl; this.landIn = t; }
-        return;
+    const project = !guided || !!(w.movingFloor && p[1] + LEDGE >= w.movingFloor.minHeight);
+    // Her path changes little in an eighth of a second. Between solutions,
+    // count down to the same point. A moving surface is followed every step.
+    this.nextPathScan = project && this.pathFor === guided ? this.nextPathScan - dt : 0;
+    if (this.nextPathScan > 0 && this.pathSpot && !this.movingTarget) {
+      this.touchdown = this.pathSpot;
+      this.landHeight = p[1] - this.pathSpot[1];
+      this.landIn = this.pathIn = Math.max(0, this.pathIn - dt);
+      return;
+    }
+    const following = this.movingTarget;
+    this.touchdown = null; this.landHeight = this.landIn = Infinity;
+    this.movingTarget = false;
+    if (project && (this.nextPathScan <= 0 || following)) {
+      this.nextPathScan = PATH_EVERY; this.pathFor = guided; this.pathSpot = null;
+      const path = this.path ??= new FlightPath(w);
+      const pull = -c.moveForward;
+      path.held.right = c.moveRight;
+      path.held.pull = pull * (pull > 0 ? this.flareStrength : this.diveStrength) * (c.finePitch ? 1 / 3 : 1);
+      path.held.brake = guided;
+      path.held.tuck = c.shift && this.tuckArmed;
+      path.held.up = c.steer ? c.steer[1] : WORLD_UP;
+      const solver = path.solver.start(0, this.flightState(path.state));
+      // The floor under a point of the path, looking down from above the
+      // higher end of its step, so a steep path can't step through a roof.
+      let top = p[1] + LEDGE, fixed = -Infinity;
+      const floor = (t: number, y: Float64Array) => {
+        fixed = fixedBelow(w, y[0], top, y[2]);
+        const skin = movingBelow(w, y[0], top, y[2], t);
+        return skin ? Math.max(fixed, skin.point[1]) : fixed;
+      };
+      const clearance = (t: number, y: Float64Array) => y[1] - floor(t, y) - FLIGHT_CONTACT;
+      let was = p[1];
+      while (solver.step(LAND_LOOK)) {
+        const y = solver.y;
+        top = Math.max(y[1], was) + LEDGE;
+        was = y[1];
+        const fl = floor(solver.t, y);
+        if (fl >= top - 0.05) break;
+        if (fl > y[1] - FLIGHT_CONTACT) {
+          const t = solver.crossing(clearance, path.contact, 1e-3);
+          const at = floor(t, path.contact);
+          this.movingTarget = at > fixed;
+          if (guided && !this.movingTarget) break;
+          if (at > none) {
+            this.touchdown = this.pathSpot = [path.contact[0], at, path.contact[2]];
+            this.landHeight = p[1] - at; this.landIn = this.pathIn = t;
+          }
+          return;
+        }
+        if (hitBlock(w, y[0], y[1], y[2], FLIGHT_RADIUS)) break;
       }
-      if (hitBlock(w, x, y, z, FLIGHT_RADIUS)) break;
     }
     const fl = floorBelow(w, p[0], p[1], p[2]);
     if (fl > none) this.landHeight = p[1] - fl;
@@ -2013,7 +2036,7 @@ export class Flyer {
     // while Space is held: let go and she's flying as before.
     if (!c.brake || c.jump) this.brakeArmed = true;
     const braking = !!(c.brakeTrigger || (c.brake && this.brakeArmed));
-    this.aimLanding(braking);
+    this.aimLanding(braking, c, dt);
     const hs0 = Math.hypot(v[0], v[2]), drop0 = -v[1];
     // Ignore the last trace of camera easing. Deliberate steering hands
     // control back to the player and cancels the old prediction at once.
@@ -2151,7 +2174,7 @@ export class Flyer {
     // The pilot: the angle of attack and the bank held ease toward the keys.
     // Left alone in a steep dive (just jumped, say), she pulls out by herself.
     const s = Math.max(len(v), 0.5);
-    const steep = Math.max(0, -v[1] / s - 0.45) / 0.55;
+    const steep = steepness(-v[1], s);
     const glide = AOA_GLIDE + (AOA_FLARE - AOA_GLIDE) * steep;
     // Flatten the suit as she approaches vertical so a held dive keeps its heading.
     const dive = AOA_DIVE * (1 - steep);
@@ -2181,8 +2204,8 @@ export class Flyer {
     this.pitch = ease(this.pitch, pitch, STICK, dt);
     // (Shift still held from a sprint off the edge doesn't tuck as the suit opens.)
     if (!c.shift) this.tuckArmed = true;
-    this.tuck = ease(this.tuck, c.shift && this.tuckArmed ? 1 : 0, 4, dt);
-    this.airBrake = ease(this.airBrake, braking ? 1 : 0, 5, dt);
+    this.tuck = ease(this.tuck, c.shift && this.tuckArmed ? 1 : 0, TUCK_RESPONSE, dt);
+    this.airBrake = ease(this.airBrake, braking ? 1 : 0, BRAKE_RESPONSE, dt);
 
     // How she meets the air (still air: the airflow is her own motion): the
     // angle of attack is how far it comes from under her, the slip how far
@@ -2198,16 +2221,17 @@ export class Flyer {
     // area shrinks as it opens and as she tucks; past the stall the lift
     // falls away and she's a flat plate.
     const open = this.suit * (1 - 0.55 * this.tuck);
-    const aa = Math.abs(alpha);
     const facing = Math.max(0, Math.cos(alpha));
-    const cl = Math.sign(alpha) * (aa < 0.6 ? CL_SLOPE * aa : Math.max(0.4, CL_SLOPE * 0.6 - (aa - 0.6) * 3)) * facing;
+    const cl = liftCoefficient(alpha);
     // (The air brake: everything spread flat into the wind, a lot more drag.)
     // (Landing and sinking faster than she's let, she eases the brake off: the speed's kept to flare with.)
-    const sinking = Math.min(1, Math.max(0, (want - v[1]) / 6));
-    const cd = CD0 * (1 - 0.4 * this.tuck) + CD_INDUCED * cl * cl + AIR_BRAKE * this.airBrake * (1 - 0.6 * la * sinking) + 1.1 * Math.max(0, Math.sin(alpha) ** 2 - Math.sin(0.6) ** 2);
+    // A timed descent is different. It sinks faster than its average for
+    // most of the way, and its arrival time assumes the brake stays open.
+    const sinking = approachTime ? 0 : Math.min(1, Math.max(0, (want - v[1]) / 6));
+    const cd = dragCoefficient(cl, alpha, this.tuck, AIR_BRAKE * this.airBrake * (1 - 0.6 * la * sinking));
     const q = K_AREA * open * s * s;
     // The body's own drag, falling before the suit's open.
-    const body = 0.0032 * s * s * (1 - this.suit);
+    const body = BODY_DRAG * s * s * (1 - this.suit);
     // The fabric bends before her whole body turns. Keep that lift independent
     // of trim so she can flare even at the top of the automatic pullout.
     const camber = this.pitch * (this.pitch > 0 ? FLARE_CAMBER : DIVE_CAMBER * (1 - steep));
