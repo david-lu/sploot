@@ -64,13 +64,15 @@ import { PhysicsDebug } from './physicsDebug';
 import { NavDebug } from './navDebug';
 import { Mechs } from './mech';
 import { MechHealth, MechsView, partLabel } from './mechView';
+import { Spiders } from './spider';
+import { SpiderHealth, SpidersView, spiderPartLabel } from './spiderView';
 import { GpuRenderer, fallback, takeGpuFailure } from '../engine/device';
 import { GameRenderer } from '../engine/gameRenderer';
 import { EDGE_LAYER, SEE_THROUGH_LAYER, Picture, createRenderer } from './takram';
 import { ActionSounds } from './actionSounds';
 import { AMBIENT_SOUNDS, Sound, validAmbientSound } from './sound';
 import { makeWorld, type Block, type Vec3 } from './world';
-import { galleryCast, galleryWorld, hub, slabMesh, slabs, stations, START, type Slab } from './gallery';
+import { galleryCast, galleryWorld, hub, slabMesh, slabs, stations, SPIDER, START, type Slab } from './gallery';
 
 const query = new URLSearchParams(location.search);
 // Settings → Debug mode switches it too (setDebug), keeping the URL in step.
@@ -85,7 +87,7 @@ let skyReady: ReturnType<typeof initialClouds> | undefined = initialClouds(world
 const assetBase = import.meta.env.BASE_URL;
 for (const href of [feyUrl, animationsUrl, leapUrl, airUrl, assetBase + 'animations/moves.glb',
   assetBase + 'city/buildings.glb', assetBase + 'city/rooftops.glb', assetBase + 'characters/gunner.glb',
-  assetBase + 'characters/gunner-far.glb', assetBase + 'characters/mech.glb', assetBase + 'characters/walrus-lods.bin']) {
+  assetBase + 'characters/gunner-far.glb', assetBase + 'characters/mech.glb', assetBase + 'characters/spider.glb', assetBase + 'characters/walrus-lods.bin']) {
   document.head.append(Object.assign(document.createElement('link'), {
     rel: 'preload', as: 'fetch', crossOrigin: 'anonymous', href,
   }));
@@ -452,11 +454,15 @@ scene.add(gunnerBodies.group);
 const mechs = new Mechs(gunners, undefined, undefined, cast?.mechs), mechsView = new MechsView(mechs);
 const mechHealth = new MechHealth(document.getElementById('app')!, world);
 scene.add(mechsView.group);
+// (Spider tanks: on the walls of roofs the mechs aren't on.)
+const spiders = new Spiders(gunners, cast?.spiders, undefined, new Set(mechs.mechs.map(m => m.block))), spidersView = new SpidersView(spiders);
+const spiderHealth = new SpiderHealth(document.getElementById('app')!, world);
+scene.add(spidersView.group);
 // The gallery: plain decks on columns, with their ramps and cover (see gallery.ts).
 const decks: Slab[] = gallery ? slabs(gallery) : [];
 if (decks.length) {
   const paint = (hex: number) => charcoalMaterial(new THREE.MeshLambertMaterial({ color: new THREE.Color(hex) }), 'prop');
-  const paints = { deck: paint(0x9a958c), hub: paint(0x8fa39d), column: paint(0x6d6a66), cover: paint(0xb86a3c), ramp: paint(0xc9a35a), post: paint(0xd9a02c) };
+  const paints = { deck: paint(0x9a958c), hub: paint(0x8fa39d), column: paint(0x6d6a66), cover: paint(0xb86a3c), ramp: paint(0xc9a35a), post: paint(0xd9a02c), spire: paint(0x8c8f96), keep: paint(0xa6875f) };
   for (const d of decks) {
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(...d.size), paints[d.part]);
     mesh.position.fromArray(d.centre); mesh.rotation.set(d.pitch ?? 0, d.yaw, 0, 'YXZ');
@@ -471,10 +477,10 @@ scene.add(effects.group);
 effects.drawAfterClouds(SEE_THROUGH_LAYER, picture.wisps.uniforms);
 
 const fey = new Character();
-const bow = new Bow(gunners, gunnerBodies, mechs), bowView = new BowView();
+const bow = new Bow(gunners, gunnerBodies, mechs, spiders), bowView = new BowView();
 scene.add(fey.root, fey.wings, bowView.held, bowView.flying);
 function prepareActors() {
-  picture.prepareActors(whale, walrus, bowView.held, bowView.trail, gunnersView.group, gunnerBodies.group, mechsView.group, effects.group, streaks);
+  picture.prepareActors(whale, walrus, bowView.held, bowView.trail, gunnersView.group, gunnerBodies.group, mechsView.group, spidersView.group, effects.group, streaks);
 }
 // Session-only diagnostic. Nothing is added to the scene until enabled.
 let showLanding = false;
@@ -845,6 +851,7 @@ function respawnAtCheckpoint() {
   sound.reset();
   gunners.reset();
   mechs.reset();
+  spiders.reset();
   gunnerBodies.reset();
   effects.reset();
   threat.reset();
@@ -860,7 +867,7 @@ if (gallery) {
   document.title = 'Rogues’ gallery · Soar';
   const legend = document.getElementById('stations')!;
   legend.hidden = false;
-  legend.append(...gallery.map(s => el('span', {}, el('small', {}, s.side), s.name)),
+  legend.append(...[...gallery, SPIDER].map(s => el('span', {}, el('small', {}, s.side), s.name)),
     el('a', { href: import.meta.env.BASE_URL, title: 'Back to the city' }, 'City'));
 }
 function resetFromMenu() {
@@ -2414,6 +2421,7 @@ function frame(now: number) {
     // (Down, or getting up, she's left alone.)
     const struck = gunners.step(flyer.gunnerTarget, STEP);
     mechs.step(flyer.gunnerTarget, STEP);
+    spiders.step(flyer.gunnerTarget, STEP);
     if (gunners.boltImpacts.length) boltImpacts();
     bow.step(STEP, arrowImpact);
     // (A mech's foot coming down: felt through the roof, and by her if she's still beside it.)
@@ -2422,6 +2430,32 @@ function frame(now: number) {
       sound.play('slam', 1, { rate: 0.6 });
       shake.boom = Math.max(shake.boom, 0.7);
       if (stomp.hurt > 0) { flyer.shot(stomp.push, stomp.hurt, 7, ['Stomped', 'Stomped']); hurtFlash = 1; sound.play('hurt'); }
+    }
+    // (A spider tank's cannon going off, and its foreleg driven down at her.)
+    for (const shot of spiders.shots) {
+      const far = camera.position.distanceTo(new THREE.Vector3(...shot.at));
+      effects.explosion(shot.at, 0.22);
+      sound.play('boom', Math.min(1, 70 / Math.max(1, far)), { rate: 1.5, far: far / 900 });
+      shake.boom = Math.max(shake.boom, Math.min(0.5, 6 / Math.max(far, 1)));
+    }
+    // (A tank coming down, having fallen: a wreck that let go of its wall goes up as it lands.)
+    for (const { at, wreck } of spiders.crashes) {
+      const far = camera.position.distanceTo(new THREE.Vector3(...at));
+      effects.lungeDust(at, [0, 0, 0]);
+      if (wreck) effects.explosion(at, 0.5);
+      sound.play('slam', Math.min(1, 40 / Math.max(1, far)), { rate: 0.5, far: far / 900 });
+      shake.boom = Math.max(shake.boom, Math.min(0.8, 14 / Math.max(far, 1)));
+    }
+    // (Its claws on the concrete, heard from near by: three and three.)
+    for (const at of spiders.footfalls) {
+      const far = camera.position.distanceTo(new THREE.Vector3(...at));
+      if (far < 50) sound.play('concrete', 0.3 * Math.min(1, 9 / far), { rate: 1.5 + 0.3 * Math.random() });
+    }
+    for (const stab of spiders.stabs) {
+      effects.lungeDust(stab.at, [0, 0, 0]);
+      sound.play('slam', 0.9, { rate: 0.85 });
+      shake.boom = Math.max(shake.boom, 0.5);
+      if (stab.hurt > 0) { flyer.shot(stab.push, stab.hurt, 7, ['Run through', 'Run through']); hurtFlash = 1; sound.play('hurt'); }
     }
     if (struck) {
       // (Where it found her: her middle, on the side it came from.)
@@ -2487,7 +2521,7 @@ function frame(now: number) {
       const { at, dir, target, blow, reach = REACH, sneak } = flyer.strike;
       const hit = gunners.hit(at, dir, reach, target, blow, sneak);
       // (Nobody there to hit: perhaps a mech's leg is.)
-      const plate = hit ? null : mechs.strike(at, dir, reach);
+      const plate = hit ? null : mechs.strike(at, dir, reach) ?? spiders.strike(at, dir, reach);
       if (plate) { hitStop = hitStopLength = 0.07; shake.boom = Math.max(shake.boom, 0.3); }
       if (hit) {
         if (hit.lastHit === 'sneak') banner('Sneak attack', 1);
@@ -2515,6 +2549,16 @@ function frame(now: number) {
       const left = hit.mech.parts;
       banner(hit.final ? 'Mech destroyed' : !left.armL.hp && !left.armR.hp ? 'Head exposed' : `${partLabel(hit.part)} destroyed`, 1.3);
     }
+    for (const hit of spiders.hits) {
+      const far = camera.position.distanceTo(new THREE.Vector3(...hit.at));
+      if (hit.deflected) { sound.play('concrete', 0.6 * Math.min(1, 14 / far), { rate: 1.9 }); continue; }
+      sound.play('hit', Math.min(1, 20 / far), { rate: 0.72 });
+      if (!hit.broke) continue;
+      effects.explosion(hit.at, hit.final ? 1.5 : 0.45);
+      sound.play('boom', Math.min(1, (hit.final ? 160 : 60) / Math.max(1, far)), { far: far / 900 });
+      shake.boom = Math.max(shake.boom, Math.min(1, (hit.final ? 30 : 12) / Math.max(far, 1)));
+      banner(hit.final ? 'Spider tank destroyed' : `${spiderPartLabel(hit.part)} destroyed`, 1.3);
+    }
     // (A bolt that's gone past her close without finding her: the whiz of it going by.)
     if (flyer.mode !== 'crashed') nearMisses();
     // And they're solid: on her feet she's stopped by one (walked round, not through); flying into one knocks her down.
@@ -2525,6 +2569,9 @@ function frame(now: number) {
       const hull = mechs.touching(flyer.pos, 0.35, flyer.pos[1] - flyer.hip, flyer.height);
       if (hull && flyer.mode === 'flying') { flyer.knock('Flew into a mech'); sound.play('slam'); }
       else if (hull) { flyer.pos[0] += hull.push[0]; flyer.pos[2] += hull.push[1]; }
+      const tank = spiders.touching(flyer.pos, 0.35, flyer.pos[1] - flyer.hip, flyer.height);
+      if (tank && flyer.mode === 'flying') { flyer.knock('Flew into a spider tank'); sound.play('slam'); }
+      else if (tank) { flyer.pos[0] += tank.push[0]; flyer.pos[2] += tank.push[1]; }
     }
     acc -= STEP;
   }
@@ -2551,6 +2598,7 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   const unit = picture.screenColour(MID_GREY, midGreyScene).g / MID_GREY.g;
   gunnersView.update(soldiers, unit);
   mechsView.update(camera.position, dt);
+  spidersView.update(camera.position, dt);
   effects.setUnit(unit);
   view.setFlowDisplay(unit, renderer.getPixelRatio());
   if (dt > 0) for (const m of gunners.missiles) effects.missile(m, dt);
@@ -2597,6 +2645,7 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   markExecutable(held);
   soldierHealth.update(soldiers.nearby, camera);
   mechHealth.update(mechs, camera);
+  spiderHealth.update(spiders, camera);
   if (picture instanceof GameRenderer) picture.time = clock;
   fish.update(clock, camera, rp, flyer.vel, !flyer.noclip && (flyer.mode === 'flying' || flyer.mode === 'mounted'));
   rain.update(clock, camera.position, flyer.vel);
@@ -2630,6 +2679,7 @@ export async function prepare(progress: (label: string, fraction: number) => voi
     gunnersView.loadFigures(`${base}characters/gunner-far.glb`),
     gunnerBodies.load(`${base}characters/gunner.glb`),
     mechsView.load(`${base}characters/mech.glb`),
+    spidersView.load(`${base}characters/spider.glb`),
     fey.load(feyUrl, animationsUrl, leapUrl, airUrl, `${base}animations/moves.glb`),
   ];
   // One step for the game module, then the assets, placement and first render.
@@ -2721,7 +2771,7 @@ export function play() {
 }
 
 // For poking at in the console.
-Object.assign(window, { soar: { gpuFailure, picture, flyer, world, camera, cam, fey, view, gunners, mechs, gunnerBodies, mechsView, effects, renderer, where, goTo, showNav, get noclip() { return flyer.noclip; }, set noclip(on: boolean) { setNoclip(on); }, get timeScale() { return timeScale.value; }, set timeScale(v: number) { timeScale.value = v; } } });
+Object.assign(window, { soar: { gpuFailure, picture, flyer, world, camera, cam, fey, view, gunners, mechs, spiders, spidersView, gunnerBodies, mechsView, effects, renderer, where, goTo, showNav, get noclip() { return flyer.noclip; }, set noclip(on: boolean) { setNoclip(on); }, get timeScale() { return timeScale.value; }, set timeScale(v: number) { timeScale.value = v; } } });
 
 // --- The animation's state, as monet shows its pose blend, for watching the mechanics.
 const animEl = $('anim');
@@ -2789,7 +2839,7 @@ function followShadows() {
   if (nearKey !== shadowNearKey) { shadowNearKey = nearKey; picture.shadowsStale = true; sunNear.shadow.needsUpdate = true; }
   sunNearRig.position.copy(q);
   // (Her and the gunners' meshes come and go as they load: looked over now and then, not every frame.)
-  if (shadowLook++ % 30 === 0) for (const root of [fey.root, fey.wings, gunnerBodies.group, gunnersView.group, mechsView.group]) root.traverse((o) => { o.receiveShadow = true; });
+  if (shadowLook++ % 30 === 0) for (const root of [fey.root, fey.wings, gunnerBodies.group, gunnersView.group, mechsView.group, spidersView.group]) root.traverse((o) => { o.receiveShadow = true; });
 }
 let shadowKey = '', shadowNearKey = '', shadowLook = 0;
 const SHADOW_TMP = { dir: new THREE.Vector3(), zero: new THREE.Vector3(), up: new THREE.Vector3(0, 1, 0), north: new THREE.Vector3(0, 0, 1), rot: new THREE.Matrix4(), inv: new THREE.Matrix4(), p: new THREE.Vector3() };

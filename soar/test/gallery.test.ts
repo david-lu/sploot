@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { GAP, HUB, RAMP, RISE, ROOF, SLAB, START, galleryCast, galleryWorld, hub, slabMesh, slabs, stations } from '../src/gallery';
+import { GAP, HUB, RAMP, RISE, ROOF, SLAB, SPIRE, START, galleryCast, galleryWorld, hub, slabMesh, slabs, stations } from '../src/gallery';
 import { Mechs } from '../src/mech';
 import { Gunners, type Kind, type Target } from '../src/npcs';
 import { WALKABLE_Y } from '../src/world';
@@ -56,6 +56,10 @@ describe('the rogues’ gallery', () => {
     expect(all.filter(x => x.part === 'column').length).toBe(at.length + 1);
     expect(all.filter(x => x.part === 'cover').length).toBe(at.length * 2);
     expect(all.filter(x => x.part === 'post').length).toBe(at.length * 2);
+    // And the spider tank's tower with the block on its roof, the tower's top the roof the physics keeps for it.
+    expect(all.filter(x => x.part === 'spire').map(x => x.roof)).toEqual([SPIRE]);
+    expect(all.filter(x => x.part === 'keep').length).toBe(1);
+    expect(all.find(x => x.part === 'spire')!.centre[1] + all.find(x => x.part === 'spire')!.size[1] / 2).toBe(SPIRE.max[1]);
     for (const s of at) {
       // The deck is the roof the physics keeps for its crew.
       const deck = all.find(x => x.roof === s.roof)!;
@@ -113,8 +117,11 @@ describe('the rogues’ gallery', () => {
   it('posts exactly the crews asked for, and stands the mech on its platform from the start', () => {
     const g = new Gunners(world, 0, 23, 60, cast.posts), m = new Mechs(g, undefined, undefined, cast.mechs);
     expect(g.gunners.length).toBe(at.reduce((n, s) => n + s.kinds.length, 0));
-    // (Every platform is a post, the mech's own with nobody on it, so its floor is kept solid from the middle.)
-    expect(g.rooftops.size).toBe(at.length);
+    // (Every platform is a post, the mech's own with nobody on it, so its floor is kept solid from the middle. So
+    // is the spider tank's tower, which no crew holds.)
+    expect(g.rooftops.size).toBe(at.length + 1);
+    expect(g.rooftops.get(SPIRE)).toEqual([]);
+    expect(cast.spiders.map(x => x.block)).toEqual([SPIRE]);
     expect(m.mechs.length).toBe(1);
     for (const s of at) {
       const team = g.rooftops.get(s.roof) ?? [];

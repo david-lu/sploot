@@ -1741,6 +1741,13 @@ export class Gunners {
     this.launched++;
   }
 
+  /** A shell away from `from` at `vel`, fused for `fuse` seconds, for something other than a grenadier (a spider tank's cannon: spider.ts). */
+  fireShell(from: Vec3, vel: Vec3, fuse: number) {
+    this.shells.push({ pos: from, vel, fuse });
+    this.launches.push(from);
+    this.launched++;
+  }
+
   /** A sighting by something that fights alongside the crews: it goes out on the same radio. */
   call(from: Vec3, block: Block, target: Pick<Target, 'pos' | 'vel' | 'mode'>) {
     const fresh = !this.alert || this.clock - this.alert.at > 1;

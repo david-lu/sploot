@@ -2,6 +2,9 @@
  * soar: the rogues' gallery. One high platform in the middle, where she starts, and a platform of enemies
  * right beside it on each of its four sides, a different kind on each: the mech straight ahead, the marksmen,
  * the regular soldiers with every weapon they carry, and the pair with a jetpack. A ramp runs down to each.
+ * Between the mech's side and the jetpack pair's stands a tower with nothing leading to it: the spider tank's,
+ * which has no need of a deck. It starts on the tower's wall, and has the wall, the roof, and a block on the roof
+ * to go up, over and round.
  * The middle stands high enough that from its middle none of them sees her: she walks to an edge to pick a
  * fight with that side. The game is the city's own (main.ts), with this world in place of the city's and these
  * crews in place of the scattered ones.
@@ -11,6 +14,7 @@
  */
 import type { MechSpot } from './mech';
 import type { Kind, Post } from './npcs';
+import type { SpiderSpot } from './spider';
 import { BOTTOM, cloudsOver, makeWorld, type Block, type Vec3, type World } from './world';
 
 export interface Station {
@@ -50,6 +54,19 @@ function box(kind: Block['kind'], x: number, z: number, broad: number, top: numb
   return { kind, min: [x - broad / 2, top - SLAB, z - broad / 2], max: [x + broad / 2, top, z + broad / 2] };
 }
 
+/**
+ * The spider tank's tower: out on the diagonal between two of the platforms, too far from either for a soldier to
+ * jump to, and SPIRE_DROP lower than they are. That's low enough that the middle platform's deck hides her from
+ * anywhere on it while she's in the middle, and near enough the diagonal that from the middle's corner she looks
+ * down on all of it between the two platforms. On its far corner stands a block as high as a wall, its outer
+ * faces flush with the tower's: a corner to turn up into from the roof, and a wall that runs on over the roof's edge.
+ */
+export const SPIRE_DROP = 9;
+export const SPIRE: Block = { kind: 'rock', min: [23, BOTTOM - 200, 23], max: [37, TOP - SPIRE_DROP, 37] };
+export const KEEP: Block = { kind: 'rock', min: [31, TOP - SPIRE_DROP, 31], max: [37, TOP - SPIRE_DROP + 4.5, 37] };
+/** What the legend calls it, and where it is from where she starts. */
+export const SPIDER = { name: 'Spider tank', side: 'Ahead left' };
+
 /** The middle platform. */
 export const hub = (): Block => box('tower', 0, 0, HUB, TOP + RISE);
 
@@ -63,14 +80,14 @@ export function stations(): Station[] {
  * One solid box of the gallery, to draw and to stand on: its middle, its size, how it's turned about y, and (a
  * ramp) how far its far end is tipped down.
  */
-export interface Slab { part: 'deck' | 'hub' | 'column' | 'cover' | 'ramp' | 'post'; centre: Vec3; size: Vec3; yaw: number; pitch?: number; roof?: Block }
+export interface Slab { part: 'deck' | 'hub' | 'column' | 'cover' | 'ramp' | 'post' | 'spire' | 'keep'; centre: Vec3; size: Vec3; yaw: number; pitch?: number; roof?: Block }
 /** A ramp from the middle down to a platform: this wide and this thick. */
 export const RAMP = 8, RAMP_THICK = 0.8;
 const POST: Vec3 = [0.5, 2.4, 0.5];
 /** A cover wall: this long, this high, this thick. Taller than her, and too thin to stand a soldier on. */
 const COVER: Vec3 = [5, 2.6, 0.9];
 
-/** Everything solid in the gallery: the middle and each platform on its column, the ramps, and the cover. */
+/** Everything solid in the gallery: the middle and each platform on its column, the ramps, the cover, and the spider tank's tower. */
 export function slabs(at: readonly Station[], middle: Block = hub()): Slab[] {
   const all: Slab[] = [];
   const deck = (part: 'deck' | 'hub', b: Block, roof?: Block) => {
@@ -102,6 +119,13 @@ export function slabs(at: readonly Station[], middle: Block = hub()): Slab[] {
       all.push({ part: 'cover', centre: [x + sx * along + sz * across, s.roof.max[1] + COVER[1] / 2, z + sz * along - sx * across], size: COVER, yaw: s.yaw });
     }
   }
+  // The spider tank's tower, all the way down, and the block on its roof.
+  const whole = (part: 'spire' | 'keep', b: Block, roof?: Block) => all.push({
+    part, roof, yaw: 0, size: [b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]],
+    centre: [(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2],
+  });
+  whole('spire', SPIRE, SPIRE);
+  whole('keep', KEEP);
   return all;
 }
 
@@ -130,12 +154,15 @@ export function galleryWorld(at: readonly Station[] = stations()): World {
   return { ...city, blocks, updrafts, clouds: cloudsOver(7, city.size, updrafts), spawn: START };
 }
 
-/** The crews to post, and where each mech stands. */
-export function galleryCast(at: readonly Station[]): { posts: Post[]; mechs: MechSpot[] } {
+/** The crews to post, where each mech stands, and where the spider tank clings. */
+export function galleryCast(at: readonly Station[]): { posts: Post[]; mechs: MechSpot[]; spiders: SpiderSpot[] } {
   return {
     // (A platform the mech holds alone is still a post, with nobody on it: the roofs with posts are the ones
-    // whose floors are kept solid at a distance.)
-    posts: at.map(s => ({ block: s.roof, kinds: s.kinds, jetpack: s.jetpack })),
+    // whose floors are kept solid at a distance. The spider tank's tower is one for the same reason.)
+    posts: [...at.map(s => ({ block: s.roof, kinds: s.kinds, jetpack: s.jetpack })), { block: SPIRE, kinds: [] }],
+    // The spider tank: on the wall of its tower that faces the jetpack pair's side, a little under the roof and
+    // headed up, so the first she sees of it is it coming over the edge.
+    spiders: [{ block: SPIRE, pos: [(SPIRE.min[0] + SPIRE.max[0]) / 2, SPIRE.max[1] - 5, SPIRE.min[2]], up: [0, 0, -1], fwd: [0, 1, 0] }],
     // The mech faces the middle from a little nearer it than its platform's own middle, or from behind its crew
     // where it has one. The deck is flat and its top is the box's, so it's stood there outright.
     mechs: at.filter(s => s.mech).map(s => {
