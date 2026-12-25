@@ -119,6 +119,15 @@ export interface Solid {
   pushOut(x: number, y: number, z: number, r: number): [number, number] | null;
   /** Whether anything's in the way, optionally recording the first face hit. */
   blocked(a: Vec3, b: Vec3, first?: Pick<SurfaceHit, 'fraction' | 'normal'>): boolean;
+  /** Upward faces of fixed shapes under a point, highest first, as pairs of height and 1 where level enough
+   * to stand on. Stops once a face leaves less than `headroom` above the bottom. */
+  surfaces?(x: number, z: number, top: number, bottom: number, out: number[], headroom?: number): void;
+  /** Room among fixed shapes for an upright drum standing on a flat base. */
+  roomFor?(x: number, bottom: number, z: number, height: number, radius: number): boolean;
+  /** Whether any fixed shape reaches into a box. */
+  anythingIn?(min: Vec3, max: Vec3): boolean;
+  /** Told the bounds of whatever fixed collision arrives or leaves. */
+  onChange?: (min: Vec3, max: Vec3) => void;
   /** The physics world it's all in (the engine's own; the ragdoll tumbles in it). */
   readonly rapier?: RAPIER.World;
 }

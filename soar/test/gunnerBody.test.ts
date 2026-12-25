@@ -96,7 +96,8 @@ describe('the rooftop soldiers', () => {
 
   it('keeps the right prop on each idle robot until it gets an animated rig', () => {
     const nearby = distant.npcs.gunners;
-    const [rifles, lamps, bolts, missiles, launchers] = distant.group.children as InstancedMesh[];
+    // (The sixth is the marksmen's glare.)
+    const [rifles, lamps, bolts, missiles, sights, , launchers] = distant.group.children as InstancedMesh[];
     for (const figures of [rifles, launchers]) {
       expect(figures.geometry.hasAttribute('color')).toBe(true);
       expect((figures.material as MeshLambertMaterial).defines).toHaveProperty('CHARCOAL_METAL');
@@ -106,7 +107,7 @@ describe('the rooftop soldiers', () => {
     }
     expect(launchers.geometry).not.toBe(rifles.geometry);
     expect(launchers.material).toBe(rifles.material);
-    for (const effect of [lamps, bolts, missiles]) expect(effect.layers.isEnabled(SOLDIER_LAYER)).toBe(false);
+    for (const effect of [lamps, bolts, missiles, sights]) expect(effect.layers.isEnabled(SOLDIER_LAYER)).toBe(false);
     nearby[0].kind = 'rifle';
     distant.update({ nearby, riggedCount: 0 });
     expect([rifles.count, launchers.count]).toEqual([1, 0]);
@@ -131,7 +132,7 @@ describe('the rooftop soldiers', () => {
     bodies.update(crew, eye, DT, 1, effects);
     expect(exhaust).toHaveBeenCalledTimes(2);
 
-    const packs = distant.group.children[5] as InstancedMesh;
+    const packs = distant.group.children[7] as InstancedMesh;
     distant.update({ nearby: [g], riggedCount: 0 });
     expect(packs.count).toBe(1);
     expect(packs.layers.isEnabled(SOLDIER_LAYER)).toBe(true);
@@ -157,8 +158,10 @@ describe('the rooftop soldiers', () => {
     g.kind = kind;
     bodies.update(crew, eye, DT);
     const props = bodies.group.getObjectByName('hand_r')!.children.filter(o => o instanceof Mesh);
-    expect(props).toHaveLength(2);
+    // One for each kind of soldier, of which only its own shows.
+    expect(props).toHaveLength(6);
     for (const prop of props) expect(prop.material.defines).toHaveProperty('CHARCOAL_PROP');
+    expect(props.filter(o => o.visible)).toHaveLength(1);
     const [held] = props.filter(o => o.visible);
     expect(held.name).toBe(kind === 'rifle' ? 'ScifiSMG' : 'RocketLauncher');
     expect(held.geometry.hasAttribute('color')).toBe(true);
@@ -170,6 +173,22 @@ describe('the rooftop soldiers', () => {
     expect(dropped.layers.isEnabled(SOLDIER_LAYER)).toBe(true);
     expect(dropped.material).toBe(held.material);
     expect(dropped.geometry).toBe(held.geometry);
+  });
+
+  it.each([['shotgun', 'Shotgun'], ['marksman', 'LongRifle'], ['grenadier', 'GrenadeLauncher'], ['blade', 'Blade']] as const)('puts the %s in its hand and drops it with it', (kind, name) => {
+    const crew = new Gunners(roof), g = crew.gunners[0];
+    g.kind = kind;
+    bodies.update(crew, eye, DT);
+    const held = bodies.group.getObjectByName('hand_r')!.children.filter(o => o instanceof Mesh && o.visible) as Mesh[];
+    expect(held).toHaveLength(1);
+    expect(held[0].name).toBe(name);
+    // The parts added to the modelled gun go where it goes.
+    if (kind !== 'blade') expect(held[0].children.some(o => o instanceof Mesh)).toBe(true);
+    crew.kill(g, [0, 41, 1]);
+    bodies.update(crew, eye, DT);
+    const dropped = bodies.group.children.find(o => o instanceof Mesh) as Mesh;
+    expect(dropped.geometry).toBe(held[0].geometry);
+    expect(dropped.children.length).toBe(held[0].children.length);
   });
 
   it('draws neither a stand-in nor a lamp when a robot leaves view or its roof is unloaded', () => {
@@ -531,10 +550,8 @@ describe('the rooftop soldiers', () => {
 
   it('keeps a retreating soldier facing the player as it switches from a stand-in to a rig', () => {
     const crew = new Gunners(roof), g = crew.gunners[0];
-    g.detection = 1;
-    g.look = 0;
-    crew.step({ pos: [0, 41, -3], vel: [0, 0, 0], mode: 'ground' }, DT);
-    expect(g.speed).toBe(BACK_OFF);
+    g.sees = true;
+    g.speed = BACK_OFF;
 
     distant.update({ nearby: [g], riggedCount: 0 });
     const matrix = new Matrix4();

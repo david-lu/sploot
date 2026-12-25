@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Rogues’ gallery · Soar</title>
+  <!-- The gallery is the city's own game with a different map: see src/gallery.ts. -->
+  <script>
+    const q = new URLSearchParams(location.search);
+    q.set('gallery', '');
+    location.replace('../?' + q.toString().replace(/gallery=(&|$)/, 'gallery$1') + location.hash);
+  </script>
+</head>
+<body><a href="../?gallery">Rogues’ gallery</a></body>
+</html>

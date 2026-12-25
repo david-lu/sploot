@@ -104,7 +104,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #9cc8ea; fon
 #fullscreen .exit, #fullscreen[aria-pressed=true] .enter { display: none; }
 #fullscreen[aria-pressed=true] .exit { display: block; }
 /* Regular play and fullscreen share the gameplay overlays. */
-html:is(:not(.debug), .fullscreen) body > :not(#app, #hud, #fps, #threat, #execute, #loot, #inventory, #settings, #paused, #loading, #rotate, #touch-controls) { display: none; }
+html:is(:not(.debug), .fullscreen) body > :not(#app, #hud, #fps, #threat, #execute, #loot, #stations, #inventory, #settings, #paused, #loading, #rotate, #touch-controls) { display: none; }
 #loot {
   position: fixed; bottom: max(17%, 100px); left: 0; right: var(--panel-w, 0px); margin: auto;
   width: fit-content; padding: 7px 14px; pointer-events: none; color: #fff6db;
@@ -244,15 +244,18 @@ body:has(#paused.show, #inventory[open], #settings[open]) :is(#banner, #execute,
 #where { position: fixed; top: calc(104px + 2.8vmin); left: 12px; margin: 0; padding: 6px 10px; background: rgba(0, 0, 0, 0.45); border-radius: 6px; font: 12px/1.4 ui-monospace, Menlo, monospace; pointer-events: none; white-space: pre; }
 #where.hidden { display: none; }
 
-#soldier-health { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
-#soldier-health [role=meter]:not([hidden]) {
+#soldier-health, #mech-health { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+:is(#soldier-health, #mech-health) [role=meter]:not([hidden]) {
   position: absolute; display: flex; gap: 2px; translate: -50% calc(-100% - 6px);
   width: 64px; height: 6px; padding: 2px; border-radius: 4px;
   background: #181c29eb; box-shadow: 0 1px 4px #10142280;
 }
-#soldier-health i { flex: 1; border-radius: 1px; background: #48434c; }
-#soldier-health .filled { background: linear-gradient(#ff8971, #f64437); }
-#soldier-health .filled + i:not(.filled) { box-shadow: inset 0 0 0 4px rgb(255 237 187 / var(--hit)); }
+:is(#soldier-health, #mech-health) i { flex: 1; border-radius: 1px; background: #48434c; }
+:is(#soldier-health, #mech-health) .filled { background: linear-gradient(#ff8971, #f64437); }
+:is(#soldier-health, #mech-health) .filled + i:not(.filled) { box-shadow: inset 0 0 0 4px rgb(255 237 187 / var(--hit)); }
+/* A mech's parts each have their own. The core's is greyed while its armour is on, gold once it's open. */
+#mech-health [data-part=core] .filled { background: linear-gradient(#ffe08a, #f2a81d); }
+#mech-health .locked { filter: grayscale(1) brightness(0.75); }
 
 /* The execution marker sits over the soldier, with the action key below it. */
 #execute { position: fixed; left: 0; top: 0; width: 0; height: 0; pointer-events: none; display: none; }
@@ -264,3 +267,19 @@ body:has(#paused.show, #inventory[open], #settings[open]) :is(#banner, #execute,
 
 /* The detection ring (threat.ts): drawn over the picture, under the HUD. */
 #threat { position: fixed; pointer-events: none; }
+
+/* The rogues' gallery's stations (main.ts fills it in; it's hidden in the city). */
+#stations {
+  position: fixed; z-index: 2; top: 12px; left: 0; right: var(--panel-w, 0px); margin: auto; width: max-content; max-width: calc(100% - var(--panel-w, 0px) - 24px);
+  display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; padding: 5px; border-radius: 22px;
+  background: #0d2c39e8; border: 1px solid #ffffff30; font: 700 12px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+#stations[hidden] { display: none; }
+#stations button, #stations a {
+  display: flex; align-items: center; gap: 5px; height: 30px; padding: 0 10px; border: 0; border-radius: 16px;
+  background: none; color: #c2d9dd; font: inherit; white-space: nowrap; text-decoration: none; cursor: pointer;
+}
+#stations kbd { font: inherit; font-size: 10px; opacity: .7; }
+#stations button:hover, #stations a:hover { background: #215568; }
+#stations button[aria-current], #stations button[aria-current]:hover { background: #ffcd59; color: #0e2d38; }
+#stations a { border-left: 1px solid #ffffff30; border-radius: 0 16px 16px 0; margin-left: 4px; }

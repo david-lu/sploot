@@ -207,7 +207,9 @@ export class Rooftops {
   private readonly roofs: Roof[] = [];
   readonly active: Roof[] = [];
   constructor(private readonly npcs: Gunners) {
-    for (const [block, crew] of npcs.rooftops) this.roofs.push({ block, crew, props: [], release: [], active: false, distance: Infinity, entered: 0 });
+    // (Crews posted by name keep a bare roof, and a post with nobody on it, such as a roof a mech holds alone,
+    // has no camp to furnish.)
+    if (npcs.camps) for (const [block, crew] of npcs.rooftops) if (crew.length) this.roofs.push({ block, crew, props: [], release: [], active: false, distance: Infinity, entered: 0 });
   }
 
   update(x: number, y: number, z: number, reach: number, clock = 0): boolean {

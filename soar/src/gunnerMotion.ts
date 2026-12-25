@@ -3,7 +3,8 @@
  * can stay put and the wrists share one moving frame even when the chest twists. */
 import { Bone, Euler, Group, MathUtils, Matrix4, Mesh, Quaternion, Vector3 } from 'three';
 import { JET_SPEED } from './jetpack';
-import { BURST_GAP, DOWN, MISSILE_RELOAD, MUZZLE, REEL, RELOAD, RUN, backingUp, facingYaw, type Gunner } from './npcs';
+import { LEAP_WINDUP } from './nav';
+import { BURST_GAP, DOWN, MUZZLE, REEL, RUN, backingUp, facingYaw, meleeOf, reloadTime, type Gunner } from './npcs';
 
 const { clamp, lerp, smoothstep } = MathUtils;
 const { sin, cos, PI } = Math;
@@ -238,9 +239,15 @@ export class GunnerMotion {
       this.root.position.y += 4 * impact.peak * u * (1 - u);
     }
 
-    const heavy = g.kind === 'rocket';
+    const heavy = g.kind === 'rocket' || g.kind === 'grenadier';
+    const blade = g.kind === 'blade';
     const active = g.sees && !g.down && g.reel <= 0;
-    const ready = active ? (g.burst || g.since < 0.26 ? 1 : smoothstep(g.aim, 0, 0.5)) : 0;
+    const ready = active && !blade ? (g.burst || g.since < 0.26 ? 1 : smoothstep(g.aim, 0, 0.5)) : 0;
+    // A blow at arm's length: the wind-up, then the stroke. The blade goes up and back over the right shoulder
+    // in both hands and down through her. A gun is drawn back to the hip and driven forward.
+    const stroke = g.swing ?? -1, hand = meleeOf(g.kind);
+    const raise = stroke < 0 ? 0 : smoothstep(stroke, 0, hand.hit - 0.1) * (1 - smoothstep(stroke, hand.hit - 0.07, hand.hit + 0.05));
+    const chop = stroke < 0 ? 0 : smoothstep(stroke, hand.hit - 0.07, hand.hit + 0.05) * (1 - smoothstep(stroke, hand.hit + 0.14, hand.time));
     this.aim += (ready - this.aim) * follow;
     this.attention += ((active ? 1 : g.lastSeen ? 0.65 : 0) - this.attention) * follow;
     const distance = Math.hypot(g.at[0] - g.pos[0], g.at[2] - g.pos[2]);
@@ -250,7 +257,7 @@ export class GunnerMotion {
     // Stride is the distance between two contacts of the same boot. A retreat has a
     // shorter, wider step and keeps the body low. The clock always runs forwards.
     this.moving += ((g.speed > 0 ? 1 : 0) - this.moving) * follow;
-    this.running += ((g.speed === RUN ? 1 : 0) - this.running) * follow;
+    this.running += ((g.speed >= RUN ? 1 : 0) - this.running) * follow;
     this.reverse += ((backingUp(g) ? 1 : 0) - this.reverse) * follow;
     const { moving, running, reverse, clock, attention } = this;
     const stride = 1.64 + 1.16 * running - 0.12 * reverse;
@@ -270,8 +277,8 @@ export class GunnerMotion {
     // A short impulse per game event, followed by a slower return. The heavier
     // variant stays tucked in longer while the support arm sweeps down and back.
     const kickTime = heavy ? 0.38 : BURST_GAP;
-    const recoil = pulse(g.since, 0, kickTime * 0.24, kickTime);
-    const load = g.burst > 0 ? 0 : (g.since - kickTime) / ((heavy ? MISSILE_RELOAD : RELOAD) - kickTime);
+    const recoil = blade ? 0 : pulse(g.since, 0, kickTime * 0.24, kickTime);
+    const load = g.burst > 0 || blade ? 0 : (g.since - kickTime) / (reloadTime(g.kind) - kickTime);
     const reload = smoothstep(load, 0, 0.23) * (1 - smoothstep(load, 0.68, 1));
     const release = smoothstep(load, 0.1, 0.31) * (1 - smoothstep(load, 0.64, 0.85));
     const elapsed = DOWN - g.down;
@@ -291,9 +298,15 @@ export class GunnerMotion {
     // Sink into the pivot so the trailing leg can reach its planted boot.
     const swivel = Math.max(Math.abs(angle(this.planted.l - this.yaw)), Math.abs(angle(this.planted.r - this.yaw)));
     const brake = this.stopTime < 0.32 ? sin(PI * this.stopTime / 0.32) : 0;
-    const height = 1.09 - 0.06 * smoothstep(swivel, 0.1, 1.2) - 0.05 * moving - 0.055 * brake
+    // A hop: sink to spring, fold the legs through the air, reach for the floor and sink again on it.
+    const hop = g.leap;
+    const spring = hop && hop.t < 0 ? smoothstep(hop.t, -LEAP_WINDUP, -0.04) : 0;
+    const air = hop && hop.t >= 0 ? Math.min(smoothstep(hop.t, 0, 0.14), 1 - smoothstep(hop.t, hop.arc.time - 0.24, hop.arc.time - 0.03)) : 0;
+    const landed = g.land > 0 && g.landFor > 0 ? 1 - g.land / g.landFor : 1;
+    const absorb = smoothstep(landed, 0, 0.22) * (1 - smoothstep(landed, 0.3, 1));
+    const height = 1.09 - 0.06 * smoothstep(swivel, 0.1, 1.2) - 0.05 * moving - 0.055 * brake - 0.2 * spring - 0.3 * absorb
       - (0.032 + 0.032 * running) * bounce - 0.046 * running - 0.042 * reverse
-      - 0.037 * aim + 0.008 * idle * settle - 0.013 * kick - 0.14 * catchStep;
+      - 0.037 * aim + 0.008 * idle * settle - 0.013 * kick - 0.14 * catchStep + (blade ? 0.03 : -0.05) * raise - 0.12 * chop;
     hips.p.set((0.032 * shift * idle + 0.055 * weight - 0.13 * twist) * upright,
       lerp(height, pose[1], down), lerp(-0.055 - 0.045 * brace - 0.06 * catchStep, pose[2], down));
     const pelvisYaw = (-0.1 - 0.13 * aim - 0.16 * drive + 0.28 * twist) * upright;
@@ -302,15 +315,15 @@ export class GunnerMotion {
     // Lean into travel. Fold the boots after lift-off and extend them
     // again over the last metre before touching down.
     const vx = g.jet?.vel[0] ?? 0, vz = g.jet?.vel[2] ?? 0;
-    const forward = (vx * sin(this.yaw) + vz * cos(this.yaw)) / JET_SPEED;
+    const forward = (vx * sin(this.yaw) + vz * cos(this.yaw)) / JET_SPEED + 0.22 * air + 0.3 * spring + 0.25 * absorb;
     const across = (vx * cos(this.yaw) - vz * sin(this.yaw)) / JET_SPEED;
-    const tuck = !g.jet ? 0 : g.jet.phase === 'land' ? smoothstep(g.pos[1] - g.roofStart[1], 0, 1)
+    const tuck = !g.jet ? 0.75 * air : g.jet.phase === 'land' ? smoothstep(g.pos[1] - g.roofStart[1], 0, 1)
       : smoothstep(g.jet.age, 0, 0.4);
     for (const side of sides) this.leg(side, stride, g.down, down, flinch, catchStep, tuck, forward, across);
 
     // Let the shoulders oppose the pelvis while the visor holds its sight line.
-    const lean = 0.2 * running + brace - 0.44 * look - 0.42 * hit + 0.29 * catchStep - 0.076 * kick + 0.36 * forward;
-    const yaw = -0.13 - 0.42 * aim + 0.16 * drive + 0.2 * scan + 0.45 * lead + twist + 0.2 * reload;
+    const lean = 0.2 * running + brace - 0.44 * look - 0.42 * hit + 0.29 * catchStep - 0.076 * kick + 0.36 * forward - (blade ? 0.22 : 0.08) * raise + (blade ? 0.5 : 0.34) * chop;
+    const yaw = -0.13 - 0.42 * aim + 0.16 * drive + 0.2 * scan + 0.45 * lead + twist + 0.2 * reload - (blade ? 0.5 : 0.75) * raise + (blade ? 0.45 : 0.5) * chop;
     const bank = (0.04 * weight - 0.12 * lead + 0.33 * twist + 0.06 * reload - 0.3 * across) * upright;
     const { spine_01, spine_02, spine_03, neck_01, Head } = this.rig;
     spine_01.turn(lerp(0.13 + 0.42 * lean, pose[4], down), lerp(pelvisYaw, yaw * upright, 0.38), 0.3 * bank);
@@ -321,7 +334,7 @@ export class GunnerMotion {
     neck_01.turn(lerp(0.35 + 0.5 * lean + 0.38 * nod, pose[6] - 0.04, down), gaze * 0.64, 0.6 * bank);
     Head.turn(lerp(nod, pose[7], down), gaze, 0.24 * bank - 0.065 * scan * upright);
     this.arms({ heavy, aim, look, kick, reload: reload * upright, release: release * upright, load,
-      hit, catchStep, down, remaining: g.down });
+      hit, catchStep, down, remaining: g.down, blade, raise: raise * upright, chop: chop * upright });
   }
 
   private leg(side: Side, stride: number, remaining: number, down: number, hit: number, catchStep: number,
@@ -398,8 +411,9 @@ export class GunnerMotion {
   private arms(action: {
     heavy: boolean; aim: number; look: number; kick: number; reload: number; release: number;
     load: number; hit: number; catchStep: number; down: number; remaining: number;
+    blade: boolean; raise: number; chop: number;
   }) {
-    const { heavy, aim, look, kick, reload, release, load, hit, catchStep, down, remaining } = action;
+    const { heavy, aim, look, kick, reload, release, load, hit, catchStep, down, remaining, blade, raise, chop } = action;
     const { rig, phase, moving, running, clock, lead } = this;
     const chest = rig.spine_03;
     const swing = sin(TAU * phase - 1) * moving;
@@ -417,6 +431,23 @@ export class GunnerMotion {
     frame.premultiply(chest.q).slerp(rotation(-look - 0.12 * kick, 0.42 * lead, -0.025 * kick), aim);
     grip.applyQuaternion(chest.q).lerp(new Vector3(-0.227, 0.105, 0.285 - 0.075 * kick)
       .applyQuaternion(rotation(-look * 0.8, 0.42 * lead)), aim).add(chest.p);
+    if (blade) {
+      // Carried point-up at the right shoulder, away from the legs.
+      const rest = 1 - Math.max(raise, chop);
+      frame.slerp(rotation(-1.15 - 0.12 * running + sway, 0.3, 0.1).premultiply(chest.q), rest);
+      grip.lerp(new Vector3(-0.2, -0.16 + 0.03 * swing, 0.3).applyQuaternion(chest.q).add(chest.p), rest);
+      frame.slerp(rotation(-2.35, -0.25, 0.2).premultiply(chest.q), raise);
+      grip.lerp(new Vector3(-0.2, 0.36, 0.1).applyQuaternion(chest.q).add(chest.p), raise);
+      frame.slerp(rotation(0.0, 0.3, -0.15).premultiply(chest.q), chop);
+      grip.lerp(new Vector3(-0.02, -0.2, 0.5).applyQuaternion(chest.q).add(chest.p), chop);
+    }
+    if (!blade && (raise > 0 || chop > 0)) {
+      // The weapon stays level and pointing at her: back beside the right hip, then out to the length of both arms.
+      const level = rotation(-0.05, 0.18, 0.2).premultiply(chest.q);
+      frame.slerp(level, Math.max(raise, chop));
+      grip.lerp(new Vector3(-0.34, -0.2, 0.02).applyQuaternion(chest.q).add(chest.p), raise);
+      grip.lerp(new Vector3(-0.16, -0.02, 0.58).applyQuaternion(chest.q).add(chest.p), chop);
+    }
     // On the way down the arms fly up, then the prop settles across the
     // abdomen. Keep it clear of the knees as the torso folds over the boots.
     const loose = down * smoothstep(remaining, 0.71, 1.26);
@@ -429,7 +460,8 @@ export class GunnerMotion {
       grip.lerp(new Vector3(-0.29, 0.13, 0.51).add(chest.p), curl);
       frame.slerp(rotation(0.21, 1.05), curl);
     }
-    const left = new Vector3(0.182, 0.003, 0.488).applyQuaternion(frame).add(grip);
+    // (A hilt is held fist over fist. A gun by its fore-end.)
+    const left = (blade ? new Vector3(0.03, 0.02, -0.13) : new Vector3(0.182, 0.003, 0.488)).applyQuaternion(frame).add(grip);
     const palm = frame.clone().multiply(support);
     const open = loose * smoothstep(DOWN - remaining, 0.18, 0.62);
     if (open > 0) {

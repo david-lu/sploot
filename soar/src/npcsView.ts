@@ -12,11 +12,17 @@ import { jetpackGeometry } from './jetpackView';
 import { GUNNER_BASE_HEIGHT, GUNNER_HEIGHT, GUNNER_SCALE } from './figureSize';
 import { SOLDIER_LAYER } from './actorShadows';
 import { uploadPrefix } from './uploads';
-import { BOLT_LIFE, BOLT_SPEED, GUNNER_HP, MUZZLE, REEL, blocked, facingYaw, type Gunner, type Gunners } from './npcs';
+import { BOLT_SPEED, GUNNER_HP, MUZZLE, REEL, blocked, facingYaw, type Gunner, type Gunners, type Kind } from './npcs';
 import type { World } from './world';
 
 const MAX_BOLTS = 96, MAX_MISSILES = 64;
 const JET = new THREE.Color(0x47ebff), RIFLE = new THREE.Color(0xff3020), ROCKET = new THREE.Color(0xff8a14);
+/** The lamp over each soldier says what it carries. */
+const LAMP: Record<Kind, THREE.Color> = {
+  rifle: RIFLE, rocket: ROCKET, shotgun: new THREE.Color(0xffd21c), marksman: new THREE.Color(0xf2f2ff),
+  grenadier: new THREE.Color(0x7dff3a), blade: new THREE.Color(0xff2fd0),
+};
+const MAX_SIGHTS = 32, SIGHT = new THREE.Color(1.6, 0.08, 0.1);
 const Z = new THREE.Vector3(0, 0, 1), d = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1);
 
 function publish(mesh: THREE.InstancedMesh) {
@@ -91,6 +97,10 @@ export class GunnersView {
   private lamps: THREE.InstancedMesh;
   private bolts: THREE.InstancedMesh;
   private missiles: THREE.InstancedMesh;
+  /** A marksman's laser: on her from the moment it starts to charge, and the measure of how near the shot is. */
+  private sights: THREE.InstancedMesh;
+  /** The glare of that laser at its muzzle. Pointed at her, the beam is seen nearly end on: this is what she sees swell. */
+  private glints: THREE.InstancedMesh;
   private boltMat!: THREE.ShaderMaterial;
   /** The bolts drawn after the clouds (a pass of their own, takram.ts: or the clouds would be laid over their glow), testing the world's depth and the clouds' themselves. */
   drawBoltsAfterClouds(layer: number, uniforms: Record<string, THREE.IUniform>) {
@@ -101,7 +111,7 @@ export class GunnersView {
     this.bolts.layers.set(layer);
   }
   private readonly trail = new THREE.Vector3(1, 1, 1);
-  private tmp = { m: new THREE.Matrix4(), q: new THREE.Quaternion(), p: new THREE.Vector3(), Y: new THREE.Vector3(0, 1, 0), flat: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2) };
+  private tmp = { m: new THREE.Matrix4(), q: new THREE.Quaternion(), p: new THREE.Vector3(), s: new THREE.Vector3(), c: new THREE.Color(), Y: new THREE.Vector3(0, 1, 0), flat: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2) };
 
   constructor(readonly npcs: Gunners) {
     const n = npcs.gunners.length;
@@ -216,7 +226,16 @@ export class GunnersView {
     this.missiles = new THREE.InstancedMesh(missile, charcoalMaterial(new THREE.MeshLambertMaterial({ color: 0x5a5e52 }), 'prop'), MAX_MISSILES);
     this.missiles.renderOrder = 1;
     this.missiles.frustumCulled = false; this.missiles.count = 0;
-    this.group.add(this.figures, this.lamps, this.bolts, this.missiles);
+    // (Laid over what's behind it, not added to it: added light goes pink against a bright sky or a pale roof.)
+    this.sights = new THREE.InstancedMesh(new THREE.BoxGeometry(0.03, 0.03, 1).translate(0, 0, 0.5),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.82, depthWrite: false }), MAX_SIGHTS);
+    this.sights.setColorAt(0, SIGHT);
+    this.sights.frustumCulled = false; this.sights.count = 0;
+    this.glints = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 12, 8),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.82, depthWrite: false }), MAX_SIGHTS);
+    this.glints.setColorAt(0, SIGHT);
+    this.glints.frustumCulled = false; this.glints.count = 0;
+    this.group.add(this.figures, this.lamps, this.bolts, this.missiles, this.sights, this.glints);
   }
 
   /** One instanced draw per prop for soldiers beyond the animated pool.
@@ -252,7 +271,7 @@ export class GunnersView {
     if (launchers) launchers.count = 0;
     const packs = this.packs;
     if (packs) packs.count = 0;
-    this.figures.count = this.lamps.count = 0;
+    this.figures.count = this.lamps.count = this.sights.count = this.glints.count = 0;
     for (let i = 0; i < nearby.length; i++) {
       const g = nearby[i];
       if (g.down === Infinity) continue;
@@ -260,14 +279,31 @@ export class GunnersView {
       if (i >= riggedCount) {
         q.setFromAxisAngle(this.tmp.Y, facingYaw(g));
         if (g.down > 0) q.multiply(this.tmp.flat);
-        const batch = g.kind === 'rocket' && launchers ? launchers : this.figures;
+        const batch = (g.kind === 'rocket' || g.kind === 'grenadier') && launchers ? launchers : this.figures;
         batch.setMatrixAt(batch.count++, m.compose(p.set(x, y + (g.down > 0 ? 0.2 * GUNNER_SCALE : 0), z), q, one));
         if (packs && g.jetpack) packs.setMatrixAt(packs.count++, m);
       }
       if (g.down > 0) continue;
-      this.lamps.setColorAt(this.lamps.count, g.jetpack ? JET : g.kind === 'rocket' ? ROCKET : RIFLE);
+      this.lamps.setColorAt(this.lamps.count, g.jetpack ? JET : LAMP[g.kind]);
       this.lamps.setMatrixAt(this.lamps.count++, m.makeTranslation(x, y + GUNNER_HEIGHT + 0.3, z));
+      if (g.kind === 'marksman' && g.sees && g.hostile && g.aim > 0 && g.burst === 0 && this.sights.count < MAX_SIGHTS) {
+        // From the muzzle to her. A thin thread that trembles while the charge is low, thickening and brightening
+        // as it builds, and hard and steady for the last half second: that's the moment to break the line.
+        const from = p.set(x, y + MUZZLE, z), to = d.fromArray(g.at).sub(from), far = to.length();
+        const charge = g.aim, last = THREE.MathUtils.smoothstep(charge, 0.86, 0.92);
+        const shake = (1 - last) * (0.8 + 0.2 * Math.sin(charge * 230 + x)), glow = (0.75 + 0.5 * charge) * (0.8 + 0.2 * shake + 0.6 * last) * unit;
+        const wide = 1.5 + 6.5 * charge * charge + 2 * last;
+        this.tmp.s.set(wide, wide, far);
+        this.sights.setColorAt(this.sights.count, this.tmp.c.copy(SIGHT).multiplyScalar(glow));
+        this.sights.setMatrixAt(this.sights.count++, m.compose(from, q.setFromUnitVectors(Z, to.divideScalar(far || 1)), this.tmp.s));
+        // (The glare: bigger the farther off it is, so it reads from across a gap as it does up close.)
+        const glare = (0.15 + 0.5 * charge * charge + 0.25 * last) * Math.max(1, far / 60) * (0.85 + 0.15 * shake);
+        this.glints.setColorAt(this.glints.count, this.tmp.c.copy(SIGHT).multiplyScalar(glow * 1.3));
+        this.glints.setMatrixAt(this.glints.count++, m.compose(from, q, this.tmp.s.setScalar(glare)));
+      }
     }
+    publish(this.glints);
+    publish(this.sights);
     publish(this.figures);
     if (launchers) publish(launchers);
     if (packs) publish(packs);
@@ -275,16 +311,21 @@ export class GunnersView {
     for (let i = 0; i < n; i++) {
       const b = this.npcs.bolts[i];
       // The tip follows the collision point. Grow the wake out of the barrel.
-      this.trail.z = THREE.MathUtils.clamp((BOLT_LIFE - b.life) * BOLT_SPEED, 0, 8);
+      this.trail.z = THREE.MathUtils.clamp((b.age ?? 0) * BOLT_SPEED, 0, 8);
       this.bolts.setMatrixAt(i, m.compose(p.fromArray(b.pos), q.setFromUnitVectors(Z, d.fromArray(b.vel).normalize()), this.trail));
     }
     this.boltMat.uniforms.uUnit.value = unit;
     this.bolts.count = n;
     publish(this.bolts);
-    const k = Math.min(this.npcs.missiles.length, MAX_MISSILES);
+    let k = Math.min(this.npcs.missiles.length, MAX_MISSILES);
     for (let i = 0; i < k; i++) {
       const s = this.npcs.missiles[i];
       this.missiles.setMatrixAt(i, m.compose(p.set(s.pos[0], s.pos[1], s.pos[2]), q.setFromUnitVectors(Z, d.set(s.vel[0], s.vel[1], s.vel[2]).normalize()), one));
+    }
+    // A grenadier's shells: the same shape, stubbier, nose along the arc.
+    for (const s of this.npcs.shells) {
+      if (k >= MAX_MISSILES) break;
+      this.missiles.setMatrixAt(k++, m.compose(p.set(s.pos[0], s.pos[1], s.pos[2]), q.setFromUnitVectors(Z, d.set(s.vel[0], s.vel[1], s.vel[2]).normalize()), this.tmp.s.set(1.5, 1.5, 0.55)));
     }
     this.missiles.count = k;
     publish(this.missiles);

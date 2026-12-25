@@ -286,7 +286,8 @@ describe('the gunners', () => {
     n.look = 0.2;
     g.step(still([0, 61, 3], 'ground'), DT);
     expect(n).toMatchObject({ sees: true, hostile: true, detection: 1 });
-    expect(n.speed).toBeGreaterThan(0);
+    // (It stands its ground: nothing backs away from her.)
+    expect(n.speed).toBe(0);
     expect(g.fired).toBe(0);
 
     g.reset();
@@ -891,7 +892,7 @@ describe('her melee', () => {
     expect(f.attack?.move).toBe(0);
   });
 
-  it('closes on a retreating gunner, plants before contact and stops without sliding', () => {
+  it('closes on a gunner standing its ground, plants before contact and stops without sliding', () => {
     const f = standing(), crew = new Gunners(town), n = crew.gunners[0];
     f.opponents = crew;
     n.pos = [MELEE_RANGE * 0.6, 60, MELEE_RANGE * 0.8];
@@ -905,7 +906,8 @@ describe('her melee', () => {
       expect(n.pinned).toBe(false);
       expect(Math.hypot(f.pos[0] - f.prevPos[0], f.pos[2] - f.prevPos[2])).toBeLessThanOrEqual(18 * DT + 1e-6);
     }
-    expect(Math.hypot(f.pos[0], f.pos[2])).toBeGreaterThan(MELEE_RANGE - 1.2 + 0.5);
+    expect(Math.hypot(n.pos[0], n.pos[2])).toBeCloseTo(MELEE_RANGE, 1);
+    expect(Math.hypot(f.pos[0], f.pos[2])).toBeCloseTo(MELEE_RANGE - 1.2, 1);
     expect(Math.hypot(n.pos[0] - f.pos[0], n.pos[2] - f.pos[2])).toBeCloseTo(1.2, 1);
     expect(f.vel).toEqual([0, 0, 0]);
     const s = f.strike!, at = [...f.pos];

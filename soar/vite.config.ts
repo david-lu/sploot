@@ -20,6 +20,7 @@ export default defineConfig(({ mode }) => ({
       input: {
         main: resolve(__dirname, 'index.html'),
         course: resolve(__dirname, 'course/index.html'),
+        gallery: resolve(__dirname, 'gallery/index.html'),
         compare: resolve(__dirname, 'compare/index.html'),
       },
     },

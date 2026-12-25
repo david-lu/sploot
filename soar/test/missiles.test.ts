@@ -10,9 +10,11 @@ const town: World = { ...empty, blocks: [roof], spawn: { pos: [5000, 0, 5000], y
 const rocket = () => { const g = new Gunners(town); g.gunners[0].kind = 'rocket'; return g; };
 
 describe('the missile soldiers', () => {
-  it('are one in every few of them', () => {
+  it('are one in every few of them, by turns with the grenadiers', () => {
     const g = new Gunners(world), n = g.gunners.filter((x) => x.kind === 'rocket').length;
-    expect(n).toBe(Math.floor(g.gunners.length / ROCKET_EVERY));
+    const heavy = g.gunners.filter((x) => x.kind === 'rocket' || x.kind === 'grenadier').length;
+    expect(heavy).toBe(Math.floor(g.gunners.length / ROCKET_EVERY));
+    expect(n).toBe(Math.ceil(heavy / 2));
   });
 
   it('lock on, then fire one missile, and no other while that one is in the air', () => {

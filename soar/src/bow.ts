@@ -4,6 +4,7 @@ import type { BowPose } from './bowPose';
 import { STAMINA, type Flyer } from './flight';
 import type { GunnerBodies } from './gunnerBody';
 import { blocked, GIRTH, GUNNER_RANGE, type Gunner, type Gunners } from './npcs';
+import type { MechHit, Mechs } from './mech';
 import type { Vec3 } from './world';
 
 const SPEED = 240, RANGE = GUNNER_RANGE, REDRAW = 0.55, REACH = 0.22;
@@ -17,6 +18,8 @@ export interface ArrowImpact {
   at: Vec3;
   dir: Vec3;
   robot?: Gunner;
+  /** A part of a mech, and what the arrow did to it. */
+  mech?: MechHit;
 }
 
 function handsAvailable(f: Flyer) {
@@ -34,7 +37,7 @@ type Helmets = Pick<GunnerBodies, 'headCentre'>;
 const box = new Box3(), helmet = new Sphere(new Vector3(), 0.2), contact = new Vector3();
 /** Use the same query for the reticle and for each short stretch of flight.
  * Check scenery only up to the first robot, including cover beside the player. */
-function trace(crew: Gunners, bodies: Helmets | undefined, ray: Ray, distance: number, aiming = false) {
+function trace(crew: Gunners, bodies: Helmets | undefined, ray: Ray, distance: number, aiming = false, mechs?: Mechs) {
   const { origin } = ray;
   let robot: Gunner | undefined;
   let headshot = false;
@@ -61,12 +64,15 @@ function trace(crew: Gunners, bodies: Helmets | undefined, ray: Ray, distance: n
       focus = Math.min(focus, origin.distanceTo(helmet.center));
     }
   }
-  if (aiming && !robot) distance = focus;
+  // A mech's part nearer than any soldier takes the arrow instead.
+  const plate = mechs?.trace(origin.toArray(), ray.direction.toArray(), distance);
+  if (plate) { distance = plate.distance; robot = undefined; headshot = false; }
+  if (aiming && !robot && !plate) distance = focus;
   const a = origin.toArray(), b = ray.at(distance, contact).toArray();
   const world = crew.world;
   if (world.solid) {
     const wall = world.solid.sweep(a, b, 0.025);
-    if (wall) return { distance: distance * wall.fraction, robot: undefined, headshot: false };
+    if (wall) return { distance: distance * wall.fraction, robot: undefined, headshot: false, plate: undefined };
   } else if (blocked(world, a, b)) {
     // The simple block world only supplies a yes/no sight test.
     let lo = 0, hi = distance;
@@ -75,9 +81,9 @@ function trace(crew: Gunners, bodies: Helmets | undefined, ray: Ray, distance: n
       if (blocked(world, a, ray.at(mid, contact).toArray())) hi = mid;
       else lo = mid;
     }
-    return { distance: hi, robot: undefined, headshot: false };
+    return { distance: hi, robot: undefined, headshot: false, plate: undefined };
   }
-  return robot || aiming ? { distance, robot, headshot } : null;
+  return robot || plate || aiming ? { distance, robot, headshot, plate } : null;
 }
 
 export class Bow {
@@ -88,7 +94,7 @@ export class Bow {
   private lift = 0;
   private elapsed = 0;
 
-  constructor(private readonly crew: Gunners, private readonly bodies?: Helmets) {}
+  constructor(private readonly crew: Gunners, private readonly bodies?: Helmets, private readonly mechs?: Mechs) {}
 
   get weight() { return MathUtils.smoothstep(this.raise, 0, 1); }
   get airborne() { return MathUtils.smoothstep(this.lift, 0, 1); }
@@ -143,7 +149,7 @@ export class Bow {
   fire(f: Flyer, eye: Vector3, look: Vec3) {
     if (!this.aiming || !this.ready || !canAim(f)) return false;
     const sight = new Ray(eye, new Vector3(...look).normalize());
-    const aim = trace(this.crew, this.bodies, sight, RANGE, true);
+    const aim = trace(this.crew, this.bodies, sight, RANGE, true, this.mechs);
     const origin = new Vector3(...(f.renderPos ?? f.pos));
     origin.y += 0.47 - CROUCH_DROP * f.crouch + (f.mode === 'mounted' ? f.walrus!.heave : 0);
     const dir = sight.at(aim?.distance ?? RANGE, new Vector3()).sub(origin);
@@ -159,13 +165,14 @@ export class Bow {
       const arrow = this.arrows[i], { ray, travel } = arrow;
       const start = new Ray(ray.at(travel, new Vector3()), ray.direction);
       const distance = Math.min(SPEED * dt, RANGE - travel);
-      const hit = trace(this.crew, this.bodies, start, distance);
+      const hit = trace(this.crew, this.bodies, start, distance, false, this.mechs);
       arrow.previous = travel;
       arrow.travel += distance;
       if (hit) {
         const at = start.at(hit.distance, contact).toArray(), dir = ray.direction.toArray();
         if (hit.robot) this.crew.damage(hit.robot, hit.headshot ? 'headshot' : 'arrow', { at: ray.origin.toArray(), dir, blow: 'punch' });
-        impact({ at, dir, robot: hit.robot });
+        const mech = hit.plate && this.mechs!.damage(hit.plate.mech, hit.plate.part, at);
+        impact({ at, dir, robot: hit.robot, mech: mech || undefined });
       }
       if (hit || arrow.travel >= RANGE) this.arrows.splice(i, 1);
     }

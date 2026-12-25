@@ -21,7 +21,7 @@ import animationsUrl from '../../monet/public/animations/iglesias.glb?url';
 import { Character } from './character';
 import { Bow, canAim, type ArrowImpact } from './bow';
 import { BowView } from './bowView';
-import { loadCharcoal } from './charcoal';
+import { charcoalMaterial, loadCharcoal } from './charcoal';
 import { ATTACKS, type Controls, Flyer, LANDING_TIME, PHYSICS_STEP as STEP, REACH } from './flight';
 import { connectedPads, Gamepads, hasShortcutModifier, heldControls, menuIndex } from './input';
 import { controlHints, movementHints, movementState, playerHud, setReadout } from './hud';
@@ -61,24 +61,30 @@ import { buildingLevels, validLodDistance, validReduction, type BuildingLevels }
 import { City, NEAR_SHADOW_FILTER, SATURATION as BUILDING_SATURATION } from './city';
 import { CitySolid } from './solid';
 import { PhysicsDebug } from './physicsDebug';
+import { NavDebug } from './navDebug';
+import { Mechs } from './mech';
+import { MechHealth, MechsView, partLabel } from './mechView';
 import { GpuRenderer, fallback, takeGpuFailure } from '../engine/device';
 import { GameRenderer } from '../engine/gameRenderer';
 import { EDGE_LAYER, SEE_THROUGH_LAYER, Picture, createRenderer } from './takram';
 import { ActionSounds } from './actionSounds';
 import { AMBIENT_SOUNDS, Sound, validAmbientSound } from './sound';
-import { makeWorld, type Vec3 } from './world';
+import { makeWorld, type Block, type Vec3 } from './world';
+import { galleryCast, galleryWorld, slabMesh, slabs, stations, type Slab } from './gallery';
 
 const query = new URLSearchParams(location.search);
 const debug = debugEnabled(query);
 document.documentElement.classList.toggle('debug', debug);
-const world = makeWorld();
+// (The rogues' gallery: the same game on a map of stations, one to a kind of enemy. See gallery.ts.)
+const gallery = query.has('gallery') ? stations() : null, cast = gallery && galleryCast(gallery);
+const world = gallery ? galleryWorld(gallery) : makeWorld();
 let skyReady: ReturnType<typeof initialClouds> | undefined = initialClouds(world.clouds);
 // Fetch the large models while the worker builds the volume and the GPU starts.
 // These match the URLs and CORS mode used by the model loaders in prepare().
 const assetBase = import.meta.env.BASE_URL;
 for (const href of [feyUrl, animationsUrl, leapUrl, airUrl, assetBase + 'animations/moves.glb',
   assetBase + 'city/buildings.glb', assetBase + 'city/rooftops.glb', assetBase + 'characters/gunner.glb',
-  assetBase + 'characters/gunner-far.glb', assetBase + 'characters/walrus-lods.bin']) {
+  assetBase + 'characters/gunner-far.glb', assetBase + 'characters/mech.glb', assetBase + 'characters/walrus-lods.bin']) {
   document.head.append(Object.assign(document.createElement('link'), {
     rel: 'preload', as: 'fetch', crossOrigin: 'anonymous', href,
   }));
@@ -357,11 +363,11 @@ function prepareWall(deadline: IdleDeadline) {
 
 function setUpCity() {
   picture.clouds.setSkyline(city.skylineSource());
-  solid = new CitySolid(city.solids(), gunners.rooftops, ROOF_REACH + 200);
+  solid = new CitySolid([...city.solids(), ...decks.map(d => ({ centre: d.centre, reach: Math.hypot(...d.size) / 2, roof: d.roof, mesh: () => slabMesh(d) }))], gunners.rooftops, ROOF_REACH + 200);
   solid.focus(world.spawn.pos, true);
   world.solid = solid;
   gunners.onWalls = true;
-  world.spawn = towerSpawn();
+  world.spawn = gallery ? stationSpawn(0) : towerSpawn();
   flyer.toTower();
   cam.yaw = world.spawn.yaw;
   placeLinked();
@@ -373,14 +379,32 @@ function setUpCity() {
 // Look out over the city from the flowered corner of the launch tower. Angles in radians.
 const TOWER_VIEW = { x: 9.36, z: 8.16, yaw: 1.045, pitch: 0.29 };
 
-function towerSpawn(): typeof world.spawn {
-  const tower = world.blocks.find((b) => b.kind === 'tower')!;
+/** The floor on top of a block, a metre grid of it, as the collision has it. */
+function floorOn(block: Block) {
   const floors = new Map<string, number | null>();
-  const floor = (x: number, z: number) => {
+  return (x: number, z: number) => {
     const k = `${x},${z}`;
-    if (!floors.has(k)) { const y = solid.floorBelow(x, tower.max[1] + 60, z); floors.set(k, y !== null && y > tower.max[1] - 40 ? y : null); }
+    if (!floors.has(k)) { const y = solid.floorBelow(x, block.max[1] + 60, z); floors.set(k, y !== null && y > block.max[1] - 40 ? y : null); }
     return floors.get(k)!;
   };
+}
+/** Where on a block there's most level floor round her and nothing in her way: the first such, or the one nearest `by`. */
+function clearSpot(block: Block, floor: ReturnType<typeof floorOn>, by?: Vec3): Vec3 | null {
+  let best: Vec3 | null = null, most = 0, near = Infinity;
+  for (let x = Math.ceil(block.min[0]) + 1; x <= block.max[0] - 1; x++) for (let z = Math.ceil(block.min[2]) + 1; z <= block.max[2] - 1; z++) {
+    const y = floor(x, z);
+    if (y === null || solid.touches(x, y + 1.3, z, 0.9)) continue;
+    let room = 0;
+    for (let i = -4; i <= 4; i++) for (let j = -4; j <= 4; j++) { const f = floor(x + i, z + j); if (f !== null && Math.abs(f - y) < 0.4) room++; }
+    const d = by ? Math.hypot(x - by[0], z - by[2]) : 0;
+    if (room > most || (room === most && d < near)) { most = room; near = d; best = [x, y, z]; }
+  }
+  return best;
+}
+
+function towerSpawn(): typeof world.spawn {
+  const tower = world.blocks.find((b) => b.kind === 'tower')!;
+  const floor = floorOn(tower);
   const start = TOWER_VIEW;
   const height = floor(start.x, start.z);
   if (height !== null && !solid.touches(start.x, height + 1.3, start.z, 0.9)) {
@@ -388,14 +412,7 @@ function towerSpawn(): typeof world.spawn {
   }
 
   // If a different tower mesh removes or obstructs the ledge, find a clear run to the nearest edge.
-  let best: Vec3 | null = null, most = 0;
-  for (let x = Math.ceil(tower.min[0]) + 1; x <= tower.max[0] - 1; x++) for (let z = Math.ceil(tower.min[2]) + 1; z <= tower.max[2] - 1; z++) {
-    const y = floor(x, z);
-    if (y === null || solid.touches(x, y + 1.3, z, 0.9)) continue;
-    let room = 0;
-    for (let i = -4; i <= 4; i++) for (let j = -4; j <= 4; j++) { const f = floor(x + i, z + j); if (f !== null && Math.abs(f - y) < 0.4) room++; }
-    if (room > most) { most = room; best = [x, y, z]; }
-  }
+  const best = clearSpot(tower, floor);
   if (!best) throw new Error('No clear starting position on the launch tower');
   let yaw = world.spawn.yaw;
   // (Each way in turn: level floor all the way to the tower's edge, and the shortest of those.)
@@ -408,7 +425,16 @@ function towerSpawn(): typeof world.spawn {
   return { pos: best, yaw };
 }
 
-const gunners = new Gunners(world);
+/** A gallery station's start: the clear floor on its perch nearest the side that faces its roof. */
+function stationSpawn(i: number): typeof world.spawn {
+  const s = gallery![i], [px, , pz] = s.start.pos, reach = (s.perch.max[0] - s.perch.min[0]) / 2 - 2;
+  // (Its walls come into the physics now, not a frame after she's put there.)
+  solid.focus(s.start.pos, true);
+  const by: Vec3 = [px + Math.sin(s.start.yaw) * reach, 0, pz + Math.cos(s.start.yaw) * reach];
+  return { pos: clearSpot(s.perch, floorOn(s.perch), by) ?? s.start.pos, yaw: s.start.yaw };
+}
+
+const gunners = cast ? new Gunners(world, 0, 23, 60, cast.posts) : new Gunners(world);
 flyer.opponents = gunners;
 let roofProps: RoofProps;
 const gunnersView = new GunnersView(gunners);
@@ -421,16 +447,33 @@ city.drawEdgesAfterWorld(EDGE_LAYER, picture.edges.uniforms);
 for (const light of [sun, sunNear, skyLight]) light.layers.enable(EDGE_LAYER);
 const gunnerBodies = new GunnerBodies();
 scene.add(gunnerBodies.group);
+// The walkers that guard the broadest roofs alongside their crews.
+const mechs = new Mechs(gunners, undefined, undefined, cast?.mechs), mechsView = new MechsView(mechs);
+const mechHealth = new MechHealth(document.getElementById('app')!, world);
+scene.add(mechsView.group);
+// The gallery's stations: plain decks on columns, with their cover (see gallery.ts).
+const decks: Slab[] = gallery ? slabs(gallery) : [];
+if (decks.length) {
+  const paint = (hex: number) => charcoalMaterial(new THREE.MeshLambertMaterial({ color: new THREE.Color(hex) }), 'prop');
+  const paints = { deck: paint(0x9a958c), perch: paint(0x8fa39d), column: paint(0x6d6a66), cover: paint(0xb86a3c), ramp: paint(0xc9a35a), post: paint(0xd9a02c) };
+  for (const d of decks) {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(...d.size), paints[d.part]);
+    mesh.position.fromArray(d.centre); mesh.rotation.set(d.pitch ?? 0, d.yaw, 0, 'YXZ');
+    mesh.castShadow = mesh.receiveShadow = true;
+    mesh.matrixAutoUpdate = false; mesh.updateMatrix();
+    scene.add(mesh);
+  }
+}
 // (Sparks where a bolt hits, missiles' flames and smoke, and their blasts.)
 const effects = new Effects();
 scene.add(effects.group);
 effects.drawAfterClouds(SEE_THROUGH_LAYER, picture.wisps.uniforms);
 
 const fey = new Character();
-const bow = new Bow(gunners, gunnerBodies), bowView = new BowView();
+const bow = new Bow(gunners, gunnerBodies, mechs), bowView = new BowView();
 scene.add(fey.root, fey.wings, bowView.held, bowView.flying);
 function prepareActors() {
-  picture.prepareActors(whale, walrus, bowView.held, bowView.trail, gunnersView.group, gunnerBodies.group, effects.group, streaks);
+  picture.prepareActors(whale, walrus, bowView.held, bowView.trail, gunnersView.group, gunnerBodies.group, mechsView.group, effects.group, streaks);
 }
 // Session-only diagnostic. Nothing is added to the scene until enabled.
 let showLanding = false;
@@ -441,6 +484,14 @@ function showPhysics(on: boolean) {
     scene.add(physicsDebug);
   }
   if (physicsDebug) physicsDebug.visible = on;
+}
+let navDebug: NavDebug | undefined;
+function showNav(on: boolean) {
+  if (on && !navDebug) {
+    navDebug = new NavDebug();
+    scene.add(navDebug);
+  }
+  if (navDebug) navDebug.visible = on;
 }
 let landingMarker: THREE.Group | undefined;
 function markLanding() {
@@ -792,6 +843,7 @@ function respawnAtCheckpoint() {
   flyer.respawn();
   sound.reset();
   gunners.reset();
+  mechs.reset();
   gunnerBodies.reset();
   effects.reset();
   threat.reset();
@@ -801,6 +853,28 @@ function respawnAtCheckpoint() {
   // Skip the landing banner and clear any old whistle countdown.
   hud.reset();
   hudClock = 1;
+}
+// --- The gallery's stations: a bar along the top, and the number keys. ---
+const stationBar = document.getElementById('stations')!;
+function goToStation(i: number) {
+  if (!gallery || !gallery[i] || !solid) return;
+  flyer.setNoclip(false);
+  world.spawn = flyer.checkpoint = stationSpawn(i);
+  respawnAtCheckpoint();
+  cam.yaw = world.spawn.yaw; cam.pitch = 0.2;
+  [...stationBar.querySelectorAll('button')].forEach((b, k) => b.toggleAttribute('aria-current', k === i));
+  banner(`${gallery[i].name}: ${gallery[i].note}`, 5);
+}
+if (gallery) {
+  document.title = 'Rogues’ gallery · Soar';
+  stationBar.hidden = false;
+  stationBar.append(...gallery.map((s, i) => {
+    const b = el('button', { type: 'button', title: s.note }, el('kbd', {}, String(i + 1)), s.name);
+    b.toggleAttribute('aria-current', i === 0);
+    // (Not left holding the keyboard: Space would press it again.)
+    b.addEventListener('click', () => { goToStation(i); b.blur(); });
+    return b;
+  }), el('a', { href: import.meta.env.BASE_URL, title: 'Back to the city' }, 'City'));
 }
 function resetFromMenu() {
   respawnAtCheckpoint();
@@ -875,6 +949,9 @@ window.addEventListener('keydown', (e) => {
     case 'Space': pressJump(); e.preventDefault(); break;
     case 'KeyF': meleePressed = true; break;
     case 'KeyR': respawnAtCheckpoint(); break;
+    case 'Digit1': case 'Digit2': case 'Digit3': case 'Digit4': case 'Digit5': case 'Digit6': case 'Digit7': case 'Digit8': case 'Digit9':
+      if (gallery) goToStation(Number(e.code.slice(5)) - 1);
+      break;
     case 'KeyT': bow.reset(); sound.reset(); flyer.toTower(); break;
     case 'KeyE': if (!flyer.noclip) interactPressed = true; break;
     case 'KeyQ': if (!flyer.noclip && flyer.mode !== 'mounted' && !flyer.wall) return; break;
@@ -1304,6 +1381,7 @@ let mouseLook: HTMLInputElement;
   const movement = panel.debugSection('Movement');
   panel.toggle(movement, { label: 'Noclip', tip: 'Move through the world without gravity or collisions. Switch off to resume here.', value: flyer.noclip, set: setNoclip });
   panel.toggle(movement, { label: 'Physics objects', tip: 'Show the collision shapes currently loaded near Fey.', value: !!physicsDebug?.visible, set: showPhysics });
+  panel.toggle(movement, { label: 'Robot navigation', tip: 'Show where the robots can walk near Fey (green), the leaps they can make (orange) and the routes they are following (magenta).', value: !!navDebug?.visible, set: showNav });
   panel.toggle(movement, { label: 'Landing marker', tip: 'While braking, show where Fey will touch down if you keep holding the brake.', value: showLanding, set: (on) => { showLanding = on; markLanding(); } });
   panel.toggle(movement, { label: SKY_KNOBS.arrows, tip: 'Trace updrafts with wireframes that fade with distance. Blue rings show width, cyan pulses follow the flow and the centreline shows wind speed.', value: options.arrows, set: (v) => { options.arrows = v; applyOptions(); } });
 
@@ -1946,9 +2024,11 @@ let hurtFlash = 0;
 const help = $('help');
 const reticle = $('reticle');
 let hitFlash = 0;
-function arrowImpact({ at, dir, robot }: ArrowImpact) {
-  effects.hit(at, dir, robot ? 1 : 0.35);
-  if (robot) {
+function arrowImpact({ at, dir, robot, mech }: ArrowImpact) {
+  effects.hit(at, dir, robot || (mech && !mech.deflected) ? 1 : 0.35);
+  if (mech) {
+    if (!mech.deflected) hitFlash = 0.18;
+  } else if (robot) {
     hitFlash = 0.18;
     sound.play('hit', 0.85, { rate: 1.28 });
     if (robot.lastHit === 'headshot') {
@@ -2335,13 +2415,31 @@ function frame(now: number) {
     // (The gunners on the rooftops: aiming, firing, and a bolt finding her.)
     // (Down, or getting up, she's left alone.)
     const struck = gunners.step(flyer.gunnerTarget, STEP);
+    mechs.step(flyer.gunnerTarget, STEP);
     if (gunners.boltImpacts.length) boltImpacts();
     bow.step(STEP, arrowImpact);
+    // (A mech's foot coming down: felt through the roof, and by her if she's still beside it.)
+    for (const stomp of mechs.stomps) {
+      effects.lungeDust(stomp.at, [0, 0, 0]);
+      sound.play('slam', 1, { rate: 0.6 });
+      shake.boom = Math.max(shake.boom, 0.7);
+      if (stomp.hurt > 0) { flyer.shot(stomp.push, stomp.hurt, 7, ['Stomped', 'Stomped']); hurtFlash = 1; sound.play('hurt'); }
+    }
     if (struck) {
       // (Where it found her: her middle, on the side it came from.)
       const l = Math.hypot(...struck) || 1, dir: Vec3 = [struck[0] / l, struck[1] / l, struck[2] / l];
       effects.hit([flyer.pos[0] - dir[0] * 0.25, flyer.pos[1] + 0.2 - dir[1] * 0.25, flyer.pos[2] - dir[2] * 0.25], dir);
-      flyer.shot(struck); hurtFlash = 1; sound.play('hurt');
+      flyer.shot(struck, gunners.struckCost); hurtFlash = 1; sound.play('hurt');
+    }
+    // (A blade's swing heard as it starts, and felt if it lands.)
+    if (gunners.swings.length && nearestSound(gunners.swings) < 60) sound.play('hit', 0.25, { rate: 1.7 });
+    for (const cut of gunners.cuts) {
+      const l = Math.hypot(...cut.by) || 1, dir: Vec3 = [cut.by[0] / l, cut.by[1] / l, cut.by[2] / l];
+      effects.hit([flyer.pos[0] - dir[0] * 0.25, flyer.pos[1] + 0.2, flyer.pos[2] - dir[2] * 0.25], dir, 1.2);
+      const why = cut.kind === 'blade' ? 'Cut down' : 'Beaten down';
+      if (flyer.shot(cut.by, cut.cost, 4, [why, why])) sound.play('slam', 0.8);
+      hurtFlash = 1; sound.play('hit', 0.9, { rate: 0.8 }); sound.play('hurt');
+      shake.boom = Math.max(shake.boom, 0.4);
     }
     // (A missile away: the launch heard by how near it is, and a warning if it's after her.)
     if (gunners.launches.length) {
@@ -2351,7 +2449,7 @@ function frame(now: number) {
     }
     // (Missiles going off: the blast seen and heard, the picture jolted the nearer it is, and what it does to her.)
     for (const b of gunners.blasts) {
-      effects.explosion(b.pos);
+      effects.explosion(b.pos, b.size);
       const far = camera.position.distanceTo(new THREE.Vector3(...b.pos));
       if (far < 1500) sound.play('boom', Math.min(1, 120 / Math.max(1, far)), { far: far / 900 });
       shake.boom = Math.max(shake.boom, Math.min(1, 25 / Math.max(far, 1)));
@@ -2390,6 +2488,9 @@ function frame(now: number) {
     } else if (flyer.strike) {
       const { at, dir, target, blow, reach = REACH, sneak } = flyer.strike;
       const hit = gunners.hit(at, dir, reach, target, blow, sneak);
+      // (Nobody there to hit: perhaps a mech's leg is.)
+      const plate = hit ? null : mechs.strike(at, dir, reach);
+      if (plate) { hitStop = hitStopLength = 0.07; shake.boom = Math.max(shake.boom, 0.3); }
       if (hit) {
         if (hit.lastHit === 'sneak') banner('Sneak attack', 1);
         const clip = flyer.attack && !flyer.attack.advancing ? ATTACKS[flyer.attack.move].clip : null;
@@ -2404,6 +2505,18 @@ function frame(now: number) {
         hitStop = hitStopLength = 0.09 * hard;
       }
     }
+    // (What her arrows and blows did to a mech: sparks off its armour, a part hit, a part gone, or the whole of it.)
+    for (const hit of mechs.hits) {
+      const far = camera.position.distanceTo(new THREE.Vector3(...hit.at));
+      if (hit.deflected) { sound.play('concrete', 0.6 * Math.min(1, 14 / far), { rate: 1.9 }); if (hit.part === 'core' && !hit.mech.down) banner('Armoured: break its arms and legs first', 1.1); continue; }
+      sound.play('hit', Math.min(1, 20 / far), { rate: 0.72 });
+      if (!hit.broke) continue;
+      effects.explosion(hit.at, hit.final ? 1.5 : 0.45);
+      sound.play('boom', Math.min(1, (hit.final ? 160 : 60) / Math.max(1, far)), { far: far / 900 });
+      shake.boom = Math.max(shake.boom, Math.min(1, (hit.final ? 30 : 12) / Math.max(far, 1)));
+      const left = hit.mech.parts;
+      banner(hit.final ? 'Mech destroyed' : !left.cannon.hp && !left.pod.hp && !left.legL.hp && !left.legR.hp ? 'Core exposed' : `${partLabel(hit.part)} destroyed`, 1.3);
+    }
     // (A bolt that's gone past her close without finding her: the whiz of it going by.)
     if (flyer.mode !== 'crashed') nearMisses();
     // And they're solid: on her feet she's stopped by one (walked round, not through); flying into one knocks her down.
@@ -2411,6 +2524,9 @@ function frame(now: number) {
       const inWay = gunners.touching(flyer.pos, 0.35, flyer.pos[1] - flyer.hip, flyer.height);
       if (inWay && flyer.mode === 'flying') { flyer.knock('Flew into a gunner'); sound.play('slam'); }
       else if (inWay) { flyer.pos[0] += inWay.push[0]; flyer.pos[2] += inWay.push[1]; }
+      const hull = mechs.touching(flyer.pos, 0.35, flyer.pos[1] - flyer.hip, flyer.height);
+      if (hull && flyer.mode === 'flying') { flyer.knock('Flew into a mech'); sound.play('slam'); }
+      else if (hull) { flyer.pos[0] += hull.push[0]; flyer.pos[2] += hull.push[1]; }
     }
     acc -= STEP;
   }
@@ -2436,6 +2552,7 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   // (The effects' colours as they're to come out on the screen, at the exposure there is: a mid grey solved back through the tone curve.)
   const unit = picture.screenColour(MID_GREY, midGreyScene).g / MID_GREY.g;
   gunnersView.update(soldiers, unit);
+  mechsView.update(camera.position, dt);
   effects.setUnit(unit);
   view.setFlowDisplay(unit, renderer.getPixelRatio());
   if (dt > 0) for (const m of gunners.missiles) effects.missile(m, dt);
@@ -2463,6 +2580,7 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   updateHud(dt, inputTime);
   markLanding();
   if (physicsDebug?.visible) physicsDebug.update(solid.rapier, flyer.pos);
+  if (navDebug?.visible) navDebug.update(gunners, flyer.pos, dt);
   // (Who's after her: the detection ring round the middle of the picture. Not while she's down, or the HUD's off.)
   threat.update(gunners, camera, viewport, dt / Math.max(timeScale.value, 1e-3), flyer.mode !== 'crashed');
   sound.update({ mode: flyer.mode, speed: Math.hypot(...flyer.vel), altitude: flyer.altitude, brake: flyer.airBrake }, options.ambientSound, options.rain);
@@ -2480,6 +2598,7 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   markWalrus();
   markExecutable(held);
   soldierHealth.update(soldiers.nearby, camera);
+  mechHealth.update(mechs, camera);
   if (picture instanceof GameRenderer) picture.time = clock;
   fish.update(clock, camera, rp, flyer.vel, !flyer.noclip && (flyer.mode === 'flying' || flyer.mode === 'mounted'));
   rain.update(clock, camera.position, flyer.vel);
@@ -2512,6 +2631,7 @@ export async function prepare(progress: (label: string, fraction: number) => voi
     RoofProps.load(gunners, `${base}city/rooftops.glb`).then(props => { roofProps = props; }),
     gunnersView.loadFigures(`${base}characters/gunner-far.glb`),
     gunnerBodies.load(`${base}characters/gunner.glb`),
+    mechsView.load(`${base}characters/mech.glb`),
     fey.load(feyUrl, animationsUrl, leapUrl, airUrl, `${base}animations/moves.glb`),
   ];
   // One step for the game module, then the assets, placement and first render.
@@ -2603,7 +2723,7 @@ export function play() {
 }
 
 // For poking at in the console.
-Object.assign(window, { soar: { gpuFailure, picture, flyer, world, camera, cam, fey, view, gunners, gunnerBodies, effects, renderer, where, goTo, get noclip() { return flyer.noclip; }, set noclip(on: boolean) { setNoclip(on); }, get timeScale() { return timeScale.value; }, set timeScale(v: number) { timeScale.value = v; } } });
+Object.assign(window, { soar: { gpuFailure, picture, flyer, world, camera, cam, fey, view, gunners, mechs, gunnerBodies, effects, renderer, where, goTo, showNav, get noclip() { return flyer.noclip; }, set noclip(on: boolean) { setNoclip(on); }, get timeScale() { return timeScale.value; }, set timeScale(v: number) { timeScale.value = v; } } });
 
 // --- The animation's state, as monet shows its pose blend, for watching the mechanics.
 const animEl = $('anim');
@@ -2671,7 +2791,7 @@ function followShadows() {
   if (nearKey !== shadowNearKey) { shadowNearKey = nearKey; picture.shadowsStale = true; sunNear.shadow.needsUpdate = true; }
   sunNearRig.position.copy(q);
   // (Her and the gunners' meshes come and go as they load: looked over now and then, not every frame.)
-  if (shadowLook++ % 30 === 0) for (const root of [fey.root, fey.wings, gunnerBodies.group, gunnersView.group]) root.traverse((o) => { o.receiveShadow = true; });
+  if (shadowLook++ % 30 === 0) for (const root of [fey.root, fey.wings, gunnerBodies.group, gunnersView.group, mechsView.group]) root.traverse((o) => { o.receiveShadow = true; });
 }
 let shadowKey = '', shadowNearKey = '', shadowLook = 0;
 const SHADOW_TMP = { dir: new THREE.Vector3(), zero: new THREE.Vector3(), up: new THREE.Vector3(0, 1, 0), north: new THREE.Vector3(0, 0, 1), rot: new THREE.Matrix4(), inv: new THREE.Matrix4(), p: new THREE.Vector3() };

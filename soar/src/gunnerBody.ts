@@ -4,7 +4,8 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneRigged } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { GunnerMotion } from './gunnerMotion';
 import { charcoalMaterial, charcoalMesh, ROOFTOP_PAINT } from './charcoal';
-import type { Gunner, Gunners } from './npcs';
+import type { Gunner, Gunners, Kind } from './npcs';
+import { soldierProps } from './soldierProps';
 import type { Effects } from './effects';
 import { exhaust, jetpackGeometry } from './jetpackView';
 import { GunnerFall } from './gunnerFall';
@@ -26,8 +27,8 @@ interface Body {
   skeleton: THREE.Bone[];
   who: Gunner | null;
   visualOnly: boolean;
-  rifle: THREE.Mesh;
-  launcher: THREE.Mesh;
+  /** One prop for each kind of soldier, all in the right hand. Only its own shows. */
+  props: Record<Kind, THREE.Mesh>;
   pack: THREE.Mesh;
 }
 
@@ -93,8 +94,8 @@ export class GunnerBodies {
       copy.position.y = -sole * scale;
       const skeleton: THREE.Bone[] = [];
       copy.traverse(o => { if (o instanceof THREE.Bone) skeleton.push(o); });
-      const rifle = smg.clone(), launcher = rocketLauncher.clone();
-      copy.getObjectByName('hand_r')!.add(rifle, launcher);
+      const props = soldierProps(smg, rocketLauncher);
+      copy.getObjectByName('hand_r')!.add(...Object.values(props));
       const pack = new THREE.Mesh(turbines, finish);
       pack.name = 'Jetpack';
       pack.scale.setScalar(1 / scale);
@@ -122,8 +123,8 @@ export class GunnerBodies {
       // Establish the scaled rest pose for bounds before parking the rig.
       root.updateMatrixWorld(true);
       root.visible = false;
-      const motion = new GunnerMotion(root, skeleton, scale, rifle);
-      this.bodies.push({ root, head: copy.getObjectByName('Head')!, motion, skeleton, rifle, launcher, pack, who: null, visualOnly: false });
+      const motion = new GunnerMotion(root, skeleton, scale, props.rifle);
+      this.bodies.push({ root, head: copy.getObjectByName('Head')!, motion, skeleton, props, pack, who: null, visualOnly: false });
     };
     while (this.bodies.length < this.limit) this.createBody();
     this.ready = true;
@@ -200,8 +201,7 @@ export class GunnerBodies {
       }
       b.root.visible = true;
       b.pack.visible = !!g.jetpack;
-      b.rifle.visible = !dead && g.kind === 'rifle';
-      b.launcher.visible = !dead && g.kind === 'rocket';
+      for (const kind in b.props) b.props[kind as Kind].visible = !dead && g.kind === kind;
       if (!dead) {
         b.motion.draw(g, dt);
         if (!visualOnly && g.jet && effects && dt > 0) exhaust(b.pack, g.jet, effects, dt);
@@ -211,7 +211,7 @@ export class GunnerBodies {
       if (!fall) {
         // Usually the pinned robot is already on screen. A newly assigned rig needs a pose first.
         if (reset) b.motion.draw({ ...g, down: 0 }, 0);
-        const prop = g.kind === 'rocket' ? b.launcher : b.rifle;
+        const prop = b.props[g.kind];
         fall = new GunnerFall(npcs.world, b.root, b.skeleton, g.yaw, prop, g.launch, g.blow, b.motion.releasedHands());
         this.falls.set(g, fall);
       }

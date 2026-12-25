@@ -9,7 +9,7 @@
  */
 import RAPIER from '@dimforge/rapier3d-compat';
 import { COLLISION } from './collisionGroups';
-import type { Block, RoofShape, Solid, SurfaceHit, Vec3 } from './world';
+import { NORMAL_EPS, WALKABLE_Y, type Block, type RoofShape, type Solid, type SurfaceHit, type Vec3 } from './world';
 
 /** A storey's walls: where it is and how far it reaches (m), and its triangles (world space) when they're wanted. */
 export interface SolidPiece { roof?: Block; centre: Vec3; reach: number; mesh: () => { vertices: Float32Array; indices: Uint32Array } }
@@ -33,6 +33,17 @@ export class CitySolid implements Solid {
   private ball = new RAPIER.Ball(1);
   private level = { x: 0, y: 0, z: 0, w: 1 };
   private stale = false;
+  private bounds = new Map<number, [Vec3, Vec3]>();
+  private down = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
+  private capsules = new Map<number, RAPIER.Capsule>();
+  /** One shape per body size. Thousands of navigation samples ask for the same few. */
+  private capsule(height: number, radius: number) {
+    const key = Math.round(height * 1000) * 100000 + Math.round(radius * 1000);
+    let shape = this.capsules.get(key);
+    if (!shape) this.capsules.set(key, shape = new RAPIER.Capsule(height / 2 - radius, radius));
+    return shape;
+  }
+  onChange?: (min: Vec3, max: Vec3) => void;
   private focusPoint: Vec3 = [0, 0, 0];
   private loadedRadius = 0;
   propRevision = 0;
@@ -83,6 +94,7 @@ export class CitySolid implements Solid {
           this.held.delete(i);
           this.inactive.set(i, has);
           this.stale = true;
+          this.changed(i);
         }
       } else if (d < REACH) wanted.push([d, i]);
       else if (occupied && d < this.preload) {
@@ -112,6 +124,7 @@ export class CitySolid implements Solid {
       }
       this.held.set(i, cached ?? this.makeWall(i, true));
       this.stale = true;
+      this.changed(i);
     }
     this.trimCache();
     this.upcoming = wanted[count]?.[1] ?? (next >= 0 ? next : ahead);
@@ -119,8 +132,22 @@ export class CitySolid implements Solid {
     return wanted.length;
   }
 
+  private changed(i: number) {
+    const box = this.bounds.get(i);
+    if (box) this.onChange?.(box[0], box[1]);
+  }
+
   private makeWall(i: number, enabled: boolean) {
     const { vertices, indices } = this.pieces[i].mesh();
+    if (!this.bounds.has(i)) {
+      const min: Vec3 = [Infinity, Infinity, Infinity], max: Vec3 = [-Infinity, -Infinity, -Infinity];
+      for (let v = 0; v < vertices.length; v++) {
+        const c = v % 3;
+        if (vertices[v] < min[c]) min[c] = vertices[v];
+        if (vertices[v] > max[c]) max[c] = vertices[v];
+      }
+      this.bounds.set(i, [min, max]);
+    }
     const walls = RAPIER.ColliderDesc.trimesh(vertices, indices)
       .setCollisionGroups(COLLISION.building).setFriction(0.8).setRestitution(0).setEnabled(enabled);
     return this.rapier.createCollider(walls);
@@ -173,7 +200,52 @@ export class CitySolid implements Solid {
     const prop = this.rapier.createCollider(desc);
     this.stale = true;
     this.propRevision++;
-    return () => { this.rapier.removeCollider(prop, false); this.stale = true; this.propRevision++; };
+    // Loose bounds are enough to say which navigation tiles to sample again.
+    const r = Array.isArray(shape) ? Math.hypot(...shape) * scale / 2
+      : 'radius' in shape ? Math.hypot(shape.radius, shape.height / 2) * scale
+      : Math.sqrt(shape.vertices.reduce((most, _, i, v) => i % 3 ? most : Math.max(most, v[i] ** 2 + v[i + 1] ** 2 + v[i + 2] ** 2), 0)) * scale;
+    const { x: cx, y: cy, z: cz } = prop.translation();
+    const min: Vec3 = [cx - r, cy - r, cz - r], max: Vec3 = [cx + r, cy + r, cz + r];
+    this.onChange?.(min, max);
+    return () => { this.rapier.removeCollider(prop, false); this.stale = true; this.propRevision++; this.onChange?.(min, max); };
+  }
+
+  surfaces(x: number, z: number, top: number, bottom: number, out: number[], headroom = 0) {
+    this.settle();
+    const ray = this.down, fixed = RAPIER.QueryFilterFlags.ONLY_FIXED;
+    ray.origin.x = x; ray.origin.z = z;
+    let y = Math.fround(top);
+    for (let n = 0; n < 24 && y > bottom; n++) {
+      ray.origin.y = y;
+      const hit = this.rapier.castRayAndGetNormal(ray, y - bottom, true, fixed);
+      if (!hit) break;
+      if (hit.timeOfImpact < 1e-4) {
+        // Inside a solid shape. Come out of its underside and carry on below.
+        const exit = this.rapier.castRay(ray, y - bottom, false, fixed);
+        y = Math.fround(y - Math.max(0.02, exit ? exit.timeOfImpact + 0.02 : 0.25));
+        continue;
+      }
+      const h = y - hit.timeOfImpact;
+      out.push(h, hit.normal.y >= WALKABLE_Y - NORMAL_EPS ? 1 : 0);
+      // Nothing further down has room over it for a body, or is near enough a floor to be its footing.
+      if (h - headroom < bottom) break;
+      y = Math.fround(h - 0.05);
+    }
+  }
+
+  /** An upright drum with a flat base. A capsule's round foot would slip in beside a low crate. */
+  roomFor(x: number, bottom: number, z: number, height: number, radius: number) {
+    const key = -(Math.round(height * 1000) * 100000 + Math.round(radius * 1000));
+    let drum = this.capsules.get(key) as RAPIER.Shape | undefined;
+    if (!drum) this.capsules.set(key, (drum = new RAPIER.Cylinder(height / 2, radius)) as unknown as RAPIER.Capsule);
+    return !this.rapier.intersectionWithShape({ x, y: bottom + height / 2, z }, this.level, drum, RAPIER.QueryFilterFlags.ONLY_FIXED);
+  }
+
+  anythingIn(min: Vec3, max: Vec3) {
+    this.settle();
+    const box = new RAPIER.Cuboid((max[0] - min[0]) / 2, (max[1] - min[1]) / 2, (max[2] - min[2]) / 2);
+    const centre = { x: (min[0] + max[0]) / 2, y: (min[1] + max[1]) / 2, z: (min[2] + max[2]) / 2 };
+    return this.rapier.intersectionWithShape(centre, this.level, box, RAPIER.QueryFilterFlags.ONLY_FIXED) !== null;
   }
 
   floorBelow(x: number, y: number, z: number, buildingsOnly = false): number | null {
@@ -258,7 +330,7 @@ export class CitySolid implements Solid {
     const [x, y, z] = from;
     const delta = { x: to[0] - x, y: to[1] - y, z: to[2] - z };
     this.ball.radius = radius;
-    const shape = height === undefined ? this.ball : new RAPIER.Capsule(height / 2 - radius, radius);
+    const shape = height === undefined ? this.ball : this.capsule(height, radius);
     // Walking along a wall or away from it can start in contact.
     const hit = this.rapier.castShape({ x, y, z }, this.level, delta, shape, 0, 1, height === undefined, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC);
     if (!hit) return null;
@@ -282,7 +354,7 @@ export class CitySolid implements Solid {
   }
 
   canStand(x: number, floor: number, z: number, height: number, radius: number, buildingsOnly?: boolean): boolean {
-    const body = new RAPIER.Capsule(height / 2 - radius, radius);
+    const body = this.capsule(height, radius);
     const centre = { x, y: floor + height / 2 + 0.02, z };
     return !this.rapier.intersectionWithShape(centre, this.level, body, RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC, buildingsOnly ? COLLISION.buildingsOnly : undefined);
   }
