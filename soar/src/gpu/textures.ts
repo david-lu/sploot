@@ -7,13 +7,14 @@ const srgb = 'rgba8unorm-srgb';
 export function volume(
   device: GPUDevice,
   source: THREE.Data3DTexture | THREE.DataTexture | null,
-  channels: 1 | 2 | 4 = 1
+  channels: 1 | 2 | 4 = 1,
+  mips = channels !== 4
 ) {
   const { width, height, data } = source?.image ?? { width: 1, height: 1, data: new Uint8Array(1) };
   const depth = source && 'depth' in source.image ? Number(source.image.depth) : 1;
   const size = { width, height, depthOrArrayLayers: depth };
   const mipLevelCount =
-    channels !== 4 && source?.generateMipmaps ? 1 + Math.floor(Math.log2(Math.max(width, height, depth))) : 1;
+    mips && source?.generateMipmaps ? 1 + Math.floor(Math.log2(Math.max(width, height, depth))) : 1;
   const texture = device.createTexture({
     size,
     mipLevelCount,

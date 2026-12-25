@@ -63,7 +63,7 @@ class WorldCamera extends THREE.PerspectiveCamera {
       .replace('DirectionalLight directionalLight;', `
         DirectionalLight directionalLight;
         float soarCast = 0.0, soarBoundary = 0.0, soarVisibility, soarReach, soarCascade = 1.0;
-        float soarFar = smoothstep(30.0, 39.0, length(geometryPosition));
+        float soarFar = smoothstep(100.0, 116.0, length(geometryPosition));
         #ifdef SOAR_CAST_RECEIVER
           float soarFacing = dot(geometryNormal, directionalLights[0].direction);
         #endif`)
@@ -78,7 +78,7 @@ class WorldCamera extends THREE.PerspectiveCamera {
           // Both maps cover one sun. A face in its own shade takes no cast shadow.
           if (soarFacing <= 0.0) soarCascade = 0.0;
         #endif
-        soarReach = soarShadowEdge(vDirectionalShadowCoord[ i ], vSoarShadowEye[ i ]);
+        soarReach = soarShadowEdge(vDirectionalShadowCoord[ i ], vSoarShadowEye[ i ], UNROLLED_LOOP_INDEX == 1 ? vec2(0.82, 0.95) : vec2(0.55, 0.86));
         soarVisibility = (directLight.visible && receiveShadow && soarCascade > 0.0 && soarReach > 0.0) ? ${call} : 1.0;
         #ifdef SOAR_CAST_RECEIVER
           #if defined(CITY_SHELTER) && UNROLLED_LOOP_INDEX == 0
@@ -94,7 +94,7 @@ class WorldCamera extends THREE.PerspectiveCamera {
             // on the city-wide map can reach metres beyond an opening.
             if (soarVisibility > 0.0 && soarVisibility < 1.0) {
               soarVisibility = soarSmoothEdge(directionalShadowMap[ i ], directionalLightShadow.shadowMapSize,
-                vDirectionalShadowCoord[ i ], directionalLightShadow.shadowBias, soarVisibility);
+                vDirectionalShadowCoord[ i ], directionalLightShadow.shadowBias, soarVisibility, vSoarLevel);
             }
           #endif
           // Count only partially covered filter footprints. The map's
@@ -112,10 +112,17 @@ class WorldCamera extends THREE.PerspectiveCamera {
     THREE.ShaderChunk.shadowmap_pars_fragment += `
       #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
         varying vec3 vSoarShadowEye[ NUM_DIR_LIGHT_SHADOWS ];
+        #if NUM_DIR_LIGHT_SHADOWS > 1
+          varying vec2 vSoarLevel;
+        #endif
         #if defined(SOAR_CAST_RECEIVER) && defined(SHADOWMAP_TYPE_PCF) && NUM_DIR_LIGHT_SHADOWS > 1
           // A separable 1,2,3,2,1 tent with bilinear pairs. A narrower
           // ramp restores edge contrast after averaging across the grid.
-          float soarSmoothEdge(highp sampler2DShadow map, vec2 size, vec4 coord, float bias, float lit) {
+          // Under a low sun a floor comes a foot nearer the light with
+          // each texel, so a tap beside the lookup finds the floor in
+          // front of the surface being shaded. Let each tap pass anything
+          // a level surface through the lookup would cover.
+          float soarSmoothEdge(highp sampler2DShadow map, vec2 size, vec4 coord, float bias, float lit, vec2 level) {
             vec3 sc = coord.xyz / coord.w;
             #ifdef USE_REVERSED_DEPTH_BUFFER
               sc.z -= bias;
@@ -129,16 +136,21 @@ class WorldCamera extends THREE.PerspectiveCamera {
             vec3 u = (texel.x - f.x + offsets + vec3(2.0 - f.x, 2.0 + f.x, f.x) / wx) / size.x;
             vec3 v = (texel.y - f.y + offsets + vec3(2.0 - f.y, 2.0 + f.y, f.y) / wy) / size.y;
             float sum = 0.0;
-            for (int y = 0; y < 3; ++y) for (int x = 0; x < 3; ++x)
-              sum += wx[x] * wy[y] * texture(map, vec3(u[x], v[y], sc.z));
+            for (int y = 0; y < 3; ++y) for (int x = 0; x < 3; ++x) {
+              float room = min(abs(dot(level, vec2(u[x], v[y]) - sc.xy)), 0.0002);
+              #ifdef USE_REVERSED_DEPTH_BUFFER
+                room = -room;
+              #endif
+              sum += wx[x] * wy[y] * texture(map, vec3(u[x], v[y], sc.z - room));
+            }
             return mix(lit, smoothstep(0.115, 0.885, sum / 81.0), smoothstep(0.0, 0.10, min(lit, 1.0 - lit)));
           }
         #endif
         // followShadows keeps this entire fade inside the wide map.
-        // The near cascade is already gone at 39 m, before the fade begins.
-        float soarShadowEdge(vec4 c, vec3 eye) {
+        // The near cascade is already gone at 116 m, before its own fade begins.
+        float soarShadowEdge(vec4 c, vec3 eye, vec2 fade) {
           vec3 offset = (c.xyz / c.w - eye) * 2.0;
-          float reach = 1.0 - smoothstep(0.55, 0.86, length(offset.xy));
+          float reach = 1.0 - smoothstep(fade.x, fade.y, length(offset.xy));
           #ifdef CITY_SHELTER
             // A tower along the light ray can leave the depth range
             // while still projecting near the middle of the map.
@@ -150,6 +162,9 @@ class WorldCamera extends THREE.PerspectiveCamera {
     THREE.ShaderChunk.shadowmap_pars_vertex += `
       #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
         varying vec3 vSoarShadowEye[ NUM_DIR_LIGHT_SHADOWS ];
+        #if NUM_DIR_LIGHT_SHADOWS > 1
+          varying vec2 vSoarLevel;
+        #endif
       #endif`;
     THREE.ShaderChunk.shadowmap_vertex += `
       #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
@@ -158,6 +173,16 @@ class WorldCamera extends THREE.PerspectiveCamera {
           vSoarShadowEye[ i ] = ( directionalShadowMatrix[ i ] * vec4( cameraPosition, 1.0 ) ).xyz;
         }
         #pragma unroll_loop_end
+        #if NUM_DIR_LIGHT_SHADOWS > 1
+          // How fast a level surface's depth changes across the close map.
+          {
+            mat4 m = directionalShadowMatrix[ 1 ];
+            vec2 a = vec2(m[0][0], m[2][0]), b = vec2(m[0][1], m[2][1]), d = vec2(m[0][2], m[2][2]);
+            float det = a.x * b.y - a.y * b.x;
+            // With the sun on the horizon the slope has no bound.
+            vSoarLevel = abs(det) < 1e-12 ? vec2(0.0) : vec2(d.x * b.y - d.y * b.x, d.y * a.x - d.x * a.y) / det;
+          }
+        #endif
       #endif`;
   }
 }

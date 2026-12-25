@@ -85,23 +85,64 @@ fn bakedLight(p: vec3f) -> f32 {
 }
 fn cityReach(c: vec3f, layer: u32, wall: bool) -> f32 {
   let delta = (c-depthCoord(f.eye.xyz,layer))*2.;
-  let radius = 1.-smoothstep(.55,.86,length(delta.xy));
+  // The close map is gone at 116 m, 0.81 of its reach, before its own fade begins.
+  let fade = select(vec2f(.55,.86),vec2f(.82,.95),layer==1u);
+  let radius = 1.-smoothstep(fade.x,fade.y,length(delta.xy));
   return radius*select(1.,1.-smoothstep(.80,.92,abs(delta.z)),wall);
+}
+// How fast a level surface's depth changes across the close map. Under a
+// low sun a floor comes a foot nearer the light with each texel. A tap
+// beside the lookup then finds the floor in front of the surface being
+// shaded: a floor shades itself, and the foot of a sunlit wall darkens
+// in texel steps. Let each tap pass anything a level surface through the
+// lookup would cover. Storing floors deeper in the map does the same
+// for these, but takes the shadow off a low kerb.
+fn levelSlope() -> vec2f {
+  let m = f.shadow[1];
+  let a = .5*vec2f(m[0][0],m[2][0]);
+  let b = -.5*vec2f(m[0][1],m[2][1]);
+  let d = .5*vec2f(m[0][2],m[2][2]);
+  let det = a.x*b.y-a.y*b.x;
+  // With the sun on the horizon the slope has no bound.
+  if abs(det)<1e-12 { return vec2f(0); }
+  return vec2f(d.x*b.y-d.y*b.x,d.y*a.x-d.x*a.y)/det;
+}
+fn levelRoom(slope: vec2f, offset: vec2f) -> f32 {
+  return min(abs(dot(slope,offset)),.0002);
 }
 fn cityLight(c: vec3f, layer: u32) -> f32 {
   if any(abs(c-.5)>=vec3f(.5)) { return 1.; }
   let size = vec2f(textureDimensions(city));
   let z = c.z+select(f.shadows.z,f.nearShadow.x,layer==1u);
-  if fastLighting || (cachedSun && layer==0u) { return textureSampleCompareLevel(city,compare,c.xy,i32(layer),z); }
-  let radius = select(1.,f.nearShadow.z,layer==1u)/size;
+  var slope = vec2f(0);
+  if layer==1u { slope = levelSlope(); }
   var lit = 0.;
-  for (var i=0;i<5;i++) {
-    let a = f32(i)*2.399963;
-    let offset = vec2f(cos(a),-sin(a))*sqrt((f32(i)+.5)/5.)*radius;
-    lit += textureSampleCompareLevel(city,compare,c.xy+offset,i32(layer),z);
+  if fastLighting || (cachedSun && layer==0u) {
+    // One bilinear tap follows the map's texels in stair steps. Where it
+    // lands on the rim, four more across a texel straighten the edge.
+    let centre = textureSampleCompareLevel(city,compare,c.xy,i32(layer),z);
+    if centre<=0. || centre>=1. { return centre; }
+    let r = .75/size;
+    let s = vec2f(r.x,-r.y);
+    let zr = z-levelRoom(slope,r);
+    let zs = z-levelRoom(slope,s);
+    lit = .25*(textureSampleCompareLevel(city,compare,c.xy+r,i32(layer),zr)
+              +textureSampleCompareLevel(city,compare,c.xy-r,i32(layer),zr)
+              +textureSampleCompareLevel(city,compare,c.xy+s,i32(layer),zs)
+              +textureSampleCompareLevel(city,compare,c.xy-s,i32(layer),zs));
+    lit = mix(centre,lit,smoothstep(0.,.10,min(centre,1.-centre)));
+  } else {
+    let radius = select(1.,f.nearShadow.z,layer==1u)/size;
+    for (var i=0;i<5;i++) {
+      let a = f32(i)*2.399963;
+      let offset = vec2f(cos(a),-sin(a))*sqrt((f32(i)+.5)/5.)*radius;
+      lit += textureSampleCompareLevel(city,compare,c.xy+offset,i32(layer),z-levelRoom(slope,offset));
+    }
+    lit *= .2;
   }
-  lit *= .2;
-  if cachedSun || layer!=1u || lit<=0. || lit>=1. { return lit; }
+  // Resolve stair steps only in the close map. A wider filter on the
+  // city-wide map can reach metres beyond an opening.
+  if layer!=1u || lit<=0. || lit>=1. { return lit; }
   let texel = c.xy*size;
   let t = fract(texel-.5);
   let wx = vec3f(3.-2.*t.x,5.,1.+2.*t.x);
@@ -111,7 +152,8 @@ fn cityLight(c: vec3f, layer: u32) -> f32 {
   let v = (texel.y-t.y+offsets+vec3f(2.-t.y,2.+t.y,t.y)/wy)/size.y;
   var sum = 0.;
   for (var y=0;y<3;y++) { for (var x=0;x<3;x++) {
-    sum += wx[x]*wy[y]*textureSampleCompareLevel(city,compare,vec2f(u[x],v[y]),1,z);
+    let at = vec2f(u[x],v[y]);
+    sum += wx[x]*wy[y]*textureSampleCompareLevel(city,compare,at,1,z-levelRoom(slope,at-c.xy));
   }}
   return mix(lit,smoothstep(.115,.885,sum/81.),smoothstep(0.,.10,min(lit,1.-lit)));
 }
@@ -158,28 +200,48 @@ fn soldierLight(p: vec3f) -> f32 {
   }}
   return lit/9.;
 }
-fn castLight(p: vec3f, n: vec3f, wall: bool, player: bool) -> f32 {
-  if f.sun.w<=0. { return 1.; }
-  let far = smoothstep(30.,39.,distance(f.eye.xyz,p));
+// Light past the city and the actors, with the share of it on a shadow's rim.
+fn castCover(p: vec3f, n: vec3f, wall: bool, player: bool) -> vec2f {
+  let d = distance(f.eye.xyz,p);
+  let far = smoothstep(100.,116.,d);
   var lit = 0.;
+  // Count only partially covered filter footprints. The map's distance
+  // fade and cascade blend aren't shadow boundaries.
+  var rim = 0.;
   if far>0. {
     let c = depthCoord(p+n*f.nearShadow.w,0);
     let reach = cityReach(c,0,wall);
     var fixed = 1.;
     if reach<1. && wall { fixed = bakedLight(p+n*.4); }
-    if reach>0. { fixed = mix(fixed,cityLight(c,0),reach); }
+    if reach>0. {
+      let wide = cityLight(c,0);
+      fixed = mix(fixed,wide,reach);
+      rim += far*reach*wide*(1.-wide);
+    }
     lit += far*fixed;
   }
   if far<1. {
     let c = depthCoord(p+n*f.nearShadow.y,1);
-    lit += (1.-far)*mix(1.,cityLight(c,1),cityReach(c,1,wall));
+    let reach = cityReach(c,1,wall);
+    let near = cityLight(c,1);
+    lit += (1.-far)*mix(1.,near,reach);
+    rim += (1.-far)*reach*near*(1.-near);
   }
   // The outer soldier volume is 700 x 700 x 800 m, centred on the eye.
   if f.casters.x>0. {
-    if !player { lit = min(lit,playerLight(p)); }
-    if distance(p,f.eye.xyz)<800. { lit = min(lit,soldierLight(p)); }
+    var actors = 1.;
+    if !player { actors = playerLight(p); }
+    if d<800. { actors = min(actors,soldierLight(p)); }
+    if actors<lit {
+      lit = actors;
+      rim = actors*(1.-actors);
+    }
   }
-  return mix(1.,lit,f.sun.w);
+  return vec2f(lit,rim);
+}
+fn castLight(p: vec3f, n: vec3f, wall: bool, player: bool) -> f32 {
+  if f.sun.w<=0. { return 1.; }
+  return mix(1.,castCover(p,n,wall,player).x,f.sun.w);
 }
 
 fn volumeAt(p: vec3f, lod: f32) -> f32 {

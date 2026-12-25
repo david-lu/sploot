@@ -275,11 +275,11 @@ sun.shadow.mapSize.setScalar(shadowSize);
 sun.shadow.bias = -0.0001;
 sun.shadow.normalBias = 0.4;
 // The near shadows: a second sun, the same light, whose shadow map is close about the camera (NEAR_REACH m either
-// way: a few centimetres to a texel, where the first's are half a metre), as cascaded shadow maps have it. Near the
+// way: 7 cm to a texel, where the first's are half a metre), as cascaded shadow maps have it. Near the
 // camera the world's lit by this one, further off by the first (takram.ts: the split, in every lit material), so
 // the two are one sun. Its box moves in steps of whole texels, as the first's does, and each map's made again only
 // when its own box steps, the sun moves, or what casts shadows changes.
-const NEAR_REACH = 72;
+const NEAR_REACH = 144;
 const sunNear = new THREE.DirectionalLight(0xffffff, 1);
 const sunNearRig = new THREE.Group();
 sunNearRig.add(sunNear, sunNear.target);
@@ -2763,11 +2763,11 @@ function followShadows() {
   if (key !== shadowKey) { shadowKey = key; picture.shadowsStale = true; sun.shadow.needsUpdate = true; }
   picture.shadowsKept = true;
   sunRig.position.copy(p);
-  // The near cascade gives way completely at 39 m. Even at the corner
-  // of a 36 m grid cell, 39 + sqrt(2) * 18 < 72 m. A step moves the
-  // projection by exactly 1024 texels, preserving the shadow sample grid.
+  // The near cascade gives way completely at 116 m. Even at the corner
+  // of a 36 m grid cell, 116 + sqrt(2) * 18 < 144 m. A step moves the
+  // projection by exactly 512 texels, preserving the shadow sample grid.
   sunNear.position.copy(sun.position); sunNear.color.copy(sun.color); sunNear.intensity = sun.intensity;
-  const nearStep = (2 * NEAR_REACH) / 4, q = SHADOW_TMP.p.copy(camera.position).applyMatrix4(SHADOW_TMP.inv);
+  const nearStep = (2 * NEAR_REACH) / 8, q = SHADOW_TMP.p.copy(camera.position).applyMatrix4(SHADOW_TMP.inv);
   q.set(Math.round(q.x / nearStep) * nearStep, Math.round(q.y / nearStep) * nearStep, Math.round(q.z / nearStep) * nearStep).applyMatrix4(rot);
   const nearKey = `${q.x.toFixed(2)},${q.y.toFixed(2)},${q.z.toFixed(2)},${dir.x.toFixed(4)},${dir.y.toFixed(4)},${dir.z.toFixed(4)},${sun.castShadow}`;
   if (nearKey !== shadowNearKey) { shadowNearKey = nearKey; picture.shadowsStale = true; sunNear.shadow.needsUpdate = true; }

@@ -448,6 +448,7 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
     base = vec4f(base.rgb*pigment,base.a*facadeAlpha(facade));
   }
   let d = distance(v.p,f.eye.xyz);
+  let footprint = max(length(dpdx(v.p)),length(dpdy(v.p)));
   var joint = vec3f(1.);
   var recess = 0.;
   var polish = .5;
@@ -456,14 +457,14 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
   if draw.uv1.w > 0 && fastLighting && f.wallAO.w==0. {
     let n = normalize(select(-v.normal,v.normal,front));
     let ray = normalize(v.p-f.eye.xyz);
-    let recess = textureSampleLevel(shelter,clampLinear,v.volume,0).r;
+    let recess = skyCover(v.volume,n);
     var paint = base.rgb;
     if f.material.y>0. {
       let pools = textureSample(plaster,repeatLinear,vec2f(v.paper.x-v.paper.z,v.paper.y)/64.).rgb-.5;
       let coat = vec3f(.207,.201,.192)*(1.+pools.r*.42+vec3f(.27,-.05,-.36)*pools.g);
       let grain = dot(base.rgb,luma)/max(.117*dot(draw.base.rgb,luma),.0001);
       let colour = select(base.rgb,draw.base.rgb*mix(1.,grain,.26*(1.-smoothstep(20.,145.,d))),draw.features.w>0.);
-      paint = colour*mix(coat,vec3f(.122,.122,.125),.8*recess);
+      paint = colour*mix(coat,vec3f(.122,.122,.125),.8*paintCover(recess,n));
     }
     if f.wall.z>0. {
       let roof = textureSample(garden,clampLinear,v.volume.xz);
@@ -472,7 +473,7 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
       paint = mix(paint,mossGreen(roof.r-.67),cover);
     }
     paint = max(vec3f(0),mix(vec3f(dot(paint,luma)),paint,f.wall.y));
-    let visibility = castLight(v.p,n,true,false);
+    let visibility = paintedCast(v.p,n,false,footprint);
     var sun = visibility;
     if d<f.cloudRay.w && f.shadowStyle.w>0. && f.air.w>0. {
       sun *= mix(1.,cover,f.shadowStyle.w);
@@ -491,10 +492,11 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
       let weight = draw.fx.x*(1.-smoothstep(20.,145.,d));
       surfaceNormal += reliefOffset(v,relief)*weight;
     }
-    recess = textureSampleLevel(shelter,clampLinear,v.volume,0).r;
+    let face = normalize(select(-v.normal,v.normal,front));
+    recess = skyCover(v.volume,face);
     var paint = base.rgb;
     if f.material.y>0. {
-      let wash = concrete(v,paint,d,recess);
+      let wash = concrete(v,paint,d,paintCover(recess,face));
       paint = wash.rgb;
       polish = wash.a;
     }
@@ -521,7 +523,12 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
     if detail<1. { sharedShadow = schoolShade[u32(draw.fx.x)]; }
     var visibility = 1.-sharedShadow.r*f.sun.w;
     if detail>0. {
-      visibility = mix(visibility,castLight(v.p,plane,draw.uv1.w>0.,draw.features.y>0.),detail);
+      // Leaves, cloth and limbs are narrower than a brushed rim. They
+      // take the plain shadow and leave the wash to the walls.
+      var direct = 1.;
+      if draw.uv1.w>0. { direct = paintedCast(v.p,plane,draw.features.y>0.,footprint); }
+      else { direct = castLight(v.p,plane,false,draw.features.y>0.); }
+      visibility = mix(visibility,direct,detail);
     }
     let occluded = (1.-visibility)*smoothstep(0.,.10,dot(normal,f.sun.xyz));
     if draw.charcoal.x>0. {

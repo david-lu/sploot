@@ -1270,7 +1270,7 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
           vec3 joint = vec3(1.0);
           float shelterAtEdge = 0.0;
           #ifdef CITY_CONCRETE
-            shelterAtEdge = texture(tShelter, vShelter).r;
+            shelterAtEdge = skyCover();
             float eye = length(vViewPosition);
             vec3 outer = reflect(-vEdgeFace.xyz, n);
             joint = min(wallOcclusion(wallNormal(outer), eye),

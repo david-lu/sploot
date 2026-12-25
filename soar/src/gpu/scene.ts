@@ -86,7 +86,7 @@ export class SceneDraw {
     fog: GPUBindGroupLayout
   ) {
     this.geometry = new Geometry(device);
-    this.wash = volume(device, washField.value, 2).createView();
+    this.wash = volume(device, washField.value, 4, true).createView();
     this.textures = new Textures(device);
     this.uniform = buffer(device, 'Draw parameters', this.values.byteLength, GPUBufferUsage.UNIFORM);
     const vertex = GPUShaderStage.VERTEX,

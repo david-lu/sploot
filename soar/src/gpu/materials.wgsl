@@ -140,6 +140,87 @@ fn concrete(v: Surface, base: vec3f, d: f32, recess: f32) -> vec4f {
   return vec4f(colour*ground*(1.+tint*f.wall.x*strength),polish);
 }
 
+// shadowColour.ts paints the same rim on WebGL with the cloud dabs. This
+// pass has no texture slot left for them, so the wall wash carries a
+// small volume of the same round drops in blue. Turn its cells off the
+// axes that walls and floors share.
+// The wash's own noise creases along its cells under linear filtering.
+// Ease between those samples where an outline follows them.
+const washTurn = mat3x3f(.36,-.8,.48, .48,.6,.64, -.8,0.,.6);
+fn washEased(q: vec3f, lod: f32) -> vec2f {
+  let cells = f32(textureDimensions(washField).x);
+  let x = q*cells-.5;
+  let t = fract(x);
+  let eased = (floor(x)+t*t*(3.-2.*t)+.5)/cells;
+  return textureSampleLevel(washField,repeatLinear,mix(eased,q,saturate(lod)),lod).rg;
+}
+fn shadowWash(p: vec3f, footprint: f32) -> f32 {
+  let soft = f.shadowBrush.z;
+  let variation = f.shadowBrush.w;
+  // The clouds' volume has three texels to each of these.
+  let lod = max(0.,log2((max(1.,96.*footprint)+2.*soft*soft)/3.));
+  // Bend the spacing in all three directions. A bounded offset keeps
+  // dabs continuous around corners, even kilometres from the origin.
+  let swell = sin(p*vec3f(2.9,2.1,2.6)+p.zxy*1.43-p.yzx*.93);
+  let wet = sin(p*4.7+p.yzx*2.83+p.zxy*1.72+swell);
+  let load = smoothstep(-.55,.55,dot(wet,vec3f(.56,-.47,.51)));
+  let q = washTurn*(p+variation*.21*swell);
+  let pool = textureSampleLevel(washField,repeatLinear,q,lod).b;
+  let drop = textureSampleLevel(washField,repeatLinear,q.zxy*2.+.37,lod+.8).b;
+  // Let clusters of little drops give way to broad patches of pigment
+  // and quieter stretches. Only the shadow boundary sees this wash.
+  let bloom = textureSampleLevel(washField,repeatLinear,q.yzx*.39+.19,max(0.,lod-.6)).b;
+  var pigment = mix(pool,drop,.28);
+  pigment = mix(pigment,bloom,variation*mix(.85,.18,load));
+  return (pigment-.5)*mix(1.,.62+.94*load,variation);
+}
+// Perturb the transition in coverage, before applying shadow opacity, so
+// reducing the strength never brings grain into a solid patch of shade.
+fn brushedCast(cover: f32, rim: f32, p: vec3f, footprint: f32, far: f32) -> f32 {
+  let amount = f.shadowBrush.x*smoothstep(0.,.08,rim);
+  // Sample in metres so a wash wraps around a corner and stays put as
+  // the eye moves. Crossfade two fixed sizes alongside the two maps.
+  let scale = 1.5/max(.25,f.shadowBrush.y);
+  var pigment = 0.;
+  if far<1. { pigment += (1.-far)*shadowWash(p*scale,footprint*scale); }
+  if far>0. { pigment += far*shadowWash(p*scale/16.,footprint*scale/16.); }
+  // Bound the shift so coverage stays monotone even at a narrow tip.
+  let drag = clamp(pigment*1.65*amount,-.24,.24);
+  let pulled = cover+drag*(4.*cover*(1.-cover));
+  let feather = mix(.18,.5,f.shadowBrush.z);
+  return mix(pulled,smoothstep(.5-feather,.5+feather,pulled),min(1.,amount)*(1.-.6*f.shadowBrush.z));
+}
+// A brush doesn't rule a shadow's outline. Move the point the maps are
+// read at by a hand's wobble: pools a brush wide, fixed in the world,
+// one size for each map. Slide it along the surface so a wall never
+// reads the map from inside itself.
+fn handDrawn(p: vec3f, n: vec3f, footprint: f32, far: f32) -> vec3f {
+  let size = max(.25,f.shadowBrush.y);
+  var sway = vec2f(0);
+  if far<1. {
+    let uv = washTurn*p/(32.*size);
+    sway += (1.-far)*.16*(washEased(uv,log2(max(1.,footprint/size)))-.5);
+  }
+  if far>0. {
+    let uv = (washTurn*p).zxy/(256.*size)+.31;
+    sway += far*.8*(washEased(uv,log2(max(1.,footprint/(8.*size))))-.5);
+  }
+  let offset = size*f.shadowBrush.x*vec3f(sway.x,sway.y-sway.x,-sway.y);
+  return p+offset-n*dot(n,offset);
+}
+// The sun past the city and the actors, for a wall on screen. Rays
+// traced for reflected light use castLight and keep the plain edge.
+// Measure the footprint, in metres to a pixel, before any branch.
+fn paintedCast(p: vec3f, n: vec3f, player: bool, footprint: f32) -> f32 {
+  if f.sun.w<=0. { return 1.; }
+  if f.shadowBrush.x<=0. { return mix(1.,castCover(p,n,true,player).x,f.sun.w); }
+  let far = smoothstep(100.,116.,distance(f.eye.xyz,p));
+  let light = castCover(handDrawn(p,n,footprint,far),n,true,player);
+  var lit = light.x;
+  if light.y>0. { lit = 1.-brushedCast(1.-lit,light.y,p,footprint,far); }
+  return mix(1.,lit,f.sun.w);
+}
+
 // shadowColour.ts applies the local tint before borrowing light from the sky.
 // The second call, for cloud cover, has no direct daylight contribution.
 fn paintShadow(lit: vec3f, strength: f32, blocked: f32, ray: vec3f, d: f32, normalY: f32,
@@ -195,6 +276,21 @@ fn paintShadow(lit: vec3f, strength: f32, blocked: f32, ray: vec3f, d: f32, norm
   let shadow = mix(local,skyShadow,f.shadowStyle.x*smoothstep(f.local.x,f.local.y,d));
   return mix(shadow,lightTint,amount*smoothstep(60.,f.shade.y,d));
 }
+// Three cells inside a straight edge the cover reaches 3/hypot(3,4),
+// with the roof four cells up. A jamb changes by this much.
+const jamb = .6;
+// Rain and sun never reach a face that looks down. Its paint keeps the
+// quiet grey of a room, whatever sky the air below it sees.
+fn paintCover(cover: f32, n: vec3f) -> f32 {
+  return max(cover,saturate(-n.y));
+}
+// A slab does not shelter its own underside. Read the cover from the air
+// below it. Nothing covers the air under the model.
+fn skyCover(volume: vec3f, n: vec3f) -> f32 {
+  let slices = f32(textureDimensions(shelter).y);
+  let y = volume.y*slices-1.5*max(0.,-n.y);
+  return textureSampleLevel(shelter,clampLinear,vec3f(volume.x,y/slices,volume.z),0).r*saturate(y+1.);
+}
 fn wallLight(v: Surface, n: vec3f, facing: f32) -> vec2f {
   let vertical = 1.-abs(n.y);
   if vertical<=.001 { return vec2f(1); }
@@ -205,8 +301,8 @@ fn wallLight(v: Surface, n: vec3f, facing: f32) -> vec2f {
   let uv = tangent/v.extent.xz;
   let cells = length(uv*vec2f(textureDimensions(shelter).xz));
   let offset = vec3f(uv.x,0,uv.y)*(3./max(cells,1e-6));
-  let change = textureSampleLevel(shelter,clampLinear,v.volume-offset,0).r
-              -textureSampleLevel(shelter,clampLinear,v.volume+offset,0).r;
+  let change = clamp((textureSampleLevel(shelter,clampLinear,v.volume-offset,0).r
+                     -textureSampleLevel(shelter,clampLinear,v.volume+offset,0).r)/jamb,-1.,1.);
   var value = facadeValue(plane,sun);
   if abs(change)<=.25 { return vec2f(mix(1.,value,vertical),1); }
   let recess = smoothstep(.25,.70,abs(change))*vertical;
@@ -270,13 +366,18 @@ fn sunReflection(v: Surface, n: vec3f, eye: vec3f, sunlight: vec3f, polish: f32,
 
 // The local volume ends below the next storey. Its floor blocks sky
 // fill, while the sun shadow map still admits light from the sides.
+// It hides x/hypot(x,gap) of the sky at x metres inside its nearest
+// edge and gap metres below it, as a roof in the volume does.
 fn slabShelter(v: Surface) -> f32 {
   let gap = (v.slab.x-v.volume.y)*v.extent.y;
   if v.slab.y<=0. || gap<0. { return 0.; }
   let inset = (v.slab.y-abs(v.volume.xz-.5))*v.extent.xz;
-  let span = min(v.extent.x,v.extent.z);
-  let edge = min(inset.x,inset.y);
-  return smoothstep(-.045*span,.03*span,edge)*(1.-smoothstep(0.,.32*span+max(0.,edge),gap));
+  let edge = max(0.,min(inset.x,inset.y));
+  return edge/max(length(vec2f(edge,gap)),1e-6);
+}
+// Sun glints and bare-wall exposure stop within three cells of an opening.
+fn recessed(cover: f32) -> f32 {
+  return smoothstep(0.,jamb,cover);
 }
 fn paintedSurface(v: Surface, n: vec3f, plane: vec3f, base: vec3f, d: f32, ray: vec3f,
                   occluded: f32, recess: f32, joint: vec3f, polish: f32, bare: f32, stroke: f32) -> vec3f {
@@ -330,7 +431,7 @@ fn paintedSurface(v: Surface, n: vec3f, plane: vec3f, base: vec3f, d: f32, ray: 
   let gainGI = select(.45,f.surface.x,wall)*(1.-cover);
   c += min(max(lit-c,vec3f(0))*.55,bounce*gainGI*(1.+1.45*f.luminous));
   if f.luminous>0. {
-    let key = saturate(facing*1.6)*(1.-occluded)*(1.-shelterAmount);
+    let key = saturate(facing*1.6)*(1.-occluded)*(1.-recessed(shelterAmount));
     let sky = mix(vec3f(.72,.80,.98),vec3f(1),smoothstep(120.,1450.,d));
     c *= mix(sky,vec3f(1.20,1.09,.98),key);
     // Light passes through thin leaves near their tips.
@@ -341,7 +442,7 @@ fn paintedSurface(v: Surface, n: vec3f, plane: vec3f, base: vec3f, d: f32, ray: 
     }
   }
   c *= 1.-share*(1.-joint);
-  let exposed = (1.-recess)*(1.-occluded);
+  let exposed = (1.-recessed(recess))*(1.-occluded);
   let gain = f.surface.y*smoothstep(60.,.55*f.air.y,d);
   c += direct*gain*exposed;
   if wall {
@@ -349,7 +450,7 @@ fn paintedSurface(v: Surface, n: vec3f, plane: vec3f, base: vec3f, d: f32, ray: 
     let reflection = f.wall.w*mix(1.,f.windows.w,away)*facade.y*bare;
     c += f.surface.z*reflection*exposed*sunReflection(v,normal,-ray,sun,polish,stroke);
     if f.surface.w>0. {
-      let gloss = mix(.22,.34+1.25*polish,bare)*(1.-recess);
+      let gloss = mix(.22,.34+1.25*polish,bare)*(1.-recessed(recess));
       c += wetReflection(normal,-ray,sun*(1.-occluded)*reflection,gloss,stroke);
     }
   }

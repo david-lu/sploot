@@ -7,6 +7,10 @@ export { CELL_STEPS };
 // In the building model's own coordinates, shared by all its instances and
 // levels of detail. The supplied models are roughly 15 m wide and up to 96 m tall.
 const WIDTH = 48, HEIGHT = 160, RADIUS = 3;
+// Cells from a floor to the slab over it, a low storey of these models.
+const CEILING = 4;
+// Cover one radius inside a straight edge. A jamb changes by this much.
+const JAMB = RADIUS / Math.hypot(RADIUS, CEILING);
 
 const REACH = 127 / CELL_STEPS;
 const dimensions = [WIDTH, HEIGHT, WIDTH], strides = [1, WIDTH, WIDTH * HEIGHT];
@@ -76,26 +80,30 @@ export function buildingShelter(mesh: THREE.Mesh, shadows = cityShadowUniforms()
     if (Math.abs(n.z) > 0.99) projectFace(data, a, b, c, 2, true);
   }
 
-  // An outside wall has at most half the neighbourhood overhead. A floor
-  // deeper inside sees less sky. Sum each horizontal slice once and store
-  // the soft falloff in red for one filtered lookup per pixel.
-  const stride = WIDTH + 1, sum = new Uint16Array(stride * stride);
-  const area = (2 * RADIUS + 1) ** 2;
-  for (let y = 0; y < HEIGHT; y++) {
-    for (let z = 0; z < WIDTH; z++) {
-      let row = 0;
-      for (let x = 0; x < WIDTH; x++) {
-        // One cell of clearance prevents a roof from covering itself.
-        if (top[x + WIDTH * z] > y + 1.5) row++;
-        const i = x + 1 + stride * (z + 1);
-        sum[i] = row + sum[i - stride];
+  // Each roof cell hides the share of the sky it fills from a floor one
+  // storey below. An outside wall has half the sky overhead, so store the
+  // rest of the cover: x / hypot(x, CEILING) at x cells inside a straight
+  // edge. It keeps rising across the floor and leaves no contour inside.
+  // The roofs only gain cells going down, so add each one once.
+  const kernel = new Float32Array(WIDTH * WIDTH);
+  for (let z = 0; z < WIDTH; z++) for (let x = 0; x < WIDTH; x++) {
+    kernel[x + WIDTH * z] = CEILING ** 2 / (Math.PI * (x * x + z * z + CEILING ** 2) ** 2);
+  }
+  const order = Array.from(top.keys()).sort((i, j) => top[j] - top[i]);
+  const cover = new Float32Array(WIDTH * WIDTH);
+  let next = 0;
+  for (let y = HEIGHT - 1; y >= 0; y--) {
+    // One cell of clearance prevents a roof from covering itself.
+    for (; next < order.length && top[order[next]] > y + 1.5; next++) {
+      const ax = order[next] % WIDTH, az = Math.floor(order[next] / WIDTH);
+      for (let z = 0; z < WIDTH; z++) {
+        const row = WIDTH * Math.abs(z - az), at = WIDTH * z;
+        for (let x = 0; x < WIDTH; x++) cover[at + x] += kernel[row + Math.abs(x - ax)];
       }
     }
+    if (!next) continue;
     for (let z = 0; z < WIDTH; z++) for (let x = 0; x < WIDTH; x++) {
-      const l = Math.max(x - RADIUS, 0), r = Math.min(x + RADIUS + 1, WIDTH);
-      const t = Math.max(z - RADIUS, 0) * stride, b = Math.min(z + RADIUS + 1, WIDTH) * stride;
-      const cover = (sum[b + r] - sum[b + l] - sum[t + r] + sum[t + l]) / area;
-      data[4 * (x + WIDTH * (y + HEIGHT * z))] = Math.round(255 * THREE.MathUtils.smoothstep(cover, 0.55, 1));
+      data[4 * (x + WIDTH * (y + HEIGHT * z))] = Math.round(255 * THREE.MathUtils.clamp(2 * cover[x + WIDTH * z] - 1, 0, 1));
     }
   }
   const texture = new THREE.Data3DTexture(data, WIDTH, HEIGHT, WIDTH);
@@ -117,17 +125,33 @@ const SHELTER_GLSL = /* glsl */ `
   ${CITY_SHADOW_GLSL}
   uniform highp sampler3D tShelter;
   // The volume ends at the broken roof of one model. In a stack the
-  // next model starts with a broad floor. Estimate its share of the sky
-  // from the gap below it and the distance inside its nearest open edge.
+  // next model starts with a broad floor. It hides the same share of the
+  // sky as a roof in the volume: x / hypot(x, gap) at x metres inside its
+  // nearest edge and gap metres below it.
   float slabShelter() {
     float gap = (vSlabAbove.x - vShelter.y) * vWallExtent.y;
     if (vSlabAbove.y <= 0.0 || gap < 0.0) return 0.0;
     vec2 inset = (vSlabAbove.y - abs(vShelter.xz - 0.5)) * vWallExtent.xz;
-    float span = min(vWallExtent.x, vWallExtent.z);
-    float edge = min(inset.x, inset.y);
-    float cover = smoothstep(-0.045 * span, 0.03 * span, edge);
-    float reach = 0.32 * span + max(0.0, edge);
-    return cover * (1.0 - smoothstep(0.0, reach, gap));
+    float edge = max(0.0, min(inset.x, inset.y));
+    return edge / max(length(vec2(edge, gap)), 1e-6);
+  }
+
+  // Sun glints and bare-wall exposure stop within a shelter radius of an opening.
+  float recessed(float cover) {
+    return smoothstep(0.0, ${JAMB.toFixed(4)}, cover);
+  }
+
+  // How far the face looks down, from 0 for a wall to 1 for a ceiling.
+  float faceDown() {
+    vec3 face = cross(dFdx(vShelter), dFdy(vShelter)) / vWallExtent;
+    return max(0.0, -face.y / max(length(face), 1e-20));
+  }
+
+  // A slab does not shelter its own underside. Read the cover from the
+  // air below it. Nothing covers the air under the model.
+  float skyCover() {
+    float y = vShelter.y * ${HEIGHT.toFixed(1)} - 1.5 * faceDown();
+    return texture(tShelter, vec3(vShelter.x, y / ${HEIGHT.toFixed(1)}, vShelter.z)).r * clamp(y + 1.0, 0.0, 1.0);
   }
 
   vec3 wallNormal(vec3 viewN) {
@@ -137,12 +161,13 @@ const SHELTER_GLSL = /* glsl */ `
 
   // Sample one shelter radius each way along a surface. Convert the
   // world tangent to cells before measuring it on a stretched instance.
+  // Return the share of the change across a straight edge.
   float shelterChange(vec2 tangent) {
     vec2 stepUV = tangent / vWallExtent.xz;
     float cells = length(stepUV * vec2(textureSize(tShelter, 0).xz));
     vec3 offset = vec3(stepUV.x, 0.0, stepUV.y) * (${RADIUS.toFixed(1)} / max(cells, 1e-6));
-    return textureLod(tShelter, vShelter - offset, 0.0).r
-         - textureLod(tShelter, vShelter + offset, 0.0).r;
+    return clamp((textureLod(tShelter, vShelter - offset, 0.0).r
+                - textureLod(tShelter, vShelter + offset, 0.0).r) / ${JAMB.toFixed(4)}, -1.0, 1.0);
   }
 
   float distantShelter(vec3 sun, vec3 viewPos, vec3 viewN) {
@@ -155,7 +180,7 @@ const SHELTER_GLSL = /* glsl */ `
     ray /= max(length(ray.xz), abs(ray.y));
     float nearCover = textureLod(tShelter, vShelter + ${RADIUS / WIDTH} * ray, 0.0).r;
     float farCover = textureLod(tShelter, vShelter + 0.25 * ray, 0.0).r;
-    return max(nearCover, farCover);
+    return recessed(max(nearCover, farCover));
   }
 `;
 

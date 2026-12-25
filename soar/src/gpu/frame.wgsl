@@ -98,6 +98,7 @@ struct Frame {
   sampleIndex: f32,
   luminous: f32,
   transport: vec4f, // enabled, directions per probe, grid spacing and trace radius
+  shadowBrush: vec4f, // wash strength, dab size, softness, variation
 }
 @group(0) @binding(0) var<uniform> f: Frame;
 const luma = vec3f(.2126, .7152, .0722);

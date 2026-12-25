@@ -108,11 +108,50 @@ export function plasterTexture() {
 // A small volume of value and colour samples. Filtering blends neighbours on
 // all three axes, so the wash can wrap corners and continue onto the roof.
 const WASH_SIZE = 32;
+// Red and green hold the wall wash. Blue holds round drops of pigment for
+// brushed shadow edges, as brushstroke.ts makes them for the clouds: the
+// WebGPU building pass has no texture slot left for that volume. Cut on
+// a slant, the spheres show as discs of every size with gaps between.
 function washTexture() {
-  const rnd = random(1781);
-  const data = Uint8Array.from({ length: 2 * WASH_SIZE ** 3 }, () => rnd() * 256);
+  const rnd = random(1781),
+    n = WASH_SIZE;
+  const data = new Uint8Array(4 * n ** 3);
+  for (let i = 0; i < data.length; i += 4) {
+    data[i] = rnd() * 256;
+    data[i + 1] = rnd() * 256;
+    data[i + 2] = 128;
+    data[i + 3] = 255;
+  }
+  const dab = random(439);
+  const wrap = (i: number) => ((i % n) + n) % n;
+  const ease = (a: number, b: number, x: number) => {
+    const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+    return t * t * (3 - 2 * t);
+  };
+  for (let i = 0; i < 560; i++) {
+    const cx = n * dab(),
+      cy = n * dab(),
+      cz = n * dab();
+    const r = 1.6 + 2.6 * dab(),
+      extent = Math.ceil(r);
+    const ink = (dab() < 0.5 ? -1 : 1) * (72 + 55 * dab());
+    // More pigment gathers near the drying rim.
+    const rim = 0.62 + 0.25 * dab();
+    const x0 = Math.floor(cx),
+      y0 = Math.floor(cy),
+      z0 = Math.floor(cz);
+    for (let z = z0 - extent; z <= z0 + extent + 1; z++)
+      for (let y = y0 - extent; y <= y0 + extent + 1; y++)
+        for (let x = x0 - extent; x <= x0 + extent + 1; x++) {
+          const d = ((x - cx) ** 2 + (y - cy) ** 2 + (z - cz) ** 2) / (r * r);
+          if (d > 1) continue;
+          const colour = 128 + ink * (0.52 + 0.48 * ease(0.22, rim, d));
+          const at = 4 * ((wrap(z) * n + wrap(y)) * n + wrap(x)) + 2;
+          data[at] = Math.round(data[at] + (1 - ease(rim, 1, d)) * (colour - data[at]));
+        }
+  }
   const texture = new THREE.Data3DTexture(data, WASH_SIZE, WASH_SIZE, WASH_SIZE);
-  texture.format = THREE.RGFormat;
+  texture.format = THREE.RGBAFormat;
   texture.wrapS = texture.wrapT = texture.wrapR = THREE.RepeatWrapping;
   texture.magFilter = THREE.LinearFilter;
   texture.minFilter = THREE.LinearMipmapLinearFilter;
@@ -213,7 +252,7 @@ const CONCRETE_PAINT = /* glsl */ `
   #ifdef CITY_EDGE
     float wallShelter = shelterAtEdge;
   #else
-    float wallShelter = texture(tShelter, vShelter).r;
+    float wallShelter = skyCover();
     vec3 slope = cross(dFdx(vShelter), dFdy(vShelter));
     vec3 wallAO = wallOcclusion(slope / max(length(slope), 1e-20), length(vViewPosition));
   #endif
@@ -245,8 +284,9 @@ const CONCRETE_PAINT = /* glsl */ `
     float chalk = smoothstep(0.22, 0.30, pools.b + 0.24 * pigment.x);
     ground *= 1.0 + 0.21 * pigment.x + 0.31 * pools.r + 0.16 * chalk;
     ground = mix(base, ground, washStrength);
-    // The exposed faces weather most. Keep the recesses behind windows quiet.
-    ground = mix(ground, vec3(0.122, 0.122, 0.125), 0.8 * wallShelter);
+    // The exposed faces weather most. Keep the recesses behind windows quiet,
+    // and every face that looks down: rain and sun never reach it.
+    ground = mix(ground, vec3(0.122, 0.122, 0.125), 0.8 * max(wallShelter, faceDown()));
 
     // Measure each point on the wall so a long facade fades continuously.
     // Keep just the grain of the concrete map (mean linear luminance 0.117).

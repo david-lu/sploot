@@ -186,14 +186,14 @@ struct Ink {
   joint: vec3f,
 }
 fn inkAt(v: Pencil, surface: Surface, d: f32) -> Ink {
-  let recess = textureSampleLevel(shelter,clampLinear,v.volume,0).r;
+  let recess = skyCover(v.volume,v.normal);
   var ground = vec3f(1);
   if f.material.y>0. {
     let q = washPosition(v.paper);
     let uv = plasterUV(v.paper);
     let pigment = textureSampleLevel(washField,repeatLinear,q,0.).rg-.5;
     let pools = textureSampleLevel(plaster,repeatLinear,uv*.48+.12*pigment,1.).rgb-.5;
-    ground = washGround(pigment+.35*pools.rg,pools,recess);
+    ground = washGround(pigment+.35*pools.rg,pools,paintCover(recess,v.normal));
   }
   var moss = vec4f(0);
   if f.wall.z>0. && v.volume.y>.26 {
@@ -207,8 +207,8 @@ fn inkAt(v: Pencil, surface: Surface, d: f32) -> Ink {
   return Ink(ground,moss,recess,pencilJoint(v,surface,d));
 }
 fn pencilFace(surface: Surface, ink: Ink, n: vec3f, base: vec3f,
-              d: f32, ray: vec3f, cover: f32) -> vec4f {
-  let visibility = castLight(surface.p,n,true,false);
+              d: f32, ray: vec3f, cover: f32, footprint: f32) -> vec4f {
+  let visibility = paintedCast(surface.p,n,false,footprint);
   let facing = smoothstep(0.,.1,dot(n,f.sun.xyz));
   let sun = select(visibility,visibility*mix(1.,cover,f.shadowStyle.w),fastLighting);
   let blocked = (1.-sun)*facing;
@@ -243,6 +243,7 @@ fn pencilSample(v: Pencil) -> vec4f {
   if pencilSample(v).a<=0. { discard; }
 }
 @fragment fn pencilColour(v: Pencil) -> @location(0) vec4f {
+  let footprint = max(length(dpdx(v.p)),length(dpdy(v.p)));
   let sample = pencilSample(v);
   var coverage = sample.a;
   if coverage<=0. { return vec4f(0); }
@@ -262,7 +263,7 @@ fn pencilSample(v: Pencil) -> vec4f {
       cover = meshSunlight(v.clip.xy,v.p,d);
     }
   }
-  let lit = pencilFace(surface,ink,v.normal,v.colour*sample.rgb,d,ray,cover);
+  let lit = pencilFace(surface,ink,v.normal,v.colour*sample.rgb,d,ray,cover,footprint);
   var colour = lit.rgb;
   if !fastLighting && cover<1. {
     colour = paintShadow(colour,(1.-cover)*f.shadowStyle.w,(1.-cover)*lit.a,ray,d,v.normal.y,0.,0.,false);

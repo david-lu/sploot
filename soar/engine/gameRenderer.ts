@@ -513,6 +513,7 @@ export class GameRenderer extends Lighting {
     vec(school?.width ?? 1, school?.sampleCount ?? 0, 1 - Math.exp(-dt / 0.18), +q.fishLight);
     vec(meshFocal, meshHeight, this.transport.sampleIndex, +this.luminous);
     vec(...this.transport.parameters(this.settings.probeRays));
+    vec(BRUSHWORK.value * shade.shadowBrushAmount.value, shade.shadowBrushSize.value, shade.shadowBrushSoft.value, shade.shadowBrushVariation.value);
     this.device.queue.writeBuffer(this.frameBuffer, 0, d, 0, at);
     // The puff and resolve passes measure footprints and brush radii in
     // cloud pixels. The world and final composite stay at canvas resolution.
