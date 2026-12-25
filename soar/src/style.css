@@ -268,18 +268,17 @@ body:has(#paused.show, #inventory[open], #settings[open]) :is(#banner, #execute,
 /* The detection ring (threat.ts): drawn over the picture, under the HUD. */
 #threat { position: fixed; pointer-events: none; }
 
-/* The rogues' gallery's stations (main.ts fills it in; it's hidden in the city). */
+/* The rogues' gallery's legend: who is on which side (main.ts fills it in; it's hidden in the city). */
 #stations {
   position: fixed; z-index: 2; top: 12px; left: 0; right: var(--panel-w, 0px); margin: auto; width: max-content; max-width: calc(100% - var(--panel-w, 0px) - 24px);
   display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; padding: 5px; border-radius: 22px;
   background: #0d2c39e8; border: 1px solid #ffffff30; font: 700 12px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 #stations[hidden] { display: none; }
-#stations button, #stations a {
-  display: flex; align-items: center; gap: 5px; height: 30px; padding: 0 10px; border: 0; border-radius: 16px;
-  background: none; color: #c2d9dd; font: inherit; white-space: nowrap; text-decoration: none; cursor: pointer;
+#stations span, #stations a {
+  display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 16px;
+  color: #eef6f4; font: inherit; white-space: nowrap; text-decoration: none;
 }
-#stations kbd { font: inherit; font-size: 10px; opacity: .7; }
-#stations button:hover, #stations a:hover { background: #215568; }
-#stations button[aria-current], #stations button[aria-current]:hover { background: #ffcd59; color: #0e2d38; }
-#stations a { border-left: 1px solid #ffffff30; border-radius: 0 16px 16px 0; margin-left: 4px; }
+#stations small { font: inherit; font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: #ffcd59; }
+#stations a { color: #c2d9dd; cursor: pointer; border-left: 1px solid #ffffff30; border-radius: 0 16px 16px 0; margin-left: 4px; }
+#stations a:hover { background: #215568; }

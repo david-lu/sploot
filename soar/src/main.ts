@@ -70,12 +70,12 @@ import { EDGE_LAYER, SEE_THROUGH_LAYER, Picture, createRenderer } from './takram
 import { ActionSounds } from './actionSounds';
 import { AMBIENT_SOUNDS, Sound, validAmbientSound } from './sound';
 import { makeWorld, type Block, type Vec3 } from './world';
-import { galleryCast, galleryWorld, slabMesh, slabs, stations, type Slab } from './gallery';
+import { galleryCast, galleryWorld, hub, slabMesh, slabs, stations, START, type Slab } from './gallery';
 
 const query = new URLSearchParams(location.search);
 const debug = debugEnabled(query);
 document.documentElement.classList.toggle('debug', debug);
-// (The rogues' gallery: the same game on a map of stations, one to a kind of enemy. See gallery.ts.)
+// (The rogues' gallery: the same game on a platform with a different kind of enemy on each side. See gallery.ts.)
 const gallery = query.has('gallery') ? stations() : null, cast = gallery && galleryCast(gallery);
 const world = gallery ? galleryWorld(gallery) : makeWorld();
 let skyReady: ReturnType<typeof initialClouds> | undefined = initialClouds(world.clouds);
@@ -367,9 +367,11 @@ function setUpCity() {
   solid.focus(world.spawn.pos, true);
   world.solid = solid;
   gunners.onWalls = true;
-  world.spawn = gallery ? stationSpawn(0) : towerSpawn();
+  world.spawn = gallery ? gallerySpawn() : towerSpawn();
   flyer.toTower();
   cam.yaw = world.spawn.yaw;
+  // (In the gallery she looks down a little from the start, over the platform's edge at the mech below it.)
+  if (gallery) cam.pitch = 0.6;
   placeLinked();
   showNoclip();
   focused = [...flyer.pos];
@@ -425,13 +427,10 @@ function towerSpawn(): typeof world.spawn {
   return { pos: best, yaw };
 }
 
-/** A gallery station's start: the clear floor on its perch nearest the side that faces its roof. */
-function stationSpawn(i: number): typeof world.spawn {
-  const s = gallery![i], [px, , pz] = s.start.pos, reach = (s.perch.max[0] - s.perch.min[0]) / 2 - 2;
-  // (Its walls come into the physics now, not a frame after she's put there.)
-  solid.focus(s.start.pos, true);
-  const by: Vec3 = [px + Math.sin(s.start.yaw) * reach, 0, pz + Math.cos(s.start.yaw) * reach];
-  return { pos: clearSpot(s.perch, floorOn(s.perch), by) ?? s.start.pos, yaw: s.start.yaw };
+/** Where she starts in the gallery: the clear floor nearest the middle of its middle platform. */
+function gallerySpawn(): typeof world.spawn {
+  const middle = hub();
+  return { pos: clearSpot(middle, floorOn(middle), START.pos) ?? START.pos, yaw: START.yaw };
 }
 
 const gunners = cast ? new Gunners(world, 0, 23, 60, cast.posts) : new Gunners(world);
@@ -451,11 +450,11 @@ scene.add(gunnerBodies.group);
 const mechs = new Mechs(gunners, undefined, undefined, cast?.mechs), mechsView = new MechsView(mechs);
 const mechHealth = new MechHealth(document.getElementById('app')!, world);
 scene.add(mechsView.group);
-// The gallery's stations: plain decks on columns, with their cover (see gallery.ts).
+// The gallery: plain decks on columns, with their ramps and cover (see gallery.ts).
 const decks: Slab[] = gallery ? slabs(gallery) : [];
 if (decks.length) {
   const paint = (hex: number) => charcoalMaterial(new THREE.MeshLambertMaterial({ color: new THREE.Color(hex) }), 'prop');
-  const paints = { deck: paint(0x9a958c), perch: paint(0x8fa39d), column: paint(0x6d6a66), cover: paint(0xb86a3c), ramp: paint(0xc9a35a), post: paint(0xd9a02c) };
+  const paints = { deck: paint(0x9a958c), hub: paint(0x8fa39d), column: paint(0x6d6a66), cover: paint(0xb86a3c), ramp: paint(0xc9a35a), post: paint(0xd9a02c) };
   for (const d of decks) {
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(...d.size), paints[d.part]);
     mesh.position.fromArray(d.centre); mesh.rotation.set(d.pitch ?? 0, d.yaw, 0, 'YXZ');
@@ -854,27 +853,13 @@ function respawnAtCheckpoint() {
   hud.reset();
   hudClock = 1;
 }
-// --- The gallery's stations: a bar along the top, and the number keys. ---
-const stationBar = document.getElementById('stations')!;
-function goToStation(i: number) {
-  if (!gallery || !gallery[i] || !solid) return;
-  flyer.setNoclip(false);
-  world.spawn = flyer.checkpoint = stationSpawn(i);
-  respawnAtCheckpoint();
-  cam.yaw = world.spawn.yaw; cam.pitch = 0.2;
-  [...stationBar.querySelectorAll('button')].forEach((b, k) => b.toggleAttribute('aria-current', k === i));
-  banner(`${gallery[i].name}: ${gallery[i].note}`, 5);
-}
+// --- The gallery: which enemy is on which side of her as she starts, along the top. ---
 if (gallery) {
   document.title = 'Rogues’ gallery · Soar';
-  stationBar.hidden = false;
-  stationBar.append(...gallery.map((s, i) => {
-    const b = el('button', { type: 'button', title: s.note }, el('kbd', {}, String(i + 1)), s.name);
-    b.toggleAttribute('aria-current', i === 0);
-    // (Not left holding the keyboard: Space would press it again.)
-    b.addEventListener('click', () => { goToStation(i); b.blur(); });
-    return b;
-  }), el('a', { href: import.meta.env.BASE_URL, title: 'Back to the city' }, 'City'));
+  const legend = document.getElementById('stations')!;
+  legend.hidden = false;
+  legend.append(...gallery.map(s => el('span', {}, el('small', {}, s.side), s.name)),
+    el('a', { href: import.meta.env.BASE_URL, title: 'Back to the city' }, 'City'));
 }
 function resetFromMenu() {
   respawnAtCheckpoint();
@@ -949,9 +934,6 @@ window.addEventListener('keydown', (e) => {
     case 'Space': pressJump(); e.preventDefault(); break;
     case 'KeyF': meleePressed = true; break;
     case 'KeyR': respawnAtCheckpoint(); break;
-    case 'Digit1': case 'Digit2': case 'Digit3': case 'Digit4': case 'Digit5': case 'Digit6': case 'Digit7': case 'Digit8': case 'Digit9':
-      if (gallery) goToStation(Number(e.code.slice(5)) - 1);
-      break;
     case 'KeyT': bow.reset(); sound.reset(); flyer.toTower(); break;
     case 'KeyE': if (!flyer.noclip) interactPressed = true; break;
     case 'KeyQ': if (!flyer.noclip && flyer.mode !== 'mounted' && !flyer.wall) return; break;
