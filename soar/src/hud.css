@@ -1,42 +1,39 @@
-/* Crop the loading frame to its first corner. Keep the gold legible against
-   sunlit clouds without putting a panel behind the gauges. */
+/* The corner flourish, the bars and their paint are hand-painted PNGs, drawn
+   at four times their largest size here. The dark edge keeps them legible
+   against sunlit clouds without putting a panel behind the gauges. */
 #hud {
   --corner: clamp(70px, 11vmin, 94px);
   position: fixed; top: max(12px, 2.8vmin); left: max(12px, 2.8vmin); pointer-events: none;
-  display: grid; gap: 11px; width: clamp(110px, 22vmin, 180px);
-  padding: calc(.35 * var(--corner)) 0 0 calc(.48 * var(--corner));
-  filter: drop-shadow(0 1px 1px #281932ad) drop-shadow(0 0 2px #28193266);
+  display: grid; gap: 8px; width: clamp(110px, 22vmin, 180px);
+  padding: calc(.31 * var(--corner)) 0 0 calc(.6 * var(--corner));
+  filter: drop-shadow(0 1px 1px #241a20ad) drop-shadow(0 0 2px #241a2066);
 }
+/* One blade runs over the bars and the other hangs below them. */
 #hud::before {
-  content: ''; position: absolute; top: 0; left: 0; width: var(--corner); height: var(--corner);
-  mask: url(./loading-frame.svg) 0 0 / 240% no-repeat;
-  background: linear-gradient(135deg, #fff6ce, #ffdc8c 45%, #fff2ce);
+  content: ''; position: absolute; top: 0; left: 0; width: calc(1.9 * var(--corner)); height: var(--corner);
+  background: url(./hud-flourish.png) 0 0 / 100% 100% no-repeat;
 }
 #hud [role=meter] { position: relative; }
-#hud [role=meter]::before, #hud [role=meter]::after {
-  content: ''; position: absolute; z-index: -1; inset: -2px -6px; background: #ffecb4;
-  clip-path: polygon(0 50%, 5px 0, calc(100% - 5px) 0, 100% 50%, calc(100% - 5px) 100%, 5px 100%);
+#hud [role=meter]::before {
+  content: ''; position: absolute; z-index: -1; inset: -3px;
+  background: url(./hud-bar.png) 0 0 / 100% 100% no-repeat;
 }
-#hud [role=meter]::after { inset: -1px -4px; background: #372737; }
-#health { height: 6px; color: #f04443; }
-#stamina { height: 4px; width: 84%; color: #ffdf47; }
-#health.low { color: #d6182b; }
-#stamina.low { color: #ffbd27; }
+#health { height: 9px; color: #d8432c; }
+#stamina { height: 6px; width: 84%; color: #ecb658; }
+#health.low { color: #ee2a1a; }
+#stamina.low { color: #f2981c; }
+/* The paint keeps its place and its tusk shape as the fill moves across it. */
 #hud i {
-  display: block; position: relative; height: 100%; width: var(--fill, 100%);
+  display: block; position: relative; height: 100%;
+  mask: url(./hud-paint.png) 0 0 / 100% 100% no-repeat;
 }
-/* Extend the fill into the pointed end, keeping the moving diamond unclipped. */
 #hud i::before {
-  content: ''; position: absolute; inset: 0 0 0 -3px;
-  clip-path: polygon(0 50%, 4px 0, 100% 0, 100% 100%, 4px 100%);
-  background: linear-gradient(#ffffff44, transparent 70%), currentColor;
-}
-#hud i::after {
-  content: ''; position: absolute; right: 0; top: 50%; translate: 50% -50%; rotate: 45deg;
-  width: 6px; height: 6px; background: #fff3ce; border: 1px solid #a56c26;
+  --end: var(--fill, 100%);
+  content: ''; position: absolute; inset: 0; background: currentColor;
+  clip-path: polygon(0 0, calc(var(--end) + 2px) 0, calc(var(--end) - 2px) 100%, 0 100%);
 }
 @media (prefers-reduced-motion: no-preference) {
-  #hud i { transition: width .12s linear; }
+  #hud i::before { transition: clip-path .12s linear; }
 }
 #hud.hidden { display: none; }
 #banner { position: fixed; top: 38%; left: 0; right: var(--panel-w, 0px); text-align: center; font-size: 28px; font-weight: bold; text-shadow: 0 2px 6px rgba(0, 0, 0, 0.5); pointer-events: none; opacity: 0; transition: opacity 0.3s; }
