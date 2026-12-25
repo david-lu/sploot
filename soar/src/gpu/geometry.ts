@@ -14,6 +14,7 @@ export const enum Kind {
   Pencil,
   Tube,
   Bolt,
+  Sight,
 }
 
 export function kindOf(mesh: Drawable) {
@@ -27,6 +28,7 @@ export function kindOf(mesh: Drawable) {
   if (a.aHead) return Kind.Streak;
   if (a.corner && a.m0) return Kind.Pencil;
   if (mesh.geometry.userData.bolt) return Kind.Bolt;
+  if (mesh.geometry.userData.sight) return Kind.Sight;
   return Kind.Solid;
 }
 
@@ -104,7 +106,7 @@ class Inputs {
 // The kind-specific portion of the instance layout, in floats. Packing and
 // invalidation share the same fields, even when only one changes independently.
 const instanceFields: Record<Kind, [string, number][]> = {
-  [Kind.Solid]: [], [Kind.Skin]: [], [Kind.Bolt]: [],
+  [Kind.Solid]: [], [Kind.Skin]: [], [Kind.Bolt]: [], [Kind.Sight]: [],
   [Kind.Plant]: [['root', 0], ['bloom', 4]],
   [Kind.Particle]: [['aOffset', 0], ['aStretch', 4], ['aProfile', 7]],
   [Kind.Wisp]: [['aRadius', 20], ['aOpacity', 21], ['aTiming', 22]],

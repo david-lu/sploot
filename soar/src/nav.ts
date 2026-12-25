@@ -30,6 +30,8 @@ import type { Block, Solid, Vec3, World } from './world';
 
 /** Metres across a cell, cells across a tile, and metres of height in a tile. */
 export const CELL = 0.5, TILE = 32, SLAB = 16;
+/** A floor's layer is decided by its height to one of this many to the metre (a power of two, so whole metres stay exact). */
+const GRAIN = 1024;
 const SIDE = CELL * TILE;
 const GRAVITY = 9.81;
 
@@ -280,8 +282,11 @@ export class NavGrid {
     for (let cz = job.sift; cz < last; cz++) for (let cx = 0; cx < TILE; cx++) {
       const c = (cz + 1) * W + cx + 1;
       for (let s = offset[c]; s < offset[c + 1]; s += 2) {
-        const y = flat[s];
-        if (y < y0 || y >= y1 || !flat[s + 1]) continue;
+        // Which layer a floor belongs to goes by its height to the millimetre. The physics reports the same
+        // floor a hair differently from one ray to the next, and one right on the seam between two layers must
+        // fall in one of them, not in neither.
+        const y = flat[s], level = Math.round(y * GRAIN) / GRAIN;
+        if (level < y0 || level >= y1 || !flat[s + 1]) continue;
         // Headroom under whatever is over this column.
         if (s > offset[c] && flat[s - 2] - y < height) continue;
         // Floor a stride away on every side, or it's a ledge, a rail or a beam.

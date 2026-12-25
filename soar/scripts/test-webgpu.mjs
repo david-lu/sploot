@@ -208,7 +208,7 @@ async function checkLasers(page, backend) {
     }
     function draw(axis, age) {
       const vel = axis.normalize().applyQuaternion(camera.quaternion).multiplyScalar(BOLT_SPEED);
-      gunners.bolts.push({ pos: centre.toArray(), vel: vel.toArray(), life: BOLT_LIFE - age });
+      gunners.bolts.push({ pos: centre.toArray(), vel: vel.toArray(), life: BOLT_LIFE - age, age });
       advance(1);
       gunners.bolts.pop();
     }

@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { courseGeometry, courseWorld } from '../src/course';
 import { CitySolid, type SolidPiece } from '../src/solid';
-import { CELL, NavGrid, SOLDIER, blockProbe, landingTime, leapAt, solidProbe, type Route } from '../src/nav';
+import { CELL, NavGrid, SOLDIER, blockProbe, landingTime, leapAt, solidProbe, type NavProbe, type Route } from '../src/nav';
 import type { Block, Vec3, World } from '../src/world';
 import { empty } from './helpers';
 
@@ -137,6 +137,31 @@ describe('navigation over plain blocks', () => {
     expect(down.complete).toBe(true);
     expect(leaps(down).map(l => l.to[1] - l.from[1])).toEqual([-8]);
     expect(route(nav, [30, 52, 8], [0, 60, 8])!.complete).toBe(false);
+  });
+
+  it('finds a floor on the seam between two layers of tiles, however the physics rounds its height', () => {
+    // A deck 3 m thick with its top at 160 m, which is where one layer of tiles ends and the next begins. As
+    // measured in the gallery: a ray from the upper layer's start finds the top a hair under 160, one from the
+    // lower layer's finds it at 160 exactly, and the hollow inside offers a second "floor" at 157.
+    const probe: NavProbe = {
+      enter: () => true,
+      surfaces(x, z, top, bottom, out) {
+        if (Math.abs(x) > 20 || Math.abs(z) > 20) return;
+        const seen = top > 170 ? 159.99999809265137 : 160;
+        if (seen <= top && seen > bottom) out.push(seen, 1);
+        if (157 <= top && 157 > bottom) out.push(157, 1);
+      },
+      fits: () => true,
+      clear: () => true,
+    };
+    const nav = new NavGrid(probe);
+    const across = route(nav, [-8, 160, 0], [8, 160, 0])!;
+    expect(across.complete).toBe(true);
+    for (const s of across.steps) expect(s.pos[1]).toBeCloseTo(160, 4);
+    expect(nav.at(5, 160, 5)).toBeGreaterThanOrEqual(0);
+    expect(nav.pos(nav.nearest(5.2, 160, 5.1, 2, 2.5))[1]).toBeCloseTo(160, 4);
+    // It comes down onto the top, not into the hollow under it.
+    expect(nav.pos(nav.below(5, 175, 5, 16))[1]).toBeCloseTo(160, 4);
   });
 
   it('samples again where the collision has changed', async () => {

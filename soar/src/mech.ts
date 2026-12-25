@@ -1,23 +1,23 @@
 /**
  * The mech: a walker that guards a broad rooftop alongside its crew. It can't be put down in one go.
- * Each of its parts has its own health and is knocked out on its own:
+ * It has three places to be hurt, each with its own health, each knocked out on its own:
  *
- *   cannon  the rail cannon it carries in both hands. Bursts of heavy slugs. Gone, it fires no more.
- *   pod     the missile rack over its left. A pair of seekers at a time. Gone, no more of those.
- *   legL/R  one gone and it limps at under half its pace. Both gone and it's down on its haunches and can't stomp.
- *   core    in its chest, behind armour while any of the others still works. Once they're all out the
- *           doors fall away, and breaking the core is what destroys it.
+ *   armL/R  its arms are launchers, four tubes each. An arm fires its four one after another, slow heavy
+ *           missiles that follow her; then the other arm does. An arm that's gone fires no more.
+ *   head    behind armour while either arm still works. Once both are out, breaking the head is what
+ *           destroys it.
  *
- * It is built to be the heaviest thing on a roof and the slowest to come about: a few of its slugs or one
- * salvo is the end of her, every part takes a beating to break, and its feet and hull turn at about 25 degrees
- * a second. The answer to it is to get round behind what it's pointing at.
+ * It is built to be the heaviest thing on a roof and the slowest to come about. Its missiles are slow enough to
+ * run from or put a wall in front of, and one landing on her is most of her health. Every part takes a beating
+ * to break, and its feet and hull turn at about 25 degrees a second. The answer to it is to get round behind
+ * what it's pointing at, and to keep moving once it has fired.
  *
  * It walks the same kind of navigation grid as the soldiers (nav.ts), sampled for its own size, with no
- * leaps: it stays on its roof. It hears the crews' radio and puts its own sightings on it. Its bolts and
- * missiles fly with the soldiers' (npcs.ts), so they hit, sound and draw the same way.
+ * leaps: it stays on its roof. It hears the crews' radio and puts its own sightings on it. Its missiles fly
+ * with the soldiers' (npcs.ts), so they hit, sound and draw the same way.
  */
 import { NavGrid, blockProbe, solidProbe, type NavAgent, type Route, type Search } from './nav';
-import { FAR, GUNNER_RANGE, blocked, detectionTime, type Gunners, type Missile, type Target } from './npcs';
+import { BLAST_LETHAL, BLAST_RADIUS, GUNNER_RANGE, blocked, detectionTime, type Gunners, type Missile, type Target, type Warhead } from './npcs';
 import type { Block, Vec3 } from './world';
 
 /** Its height and half its breadth (m). */
@@ -26,15 +26,24 @@ export const MECH_HEIGHT = 4.5, MECH_GIRTH = 1.5;
 export const MECH_EVERY = 4, MECH_ROOF = 36;
 export const WALKER: NavAgent = { radius: MECH_GIRTH, height: MECH_HEIGHT, step: 0.9, speed: 2.4, leapUp: 0, leapAcross: 0, drop: 0, dropAcross: 0, leapSpeed: 0 };
 
-export const PARTS = ['cannon', 'pod', 'legL', 'legR', 'core'] as const;
+export const PARTS = ['armL', 'armR', 'head'] as const;
 export type PartName = typeof PARTS[number];
-export const PART_HP: Record<PartName, number> = { cannon: 5, pod: 4, legL: 5, legR: 5, core: 8 };
+export const ARMS = ['armL', 'armR'] as const;
+export type ArmName = typeof ARMS[number];
+export const PART_HP: Record<PartName, number> = { armL: 5, armR: 5, head: 8 };
 /** Seconds it reels when a part goes. */
 export const STAGGER = 1.1;
-/** The cannon: seconds to aim, bolts in a burst and between them, the reload, and each bolt's speed, life and cost. */
-export const CANNON = { aim: 1.2, burst: 5, gap: 0.2, reload: 2.4, speed: 200, life: 2, cost: 0.3, spread: 0.012 };
-/** The pod: seconds to lock, missiles in a salvo and between them, and the reload. */
-export const POD = { lock: 1.6, salvo: 4, gap: 0.3, reload: 6 };
+/**
+ * A launcher arm: seconds to lock, missiles in a burst and between them, the reload, how long the other arm waits
+ * after a burst, and how near (m) is too near to fire at all.
+ */
+export const LAUNCHER = { lock: 1.5, burst: 4, gap: 0.3, reload: 6, between: 1.8, safe: 7 };
+/**
+ * What it fires. Slow: a soldier's missile keeps pace with her, this one can be outrun in the air and beaten to
+ * a corner on foot. It turns tightly for its speed, or it would only circle anyone standing near. Heavy: one on
+ * her is most of her health, and its blast reaches further.
+ */
+export const WARHEAD: Warhead = { launch: 9, slowest: 13, fastest: 19, radius: 6, track: 7, cost: 0.7, beside: 0.45, blast: 11, size: 1.9 };
 /** The stomp: how near (m) she has to be on foot, the wind-up (s), its reach, what it costs her and the rest after. */
 export const STOMP = { range: 3.4, windup: 0.7, reach: 4.6, cost: 0.6, rest: 2.6 };
 /**
@@ -43,24 +52,27 @@ export const STOMP = { range: 3.4, windup: 0.7, reach: 4.6, cost: 0.6, rest: 2.6
  */
 export const TURN = 0.45, AIM_TURN = 0.42, TWIST = 0.8;
 const EYE = 3.7, PATROL = 7, HIPS = 0.9;
+/** Seconds it keeps after her on the last word of where she was. */
+export const REMEMBER = 30;
 
 /**
  * Each part's box in the mech's own frame (+z ahead, +x its left): centre and half-size, fitted to the model
- * (scripts/bake-mech.py puts the weapons where these say). The weapons and the core turn with the hull, the
- * legs with the feet. The cannon is held in its hands and tips about `pivot`, the box and the muzzle with it.
+ * (scripts/bake-mech.py). All three turn with the hull. An arm's launcher tips about its elbow (`pivot`), the
+ * box and the tubes' mouths with it.
  */
-export const BOXES: Record<PartName, { at: Vec3; half: Vec3; hull: boolean; pivot?: Vec3 }> = {
-  cannon: { at: [-0.1, 2.72, 2.45], half: [0.42, 0.42, 1.85], hull: true, pivot: [-0.1, 2.72, 1.05] },
-  pod: { at: [1.0, 4.82, -0.5], half: [0.52, 0.46, 0.72], hull: true },
-  legL: { at: [0.92, 1.5, 0.15], half: [0.56, 1.5, 0.86], hull: false },
-  legR: { at: [-0.92, 1.5, 0.15], half: [0.56, 1.5, 0.86], hull: false },
-  core: { at: [0, 3.7, -0.35], half: [1.0, 0.7, 1.3], hull: true },
+export const BOXES: Record<PartName, { at: Vec3; half: Vec3; pivot?: Vec3 }> = {
+  armL: { at: [1.6, 2.75, 0.2], half: [0.42, 0.5, 1.4], pivot: [1.45, 3.1, -0.35] },
+  armR: { at: [-1.6, 2.75, 0.2], half: [0.42, 0.5, 1.4], pivot: [-1.45, 3.1, -0.35] },
+  head: { at: [0, 3.68, 0.45], half: [0.5, 0.6, 0.58] },
 };
-/** How far ahead of the cannon's pivot its muzzle is. */
-export const MUZZLE = 3.35;
-/** How far the hull sinks once both legs are out: down onto its haunches, the core at the height of her head. */
-export const KNEEL = 1.6;
+/** The middle of an arm's four tubes at their mouths (as the left arm's, level), and how far each is from that middle. */
+export const MUZZLE: Vec3 = [1.62, 2.73, 1.55], TUBES = 0.1;
+/** How far a wreck's top sinks (m). */
+export const SLUMP = 1.2;
+/** How far its launchers tip down and up (rad). */
+export const PITCH: [number, number] = [-0.5, 0.9];
 
+export interface Launcher { aim: number; left: number; gap: number; cool: number; since: number }
 export interface Part { hp: number; /** Seconds since it was last hit. */ struck: number }
 export interface Mech {
   block: Block;
@@ -77,8 +89,10 @@ export interface Mech {
   wait: number;
   /** Metres walked, for the stride. Whether it moved last step. */
   walked: number; moving: boolean;
-  cannon: { aim: number; burst: number; gap: number; cool: number; since: number };
-  pod: { aim: number; left: number; gap: number; cool: number; missile: Missile | null; since: number };
+  /** Each arm: how far locked (0..1), missiles left in this burst and seconds to the next, the reload, and seconds since it last fired. */
+  launchers: Record<ArmName, Launcher>;
+  /** (Its missiles don't hold it to one in the air at a time, as a soldier's does.) */
+  tubes: { missile: Missile | null; cool: number };
   /** Seconds into a stomp (null: none), and until the next. */
   stomp: number | null; stompCool: number;
   stagger: number;
@@ -98,21 +112,23 @@ const turn = (from: number, to: number, most: number) => {
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 const off = (a: number, b: number) => Math.abs(wrap(a - b));
 
-export const armoured = (m: Mech) => PARTS.some(p => p !== 'core' && m.parts[p].hp > 0);
-export const kneeling = (m: Mech) => !m.parts.legL.hp && !m.parts.legR.hp;
+/** Whether its head is still behind armour: while either arm works. */
+export const armoured = (m: Mech) => ARMS.some(p => m.parts[p].hp > 0);
+/** A point in a part's own frame (level, as BOXES has it) tipped with the part about its pivot. */
+function tipped(m: Mech, part: PartName, x: number, y: number, z: number, out: Vec3): Vec3 {
+  const pivot = BOXES[part].pivot;
+  if (pivot) {
+    const ly = y - pivot[1], lz = z - pivot[2], ps = Math.sin(m.pitch), pc = Math.cos(m.pitch);
+    y = pivot[1] + ly * pc + lz * ps; z = pivot[2] - ly * ps + lz * pc;
+  }
+  const s = Math.sin(m.aim), c = Math.cos(m.aim);
+  out[0] = m.pos[0] + x * c + z * s; out[1] = m.pos[1] + y; out[2] = m.pos[2] - x * s + z * c;
+  return out;
+}
 /** A part's centre in the world. */
 export function partCentre(m: Mech, part: PartName, out: Vec3 = [0, 0, 0]): Vec3 {
-  const b = BOXES[part], yaw = b.hull ? m.aim : m.yaw, s = Math.sin(yaw), c = Math.cos(yaw);
-  let [x, y, z] = b.at;
-  if (b.pivot) {
-    // Tipped with the weapon about its pivot.
-    const ly = y - b.pivot[1], lz = z - b.pivot[2], ps = Math.sin(m.pitch), pc = Math.cos(m.pitch);
-    y = b.pivot[1] + ly * pc + lz * ps; z = b.pivot[2] - ly * ps + lz * pc;
-  }
-  out[0] = m.pos[0] + x * c + z * s;
-  out[1] = m.pos[1] + y - (b.hull && kneeling(m) ? KNEEL : 0);
-  out[2] = m.pos[2] - x * s + z * c;
-  return out;
+  const [x, y, z] = BOXES[part].at;
+  return tipped(m, part, x, y, z, out);
 }
 
 /** A mech asked for by name: this roof, and (where the floor is known, as on the gallery's decks) exactly where on it and facing which way. */
@@ -137,6 +153,8 @@ export class Mechs {
 
   /** One on every so many broad, staffed roofs. Or, given `spots`, one at each of exactly those. */
   constructor(readonly crew: Gunners, every = MECH_EVERY, broad = MECH_ROOF, spots?: readonly MechSpot[]) {
+    // The soldiers keep their launchers off it, as they do off each other.
+    crew.allies.push((at, within) => this.mechs.some(m => this.active(m) && Math.hypot(m.pos[0] - at[0], m.pos[1] + MECH_HEIGHT / 2 - at[1], m.pos[2] - at[2]) < within + MECH_GIRTH));
     if (spots) {
       for (const spot of spots) {
         const m = this.make(spot.block, middle(spot.block), spot);
@@ -161,7 +179,7 @@ export class Mechs {
       block, pos: [...pos], home: [...pos], placed: !!spot?.pos, yaw, aim: yaw, pitch: 0, parts: fresh(),
       detection: 0, hostile: false, sees: false, at: [pos[0], pos[1] + EYE, pos[2] + 1], lastSeen: null,
       goal: null, route: null, step: 0, plan: null, planned: -9, wait: 2, walked: 0, moving: false,
-      cannon: { aim: 0, burst: 0, gap: 0, cool: 1, since: 9 }, pod: { aim: 0, left: 0, gap: 0, cool: 2, missile: null, since: 9 },
+      launchers: { armL: { aim: 0, left: 0, gap: 0, cool: 1, since: 9 }, armR: { aim: 0, left: 0, gap: 0, cool: 1, since: 9 } }, tubes: { missile: null, cool: 0 },
       stomp: null, stompCool: 0, stagger: 0, down: false, wrecked: 0, retry: 0,
     };
   }
@@ -217,7 +235,7 @@ export class Mechs {
     if (!waiting) m.retry = this.clock + 3;
   }
 
-  private eye(m: Mech): Vec3 { return [m.pos[0], m.pos[1] + EYE - (kneeling(m) ? KNEEL : 0), m.pos[2]]; }
+  private eye(m: Mech): Vec3 { return [m.pos[0], m.pos[1] + EYE, m.pos[2]]; }
 
   /** Whether one is on its feet and there to be fought. */
   active(m: Mech) { return m.placed && !m.down; }
@@ -228,23 +246,46 @@ export class Mechs {
     const nav = this.navigation();
     const fair = target.mode !== 'crashed' && !target.landing;
     let near = false;
+    this.shaken();
     for (const m of this.mechs) {
       if (Math.hypot(m.pos[0] - target.pos[0], m.pos[2] - target.pos[2]) > GUNNER_RANGE * 1.5) continue;
       near = true;
       for (const p of PARTS) m.parts[p].struck += dt;
-      m.cannon.since += dt; m.pod.since += dt;
+      for (const a of ARMS) m.launchers[a].since += dt;
       if (m.down) { m.wrecked += dt; continue; }
       if (!m.placed) { if (nav) this.place(m, nav); if (!m.placed) continue; }
       this.footing(m, nav, dt);
-      if (m.stagger > 0) { m.stagger -= dt; m.cannon.aim = m.cannon.burst = m.pod.aim = 0; m.stomp = null; m.moving = false; continue; }
+      if (m.stagger > 0) { m.stagger -= dt; for (const a of ARMS) m.launchers[a].aim = m.launchers[a].left = 0; m.stomp = null; m.moving = false; continue; }
       this.observe(m, target, fair, dt);
-      this.decide(m, target, dt);
+      this.decide(m, dt);
       this.walk(m, nav, dt);
       if (fair) { this.fire(m, target, dt); this.tread(m, target, dt); }
     }
     if (near && nav) {
       nav.work(2);
       for (const m of this.mechs) if (m.plan && !m.plan.done) { if (m.plan.run(120)) { m.route = m.plan.route; m.step = 0; m.plan = null; } break; }
+    }
+  }
+
+  /**
+   * Blasts are no kinder to it than to anyone: one that goes off against a part (within the share of its reach
+   * that kills a soldier) costs that part one health, whoever fired it. Its own included, if she brings one home.
+   */
+  private shaken() {
+    const c: Vec3 = [0, 0, 0];
+    for (const b of this.crew.blasts) {
+      const reach = (b.size ?? 1) * BLAST_RADIUS * BLAST_LETHAL;
+      for (const m of this.mechs) {
+        if (!this.active(m) || Math.abs(m.pos[0] - b.pos[0]) > reach + 4 || Math.abs(m.pos[2] - b.pos[2]) > reach + 4) continue;
+        let best: PartName | null = null, gap = Infinity;
+        for (const part of PARTS) {
+          if (!m.parts[part].hp || (part === 'head' && armoured(m))) continue;
+          partCentre(m, part, c);
+          const d = Math.hypot(c[0] - b.pos[0], c[1] - b.pos[1], c[2] - b.pos[2]) - Math.max(...BOXES[part].half);
+          if (d < reach && d < gap) { gap = d; best = part; }
+        }
+        if (best) this.damage(m, best, b.pos);
+      }
     }
   }
 
@@ -273,19 +314,20 @@ export class Mechs {
     if (!m.hostile) m.detection = Math.max(0, m.detection - dt / 2);
     const call = this.crew.heardAt(eye);
     if (call) { m.lastSeen = { pos: [...call.pos], age: 0 }; m.at = [...call.pos]; }
-    else if (m.lastSeen && (m.lastSeen.age += dt) > 12) { m.lastSeen = null; m.hostile = false; m.detection = 0; m.goal = null; }
+    else if (m.lastSeen && (m.lastSeen.age += dt) > REMEMBER) { m.lastSeen = null; m.hostile = false; m.detection = 0; m.goal = null; }
     if (!fair) { m.lastSeen = null; m.hostile = false; m.detection = 0; }
   }
 
   /** Where to stand: toward her along its own roof while there's word of her, else a slow round of its post. */
-  private decide(m: Mech, target: Target, dt: number) {
+  private decide(m: Mech, dt: number) {
     const b = m.block, inset = MECH_GIRTH + 1.5;
     if (m.stomp !== null) { m.goal = null; return; }
     if (m.lastSeen) {
       const [hx, , hz] = m.lastSeen.pos;
       const gap = Math.hypot(hx - m.pos[0], hz - m.pos[2]);
-      // Near enough to bring everything to bear: it stands and fights. A good deal nearer and it will try to tread on her.
-      const reach = target.mode === 'ground' ? STOMP.range - 0.6 : 14;
+      // Near enough to bring its launchers to bear: it stands off and fires. With nothing left to fire, it closes to
+      // tread on her.
+      const reach = armoured(m) ? 14 : STOMP.range - 0.6;
       if (gap < reach) { m.goal = null; return; }
       const x = Math.min(b.max[0] - inset, Math.max(b.min[0] + inset, hx)), z = Math.min(b.max[2] - inset, Math.max(b.min[2] + inset, hz));
       if (!m.goal || Math.hypot(m.goal[0] - x, m.goal[1] - z) > 2) this.head(m, x, z);
@@ -304,8 +346,7 @@ export class Mechs {
 
   private walk(m: Mech, nav: NavGrid | null, dt: number) {
     m.moving = false;
-    const legs = (m.parts.legL.hp ? 1 : 0) + (m.parts.legR.hp ? 1 : 0);
-    if (!m.goal || !nav || !legs) { if (!legs) m.goal = null; return; }
+    if (!m.goal || !nav) return;
     const to: Vec3 = [m.goal[0], m.pos[1], m.goal[1]];
     if (!m.route && !m.plan) {
       const straight = nav.walkable(m.pos, to);
@@ -324,7 +365,7 @@ export class Mechs {
     const next = m.route.steps[m.step];
     if (!next) { m.goal = null; m.route = null; return; }
     const dx = next.pos[0] - m.pos[0], dz = next.pos[2] - m.pos[2], left = Math.hypot(dx, dz);
-    const pace = WALKER.speed * (legs === 2 ? 1 : 0.42), go = pace * dt;
+    const go = WALKER.speed * dt;
     if (left <= go) { m.step++; return; }
     // It turns its feet before it sets off, and never walks through what its own grid says is closed.
     const heading = Math.atan2(dx, dz);
@@ -347,57 +388,49 @@ export class Mechs {
       // (With somewhere to walk to, walking turns them.)
       if (!m.goal && m.stomp === null && off(m.yaw, bearing) > 0.25) m.yaw = turn(m.yaw, bearing, TURN * dt);
       m.aim = m.yaw + Math.max(-TWIST, Math.min(TWIST, wrap(m.aim - m.yaw)));
-      m.pitch += (Math.max(-0.6, Math.min(1.1, Math.atan2(to[1], Math.max(1, flat)))) - m.pitch) * Math.min(1, dt * 6);
+      // (Its arms hang lower than its eye: raised to her from where they are.)
+      const rise = m.at[1] - (m.pos[1] + MUZZLE[1]);
+      m.pitch += (Math.max(PITCH[0], Math.min(PITCH[1], Math.atan2(rise, Math.max(2, flat)))) - m.pitch) * Math.min(1, dt * 6);
     } else {
       m.aim = turn(m.aim, m.yaw, AIM_TURN * dt);
       m.pitch += (0 - m.pitch) * Math.min(1, dt * 3);
     }
-    const engaged = m.sees && m.hostile, onHer = engaged && off(m.aim, Math.atan2(to[0], to[2])) < 0.2;
-    const c = m.cannon, p = m.pod;
-    c.cool = Math.max(0, c.cool - dt); p.cool = Math.max(0, p.cool - dt);
-    if (!engaged) { c.burst = 0; p.left = 0; }
-    if (m.parts.cannon.hp > 0) {
-      if (c.burst === 0) {
-        c.aim = onHer ? Math.min(1, c.aim + dt / CANNON.aim) : Math.max(0, c.aim - dt);
-        if (c.aim >= 1 && c.cool <= 0) { c.burst = CANNON.burst; c.gap = 0; }
+    const engaged = m.sees && m.hostile, onHer = engaged && d > LAUNCHER.safe && off(m.aim, Math.atan2(to[0], to[2])) < 0.2;
+    // One arm at a time: four away from it, then the other's turn.
+    let busy = ARMS.some(a => m.launchers[a].left > 0 && m.parts[a].hp > 0);
+    for (const arm of ARMS) {
+      const l = m.launchers[arm];
+      l.cool = Math.max(0, l.cool - dt);
+      if (!m.parts[arm].hp) { l.left = 0; l.aim = 0; continue; }
+      if (!engaged) l.left = 0;
+      if (l.left === 0) {
+        l.aim = onHer ? Math.min(1, l.aim + dt / LAUNCHER.lock) : Math.max(0, l.aim - dt);
+        // (Not with the crew's own standing where the first of them would land.)
+        if (l.aim >= 1 && l.cool <= 0 && !busy && !this.crew.friendNear(target.pos, WARHEAD.blast * BLAST_LETHAL + 1)) { l.left = LAUNCHER.burst; l.gap = 0; busy = true; }
       }
-      if (c.burst > 0 && (c.gap -= dt) <= 0) {
-        const from = this.muzzle(m, 'cannon'), at: Vec3 = [target.pos[0] - from[0], target.pos[1] - from[1], target.pos[2] - from[2]];
-        let t = d / CANNON.speed, lead = at;
-        for (let i = 0; i < 3; i++) {
-          lead = [at[0] + target.vel[0] * t, at[1] + target.vel[1] * t, at[2] + target.vel[2] * t];
-          t = Math.hypot(...lead) / CANNON.speed;
+      if (l.left > 0 && (l.gap -= dt) <= 0) {
+        const tube = LAUNCHER.burst - l.left;
+        this.crew.fireMissile(this.muzzle(m, arm, tube), target, m.tubes, WARHEAD, this.bore(m, arm, tube));
+        l.since = 0; l.gap = LAUNCHER.gap;
+        if (--l.left === 0) {
+          l.cool = LAUNCHER.reload; l.aim = 0;
+          const other = m.launchers[arm === 'armL' ? 'armR' : 'armL'];
+          other.cool = Math.max(other.cool, LAUNCHER.between);
         }
-        const l = Math.hypot(...lead) || 1, wide = CANNON.spread * (1 + l / FAR) * l;
-        const aim: Vec3 = [lead[0] + (this.rnd() - 0.5) * 2 * wide, lead[1] + (this.rnd() - 0.5) * 2 * wide, lead[2] + (this.rnd() - 0.5) * 2 * wide];
-        const al = Math.hypot(...aim) || 1;
-        this.crew.bolts.push({ pos: from, vel: [(aim[0] / al) * CANNON.speed, (aim[1] / al) * CANNON.speed, (aim[2] / al) * CANNON.speed], life: CANNON.life, cost: CANNON.cost });
-        this.crew.shots.push(from);
-        c.since = 0; c.gap = CANNON.gap;
-        if (--c.burst === 0) { c.cool = CANNON.reload; c.aim = 0.2; }
-      }
-    }
-    if (m.parts.pod.hp > 0) {
-      // The seekers are for what the cannon can't keep up with: a flyer, or anything a long way off.
-      const worth = onHer && (target.mode === 'flying' || d > 30);
-      if (p.left === 0) {
-        p.aim = worth ? Math.min(1, p.aim + dt / POD.lock) : Math.max(0, p.aim - dt);
-        if (p.aim >= 1 && p.cool <= 0) { p.left = POD.salvo; p.gap = 0; }
-      }
-      if (p.left > 0 && (p.gap -= dt) <= 0) {
-        this.crew.fireMissile(this.muzzle(m, 'pod', p.left % 2 ? 0.25 : -0.25), target, p);
-        p.since = 0; p.gap = POD.gap;
-        if (--p.left === 0) { p.cool = POD.reload; p.aim = 0; }
       }
     }
   }
 
-  /** Where what a weapon fires leaves from: the cannon's muzzle, tipped with it, or the front of the rack. */
-  muzzle(m: Mech, part: 'cannon' | 'pod', across = 0): Vec3 {
-    const b = BOXES[part], s = Math.sin(m.aim), c = Math.cos(m.aim), drop = kneeling(m) ? KNEEL : 0;
-    const [px, py, pz] = b.pivot ?? b.at, reach = b.pivot ? MUZZLE : b.half[2] + 0.3;
-    const x = px + across, ahead = pz + reach * Math.cos(m.pitch), up = py + reach * Math.sin(m.pitch) - drop;
-    return [m.pos[0] + x * c + ahead * s, m.pos[1] + up, m.pos[2] - x * s + ahead * c];
+  /** The mouth of one of an arm's four tubes (0..3: two up, two down), tipped with the arm. */
+  muzzle(m: Mech, arm: ArmName, tube = 0): Vec3 {
+    const side = arm === 'armL' ? 1 : -1;
+    return tipped(m, arm, side * MUZZLE[0] + (tube % 2 ? TUBES : -TUBES), MUZZLE[1] + (tube < 2 ? TUBES : -TUBES), MUZZLE[2], [0, 0, 0]);
+  }
+
+  /** The way a tube points: along the arm, each a little off the others so the four fan out. */
+  private bore(m: Mech, arm: ArmName, tube: number): Vec3 {
+    const yaw = m.aim + (arm === 'armL' ? 0.03 : -0.03) + (tube % 2 ? 0.05 : -0.05), pitch = m.pitch + (tube < 2 ? 0.07 : 0);
+    return [Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)];
   }
 
   /** Anyone on foot at its feet gets a foot brought down beside them: a moment's warning, then the shock of it. */
@@ -406,7 +439,7 @@ export class Mechs {
     const dx = target.pos[0] - m.pos[0], dz = target.pos[2] - m.pos[2], d = Math.hypot(dx, dz);
     const level = Math.abs(target.pos[1] - HIPS - m.pos[1]) < 1.6;
     if (m.stomp === null) {
-      if (kneeling(m) || !m.hostile || m.stompCool > 0 || target.mode !== 'ground' || d > STOMP.range || !level) return;
+      if (!m.hostile || m.stompCool > 0 || target.mode !== 'ground' || d > STOMP.range || !level) return;
       m.stomp = 0;
       return;
     }
@@ -420,28 +453,23 @@ export class Mechs {
     if (m.stomp >= STOMP.windup + 0.5) { m.stomp = null; m.stompCool = STOMP.rest; }
   }
 
-  /**
-   * What a shot along a ray meets first: the part, and how far along. Arms that are gone aren't there to hit.
-   * A dead leg still stands in the way.
-   */
+  /** What a shot along a ray meets first: the part, and how far along. An arm that's gone isn't there to hit. */
   trace(origin: Vec3, dir: Vec3, distance: number): { mech: Mech; part: PartName; distance: number } | null {
     let best: { mech: Mech; part: PartName; distance: number } | null = null;
     for (const m of this.mechs) {
       if (!this.active(m)) continue;
       const rx = m.pos[0] - origin[0], rz = m.pos[2] - origin[2];
       if (Math.abs(rx) > distance + 4 || Math.abs(rz) > distance + 4) continue;
-      const drop = kneeling(m) ? KNEEL : 0;
+      // Into the hull's frame: turned with it about the mech's own axis.
+      const s = Math.sin(m.aim), c = Math.cos(m.aim), ox = origin[0] - m.pos[0], oz = origin[2] - m.pos[2];
       for (const part of PARTS) {
         const b = BOXES[part];
-        if (b.hull && part !== 'core' && !m.parts[part].hp) continue;
-        // Into the part's frame: turned with the hull or the feet about the mech's own axis.
-        const yaw = b.hull ? m.aim : m.yaw, s = Math.sin(yaw), c = Math.cos(yaw);
-        const ox = origin[0] - m.pos[0], oz = origin[2] - m.pos[2];
+        if (part !== 'head' && !m.parts[part].hp) continue;
         const hub = b.pivot ?? b.at;
-        const o: Vec3 = [ox * c - oz * s - hub[0], origin[1] - m.pos[1] - hub[1] + (b.hull ? drop : 0), ox * s + oz * c - hub[2]];
+        const o: Vec3 = [ox * c - oz * s - hub[0], origin[1] - m.pos[1] - hub[1], ox * s + oz * c - hub[2]];
         const v: Vec3 = [dir[0] * c - dir[2] * s, dir[1], dir[0] * s + dir[2] * c];
         if (b.pivot) {
-          // (And tipped back level, for a weapon that's raised.)
+          // (And tipped back level, for a launcher that's raised.)
           const ps = Math.sin(m.pitch), pc = Math.cos(m.pitch);
           [o[1], o[2]] = [o[1] * pc - o[2] * ps, o[1] * ps + o[2] * pc];
           [v[1], v[2]] = [v[1] * pc - v[2] * ps, v[1] * ps + v[2] * pc];
@@ -460,7 +488,7 @@ export class Mechs {
     return best;
   }
 
-  /** Her own blow, from `at` along `dir`: the nearest part she can reach from the ground. Legs, and the hull once it's down on them. */
+  /** Her own blow, from `at` along `dir`: the nearest part she can get a fist or a boot to. Its arms hang well over her head: only from a jump, or from above. */
   strike(at: Vec3, dir: Vec3, reach: number): MechHit | null {
     let best: { mech: Mech; part: PartName; d: number } | null = null;
     const c: Vec3 = [0, 0, 0];
@@ -468,7 +496,7 @@ export class Mechs {
       if (!this.active(m) || Math.abs(m.pos[0] - at[0]) > 8 || Math.abs(m.pos[2] - at[2]) > 8) continue;
       for (const part of PARTS) {
         const b = BOXES[part];
-        if (b.hull && part !== 'core' && !m.parts[part].hp) continue;
+        if (part !== 'head' && !m.parts[part].hp) continue;
         partCentre(m, part, c);
         const dx = c[0] - at[0], dz = c[2] - at[2], d = Math.hypot(dx, dz), size = Math.max(b.half[0], b.half[2]);
         // (Within her reach across, in front of her, and no higher or lower than she can get a fist or a boot to.)
@@ -482,10 +510,10 @@ export class Mechs {
     return best ? this.damage(best.mech, best.part, partCentre(best.mech, best.part)) : null;
   }
 
-  /** A hit on one part. The core shrugs it off while anything else still works; breaking it ends the mech. */
+  /** A hit on one part. The head shrugs it off while either arm still works; breaking it ends the mech. */
   damage(m: Mech, part: PartName, at: Vec3, amount = 1): MechHit {
     const p = m.parts[part];
-    const hit: MechHit = { mech: m, part, at: [...at], broke: false, deflected: !p.hp || (part === 'core' && armoured(m)), final: false };
+    const hit: MechHit = { mech: m, part, at: [...at], broke: false, deflected: !p.hp || (part === 'head' && armoured(m)), final: false };
     this.hits.push(hit);
     if (m.down || hit.deflected) return hit;
     p.hp = Math.max(0, p.hp - amount);
@@ -495,9 +523,8 @@ export class Mechs {
     if (p.hp) return hit;
     hit.broke = true;
     m.stagger = STAGGER;
-    if (part === 'cannon') m.cannon.burst = 0;
-    if (part === 'pod') m.pod.left = 0;
-    if (part === 'core') { hit.final = true; m.down = true; m.wrecked = 0; m.goal = null; m.moving = false; this.destroyed++; }
+    if (part !== 'head') m.launchers[part].left = 0;
+    if (part === 'head') { hit.final = true; m.down = true; m.wrecked = 0; m.goal = null; m.moving = false; this.destroyed++; }
     return hit;
   }
 
@@ -505,7 +532,7 @@ export class Mechs {
   touching(pos: Vec3, radius: number, foot: number, tall: number): { mech: Mech; push: [number, number] } | null {
     for (const m of this.mechs) {
       if (!m.placed) continue;
-      const top = m.pos[1] + (m.down || kneeling(m) ? MECH_HEIGHT - KNEEL - (m.down ? 0.6 : 0) : MECH_HEIGHT);
+      const top = m.pos[1] + MECH_HEIGHT - (m.down ? SLUMP : 0);
       if (foot > top || foot + tall < m.pos[1]) continue;
       const dx = pos[0] - m.pos[0], dz = pos[2] - m.pos[2], d = Math.hypot(dx, dz), reach = radius + MECH_GIRTH * 0.85;
       if (d >= reach) continue;

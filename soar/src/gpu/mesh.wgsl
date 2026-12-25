@@ -654,6 +654,86 @@ fn boltSample(v: Bolt) -> BoltPixel {
 @fragment fn boltColour(v: Bolt) -> BoltPixel { return boltSample(v); }
 @fragment fn boltSingle(v: Bolt) -> @location(0) vec4f { return boltSample(v).colour; }
 
+// A marksman's sighting laser, its shot, and the points of light at their ends.
+// Match the ribbon in npcsView.ts, which also packs the instance: m3 the start,
+// m2 the way (zero for a point), m0.w half the core's width in metres, m1.w its heat.
+struct Sight {
+  @builtin(position) clip: vec4f,
+  @location(0) at: vec2f,
+  @location(1) depth: f32,
+  @location(2) @interpolate(flat) shape: vec4f,
+  @location(3) @interpolate(flat) colour: vec3f,
+}
+@vertex fn sightVertex(v: Vertex) -> Sight {
+  let a = (draw.model*vec4f(v.m3.xyz,1)).xyz;
+  let ab = (draw.model*vec4f(v.m2.xyz,0)).xyz;
+  let ahead = -f.world[2].xyz;
+  let span = length(ab);
+  let wide = v.m0.w;
+  let heat = v.m1.w;
+  if span<1e-4 {
+    let c = a+normalize(f.eye.xyz-a)*.07;
+    let depth = dot(c-f.eye.xyz,ahead);
+    let radius = max(wide,2.2*depth/f.eye.w)*3.;
+    let p = c+(f.world[0].xyz*v.pos.x+f.world[1].xyz*v.pos.y)*radius;
+    return Sight(f.vp*vec4f(p,1),v.pos.xy*3.,depth,vec4f(0,wide,heat,1),v.tint.rgb);
+  }
+  let shot = step(1.5,heat);
+  let last = smoothstep(.86,.92,heat)*(1.-shot);
+  let core = mix(1.1+.5*last,16.,shot);
+  let halfWide = core+mix(2.5+2.5*min(heat,1.)+2.*last,4.+1.2*core,shot);
+  let t = v.pos.y*.5+.5;
+  let mid = a+ab*t;
+  // Signed depth keeps the visible part straight when one end is behind the eye.
+  let depth = dot(mid-f.eye.xyz,ahead);
+  let across = cross(ab/span,a-f.eye.xyz);
+  let p = mid+across/max(length(across),1e-6)*(v.pos.x*halfWide*depth/f.eye.w);
+  return Sight(f.vp*vec4f(p,1),vec2f(v.pos.x,t*span),depth,vec4f(halfWide,wide,heat,0),v.tint.rgb);
+}
+@fragment fn sightColour(v: Sight) -> @location(0) vec4f {
+  let heat = v.shape.z;
+  let shot = step(1.5,heat);
+  let charge = min(heat,1.);
+  let last = smoothstep(.86,.92,heat)*(1.-shot);
+  let time = f.screen.w;
+  let slant = length(vec3f((v.clip.xy-.5*f.screen.xy)/f.eye.w,1));
+  let clear = sceneDepth(v.clip.xy)-v.depth;
+  if clear<=0. { discard; }
+  var seen = throughCloud(v.clip.xy/f.screen.xy,v.depth*slant,10.);
+  let hot = charge*charge*charge;
+  let left = heat-2.;
+  let heart = v.colour.r*mix(
+    vec3f(.42+1.5*charge+2.2*last,.01+.2*hot+1.5*last,.02+.14*hot+1.1*last),
+    vec3f(3.4,1.9+1.2*left,1.5+1.2*left),shot);
+  let around = mix(v.colour*(.55+.6*charge+.25*last),v.colour+.5*v.colour.r,shot);
+  var hard: f32;
+  var soft: f32;
+  if v.shape.w>.5 {
+    let r = length(v.at);
+    let halo = exp(-1.3*r*r);
+    let streak = exp(-.6*abs(v.at.x)-14.*abs(v.at.y))*(.8+.2*sin(time*31.));
+    hard = 1.-smoothstep(.7,1.05,r);
+    soft = saturate(.6*halo+.55*streak)*(1.-smoothstep(2.2,3.,r));
+    seen *= smoothstep(0.,.05,clear);
+  } else {
+    let pixels = v.shape.y*f.eye.w/max(v.depth,.01);
+    let core = clamp(pixels,.55,mix(1.1+.5*last,16.,shot));
+    let glowWide = mix(2.5+2.5*charge+2.*last,4.+1.2*core,shot);
+    let r = abs(v.at.x)*v.shape.x;
+    hard = (1.-smoothstep(core-.5,core+.5,r))*mix(min(1.,pixels/.55),1.,.4);
+    let past = saturate((r-core)/glowWide);
+    let glow = (1.-past)*(1.-past)*(1.-past);
+    let swell = .72+.28*sin(v.at.y*1.7-time*5.)*sin(v.at.y*.41+time*1.3);
+    let mote = pow(max(0.,sin(v.at.y*9.-time*13.)*sin(v.at.y*3.7+time*4.1)),8.);
+    soft = saturate(glow*(mix(.14+.24*charge+.3*last,.6,shot)*swell+.45*mote*(1.-shot)));
+    let near = smoothstep(.15,1.6,v.depth);
+    hard *= near;
+    soft *= near;
+  }
+  soft *= 1.-hard;
+  return vec4f(heart*hard+around*soft,hard+soft)*seen;
+}
+
 // Sparks, smoke and trails need no surface lighting or volumetric haze.
 // Reject outside the sprite before sampling the scene and both cloud layers.
 @fragment fn particleColour(v: Surface) -> @location(0) vec4f {

@@ -51,7 +51,7 @@ export const GUNNER_RANGE = 280;
 /** Seconds to recognise her at 100 m, and seconds to lose a full meter behind cover. */
 export const DETECTION_TIME = 3, FORGET_TIME = 2;
 /** Metres for immediate recognition, and seconds to search after losing sight. */
-export const INSTANT_RANGE = 4, SEARCH_TIME = 10;
+export const INSTANT_RANGE = 4, SEARCH_TIME = 30;
 
 /** Seconds of clear sight from a cold start. Re-evaluate the rate as she moves. */
 export function detectionTime(distance: number): number {
@@ -94,7 +94,21 @@ const EDGE = 1.2;
 const STEP_HEIGHT = 0.7;
 /** Health points and damage per hit. REEL and the recoverable fall animation use seconds. */
 export const GUNNER_HP = 3, REEL = 0.7, DOWN = 12;
-export const GUNNER_DAMAGE = { strike: 1, arrow: 1, headshot: GUNNER_HP, sneak: GUNNER_HP, execution: GUNNER_HP } as const;
+export const GUNNER_DAMAGE = {
+  strike: 1, arrow: 1, headshot: GUNNER_HP, sneak: GUNNER_HP, execution: GUNNER_HP,
+  // What their own side does to them: a bolt that finds one, a marksman's beam, and a blast from near (`blast`) or further off (`shock`).
+  bolt: 1, beam: GUNNER_HP, blast: GUNNER_HP, shock: 1,
+} as const;
+/** The share of a blast's reach inside which it kills a soldier outright. Further out it staggers and costs one health. */
+export const BLAST_LETHAL = 0.5;
+/**
+ * How a soldier keeps its own side out of its fire. It won't shoot along a line that passes within LANE (m) of
+ * another soldier, as far as CARRY (m) past where it's aiming: each shot's own line, wherever its scatter or a
+ * meant miss would send it (it tries another, and with none clear holds its fire). With a launcher or shells it won't fire at all while it or anyone of its own is inside
+ * BLAST_CLEAR of a blast's reach from where the round would land (she can still bring them into it afterwards),
+ * and it backs off to open the range.
+ */
+export const LANE = 0.9, CARRY = 12, BLAST_CLEAR = 1.25;
 type HitKind = keyof typeof GUNNER_DAMAGE;
 export type Blow = 'punch' | 'kick' | 'uppercut';
 /** Keep a stagger within a follow-up step. A lethal hit hands motion to the ragdoll. */
@@ -166,17 +180,18 @@ export interface Post { block: Block; kinds: readonly Kind[]; jetpack?: boolean 
  * to a shot and how far each strays (radians), the bolt's speed (m/s) and life (s), the share of her health one
  * costs (none given: the usual, flight.ts HIT_COST), and how often a burst is meant to hit from close by.
  */
-export interface Firearm { aim: number; reload: number; burst: number; gap: number; pellets: number; spread: number; speed: number; life: number; cost?: number; sure: number; /** Each shot is charged from nothing. */ fresh?: boolean }
+export interface Firearm { aim: number; reload: number; burst: number; gap: number; pellets: number; spread: number; speed: number; life: number; cost?: number; sure: number; /** Each shot is charged from nothing. */ fresh?: boolean; /** Its shot is a beam: drawn as one line from the gun to as far as it has got. */ beam?: boolean }
 /**
  * The rifle walks a burst in. The shotgun throws a pattern that's gone in under 50 m, so it has to close: every
  * pellet that finds her counts, so it's worst point-blank and thins out as the pattern opens.
- * The marksman's single bolt is fast, true and heavy, and has to be charged from nothing every time: five seconds
- * with its laser on her the whole while (npcsView.ts draws it from `aim`), and the charge drains whenever it loses her.
+ * The marksman's shot is a laser: far faster than any bolt, true and heavy, and charged from nothing every time.
+ * Five seconds with its sighting laser on her the whole while (npcsView.ts draws it from `aim`), and the charge
+ * drains whenever it loses her.
  */
 export const FIREARMS: Partial<Record<Kind, Firearm>> = {
   rifle: { aim: AIM_TIME, reload: RELOAD, burst: BURST, gap: BURST_GAP, pellets: 1, spread: SPREAD, speed: BOLT_SPEED, life: BOLT_LIFE, sure: HIT_CHANCE },
   shotgun: { aim: 0.55, reload: 2.1, burst: 1, gap: 0, pellets: 7, spread: 0.06, speed: 110, life: 0.42, cost: 0.04, sure: 0.7 },
-  marksman: { aim: 5, reload: 1.5, burst: 1, gap: 0, pellets: 1, spread: 0.003, speed: 340, life: 1.1, cost: 0.45, sure: 0.75, fresh: true },
+  marksman: { aim: 5, reload: 1.5, burst: 1, gap: 0, pellets: 1, spread: 0.003, speed: 900, life: 0.36, cost: 0.5, sure: 0.75, fresh: true, beam: true },
 };
 /** How far a firearm's bolts carry (m). */
 export const reach = (f: Firearm) => f.speed * f.life;
@@ -203,11 +218,20 @@ const HUNTS: Record<Kind, 'always' | 'some' | 'never'> = { blade: 'always', shot
 /** Seconds between shots, for the reloading pose. */
 export const reloadTime = (kind: Kind) => FIREARMS[kind]?.reload ?? (kind === 'grenadier' ? SHELL_RELOAD : kind === 'blade' ? BLADE.rest : MISSILE_RELOAD);
 /** How far (m) from itself a soldier will set out for her on foot, and the longest (s) it keeps at it. */
-export const HUNT_RANGE = 90, HUNT_TIME = 40;
+export const HUNT_RANGE = 140, HUNT_TIME = 90;
 /** Her hips above her feet, near enough: a sighting is of her middle, a route is to where she stands. */
 const HIPS = 0.9;
-/** Seconds left for looking round once a hunter arrives. */
-const LOOK_ROUND = 4;
+/** Seconds a searcher looks round one place before it moves on to the next, and how far on (m) each next place is. */
+const LOOK_ROUND = 4, SEARCH_STRIDE = 10;
+/** Seconds a pilot in the air keeps on to where it last saw her, and looks, before it turns for home. */
+export const PILOT_SEARCH = 8;
+/**
+ * A pilot lands by her once she's down: after hovering HOVER seconds within LAND_WITHIN (m) of her, at a clear
+ * place LAND_OFF (m) from her. On foot it takes off again for her if she flies, or is more than SORTIE (m)
+ * off or CLIMB (m) above or below. After a landing by her it's ready again in JET_HOP seconds. With nobody
+ * left to fight it flies home, unless home is within JET_HOME (m) on the same level: then it walks.
+ */
+export const HOVER = 1.2, LAND_WITHIN = 32, LAND_OFF = 10, SORTIE = 40, CLIMB = 8, JET_HOP = 3, JET_HOME = 25;
 /** Path search cells looked at each step, across every soldier, and rows of a navigation tile sampled. */
 const SEARCH_CELLS = 250, NAV_ROWS = 4;
 /** Beyond this (m) from her a crew walks the old straight lines: there's no one to see the difference. */
@@ -221,6 +245,10 @@ type Sighting = {
   noWay?: Vec3;
   /** Seconds spent on this hunt. */
   chase?: number;
+  /** Seconds looking round where it is now, and how many places it has looked. */
+  swept?: number; stops?: number;
+  /** Where on its roof it first stood to look: the crew's line shifts along the edge from there. */
+  base?: [number, number];
 };
 
 /** What a soldier is doing, in the order it's decided. */
@@ -307,13 +335,23 @@ export function canSneakAttack(g: Gunner, from: Vec3) {
 }
 
 /** `cost`: the share of her health it takes (none given: the usual). */
-export interface Bolt { pos: Vec3; vel: Vec3; life: number; cost?: number; age?: number }
+export interface Bolt { pos: Vec3; vel: Vec3; life: number; cost?: number; age?: number; beam?: Beam; /** Whose it is: it can't hit its own firer. */ by?: Gunner }
+/** A marksman's shot, for drawing: from its gun to as far as it has got, and (once it has stopped) how long ago. */
+export interface Beam { owner: Gunner; from: Vec3; to: Vec3; age: number; live: boolean }
+/** How long a beam hangs in the air after it lands (s). */
+export const BEAM_FADE = 0.3;
 /** A grenadier's shell in the air, and the seconds left on its fuse. */
-export interface Shell { pos: Vec3; vel: Vec3; fuse: number }
+export interface Shell { pos: Vec3; vel: Vec3; fuse: number; by?: Gunner }
 /** A blade's cut landing on her: the way it drives her (m/s), and what it costs. */
 export interface Cut { by: Vec3; cost: number; from: Vec3; kind: Kind }
 /** The turn vector is the angular velocity of the flight direction in world space (rad/s). */
-export interface Missile { pos: Vec3; vel: Vec3; turn: Vec3; age: number; owner: { missile: Missile | null; cool: number } }
+export interface Missile { pos: Vec3; vel: Vec3; turn: Vec3; age: number; owner: { missile: Missile | null; cool: number }; /** Other than a soldier's. */ warhead?: Warhead }
+/**
+ * A missile unlike a soldier's (a mech's: mech.ts). The speed it leaves at and the least and most it flies at
+ * (m/s), the tightest circle it can turn (m), how long it follows her (s), what it costs her on her and beside
+ * her, how far its blast reaches (m), and how big it's drawn.
+ */
+export interface Warhead { launch: number; slowest: number; fastest: number; radius: number; track: number; cost: number; beside: number; blast: number; size: number }
 /**
  * A missile going off: where, whether it was on her, and what it does to her: the share of her health it costs
  * (0: out of reach) and the shove (m/s, away from it).
@@ -358,7 +396,7 @@ function remember(g: Gunner, from: Pick<Target, 'pos' | 'vel' | 'mode'>, confirm
   const seen = g.lastSeen ??= { pos: [0, 0, 0], vel: [0, 0, 0], mode: from.mode, confirmed, lostFor: 0 };
   if (seen.lostFor) {
     g.goal = null; g.speed = 0;
-    seen.lostFor = 0; seen.scanYaw = seen.side = undefined;
+    seen.lostFor = 0; seen.scanYaw = seen.side = undefined; seen.swept = seen.stops = 0; seen.base = undefined;
   }
   // On the wing she can't be walked to, however near she passes. Once she's down again, think again.
   if (from.mode === 'flying' || (from.mode === 'ground' && seen.mode !== 'ground' && !seen.hunt)) seen.hunt = seen.noWay = undefined;
@@ -382,6 +420,8 @@ export class Gunners {
   private readonly starts: GunnerStart[] = [];
   private readonly startSeed: number;
   readonly bolts: Bolt[] = [];
+  /** The marksmen's shots, to draw: each from its gun to as far as it has got, kept a moment after it lands. */
+  readonly beams: Beam[] = [];
   readonly missiles: Missile[] = [];
   readonly shells: Shell[] = [];
   /** Cuts that landed on her this step, and where a blade began a swing. */
@@ -426,6 +466,8 @@ export class Gunners {
   private awakeCell?: number;
   /** Shots fired, and shots that found her. */
   fired = 0; hits = 0; launched = 0; killed = 0;
+  /** Times one of their own rounds or blasts hurt one of them. */
+  friendly = 0;
   private cells = new Map<number, Gunner[]>();
   private heavies = 0;
   private seed: number;
@@ -512,10 +554,10 @@ export class Gunners {
     this.topped = new WeakSet();
     this.retry = new WeakMap();
     this.awakeCell = undefined;
-    this.awake.length = this.bolts.length = this.missiles.length = this.shells.length = this.blasts.length = 0;
+    this.awake.length = this.bolts.length = this.beams.length = this.missiles.length = this.shells.length = this.blasts.length = 0;
     this.cuts.length = this.swings.length = 0;
     this.boltImpacts.length = this.shots.length = this.launches.length = 0;
-    this.fired = this.hits = this.launched = this.killed = 0;
+    this.fired = this.hits = this.launched = this.killed = this.friendly = 0;
   }
 
   /** A gunner on a roof, standing at `pos`. */
@@ -956,7 +998,7 @@ export class Gunners {
     if (hunting && g.goal && seen.scanYaw === undefined) {
       // The clock for looking round starts when it gets there, within reason.
       seen.chase = (seen.chase ?? 0) + dt;
-      if (seen.chase < HUNT_TIME) seen.lostFor = Math.min(seen.lostFor, SEARCH_TIME - LOOK_ROUND);
+      if (seen.chase < HUNT_TIME) seen.lostFor = Math.min(seen.lostFor, SEARCH_TIME - 3 * LOOK_ROUND);
     }
     if (seen.lostFor >= (seen.confirmed ? SEARCH_TIME : FORGET_TIME)) {
       forget(g);
@@ -991,10 +1033,62 @@ export class Gunners {
         return;
       }
     }
+    // Nothing here: on to the next place, further along the way she was going and off to one side or the other.
+    // Those on the grid move on when they've looked round. A crew on its roof moves together, on a common beat.
+    seen.swept = (seen.swept ?? 0) + dt;
+    seen.base ??= [g.pos[0], g.pos[2]];
+    const afoot = hunting || this.away(g), beat = Math.floor(seen.lostFor / (LOOK_ROUND + 2));
+    if (seen.swept >= LOOK_ROUND && (afoot || beat > (seen.stops ?? 0)) && seen.lostFor < SEARCH_TIME - LOOK_ROUND) {
+      seen.swept = 0;
+      seen.stops = afoot ? (seen.stops ?? 0) + 1 : beat;
+      const next = this.lookNext(g, crew, seen, afoot);
+      if (next) { g.goal = next; g.speed = RUN; return; }
+    }
     // Stagger the sweep so the whole crew doesn't look the same way at once.
     const phase = Math.atan2(g.offset[0], g.offset[1]);
     const sweep = Math.sin(seen.lostFor * 2 + phase) * Math.PI / 3;
     turnTowards(g, seen.scanYaw + sweep, Math.PI * dt);
+  }
+
+  /**
+   * The next place to look for her: on from where she was last seen, the way she was going (or the way it has been
+   * looking), a stride further each time and to alternate sides. A hunter goes by the grid. A guard keeps to its roof.
+   */
+  private lookNext(g: Gunner, crew: Gunner[], seen: Sighting, afoot: boolean): [number, number, number?] | null {
+    const [vx, , vz] = seen.vel, v = Math.hypot(vx, vz), yaw = v > 0.5 ? Math.atan2(vx, vz) : seen.scanYaw ?? g.yaw;
+    const n = seen.stops ?? 1, s = Math.sin(yaw), c = Math.cos(yaw);
+    if (afoot) {
+      const nav = this.nav;
+      if (!nav) return null;
+      const out = SEARCH_STRIDE * n, side = (n % 2 ? 1 : -1) * (g.offset[0] + g.offset[1] < 0 ? -1 : 1) * (3 + 2 * n);
+      // Where the floor runs out that way, it tries nearer, the other side, and back the way she came.
+      for (const [on, to] of [[out, side], [out / 2, -side], [0, 1.5 * side], [-out / 2, -side]]) {
+        const x = seen.pos[0] + s * on + c * to + 0.4 * g.offset[0], z = seen.pos[2] + c * on - s * to + 0.4 * g.offset[1];
+        let there = nav.nearest(x, g.pos[1], z, 3, 2.5);
+        if (there === -1) there = nav.nearest(x, seen.pos[1] - HIPS, z, 3, 2.5);
+        if (there < 0) continue;
+        const p = nav.pos(there);
+        if (Math.hypot(p[0] - g.pos[0], p[2] - g.pos[2]) < 3) continue;
+        seen.scanYaw = yaw + (to > 0 ? 0.5 : -0.5);
+        return [p[0], p[2], p[1]];
+      }
+      return null;
+    }
+    // The line shifts along the edge it lost her from, one way then the other and further each time, as far as the
+    // roof lets the whole line go: nobody is squeezed up against the one at the end.
+    const b = g.block, ox = seen.pos[0] - (b.min[0] + b.max[0]) / 2, oz = seen.pos[2] - (b.min[2] + b.max[2]) / 2, o = Math.hypot(ox, oz);
+    if (o < 1 || !seen.base) return null;
+    const ax = oz / o, az = -ox / o, shift = (n % 2 ? 1 : -1) * (3 + 2 * Math.ceil(n / 2));
+    const fits = (f: number) => crew.every(m => {
+      const from = m.lastSeen?.base;
+      if (!from || m.jet || m.down || this.away(m)) return true;
+      const x = from[0] + ax * shift * f, z = from[1] + az * shift * f, [rx, rz] = this.onRoof(m, x, z);
+      return Math.hypot(rx - x, rz - z) < 0.3;
+    });
+    const f = [1, 0.7, 0.4].find(fits);
+    if (!f) return null;
+    const x = seen.base[0] + ax * shift * f, z = seen.base[1] + az * shift * f;
+    return Math.hypot(x - g.pos[0], z - g.pos[2]) > 1 ? [x, z] : null;
   }
 
   /**
@@ -1024,6 +1118,60 @@ export class Gunners {
     if (g.kind === 'blade') return true;
     const f = FIREARMS[g.kind];
     return !!f && !g.burst && len(sub(target.pos, this.muzzle(g))) > 0.4 * reach(f);
+  }
+
+  /** Whether a line of fire is clear of its own side: nobody else standing within LANE of it. */
+  private clearLane(g: Gunner, from: Vec3, to: Vec3): boolean {
+    const d = sub(to, from), dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+    if (dd < 1e-6) return true;
+    for (const o of this.awake) {
+      if (o === g || o.down > 0 || !this.grounded(o)) continue;
+      const ox = o.pos[0] - from[0], oy = o.pos[1] + EXECUTE_CHEST - from[1], oz = o.pos[2] - from[2];
+      const t = (ox * d[0] + oy * d[1] + oz * d[2]) / dd;
+      if (t <= 0 || t >= 1) continue;
+      // (Its whole height counts: a line over its boots or past its helmet is as bad as one through its chest.)
+      const px = ox - d[0] * t, pz = oz - d[2] * t, py = Math.max(0, Math.abs(oy - d[1] * t) - GUNNER_HEIGHT / 2);
+      if (Math.hypot(px, py, pz) < LANE) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Whether a round that bursts `radius` wide can be put on her without catching its own side: the firer and
+   * everyone else of its own standing clear of where it would go off, and nothing in front of the tube.
+   */
+  private clearBlast(g: Gunner, from: Vec3, at: Vec3, radius: number, level = false): boolean {
+    const keep = radius * BLAST_CLEAR;
+    for (const o of this.awake) {
+      if (o.down > 0 || !this.grounded(o)) continue;
+      if (Math.hypot(o.pos[0] - at[0], o.pos[1] + EXECUTE_CHEST - at[1], o.pos[2] - at[2]) < keep) return false;
+    }
+    if (len(sub(at, g.pos)) < keep) return false;
+    for (const m of this.allies) if (m(at, keep)) return false;
+    if (level) return true;
+    // (A wall or a parapet a few metres ahead would set it off in its own face.)
+    const d = sub(at, from), l = len(d) || 1, ahead = Math.min(l, keep);
+    const lofted: Vec3 = [from[0] + (d[0] / l) * ahead, from[1] + Math.max(d[1] / l, 0.3) * ahead, from[2] + (d[2] / l) * ahead];
+    return !blocked(this.world, from, lofted) && this.clearLane(g, from, lofted);
+  }
+
+  /** Others that fight alongside the crews (the mechs): each says whether it stands within a distance of a place. */
+  readonly allies: ((at: Vec3, within: number) => boolean)[] = [];
+
+  /** Whether one of the crews' own is standing within `within` of a place: for others that fire blasts (mech.ts). */
+  friendNear(at: Vec3, within: number): boolean {
+    for (const o of this.awake) {
+      if (o.down > 0 || !this.grounded(o)) continue;
+      if (Math.hypot(o.pos[0] - at[0], o.pos[1] + EXECUTE_CHEST - at[1], o.pos[2] - at[2]) < within) return true;
+    }
+    return false;
+  }
+
+  /** Too near her to use what it carries: a launcher or shells, with her inside what the blast would reach. */
+  private crowded(g: Gunner, target: Target): boolean {
+    const radius = g.kind === 'rocket' ? BLAST_RADIUS : g.kind === 'grenadier' ? SHELL_BLAST : 0;
+    // (A stride more than it needs, so it isn't left standing right on the line.)
+    return radius > 0 && Math.hypot(target.pos[0] - g.pos[0], target.pos[2] - g.pos[2]) < radius * BLAST_CLEAR + 1 && Math.abs(target.pos[1] - g.pos[1]) < radius * BLAST_CLEAR;
   }
 
   /** Carry a blow through. It turns with her until the stroke, which lands on whatever is still in reach in front. */
@@ -1058,6 +1206,18 @@ export class Gunners {
 
   /** Down off its roof, the way home is by the grid. With none, it keeps watch where it stands. */
   private goHome(g: Gunner, dt: number) {
+    // A pilot flies back, unless home is a short walk on the level.
+    const far = Math.hypot(g.roofStart[0] - g.pos[0], g.roofStart[2] - g.pos[2]) > JET_HOME || Math.abs(g.roofStart[1] - g.pos[1]) > 4;
+    if (g.jetpack && !g.pinned && this.clock >= g.jetReady && (far || g.stranded || !this.nav)) {
+      const [x, y, z] = g.pos;
+      if (this.clearFlight(g.pos, [x, y + 5, z])) {
+        g.jet = takeOff(y);
+        this.arrive(g);
+        this.airborne.add(g);
+        return;
+      }
+      g.jetReady = this.clock + 0.5;
+    }
     if (g.stranded) {
       if (!g.goal && (g.wait -= dt) <= 0) {
         g.wait = 2 + this.rnd() * 4;
@@ -1086,7 +1246,12 @@ export class Gunners {
     const report = own || (!engaged && this.heard(g));
     if (report) remember(g, report, true);
 
-    if (g.jetpack && !g.pinned && !g.leap && !away && (engaged || own) && target.mode === 'flying' &&
+    // A pilot goes up after her when she flies, or when she's on foot somewhere it can't fight her from: too far
+    // off, or too far above or below. From wherever it stands, its own roof or the last place it came down.
+    // On foot she needn't be in its own crew's sight: a call from another crew will bring it.
+    const where = engaged ? target : report || null;
+    const beyond = !!where && where.mode === 'ground' && (Math.hypot(where.pos[0] - g.pos[0], where.pos[2] - g.pos[2]) > SORTIE || Math.abs(where.pos[1] - HIPS - g.pos[1]) > CLIMB);
+    if (g.jetpack && !g.pinned && !g.leap && g.land <= 0 && g.swing === null && ((engaged || own) && target.mode === 'flying' || beyond) &&
         !target.executing && this.clock >= g.jetReady) {
       const [x, y, z] = g.pos;
       if (this.clearFlight(g.pos, [x, y + 5, z])) {
@@ -1165,7 +1330,14 @@ export class Gunners {
           turnTowards(g, Math.atan2(g.at[0] - g.pos[0], g.at[2] - g.pos[2]), Math.PI * dt);
           break;
         }
-        // It holds its ground however near she comes: firing, or hitting her once she's in reach.
+        // It holds its ground however near she comes: firing, or hitting her once she's in reach. Except with a
+        // launcher or shells, which it can't use on her this near: those back away, facing her, to open the range.
+        // (Not from arm's length: there it hits her with the thing, like anyone.)
+        const dx = g.pos[0] - target.pos[0], dz = g.pos[2] - target.pos[2], d = Math.hypot(dx, dz) || 1;
+        if (this.crowded(g, target) && d > hand.reach && !away && g.swing === null && !g.pinned) {
+          const [x, z] = this.onRoof(g, g.pos[0] + (dx / d) * 3, g.pos[2] + (dz / d) * 3);
+          if (Math.hypot(x - g.pos[0], z - g.pos[2]) > 0.6) { g.goal = [x, z]; g.speed = BACK_OFF; }
+        }
         break;
       }
       case 'search': this.search(g, crew, seen!, dt); break;
@@ -1188,22 +1360,61 @@ export class Gunners {
 
   private fly(g: Gunner, jet: Jetpack, dt: number) {
     if (!g.pinned) {
-      if (g.lastSeen && !g.sees) {
-        g.lastSeen.lostFor += dt;
-        if (g.lastSeen.lostFor >= FORGET_TIME) forget(g);
+      const seen = g.lastSeen;
+      if (seen && !g.sees) {
+        // Out of sight, it keeps on to where she was and looks about before it gives her up.
+        seen.lostFor += dt;
+        if (seen.lostFor >= (seen.confirmed ? PILOT_SEARCH : FORGET_TIME)) forget(g);
       }
       // Keep looking all the way home. A fresh sighting interrupts even the final descent.
-      if (jet.phase === 'return' || jet.phase === 'land') {
+      if (jet.phase === 'return' || (jet.phase === 'land' && !jet.spot)) {
         if (g.sees) jet.phase = 'chase';
-      } else if (!g.lastSeen) jet.phase = 'return';
+      } else if (!g.lastSeen) { jet.phase = 'return'; jet.spot = undefined; }
+      else if (jet.spot && (seen!.mode !== 'ground' || Math.hypot(seen!.pos[0] - jet.spot[0], seen!.pos[2] - jet.spot[2]) > LAND_WITHIN)) {
+        // She's up again, or gone from there: so is it.
+        jet.phase = 'chase'; jet.spot = undefined; jet.hover = 0;
+      } else if (jet.phase === 'chase' && g.sees && g.hostile && seen!.mode === 'ground') {
+        // She's down. A moment over her, then down beside her to fight on foot.
+        const flat = Math.hypot(seen!.pos[0] - g.pos[0], seen!.pos[2] - g.pos[2]);
+        jet.hover = flat < LAND_WITHIN ? (jet.hover ?? 0) + dt : 0;
+        if (jet.hover >= HOVER) {
+          const spot = this.landing(g, seen!.pos);
+          if (spot) { jet.spot = spot; jet.phase = 'settle'; }
+          else jet.hover = HOVER - 0.5;
+        }
+      } else if (jet.phase === 'chase') jet.hover = 0;
     }
     if (flyJet(g, jet, dt, this.clearFlight)) {
+      const home = !jet.spot;
       this.endFlight(g);
-      g.jetReady = this.clock + JET_REST;
+      g.jetReady = this.clock + (home ? JET_REST : JET_HOP);
       g.wait = 0.6;
+      g.land = g.landFor = 0.25;
     } else if (!g.sees && Math.hypot(jet.vel[0], jet.vel[2]) > 0.5) {
       turnTowards(g, Math.atan2(jet.vel[0], jet.vel[2]), Math.PI * dt);
     }
+  }
+
+  /**
+   * Where a pilot can come down by her: a place it can stand, LAND_OFF from her on its own side first, with a
+   * clear descent, a view of her from there, and nobody already on it.
+   */
+  private landing(g: Gunner, her: Vec3): Vec3 | null {
+    const nav = this.nav;
+    if (!nav) return null;
+    const toward = Math.atan2(g.pos[0] - her[0], g.pos[2] - her[2]);
+    for (const turn of [0, 0.8, -0.8, 1.6, -1.6, 2.4, -2.4, Math.PI]) {
+      const a = toward + turn, x = her[0] + Math.sin(a) * LAND_OFF, z = her[2] + Math.cos(a) * LAND_OFF;
+      const id = nav.nearest(x, her[1] - HIPS, z, 2, 2.5);
+      if (id === -2) return null;
+      if (id < 0) continue;
+      const p = nav.pos(id);
+      if (this.awake.some(o => o !== g && !o.jet && o.down !== Infinity && Math.hypot(o.pos[0] - p[0], o.pos[2] - p[2]) < 2 * GIRTH + 0.4 && Math.abs(o.pos[1] - p[1]) < GUNNER_HEIGHT)) continue;
+      if (blocked(this.world, [p[0], p[1] + MUZZLE, p[2]], her)) continue;
+      if (!this.clearFlight([p[0], p[1] + 6, p[2]], [p[0], p[1] + 0.05, p[2]])) continue;
+      return p;
+    }
+    return null;
   }
 
   private endFlight(g: Gunner) {
@@ -1306,19 +1517,24 @@ export class Gunners {
       if (g.kind === 'rocket') {
         if (g.missile) { g.aim = Math.max(0, g.aim - dt * 2); continue; }
         g.aim = Math.min(1, g.aim + dt / LOCK_TIME);
-        if (g.aim >= 1 && g.cool <= 0) this.launch(g, target);
+        if (g.aim >= 1 && g.cool <= 0) {
+          // At her on foot it fires level, straight at her, if there's a clear line: up and over would never come
+          // down on someone that near. Otherwise up and toward her, as at a flyer.
+          const level = target.mode === 'ground' && !blocked(this.world, m, target.pos) && this.clearLane(g, m, target.pos);
+          if (this.clearBlast(g, m, target.pos, BLAST_RADIUS, level)) this.launch(g, target, level);
+        }
         continue;
       }
       if (g.kind === 'grenadier') {
         g.aim = Math.min(1, g.aim + dt / SHELL_AIM);
-        if (g.aim >= 1 && g.cool <= 0) this.lob(g, target, m);
+        if (g.aim >= 1 && g.cool <= 0 && this.clearBlast(g, m, target.pos, SHELL_BLAST)) this.lob(g, target, m);
         continue;
       }
       const f = FIREARMS[g.kind]!;
       if (g.burst === 0) {
         g.aim = Math.min(1, g.aim + dt / f.aim);
         // (No use firing at what the bolts won't reach: it holds its aim till she's nearer.)
-        if (g.aim >= 1 && g.cool <= 0 && d <= reach(f)) { g.burst = f.burst; g.gap = 0; g.meant = this.rnd() < f.sure * (1 - 0.5 * Math.min(1, d / SIGHTED)); }
+        if (g.aim >= 1 && g.cool <= 0 && d <= reach(f) && this.clearLane(g, m, target.pos)) { g.burst = f.burst; g.gap = 0; g.meant = this.rnd() < f.sure * (1 - 0.5 * Math.min(1, d / SIGHTED)); }
       }
       if (g.burst > 0 && (g.gap -= dt) <= 0) {
         // Each bolt at where she'll be when it gets there, if she holds her course (and a touch off, as a burst is).
@@ -1333,22 +1549,36 @@ export class Gunners {
         const l = len(lead) || 1, off = f.spread * (1 + l / FAR) * l;
         // A burst is walked in: its first bolts go wide whatever was meant. A single shot has none to spare.
         const wide = !g.meant || f.burst - g.burst < Math.min(WALK_IN, f.burst - 1);
-        let miss: Vec3 | null = null;
-        for (let k = 0; k < f.pellets; k++) {
-          let aim: Vec3 = [lead[0] + (this.rnd() - 0.5) * 2 * off, lead[1] + (this.rnd() - 0.5) * 2 * off, lead[2] + (this.rnd() - 0.5) * 2 * off];
-          // (Meant to miss: wide of her by MISS_BY, across the line to her, round it at random. A pattern goes wide together.)
-          if (wide && !miss) {
-            const u: Vec3 = [lead[0] / l, lead[1] / l, lead[2] / l];
-            let sx = -u[2], sy = 0, sz = u[0];
-            const sl = Math.hypot(sx, sz) || 1; sx /= sl; sz /= sl;
-            // (Across: her side, and up out of the line, the third of the three.)
-            const ux = u[1] * sz - u[2] * sy, uy = u[2] * sx - u[0] * sz, uz = u[0] * sy - u[1] * sx;
-            const a = this.rnd() * Math.PI * 2, by = MISS_BY[0] + this.rnd() * (MISS_BY[1] - MISS_BY[0]);
-            miss = [(sx * Math.cos(a) + ux * Math.sin(a)) * by, (sy * Math.cos(a) + uy * Math.sin(a)) * by, (sz * Math.cos(a) + uz * Math.sin(a)) * by];
+        // It only lets go down a line that's clear of its own, as far as the round would carry past her. With one of
+        // them in the way of where this shot would go, it picks another line, and failing that waits.
+        let lines: Vec3[] | null = null;
+        for (let tries = 0; tries < 4 && !lines; tries++) {
+          let miss: Vec3 | null = null;
+          lines = [];
+          for (let k = 0; k < f.pellets && lines; k++) {
+            let aim: Vec3 = [lead[0] + (this.rnd() - 0.5) * 2 * off, lead[1] + (this.rnd() - 0.5) * 2 * off, lead[2] + (this.rnd() - 0.5) * 2 * off];
+            // (Meant to miss: wide of her by MISS_BY, across the line to her, round it at random. A pattern goes wide together.)
+            if (wide && !miss) {
+              const u: Vec3 = [lead[0] / l, lead[1] / l, lead[2] / l];
+              let sx = -u[2], sy = 0, sz = u[0];
+              const sl = Math.hypot(sx, sz) || 1; sx /= sl; sz /= sl;
+              // (Across: her side, and up out of the line, the third of the three.)
+              const ux = u[1] * sz - u[2] * sy, uy = u[2] * sx - u[0] * sz, uz = u[0] * sy - u[1] * sx;
+              const a = this.rnd() * Math.PI * 2, by = MISS_BY[0] + this.rnd() * (MISS_BY[1] - MISS_BY[0]);
+              miss = [(sx * Math.cos(a) + ux * Math.sin(a)) * by, (sy * Math.cos(a) + uy * Math.sin(a)) * by, (sz * Math.cos(a) + uz * Math.sin(a)) * by];
+            }
+            if (miss) aim = [aim[0] + miss[0], aim[1] + miss[1], aim[2] + miss[2]];
+            const al = len(aim) || 1, far = Math.min(al + CARRY, f.speed * f.life);
+            const to: Vec3 = [m[0] + (aim[0] / al) * far, m[1] + (aim[1] / al) * far, m[2] + (aim[2] / al) * far];
+            if (this.clearLane(g, m, to)) lines.push([(aim[0] / al) * f.speed, (aim[1] / al) * f.speed, (aim[2] / al) * f.speed]);
+            else lines = null;
           }
-          if (miss) aim = [aim[0] + miss[0], aim[1] + miss[1], aim[2] + miss[2]];
-          const al = len(aim) || 1;
-          this.bolts.push({ pos: m, vel: [(aim[0] / al) * f.speed, (aim[1] / al) * f.speed, (aim[2] / al) * f.speed], life: f.life, cost: f.cost });
+        }
+        if (!lines) continue;
+        for (const vel of lines) {
+          const bolt: Bolt = { pos: m, vel, life: f.life, cost: f.cost, by: g };
+          if (f.beam) this.beams.push(bolt.beam = { owner: g, from: [...m], to: [...m], age: 0, live: true });
+          this.bolts.push(bolt);
           this.fired++;
         }
         this.shots.push(m);
@@ -1369,15 +1599,54 @@ export class Gunners {
         const rel = sub(from, target.pos), rv: Vec3 = [b.vel[0] - target.vel[0], b.vel[1] - target.vel[1], b.vel[2] - target.vel[2]];
         const vv = rv[0] * rv[0] + rv[1] * rv[1] + rv[2] * rv[2];
         const t = Math.max(0, Math.min(dt, vv > 1e-9 ? -(rel[0] * rv[0] + rel[1] * rv[1] + rel[2] * rv[2]) / vv : 0));
-        if (len([rel[0] + rv[0] * t, rel[1] + rv[1] * t, rel[2] + rv[2] * t]) < hitRadius) { if (b.cost !== undefined) this.struckCost = (this.struckCost ?? 0) + b.cost; hit ??= [...b.vel]; this.hits++; gone = true; }
+        if (len([rel[0] + rv[0] * t, rel[1] + rv[1] * t, rel[2] + rv[2] * t]) < hitRadius) {
+          if (b.cost !== undefined) this.struckCost = (this.struckCost ?? 0) + b.cost; hit ??= [...b.vel]; this.hits++; gone = true;
+          // (A beam ends on her.)
+          if (b.beam) next.splice(0, 3, from[0] + b.vel[0] * t, from[1] + b.vel[1] * t, from[2] + b.vel[2] * t);
+        }
       }
-      if (!gone && this.stopBolt(from, next)) gone = true;
+      // One of their own in the way takes it instead.
+      const friend = gone ? null : this.inTheWay(b.by, from, next);
+      if (friend) {
+        const l = len(b.vel) || 1, t = friend.t;
+        next.splice(0, 3, from[0] + (next[0] - from[0]) * t, from[1] + (next[1] - from[1]) * t, from[2] + (next[2] - from[2]) * t);
+        this.damage(friend.g, b.beam ? 'beam' : 'bolt', { at: [...from], dir: [b.vel[0] / l, b.vel[1] / l, b.vel[2] / l], blow: 'punch' });
+        this.friendly++;
+        gone = true;
+      }
+      const marks = this.boltImpacts.length;
+      if (!gone && this.stopBolt(from, next)) {
+        gone = true;
+        // (And on what stops it.)
+        if (b.beam && this.boltImpacts.length > marks) next.splice(0, 3, ...this.boltImpacts[marks].point);
+      }
       b.pos = next;
+      if (b.beam) { b.beam.to = [...next]; b.beam.live = !gone; }
       if (gone) this.bolts.splice(i, 1);
+    }
+    for (let i = this.beams.length - 1; i >= 0; i--) {
+      const beam = this.beams[i];
+      if (!beam.live && (beam.age += dt) > BEAM_FADE) this.beams.splice(i, 1);
     }
     this.flyMissiles(target, fair, dt);
     this.flyShells(target, fair, dt);
     return hit;
+  }
+
+  /** The first soldier a round's step passes through, other than whoever fired it, and how far along the step. */
+  private inTheWay(by: unknown, from: Vec3, to: Vec3): { g: Gunner; t: number } | null {
+    const dx = to[0] - from[0], dy = to[1] - from[1], dz = to[2] - from[2], flat = dx * dx + dz * dz;
+    let best: { g: Gunner; t: number } | null = null;
+    for (const g of this.awake) {
+      if (g === by || g.down > 0 || !this.grounded(g)) continue;
+      const ox = g.pos[0] - from[0], oz = g.pos[2] - from[2];
+      if (Math.abs(ox) > Math.abs(dx) + 1 || Math.abs(oz) > Math.abs(dz) + 1) continue;
+      const t = flat > 1e-9 ? Math.max(0, Math.min(1, (ox * dx + oz * dz) / flat)) : 0;
+      if (best && t >= best.t) continue;
+      const y = from[1] + dy * t;
+      if (Math.hypot(ox - dx * t, oz - dz * t) < GIRTH * 0.8 && y > g.pos[1] + 0.1 && y < g.pos[1] + GUNNER_HEIGHT) best = { g, t };
+    }
+    return best;
   }
 
   private stopBolt(from: Vec3, to: Vec3) {
@@ -1400,18 +1669,22 @@ export class Gunners {
   }
 
   /** A launcher fires: out of the tube toward her, lofted a little (so it clears its own roof), slow at first. */
-  private launch(g: Gunner, target: Target) {
-    const m = this.muzzle(g);
-    this.fireMissile([m[0], m[1] + 0.25, m[2]], target, g);
+  private launch(g: Gunner, target: Target, level = false) {
+    const m = this.muzzle(g), from: Vec3 = [m[0], m[1] + 0.25, m[2]];
+    this.fireMissile(from, target, g, undefined, level ? sub(this.aimAt(target), from) : undefined);
     g.since = 0; g.aim = 0; g.cool = MISSILE_RELOAD;
   }
 
-  /** A missile away from `from`, for whoever holds the launcher (a soldier, or a mech's pod: mech.ts). */
-  fireMissile(from: Vec3, target: Target, owner: Missile['owner']) {
-    const to = sub(this.aimAt(target), from), l = len(to) || 1;
-    let dir: Vec3 = [to[0] / l, Math.max(to[1] / l, 0.3), to[2] / l];
+  /**
+   * A missile away from `from`, for whoever holds the launcher (a soldier, or a mech's arm: mech.ts). A soldier's
+   * leaves toward her and upward. Given `along`, it leaves that way instead: straight out of the tube.
+   */
+  fireMissile(from: Vec3, target: Target, owner: Missile['owner'], warhead?: Warhead, along?: Vec3) {
+    const to = along ?? sub(this.aimAt(target), from), l = len(to) || 1;
+    let dir: Vec3 = [to[0] / l, along ? to[1] / l : Math.max(to[1] / l, 0.3), to[2] / l];
     const dl = len(dir); dir = [dir[0] / dl, dir[1] / dl, dir[2] / dl];
-    owner.missile = { pos: from, vel: [dir[0] * MISSILE_LAUNCH, dir[1] * MISSILE_LAUNCH, dir[2] * MISSILE_LAUNCH], turn: [0, 0, 0], age: 0, owner };
+    const speed = warhead?.launch ?? MISSILE_LAUNCH;
+    owner.missile = { pos: from, vel: [dir[0] * speed, dir[1] * speed, dir[2] * speed], turn: [0, 0, 0], age: 0, owner, warhead };
     this.missiles.push(owner.missile);
     this.launches.push(from);
     this.launched++;
@@ -1453,7 +1726,7 @@ export class Gunners {
       vel = [(to[0] / x) * flat, S * Math.sin(rise), (to[2] / x) * flat];
     }
     if (!vel) return;
-    this.shells.push({ pos: from, vel, fuse: t });
+    this.shells.push({ pos: from, vel, fuse: t, by: g });
     this.launches.push(from);
     this.launched++;
     g.since = 0; g.aim = 0; g.cool = SHELL_RELOAD;
@@ -1473,6 +1746,8 @@ export class Gunners {
         const t = Math.max(0, Math.min(step, vv > 1e-9 ? -(rel[0] * rv[0] + rel[1] * rv[1] + rel[2] * rv[2]) / vv : 0));
         if (len([rel[0] + rv[0] * t, rel[1] + rv[1] * t, rel[2] + rv[2] * t]) < (target.executing ? EXECUTE_HIT_RADIUS : MISSILE_HIT)) { at = [from[0] + s.vel[0] * t, from[1] + s.vel[1] * t, from[2] + s.vel[2] * t]; direct = true; }
       }
+      const friend = at ? null : this.inTheWay(s.by, from, next);
+      if (friend) at = [from[0] + (next[0] - from[0]) * friend.t, from[1] + (next[1] - from[1]) * friend.t, from[2] + (next[2] - from[2]) * friend.t];
       if (!at && blocked(this.world, from, next)) at = from;
       if (!at && s.fuse <= 0) at = next;
       s.pos = next;
@@ -1491,8 +1766,8 @@ export class Gunners {
       const m = this.missiles[i];
       m.age += dt;
       const sl = len(m.vel) || 1;
-      const tracking = m.age < MISSILE_TRACK_TIME;
-      const pace = tracking ? Math.min(MISSILE_FASTEST, Math.max(MISSILE_SLOWEST, len(target.vel) * MISSILE_PACE)) : sl;
+      const kind = m.warhead, tracking = m.age < (kind?.track ?? MISSILE_TRACK_TIME);
+      const pace = tracking ? Math.min(kind?.fastest ?? MISSILE_FASTEST, Math.max(kind?.slowest ?? MISSILE_SLOWEST, len(target.vel) * MISSILE_PACE)) : sl;
       const speed = sl + Math.max(-MISSILE_ACCEL * dt, Math.min(MISSILE_ACCEL * dt, pace - sl));
       let dir: Vec3 = [m.vel[0] / sl, m.vel[1] / sl, m.vel[2] / sl];
       if (tracking && fair && !target.executing && m.age > 0.3) {
@@ -1508,14 +1783,14 @@ export class Gunners {
         // (Only the part that turns it: none about its own length.)
         const along = w[0] * dir[0] + w[1] * dir[1] + w[2] * dir[2];
         w = [w[0] - dir[0] * along, w[1] - dir[1] * along, w[2] - dir[2] * along];
-        const wl = len(w), most = speed / MISSILE_RADIUS;
+        const wl = len(w), most = speed / (kind?.radius ?? MISSILE_RADIUS);
         if (wl > most) w = [(w[0] / wl) * most, (w[1] / wl) * most, (w[2] / wl) * most];
         m.turn = w;
       }
       // Keep tracing the same arc when tracking stops updating the turn.
-      const w = m.turn, rate = len(w), a = rate * dt;
+      const spin = m.turn, rate = len(spin), a = rate * dt;
       if (a > 1e-9) {
-        const k = [w[0] / rate, w[1] / rate, w[2] / rate], c = Math.cos(a), sn = Math.sin(a);
+        const k = [spin[0] / rate, spin[1] / rate, spin[2] / rate], c = Math.cos(a), sn = Math.sin(a);
         const x: Vec3 = [k[1] * dir[2] - k[2] * dir[1], k[2] * dir[0] - k[0] * dir[2], k[0] * dir[1] - k[1] * dir[0]];
         dir = [dir[0] * c + x[0] * sn, dir[1] * c + x[1] * sn, dir[2] * c + x[2] * sn];
         const dl = len(dir) || 1; dir = [dir[0] / dl, dir[1] / dl, dir[2] / dl];
@@ -1531,6 +1806,9 @@ export class Gunners {
         const radius = target.executing ? EXECUTE_HIT_RADIUS : MISSILE_HIT;
         if (len([rel[0] + rv[0] * t, rel[1] + rv[1] * t, rel[2] + rv[2] * t]) < radius) { at = [from[0] + m.vel[0] * t, from[1] + m.vel[1] * t, from[2] + m.vel[2] * t]; direct = true; }
       }
+      // (One of their own in its way sets it off as a wall would.)
+      const friend = at ? null : this.inTheWay(m.owner, from, next);
+      if (friend) at = [from[0] + (next[0] - from[0]) * friend.t, from[1] + (next[1] - from[1]) * friend.t, from[2] + (next[2] - from[2]) * friend.t];
       if (!at && blocked(this.world, from, next)) {
         // (Where it met the surface: the step halved down to a few centimetres.)
         let lo = 0, hi = 1;
@@ -1544,18 +1822,36 @@ export class Gunners {
       if (m.owner.missile === m) { m.owner.missile = null; m.owner.cool = MISSILE_RELOAD; }
       // (Drawn a little back the way it came: off the face it hit, not half buried in it.)
       if (!direct) { const l = len(m.vel) || 1; at = [at[0] - (m.vel[0] / l) * 0.8, at[1] - (m.vel[1] / l) * 0.8, at[2] - (m.vel[2] / l) * 0.8]; }
-      this.blasts.push(this.blast(at, direct, m.vel, target, fair));
+      this.blasts.push(this.blast(at, direct, m.vel, target, fair, kind?.blast, kind?.cost, kind?.beside));
     }
   }
 
   /** What a missile going off at `at` does to her: all of MISSILE_COST on her, less the further off out to BLAST_RADIUS, and a shove away from it (a wall between them shields her). */
   private blast(at: Vec3, direct: boolean, vel: Vec3, target: Target, fair: boolean, radius = BLAST_RADIUS, onHer = MISSILE_COST, beside = BLAST_COST): Blast {
     const away = sub(target.pos, at), d = len(away), size = radius / BLAST_RADIUS;
+    this.splash(at, radius, vel);
     if (!fair || (!direct && (d >= radius || blocked(this.world, at, target.pos)))) return { pos: at, direct, hurt: 0, push: [0, 0, 0], size };
     const near = direct ? 1 : 1 - d / radius;
     const dir: Vec3 = direct || d < 0.3 ? (() => { const l = len(vel) || 1; return [vel[0] / l, vel[1] / l, vel[2] / l] as Vec3; })() : [away[0] / d, away[1] / d, away[2] / d];
     const shove = 4 + 8 * near;
     return { pos: at, direct, hurt: direct ? onHer : beside * near * near, push: [dir[0] * shove, dir[1] * shove + 2 * near, dir[2] * shove], size };
+  }
+
+  /**
+   * What a blast does to the soldiers round it, whoever fired it: inside BLAST_LETHAL of its reach it kills, further
+   * out it staggers them and costs one health. A wall between shields them, as it does her.
+   */
+  private splash(at: Vec3, radius: number, vel: Vec3) {
+    for (const g of this.near(at[0], at[2])) {
+      if (g.down > 0 || !this.grounded(g)) continue;
+      const chest: Vec3 = [g.pos[0], g.pos[1] + EXECUTE_CHEST, g.pos[2]], away = sub(chest, at), d = len(away);
+      if (d >= radius || blocked(this.world, at, chest)) continue;
+      const l = len(vel) || 1, flat = Math.hypot(away[0], away[2]);
+      const dir: Vec3 = flat > 0.3 ? [away[0] / flat, 0, away[2] / flat] : [vel[0] / l, 0, vel[2] / l];
+      const near = 1 - d / radius;
+      this.damage(g, d < radius * BLAST_LETHAL ? 'blast' : 'shock', { at, dir, blow: 'kick' }, near);
+      this.friendly++;
+    }
   }
 
   /**

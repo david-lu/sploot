@@ -11,6 +11,8 @@ import charcoalUrl from '../../src/brushes/charcoal.png?url';
 // Bring the darker imported armour and equipment into the range of
 // Fey's paint before lighting. Keep the same swatch across detail levels.
 export const ROOFTOP_PAINT = new THREE.Color().setScalar(1.8);
+// The soldier is dark armour by design, and its baked colours are already where they should be.
+export const SOLDIER_PAINT = new THREE.Color().setScalar(1);
 
 // Every material uses the same paper, even the stand-ins drawn before
 // the models load. Mid-grey gives a clean wash until the scan arrives.

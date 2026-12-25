@@ -3,9 +3,9 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneRigged } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { GunnerMotion } from './gunnerMotion';
-import { charcoalMaterial, charcoalMesh, ROOFTOP_PAINT } from './charcoal';
+import { charcoalMaterial, charcoalMesh, ROOFTOP_PAINT, SOLDIER_PAINT } from './charcoal';
 import type { Gunner, Gunners, Kind } from './npcs';
-import { soldierProps } from './soldierProps';
+import { RIFLE_MUZZLE, soldierProps } from './soldierProps';
 import type { Effects } from './effects';
 import { exhaust, jetpackGeometry } from './jetpackView';
 import { GunnerFall } from './gunnerFall';
@@ -18,7 +18,7 @@ const BODIES = 8;
 const CREW_REACH = 320;
 export { GUNNER_HEIGHT };
 /** The first riggedCount soldiers have animated bodies. The rest need a nearby fallback. */
-export interface GunnerDrawList { nearby: Gunner[]; riggedCount: number }
+export interface GunnerDrawList { nearby: Gunner[]; riggedCount: number; /** Where the muzzle of each animated marksman's rifle is. */ muzzles?: Map<Gunner, THREE.Vector3> }
 
 interface Body {
   root: THREE.Group;
@@ -74,6 +74,7 @@ export class GunnerBodies {
     model.traverse(o => {
       if (o instanceof THREE.SkinnedMesh) {
         charcoalMesh(o, 'metal');
+        for (const m of [o.material].flat()) (m as THREE.MeshLambertMaterial).color.copy(SOLDIER_PAINT);
       }
     });
     // Each prop is one centred mesh. Its node transform fits the right hand
@@ -86,7 +87,7 @@ export class GunnerBodies {
       mesh.visible = false;
       return mesh;
     };
-    const smg = template('ScifiSMG'), rocketLauncher = template('RocketLauncher');
+    const rifle = template('Rifle'), rocketLauncher = template('RocketLauncher');
     const turbines = jetpackGeometry();
     this.createBody = () => {
       const copy = cloneRigged(model) as THREE.Group;
@@ -94,7 +95,7 @@ export class GunnerBodies {
       copy.position.y = -sole * scale;
       const skeleton: THREE.Bone[] = [];
       copy.traverse(o => { if (o instanceof THREE.Bone) skeleton.push(o); });
-      const props = soldierProps(smg, rocketLauncher);
+      const props = soldierProps(rifle, rocketLauncher);
       copy.getObjectByName('hand_r')!.add(...Object.values(props));
       const pack = new THREE.Mesh(turbines, finish);
       pack.name = 'Jetpack';
@@ -138,7 +139,7 @@ export class GunnerBodies {
     const { head, root } = body;
     head.updateWorldMatrix(true, false);
     // Centre of the helmet mesh in the Head joint's local coordinates.
-    out.set(0, 0.077, 0.013).applyMatrix4(head.matrixWorld);
+    out.set(0, 0.09, 0.013).applyMatrix4(head.matrixWorld);
     out.x += g.pos[0] - root.position.x;
     out.z += g.pos[2] - root.position.z;
     if (g.jet) out.y += g.pos[1] - root.position.y;
@@ -161,6 +162,9 @@ export class GunnerBodies {
     this.falls = new WeakMap();
   }
 
+  private muzzles = new Map<Gunner, THREE.Vector3>();
+  private spare: THREE.Vector3[] = [];
+
   /** Choose the nearby soldiers once for both the animated bodies and npcsView. */
   update(npcs: Gunners, eye: THREE.Vector3, dt: number, alpha = 1, effects?: Effects): GunnerDrawList {
     this.ragdolls.length = 0;
@@ -179,6 +183,8 @@ export class GunnerBodies {
     }
     const nearby = candidates.sort((a, b) => Number(b.priority) - Number(a.priority) || a.distanceSq - b.distanceSq).map(x => x.g);
     const rigged = this.ready ? nearby.slice(0, this.limit) : [];
+    const muzzles = this.muzzles;
+    muzzles.clear();
     // A fall that has left the loaded city can no longer collide with its walls.
     for (const b of this.bodies) if (b.who && !rigged.includes(b.who)) this.release(b);
     for (let i = 0; i < rigged.length; i++) {
@@ -204,6 +210,12 @@ export class GunnerBodies {
       for (const kind in b.props) b.props[kind as Kind].visible = !dead && g.kind === kind;
       if (!dead) {
         b.motion.draw(g, dt);
+        if (g.kind === 'marksman') {
+          // (Its laser and its shot leave the rifle it's holding, wherever the pose has put that.)
+          const prop = b.props.marksman;
+          prop.updateWorldMatrix(true, false);
+          muzzles.set(g, prop.localToWorld((this.spare[muzzles.size] ??= new THREE.Vector3()).fromArray(RIFLE_MUZZLE)));
+        }
         if (!visualOnly && g.jet && effects && dt > 0) exhaust(b.pack, g.jet, effects, dt);
         continue;
       }
@@ -222,6 +234,6 @@ export class GunnerBodies {
         b.root.visible = false;
       } else if (fall.ragdoll) this.ragdolls.push(fall.ragdoll);
     }
-    return { nearby, riggedCount: rigged.length };
+    return { nearby, riggedCount: rigged.length, muzzles };
   }
 }

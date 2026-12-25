@@ -5,12 +5,18 @@ import type { Vec3 } from './world';
 export const JET_SPEED = 36, JET_ACCEL = 12;
 const LIFT = 5, LAND = 4, STAND_OFF = 15, HOVER_HEIGHT = 8;
 const APPROACH_HEIGHT = 13; // clear the tower and antennae before descending
+const SETTLE_HEIGHT = 5;    // over a place beside her, before the boots go down
 
 export interface Jetpack {
-  phase: 'launch' | 'chase' | 'return' | 'land';
+  /** Up off the slab, after her, down to a place beside her (`settle`, then `land` with a `spot`), or back over its post and down onto it. */
+  phase: 'launch' | 'chase' | 'settle' | 'return' | 'land';
   vel: Vec3;
   age: number;
   launchY: number;
+  /** Where it's coming down, when that isn't its own post. */
+  spot?: Vec3;
+  /** Seconds it has hung over her since she came down. */
+  hover?: number;
 }
 
 export function takeOff(y: number): Jetpack {
@@ -27,8 +33,9 @@ function steer(vel: Vec3, dx: number, dy: number, dz: number, gap: number, speed
   vel[0] += x * k; vel[1] += y * k; vel[2] += z * k;
 }
 
-/** Lift straight up, follow the last visible position, then fly back over
- * the original post and lower the boots to the slab. True on touchdown. */
+/** Lift straight up, follow the last visible position, then either come down at a
+ * place chosen beside her, or fly back over the original post and lower the boots
+ * to the slab. True on touchdown. */
 export function flyJet(g: Gunner, jet: Jetpack, dt: number, clear: (from: Vec3, to: Vec3) => boolean): boolean {
   const v = jet.vel, [x, y, z] = g.pos, [hx, hy, hz] = g.roofStart;
   if (g.pinned) { v.fill(0); return false; }
@@ -46,17 +53,23 @@ export function flyJet(g: Gunner, jet: Jetpack, dt: number, clear: (from: Vec3, 
       steer(v, dx * approach, ty + HOVER_HEIGHT - y, dz * approach, 0, JET_SPEED, dt);
     } else steer(v, dx, ty - y, dz, STAND_OFF, JET_SPEED, dt);
   }
+  if (jet.phase === 'settle' && jet.spot) {
+    const [sx, sy, sz] = jet.spot, above = sy + SETTLE_HEIGHT;
+    if (Math.hypot(sx - x, above - y, sz - z) < 0.3) jet.phase = 'land';
+    else steer(v, sx - x, above - y, sz - z, 0, JET_SPEED, dt);
+  }
   if (jet.phase === 'return') {
     const above = hy + APPROACH_HEIGHT;
     if (Math.hypot(hx - x, above - y, hz - z) < 0.18) jet.phase = 'land';
     else steer(v, hx - x, above - y, hz - z, 0, JET_SPEED, dt);
   }
   if (jet.phase === 'land') {
-    if (Math.hypot(hx - x, hy - y, hz - z) < 0.04) {
-      g.pos = [...g.roofStart];
+    const [lx, ly, lz] = jet.spot ?? g.roofStart;
+    if (Math.hypot(lx - x, ly - y, lz - z) < 0.04) {
+      g.pos = [lx, ly, lz];
       return true;
     }
-    steer(v, hx - x, hy - y, hz - z, 0, LAND, dt);
+    steer(v, lx - x, ly - y, lz - z, 0, LAND, dt);
   }
 
   const next: Vec3 = [x + v[0] * dt, y + v[1] * dt, z + v[2] * dt];

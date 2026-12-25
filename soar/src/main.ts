@@ -2490,14 +2490,14 @@ function frame(now: number) {
     // (What her arrows and blows did to a mech: sparks off its armour, a part hit, a part gone, or the whole of it.)
     for (const hit of mechs.hits) {
       const far = camera.position.distanceTo(new THREE.Vector3(...hit.at));
-      if (hit.deflected) { sound.play('concrete', 0.6 * Math.min(1, 14 / far), { rate: 1.9 }); if (hit.part === 'core' && !hit.mech.down) banner('Armoured: break its arms and legs first', 1.1); continue; }
+      if (hit.deflected) { sound.play('concrete', 0.6 * Math.min(1, 14 / far), { rate: 1.9 }); if (hit.part === 'head' && !hit.mech.down) banner('Armoured: break both launchers first', 1.1); continue; }
       sound.play('hit', Math.min(1, 20 / far), { rate: 0.72 });
       if (!hit.broke) continue;
       effects.explosion(hit.at, hit.final ? 1.5 : 0.45);
       sound.play('boom', Math.min(1, (hit.final ? 160 : 60) / Math.max(1, far)), { far: far / 900 });
       shake.boom = Math.max(shake.boom, Math.min(1, (hit.final ? 30 : 12) / Math.max(far, 1)));
       const left = hit.mech.parts;
-      banner(hit.final ? 'Mech destroyed' : !left.cannon.hp && !left.pod.hp && !left.legL.hp && !left.legR.hp ? 'Core exposed' : `${partLabel(hit.part)} destroyed`, 1.3);
+      banner(hit.final ? 'Mech destroyed' : !left.armL.hp && !left.armR.hp ? 'Head exposed' : `${partLabel(hit.part)} destroyed`, 1.3);
     }
     // (A bolt that's gone past her close without finding her: the whiz of it going by.)
     if (flyer.mode !== 'crashed') nearMisses();

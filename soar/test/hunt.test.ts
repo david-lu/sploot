@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Gunners, HUNT_RANGE, RADIO_DELAY, RADIO_RANGE, type Gunner, type Target } from '../src/npcs';
+import { Gunners, HUNT_RANGE, RADIO_DELAY, RADIO_RANGE, SEARCH_TIME, type Gunner, type Target } from '../src/npcs';
 import type { Block, World } from '../src/world';
 import { DT, empty } from './helpers';
 
@@ -11,7 +11,7 @@ const town: World = { ...empty, blocks: [high, low, wall], spawn: { pos: [5000, 
 const onHigh = (g: Gunner) => g.pos[1] === 60, onLow = (g: Gunner) => g.pos[1] === 52;
 
 /** She's seen on their roof, runs off its edge onto the lower one, and later ducks behind the wall. */
-function chase(seconds: number, hideAt = 22) {
+function chase(seconds: number, hideAt = 22, goneAt = Infinity) {
   const g = new Gunners(town);
   const t: Target = { pos: [28, 60.9, 0], vel: [0, 0, 0], mode: 'ground' };
   const leapt = new Set<Gunner>();
@@ -19,6 +19,7 @@ function chase(seconds: number, hideAt = 22) {
     const s = k * DT;
     if (s >= 3 && s < 4) { t.vel = [5, 0, 0]; t.pos = [28 + 5 * (s - 3), 60.9, 0]; }
     else if (s >= 4 && s < hideAt) { t.pos = [45, 52.9, 0]; t.vel = [0, 0, 0]; }
+    else if (s >= goneAt) t.pos = [53, -500, 0];
     else if (s >= hideAt) t.pos = [53, 52.9, 0];
     g.step(t, DT);
     for (const n of g.gunners) if (n.leap) leapt.add(n);
@@ -68,10 +69,10 @@ describe('hunting on foot', () => {
     expect(landed * DT).toBeLessThan(1.5);
   });
 
-  it('goes to where she was last seen, looks round, then keeps guard below with no way home', () => {
-    const { g, leapt } = chase(31);
+  it('goes to where she was last seen, looks round, then goes on round the wall and finds her', () => {
+    const { leapt } = chase(27);
     const hunters = [...leapt];
-    // She hid at 22 s. Nine seconds on they've reached the place and are still looking.
+    // She hid at 22 s. Five seconds on they've reached the place and are looking.
     for (const n of hunters) {
       expect(n.mind).toBe('search');
       expect(Math.hypot(n.pos[0] - 45, n.pos[2])).toBeLessThan(3);
@@ -79,16 +80,52 @@ describe('hunting on foot', () => {
     }
     // Not on the same spot.
     expect(Math.hypot(hunters[0].pos[0] - hunters[1].pos[0], hunters[0].pos[2] - hunters[1].pos[2])).toBeGreaterThan(1);
-    const { g: later, leapt: same } = chase(60);
-    for (const n of later.gunners) {
-      expect(n.lastSeen).toBeNull();
-      // Eight metres is more than they can climb: the hunters stay down and watch from there.
-      expect(n.mind).toBe(same.has(n) ? 'guard' : 'patrol');
-      expect(same.has(n) ? onLow(n) : onHigh(n)).toBe(true);
+    // Nothing there, so they go on the way they were looking, one to each side: round both ends of the wall.
+    const { leapt: found, t } = chase(45);
+    for (const n of found) {
+      expect(n).toMatchObject({ sees: true, hostile: true, mind: 'engage' });
+      expect(n.pos[0]).toBeGreaterThan(51);
+      expect(n.at).toEqual(t.pos);
     }
-    later.reset();
-    expect(later.gunners.every(onHigh)).toBe(true);
-    expect(later.gunners.every(n => !n.stranded && !n.path && n.mind === 'patrol')).toBe(true);
+    expect(new Set([...found].map(n => Math.sign(n.pos[2]))).size).toBe(2);
+  });
+
+  it('combs the roof she vanished from for half a minute, then keeps guard below with no way home', () => {
+    // She hides at 22 s and is gone altogether a second later.
+    const places = new Map<Gunner, Set<string>>();
+    const g = new Gunners(town);
+    const t: Target = { pos: [28, 60.9, 0], vel: [0, 0, 0], mode: 'ground' };
+    const leapt = new Set<Gunner>();
+    let searched = 0;
+    for (let k = 0; k < Math.round(90 / DT); k++) {
+      const s = k * DT;
+      if (s >= 3 && s < 4) { t.vel = [5, 0, 0]; t.pos = [28 + 5 * (s - 3), 60.9, 0]; }
+      else if (s >= 4 && s < 22) { t.pos = [45, 52.9, 0]; t.vel = [0, 0, 0]; }
+      else if (s >= 22) t.pos = [53, s < 23 ? 52.9 : -500, 0];
+      g.step(t, DT);
+      for (const n of g.gunners) {
+        if (n.leap) leapt.add(n);
+        if (s > 23 && n.mind === 'search') {
+          if (leapt.has(n)) searched = Math.max(searched, s - 22);
+          if (n.speed === 0) (places.get(n) ?? places.set(n, new Set()).get(n)!).add(`${Math.round(n.pos[0] / 3)},${Math.round(n.pos[2] / 3)}`);
+        }
+      }
+    }
+    expect(searched).toBeGreaterThan(SEARCH_TIME - 1);
+    expect(searched).toBeLessThan(SEARCH_TIME + 1);
+    // Each of them stopped to look in several places, those on the roof along its edge.
+    for (const n of g.gunners) expect(places.get(n)!.size).toBeGreaterThanOrEqual(3);
+    for (const n of g.gunners) {
+      expect(n.lastSeen).toBeNull();
+      // Eight metres is more than they can climb: a hunter stays down and watches from there. The pilot flies back.
+      const below = leapt.has(n) && !n.jetpack;
+      expect(n.mind).toBe(below ? 'guard' : 'patrol');
+      expect(below ? onLow(n) : onHigh(n)).toBe(true);
+    }
+    expect([...leapt].some(n => !n.jetpack)).toBe(true);
+    g.reset();
+    expect(g.gunners.every(onHigh)).toBe(true);
+    expect(g.gunners.every(n => !n.stranded && !n.path && n.mind === 'patrol')).toBe(true);
     expect(g.gunners.length).toBe(4);
   });
 

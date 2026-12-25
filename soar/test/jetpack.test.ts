@@ -1,7 +1,7 @@
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { Flyer, REACH } from '../src/flight';
 import { JET_ACCEL, JET_SPEED } from '../src/jetpack';
-import { FORGET_TIME, GUNNER_HP, Gunners, REEL, type Target } from '../src/npcs';
+import { GUNNER_HP, Gunners, HOVER, JET_HOP, LAND_OFF, PILOT_SEARCH, REEL, SORTIE, type Target } from '../src/npcs';
 import { CitySolid } from '../src/solid';
 import type { Block, Vec3, World } from '../src/world';
 import { DT, empty, flying, keys, len } from './helpers';
@@ -40,12 +40,15 @@ describe('base jetpack soldiers', () => {
     const { crew, team, pilot, target, run } = chase();
     expect(team.filter(g => g.jetpack)).toHaveLength(1);
     expect(pilot.block).toBe(base);
+    // On its own roof with it, she's in reach on foot.
     target.mode = 'ground';
+    target.pos = [0, 60.9, 20];
     run(4);
     expect(pilot.jet).toBeNull();
     expect(pilot.hostile).toBe(true);
     const [x, y, z] = pilot.pos;
     target.mode = 'flying';
+    target.pos = [0, 90, 90];
     run(0.8);
     expect(pilot.jet?.phase).toBe('launch');
     expect(pilot.pos[0]).toBe(x);
@@ -93,37 +96,98 @@ describe('base jetpack soldiers', () => {
     expect(crew.awake).toEqual([pilot]);
     expect(crew.near(0, target.pos[2])).toContain(pilot);
     target.vel[2] = 110;
-    run(2);
+    // It keeps on after her for a while with nothing in sight.
+    run(PILOT_SEARCH - 1);
     expect(pilot.jet?.phase).toBe('chase');
-    run(3);
+    run(4);
     expect(pilot.jet?.phase).toBe('return');
     expect(pilot.hostile).toBe(false);
-    run(35);
+    run(50);
     expect(pilot.jet).toBeNull();
     expect(pilot.pos).toEqual(pilot.roofStart);
     expect(crew.awake).not.toContain(pilot);
   });
 
-  it('keeps firing from above a landed player even after a long pursuit', () => {
-    const { pilot, target, run } = chase();
+  it('comes down beside her when she lands, fights on from there and goes up again when she does', () => {
+    const { crew, pilot, target, run } = chase();
     target.pos = [0, 61, 25];
     run(5);
     expect(pilot.jet?.phase).toBe('chase');
     target.mode = 'ground';
     run(DT);
     expect(pilot).toMatchObject({ hostile: true, sees: true, jet: { phase: 'chase' } });
-    run(22);
+    // A moment over her first.
+    run(HOVER - 0.1);
     expect(pilot.jet?.phase).toBe('chase');
-    expect(pilot.pos[1]).toBeGreaterThan(target.pos[1] + 5);
+    run(0.2);
+    expect(pilot.jet?.phase).toBe('settle');
+    const spot = pilot.jet!.spot!;
+    expect(Math.hypot(spot[0] - target.pos[0], spot[2] - target.pos[2])).toBeGreaterThan(LAND_OFF - 2);
+    expect(Math.hypot(spot[0] - target.pos[0], spot[2] - target.pos[2])).toBeLessThan(LAND_OFF + 2);
+    for (let i = 0; i < 120 * 8 && pilot.jet; i++) run(DT);
+    expect(pilot.jet).toBeNull();
+    expect(pilot.pos).toEqual(spot);
+    expect(pilot.pos).not.toEqual(pilot.roofStart);
+    // On its feet, it fights like the rest.
+    const before = crew.fired;
+    run(6);
+    expect(pilot).toMatchObject({ hostile: true, sees: true, mind: 'engage' });
     expect(pilot.at).toEqual(target.pos);
     expect(pilot.since).toBeLessThan(4);
+    expect(crew.fired).toBeGreaterThan(before);
+    expect(Math.hypot(pilot.pos[0] - spot[0], pilot.pos[2] - spot[2])).toBeLessThan(4);
+    // Up again from there when she takes off, after a breath.
+    target.mode = 'flying';
+    target.pos = [0, 90, 60];
+    run(JET_HOP + 1);
+    expect(pilot.jet?.phase).toMatch(/launch|chase/);
+    expect(pilot.jet!.launchY).toBe(60);
+  });
 
-    // The roof blocks the view down to the street.
-    target.pos = [0, 1, 50];
-    run(FORGET_TIME / 2);
-    expect(pilot).toMatchObject({ sees: false, hostile: true, jet: { phase: 'chase' } });
-    run(FORGET_TIME / 2 + 0.1);
-    expect(pilot).toMatchObject({ hostile: false, jet: { phase: 'return' } });
+  it('follows her to another roof, lands there, and flies home from it once she is lost', () => {
+    const other: Block = { kind: 'rock', min: [120, 0, -20], max: [160, 45, 20] };
+    const { team, pilot, target, run } = chase({ ...town, blocks: [base, other] });
+    target.pos = [60, 80, 0];
+    run(5);
+    expect(pilot.jet?.phase).toBe('chase');
+    target.pos = [140, 45.9, 0];
+    target.mode = 'ground';
+    for (let i = 0; i < 120 * 20 && pilot.jet; i++) run(DT);
+    expect(pilot.jet).toBeNull();
+    expect(pilot.pos[1]).toBe(45);
+    expect(pilot.block).toBe(base);
+    expect(Math.hypot(pilot.pos[0] - 140, pilot.pos[2])).toBeLessThan(LAND_OFF + 2);
+    run(2);
+    expect(pilot).toMatchObject({ hostile: true, sees: true, mind: 'engage' });
+    // The rest of its crew is still at home.
+    for (const g of team) if (g !== pilot) expect(g.pos[1]).toBe(60);
+    // She runs off the far side and is gone. It looks for her, then goes back the way it came.
+    target.pos = [140, -500, 0];
+    run(1);
+    expect(pilot).toMatchObject({ sees: false, mind: 'search', jet: null });
+    for (let i = 0; i < 120 * 60 && !pilot.jet; i++) run(DT);
+    expect(pilot.jet?.phase).toMatch(/launch|return/);
+    expect(pilot.lastSeen).toBeNull();
+    for (let i = 0; i < 120 * 30 && pilot.jet; i++) run(DT);
+    expect(pilot.jet).toBeNull();
+    expect(pilot.pos).toEqual(pilot.roofStart);
+  });
+
+  it('goes up after her on foot when she is too far off or too far below to fight from its roof', () => {
+    const lower: Block = { kind: 'rock', min: [-15, 0, 80], max: [15, 48, 110] };
+    const { pilot, target, run } = chase({ ...town, blocks: [base, lower] });
+    // From the edge of its roof it can see her down on the next one, 12 m below and 50 off.
+    pilot.pos = [0, 60, 33.5];
+    target.mode = 'ground';
+    target.pos = [8, 48.9, 35 + SORTIE + 12];
+    run(6);
+    expect(pilot.jet).not.toBeNull();
+    for (let i = 0; i < 120 * 20 && pilot.jet; i++) run(DT);
+    expect(pilot.jet).toBeNull();
+    expect(pilot.pos[1]).toBe(48);
+    expect(Math.hypot(pilot.pos[0] - target.pos[0], pilot.pos[2] - target.pos[2])).toBeLessThan(LAND_OFF + 2);
+    run(2);
+    expect(pilot).toMatchObject({ hostile: true, sees: true });
   });
 
   it('tracks a controlled landing roll without firing during the protected frames', () => {
@@ -152,12 +216,17 @@ describe('base jetpack soldiers', () => {
     const { pilot, target, run } = chase();
     run(8);
     target.pos[2] = 600;
-    for (let i = 0; i < 120 * 15 && pilot.jet?.phase !== phase; i++) run(DT);
+    for (let i = 0; i < 120 * 30 && pilot.jet?.phase !== phase; i++) run(DT);
     expect(pilot.jet?.phase).toBe(phase);
     target.mode = 'ground';
     target.pos = [0, 61, 15];
     run(3);
-    expect(pilot).toMatchObject({ hostile: true, sees: true, jet: { phase: 'chase' } });
+    expect(pilot).toMatchObject({ hostile: true, sees: true, jet: { phase: expect.stringMatching(/chase|settle/) } });
+    // And down beside her there, not back at its post.
+    for (let i = 0; i < 120 * 12 && pilot.jet; i++) run(DT);
+    expect(pilot.jet).toBeNull();
+    expect(Math.hypot(pilot.pos[0], pilot.pos[2] - 15)).toBeLessThan(LAND_OFF + 2);
+    expect(pilot.sees && pilot.hostile).toBe(true);
   });
 
   it('breaks off and lands without teleporting when she crashes', () => {
@@ -201,7 +270,7 @@ describe('base jetpack soldiers', () => {
     run(8);
     expect(pilot.jet?.phase).toBe('chase');
     target.pos[2] = 155;
-    run(FORGET_TIME + 0.1);
+    run(PILOT_SEARCH + 0.1);
     expect(pilot.pos[2]).toBeLessThan(129);
     expect(pilot.lastSeen).toBeNull();
     expect(pilot.jet?.phase).toBe('return');
@@ -226,7 +295,7 @@ describe('base jetpack soldiers', () => {
     run(8);
     target.pos[2] = 600;
     const [x, y, z] = pilot.roofStart;
-    for (let i = 0; i < 120 * 18 && pilot.pos[1] > y + 1.8; i++) run(DT);
+    for (let i = 0; i < 120 * 40 && pilot.pos[1] > y + 1.8; i++) run(DT);
     expect(pilot.jet?.phase).toBe('land');
     const f = new Flyer(town);
     f.opponents = crew;
@@ -242,7 +311,7 @@ describe('base jetpack soldiers', () => {
     expect(pilot).toMatchObject({ hp: GUNNER_HP - 1, reel: REEL, jet: { phase: 'chase' } });
     run(0.2);
     expect(pilot.pos[2]).toBeGreaterThan(z);
-    run(15);
+    run(30);
     expect(pilot.jet).toBeNull();
     expect(pilot.hp).toBe(GUNNER_HP - 1);
   });

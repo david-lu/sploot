@@ -107,6 +107,38 @@ const sides = ['l', 'r'] as const;
 type Side = typeof sides[number];
 const support = new Quaternion(0.095, 0.16, 0.654, 0.733).normalize();
 
+/** How high the ankle joint is over the sole of the boot, and how far the armour on its back and sides stands off the body lying down (m). */
+const ANKLE = 0.152, ARMOUR = 0.02;
+
+/**
+ * How it stands and steps, for a soldier's build: legs 1.05 m from hip to ankle, which stand nearly straight.
+ * (These were first set for a heavier machine, which sat low on bent knees with its feet wide.)
+ * HIPS is how high the hips ride standing (m), STANCE how far each boot is out from the middle, STAGGER how far
+ * the left is ahead and the right behind, and TOES how far each is turned out (rad, left then right). Walking,
+ * the hips drop WALK_DROP and the boots come in to WALK_WIDE, a pair of steps covering WALK_STRIDE (m) and at
+ * a run RUN_STRIDE; they rise and fall BOUNCE either side of that, lowest as the weight comes onto a boot
+ * (a walk) or passes over it (a run: RUN_LATE of a turn later), and at a run they drop RUN_DROP more and each
+ * boot lands RUN_UNDER nearer under the body than it leaves. LEAN is how far the hips and the small of the back
+ * tip forward at rest (rad), and RUN_LEAN how much further the back goes into a run.
+ */
+const HIPS = 1.145, STANCE = 0.21, STAGGER = 0.1, TOES = [0.14, -0.22] as const;
+const WALK_DROP = 0.015, WALK_WIDE = 0.14, WALK_STRIDE = 1.42, RUN_STRIDE = 2.8, BOUNCE = 0.025;
+const RUN_DROP = 0.025, RUN_LATE = 1.2, RUN_UNDER = 0.12;
+const LEAN = 0.07, RUN_LEAN = 0.28;
+
+/**
+ * A standing turn. Anything past TURN_START (rad) off where the body faces is a turn made on purpose: the head and
+ * shoulders go first, the near foot is put out toward the new heading, and the hips come round over it, slowly
+ * to begin and to finish. It takes TURN_SHORT seconds for a small one, up to TURN_LONG for a full about-face,
+ * and half as long again for a soldier with nothing to hurry for (looking round, or turning back to its post).
+ * Each foot is picked up TURN_LIFT (m) and put down within TURN_REACH (rad) of the hips. Less than TURN_START
+ * and the body just eases round on its feet.
+ */
+const TURN_START = 0.42, TURN_SHORT = 0.36, TURN_LONG = 0.78, TURN_REACH = 0.85, TURN_LIFT = 0.12, TURN_FOOT = 0.2;
+
+/** A marksman sighting: where the grip goes from the chest (right, up, ahead), how the rifle is turned, and what the head does. */
+const SIGHT_GRIP: [number, number, number] = [-0.1, 0.085, 0.2], SIGHT_YAW = 0, SIGHT_ROLL = 0, SIGHT_NOD = 0.1, SIGHT_TILT = -0.12;
+
 export class GunnerMotion {
   private rig: Rig = {};
   private wrist: Quaternion;
@@ -115,6 +147,8 @@ export class GunnerMotion {
   private lead = 0;
   private planted = { l: 0, r: 0 };
   private pivot: { side: Side; from: number; to: number; time: number } | null = null;
+  /** A turn under way: the heading it began at, how far round it's going, how far through (0..1) and how long it takes (s). */
+  private swing: { from: number; by: number; time: number; span: number } | null = null;
   private yaw = 0;
   private pitch = 0;
   private aim = 0;
@@ -169,6 +203,7 @@ export class GunnerMotion {
     this.lead = 0;
     this.stopTime = Infinity;
     this.pivot = null;
+    this.swing = null;
     this.pitch = this.aim = this.attention = this.phase = 0;
     this.moving = this.running = this.reverse = 0;
   }
@@ -196,11 +231,13 @@ export class GunnerMotion {
       const side = l >= r ? 'l' : 'r';
       if (Math.max(l, r) < 0.32) return;
       const from = this.planted[side];
-      const to = this.yaw + clamp(angle(facingYaw(g) - this.yaw), -0.55, 0.55);
+      // (In a turn, it's put down as far toward where the turn ends as the leg will go.)
+      const reach = this.swing ? TURN_REACH : 0.55;
+      const to = this.yaw + clamp(angle((this.swing ? this.swing.from + this.swing.by : facingYaw(g)) - this.yaw), -reach, reach);
       this.pivot = { side, from, to, time: 0 };
     }
     const step = this.pivot;
-    step.time = Math.min(1, step.time + dt / 0.15);
+    step.time = Math.min(1, step.time + dt / (this.swing ? TURN_FOOT : 0.15));
     this.planted[step.side] = lerp(step.from, step.to, smoothstep(step.time, 0, 1));
     if (step.time === 1) this.pivot = null;
   }
@@ -214,9 +251,31 @@ export class GunnerMotion {
     this.clock += dt;
     const follow = 1 - Math.exp(-12 * dt);
     const turn = angle(facingYaw(g) - this.yaw);
-    const maxTurn = (g.speed ? 10 : 6) * dt;
-    this.yaw += clamp(turn * follow, -maxTurn, maxTurn);
-    this.lead += (clamp(turn, -0.72, 0.72) - this.lead) * (1 - Math.exp(-18 * dt));
+    if (g.speed || g.jet || g.down || g.reel > 0) {
+      // On the move the stride carries it round.
+      const maxTurn = (g.speed ? 10 : 6) * dt;
+      this.yaw += clamp(turn * follow, -maxTurn, maxTurn);
+      this.swing = null;
+    } else {
+      if (!this.swing && Math.abs(turn) > TURN_START) {
+        const hurry = g.sees || g.hostile ? 1 : 1.5;
+        this.swing = { from: this.yaw, by: turn, time: 0, span: hurry * lerp(TURN_SHORT, TURN_LONG, Math.abs(turn) / PI) };
+        // The foot on the side it's turning to goes first: out toward the new heading, for the hips to follow.
+        const side = turn > 0 ? 'l' : 'r';
+        if (!this.pivot && this.stopTime >= 0.32) this.pivot = { side, from: this.planted[side], to: this.yaw + clamp(turn, -TURN_REACH, TURN_REACH), time: 0 };
+      }
+      const swing = this.swing;
+      if (swing) {
+        // (Wherever she goes meanwhile, it ends on her.)
+        swing.by += angle(facingYaw(g) - (swing.from + swing.by));
+        swing.time = Math.min(1, swing.time + dt / swing.span);
+        // The hips wait a moment for the head and the first foot, then come round and settle.
+        const u = smoothstep(swing.time, 0.1, 1);
+        this.yaw = swing.from + swing.by * u * u * (3 - 2 * u);
+        if (swing.time === 1) this.swing = null;
+      } else this.yaw += clamp(turn * (1 - Math.exp(-7 * dt)), -3 * dt, 3 * dt);
+    }
+    this.lead += (clamp(angle(facingYaw(g) - this.yaw), -0.72, 0.72) - this.lead) * (1 - Math.exp(-18 * dt));
     if (g.speed) {
       this.stopTime = 0;
       this.stopYaw = this.yaw;
@@ -242,7 +301,9 @@ export class GunnerMotion {
     const heavy = g.kind === 'rocket' || g.kind === 'grenadier';
     const blade = g.kind === 'blade';
     const active = g.sees && !g.down && g.reel <= 0;
-    const ready = active && !blade ? (g.burst || g.since < 0.26 ? 1 : smoothstep(g.aim, 0, 0.5)) : 0;
+    // (A marksman's charge is long: the rifle is up and sighted in its first half second, and held there.)
+    const marksman = g.kind === 'marksman';
+    const ready = active && !blade ? (g.burst || g.since < 0.26 ? 1 : smoothstep(g.aim, 0, marksman ? 0.1 : 0.5)) : 0;
     // A blow at arm's length: the wind-up, then the stroke. The blade goes up and back over the right shoulder
     // in both hands and down through her. A gun is drawn back to the hip and driven forward.
     const stroke = g.swing ?? -1, hand = meleeOf(g.kind);
@@ -260,14 +321,14 @@ export class GunnerMotion {
     this.running += ((g.speed >= RUN ? 1 : 0) - this.running) * follow;
     this.reverse += ((backingUp(g) ? 1 : 0) - this.reverse) * follow;
     const { moving, running, reverse, clock, attention } = this;
-    const stride = 1.64 + 1.16 * running - 0.12 * reverse;
+    const stride = WALK_STRIDE + (RUN_STRIDE - WALK_STRIDE) * running - 0.12 * reverse;
     // The simulation steps at 120 Hz. Use its displacement so a planted foot stays
     // still even on render frames that straddle an extra step. Exclude knockback.
     if (g.speed && dt > 0) this.phase = (this.phase + Math.min(travel, (dt + 1 / 120) * RUN) / stride) % 1;
     const cycle = TAU * this.phase;
     const weight = sin(cycle - 0.18) * moving;
     const drive = cos(cycle - 0.32) * moving * (1 - 2 * reverse);
-    const bounce = cos(2 * cycle - 0.94) * moving;
+    const bounce = cos(2 * cycle - 0.94 - RUN_LATE * this.running) * moving;
     const idle = 1 - moving;
     const shift = sin(clock * 1.61), settle = sin(clock * 2.38);
     const lead = this.lead;
@@ -304,13 +365,13 @@ export class GunnerMotion {
     const air = hop && hop.t >= 0 ? Math.min(smoothstep(hop.t, 0, 0.14), 1 - smoothstep(hop.t, hop.arc.time - 0.24, hop.arc.time - 0.03)) : 0;
     const landed = g.land > 0 && g.landFor > 0 ? 1 - g.land / g.landFor : 1;
     const absorb = smoothstep(landed, 0, 0.22) * (1 - smoothstep(landed, 0.3, 1));
-    const height = 1.09 - 0.06 * smoothstep(swivel, 0.1, 1.2) - 0.05 * moving - 0.055 * brake - 0.2 * spring - 0.3 * absorb
-      - (0.032 + 0.032 * running) * bounce - 0.046 * running - 0.042 * reverse
+    const height = HIPS - 0.06 * smoothstep(swivel, 0.1, 1.2) - WALK_DROP * moving - 0.055 * brake - 0.2 * spring - 0.3 * absorb
+      - BOUNCE * bounce - RUN_DROP * running - 0.042 * reverse
       - 0.037 * aim + 0.008 * idle * settle - 0.013 * kick - 0.14 * catchStep + (blade ? 0.03 : -0.05) * raise - 0.12 * chop;
     hips.p.set((0.032 * shift * idle + 0.055 * weight - 0.13 * twist) * upright,
-      lerp(height, pose[1], down), lerp(-0.055 - 0.045 * brace - 0.06 * catchStep, pose[2], down));
+      lerp(height, pose[1] + ARMOUR, down), lerp(-0.055 - 0.045 * brace - 0.06 * catchStep, pose[2], down));
     const pelvisYaw = (-0.1 - 0.13 * aim - 0.16 * drive + 0.28 * twist) * upright;
-    hips.orient(rotation(lerp(0.15 + brace - 0.085 * hit, pose[3], down), pelvisYaw, -0.04 * weight * upright));
+    hips.orient(rotation(lerp(LEAN + brace - 0.085 * hit, pose[3], down), pelvisYaw, -0.04 * weight * upright));
     hips.bone.position.copy(hips.p).applyQuaternion(hips.parent!.q.clone().invert()).divideScalar(this.scale);
     // Lean into travel. Fold the boots after lift-off and extend them
     // again over the last metre before touching down.
@@ -322,18 +383,20 @@ export class GunnerMotion {
     for (const side of sides) this.leg(side, stride, g.down, down, flinch, catchStep, tuck, forward, across);
 
     // Let the shoulders oppose the pelvis while the visor holds its sight line.
-    const lean = 0.2 * running + brace - 0.44 * look - 0.42 * hit + 0.29 * catchStep - 0.076 * kick + 0.36 * forward - (blade ? 0.22 : 0.08) * raise + (blade ? 0.5 : 0.34) * chop;
+    const lean = RUN_LEAN * running + brace - 0.44 * look - 0.42 * hit + 0.29 * catchStep - 0.076 * kick + 0.36 * forward - (blade ? 0.22 : 0.08) * raise + (blade ? 0.5 : 0.34) * chop;
     const yaw = -0.13 - 0.42 * aim + 0.16 * drive + 0.2 * scan + 0.45 * lead + twist + 0.2 * reload - (blade ? 0.5 : 0.75) * raise + (blade ? 0.45 : 0.5) * chop;
     const bank = (0.04 * weight - 0.12 * lead + 0.33 * twist + 0.06 * reload - 0.3 * across) * upright;
     const { spine_01, spine_02, spine_03, neck_01, Head } = this.rig;
-    spine_01.turn(lerp(0.13 + 0.42 * lean, pose[4], down), lerp(pelvisYaw, yaw * upright, 0.38), 0.3 * bank);
+    spine_01.turn(lerp(LEAN + 0.42 * lean, pose[4], down), lerp(pelvisYaw, yaw * upright, 0.38), 0.3 * bank);
     spine_02.turn(lerp(0.008 + 0.78 * lean, pose[5], down), lerp(pelvisYaw, yaw * upright, 0.72), 0.72 * bank);
     spine_03.turn(lerp(0.075 + lean + 0.018 * settle, pose[6], down), yaw * upright, bank);
     const gaze = (scan + 0.9 * lead - 0.2 * reload + 0.38 * twist) * upright - 0.19 * down;
     const nod = 0.045 + 0.055 * idle * sin(clock * 1.4) + 0.17 * reload - look - 0.64 * hit + 0.24 * catchStep;
     neck_01.turn(lerp(0.35 + 0.5 * lean + 0.38 * nod, pose[6] - 0.04, down), gaze * 0.64, 0.6 * bank);
-    Head.turn(lerp(nod, pose[7], down), gaze, 0.24 * bank - 0.065 * scan * upright);
-    this.arms({ heavy, aim, look, kick, reload: reload * upright, release: release * upright, load,
+    // (Sighting, the head goes down and over onto the stock, the visor behind the scope.)
+    const sight = marksman ? aim : 0;
+    Head.turn(lerp(nod + SIGHT_NOD * sight, pose[7], down), gaze, 0.24 * bank - 0.065 * scan * upright + SIGHT_TILT * sight);
+    this.arms({ heavy, aim, sight, look, kick, reload: reload * upright, release: release * upright, load,
       hit, catchStep, down, remaining: g.down, blade, raise: raise * upright, chop: chop * upright });
   }
 
@@ -350,14 +413,15 @@ export class GunnerMotion {
     const travel = stride * (0.5 * stance - phase + smoothstep(swing, 0, 1));
     const passing = lift * sin(TAU * swing);
     const step = travel * (1 - 2 * reverse) - 0.08 * running * passing;
-    const restingYaw = side === 'l' ? 0.12 : -0.31;
+    const restingYaw = TOES[side === 'l' ? 0 : 1];
     let turnOut = lerp(restingYaw, sign * (0.08 + 0.12 * reverse), moving);
     const toeOff = smoothstep(phase, stance * 0.64, stance + 0.05 * running) * (1 - smoothstep(swing, 0.22, 0.85));
     const heel = 1 - smoothstep(phase, 0, 0.12) + smoothstep(swing, 0.56, 0.9);
     let roll = moving * ((0.46 + 0.34 * running) * toeOff - 0.17 * heel) * (1 - 1.62 * reverse);
-    let x = sign * lerp(0.238, 0.158 + 0.059 * reverse + 0.035 * lift, moving);
+    let x = sign * lerp(STANCE, WALK_WIDE + 0.059 * reverse + 0.035 * lift, moving);
     let y = moving * (lift * (0.11 + 0.19 * running) + 0.07 * running * passing);
-    let z = lerp(0.19 * sign - 0.06, step - 0.05, moving);
+    const rest = STAGGER * sign - 0.04;
+    let z = lerp(rest, step - 0.05 - RUN_UNDER * running, moving);
     // On an abrupt halt, finish the airborne step first and then bring the
     // weight-bearing boot in. Blending both straight to idle makes them skate.
     const from = this.landing[side];
@@ -365,11 +429,11 @@ export class GunnerMotion {
       from.x = x; from.y = y; from.z = z; from.roll = roll; from.yaw = turnOut;
     } else if (this.stopTime < 0.32) {
       const u = this.stopStep(side);
-      x = lerp(from.x, sign * 0.238, u);
+      x = lerp(from.x, sign * STANCE, u);
       // A sprint can end with both boots airborne. Land the lower one first.
       const land = side === this.firstStep ? u : smoothstep(this.stopTime, 0, 0.075);
       y = from.y * (1 - land) + 0.083 * sin(PI * u);
-      z = lerp(from.z, 0.19 * sign - 0.06, u);
+      z = lerp(from.z, rest, u);
       turnOut = lerp(from.yaw, restingYaw, u);
       roll = from.roll * (1 - u);
     }
@@ -385,18 +449,18 @@ export class GunnerMotion {
       const time = DOWN - remaining;
       const flying = pulse(time, 0.04, side === 'l' ? 0.4 : 0.5, 0.83);
       const fold = 1 - smoothstep(remaining, side === 'l' ? 0.8 : 0.48, side === 'l' ? 1.42 : 0.99);
-      const rest = side === 'l' ? 0.39 : 0.87;
-      z = lerp(z, lerp(rest, 0.19 * sign - 0.06, fold) + 0.13 * flying, down);
+      const lying = side === 'l' ? 0.39 : 0.87;
+      z = lerp(z, lerp(lying, rest, fold) + 0.13 * flying, down);
       y = lerp(y, (side === 'l' ? 0.55 : 0.34) * flying + 0.105 * sin(PI * fold), down);
       roll = lerp(roll, (-0.32 + sign * 0.27) * (1 - fold) + 0.28 * flying, down);
       x += sign * down * (0.113 * flying + 0.064 * sin(PI * fold));
     }
     // Roll the rigid boot about the toe or heel instead of rotating through the roof.
     const pivot = roll > 0 ? 0.247 : -0.158;
-    y += 0.131 * cos(roll) + pivot * sin(roll);
-    z += 0.131 * sin(roll) + pivot * (1 - cos(roll));
+    y += ANKLE * cos(roll) + pivot * sin(roll);
+    z += ANKLE * sin(roll) + pivot * (1 - cos(roll));
     const swivel = angle(this.planted[side] - this.yaw);
-    if (this.pivot?.side === side) y += 0.09 * sin(this.pivot.time * PI);
+    if (this.pivot?.side === side) y += (this.swing ? TURN_LIFT : 0.09) * sin(this.pivot.time * PI);
     const target = new Vector3(x * cos(swivel) + z * sin(swivel), y, z * cos(swivel) - x * sin(swivel));
     const pole = new Vector3(sign * (0.18 + 0.42 * down) + 0.55 * sin(swivel), down, 1);
     const boot = rotation(2.107 + roll, turnOut + swivel);
@@ -409,11 +473,11 @@ export class GunnerMotion {
   }
 
   private arms(action: {
-    heavy: boolean; aim: number; look: number; kick: number; reload: number; release: number;
+    heavy: boolean; aim: number; sight: number; look: number; kick: number; reload: number; release: number;
     load: number; hit: number; catchStep: number; down: number; remaining: number;
     blade: boolean; raise: number; chop: number;
   }) {
-    const { heavy, aim, look, kick, reload, release, load, hit, catchStep, down, remaining, blade, raise, chop } = action;
+    const { heavy, aim, sight, look, kick, reload, release, load, hit, catchStep, down, remaining, blade, raise, chop } = action;
     const { rig, phase, moving, running, clock, lead } = this;
     const chest = rig.spine_03;
     const swing = sin(TAU * phase - 1) * moving;
@@ -431,6 +495,12 @@ export class GunnerMotion {
     frame.premultiply(chest.q).slerp(rotation(-look - 0.12 * kick, 0.42 * lead, -0.025 * kick), aim);
     grip.applyQuaternion(chest.q).lerp(new Vector3(-0.227, 0.105, 0.285 - 0.075 * kick)
       .applyQuaternion(rotation(-look * 0.8, 0.42 * lead)), aim).add(chest.p);
+    if (sight > 0) {
+      // Down the sights: the rifle comes up off the hip and in to the centreline, its scope level with the visor,
+      // and lies along the line to her, not across the body as a carried gun does.
+      frame.slerp(rotation(-look - 0.05 * kick, SIGHT_YAW + 0.2 * lead, SIGHT_ROLL), sight);
+      grip.lerp(new Vector3(...SIGHT_GRIP).setZ(SIGHT_GRIP[2] - 0.05 * kick).applyQuaternion(rotation(-look, 0.2 * lead)).add(chest.p), sight);
+    }
     if (blade) {
       // Carried point-up at the right shoulder, away from the legs.
       const rest = 1 - Math.max(raise, chop);

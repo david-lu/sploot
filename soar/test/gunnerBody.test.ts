@@ -97,12 +97,15 @@ describe('the rooftop soldiers', () => {
   it('keeps the right prop on each idle robot until it gets an animated rig', () => {
     const nearby = distant.npcs.gunners;
     // (The sixth is the marksmen's glare.)
-    const [rifles, lamps, bolts, missiles, sights, , launchers] = distant.group.children as InstancedMesh[];
+    const [rifles, lamps, bolts, missiles, sights, launchers] = distant.group.children as InstancedMesh[];
     for (const figures of [rifles, launchers]) {
       expect(figures.geometry.hasAttribute('color')).toBe(true);
       expect((figures.material as MeshLambertMaterial).defines).toHaveProperty('CHARCOAL_METAL');
       figures.geometry.computeBoundingBox();
-      expect(figures.geometry.boundingBox!.getSize(new Vector3()).y).toBeCloseTo(GUNNER_HEIGHT);
+      // (Posed as the animated one stands at rest, so the two swap unseen: settled a little under its full height.)
+      const tall = figures.geometry.boundingBox!.getSize(new Vector3()).y;
+      expect(tall).toBeGreaterThan(GUNNER_HEIGHT - 0.12);
+      expect(tall).toBeLessThanOrEqual(GUNNER_HEIGHT + 0.005);
       expect(figures.layers.isEnabled(SOLDIER_LAYER)).toBe(true);
     }
     expect(launchers.geometry).not.toBe(rifles.geometry);
@@ -132,7 +135,7 @@ describe('the rooftop soldiers', () => {
     bodies.update(crew, eye, DT, 1, effects);
     expect(exhaust).toHaveBeenCalledTimes(2);
 
-    const packs = distant.group.children[7] as InstancedMesh;
+    const packs = distant.group.children[6] as InstancedMesh;
     distant.update({ nearby: [g], riggedCount: 0 });
     expect(packs.count).toBe(1);
     expect(packs.layers.isEnabled(SOLDIER_LAYER)).toBe(true);
@@ -163,7 +166,7 @@ describe('the rooftop soldiers', () => {
     for (const prop of props) expect(prop.material.defines).toHaveProperty('CHARCOAL_PROP');
     expect(props.filter(o => o.visible)).toHaveLength(1);
     const [held] = props.filter(o => o.visible);
-    expect(held.name).toBe(kind === 'rifle' ? 'ScifiSMG' : 'RocketLauncher');
+    expect(held.name).toBe(kind === 'rifle' ? 'Rifle' : 'RocketLauncher');
     expect(held.geometry.hasAttribute('color')).toBe(true);
     expect(held.material.vertexColors).toBe(true);
     expect((bodies.group.children[1].getObjectByName(held.name) as Mesh).geometry).toBe(held.geometry);
@@ -297,7 +300,8 @@ describe('the rooftop soldiers', () => {
         const foot = joint(name);
         highest = Math.max(highest, foot.y - 40);
         // Check world-space contact, including when the root is backing up.
-        planted = foot.y < 40.135 && foot.distanceTo(last) < 0.001 ? planted + 1 : 0;
+        // (The ankle is 0.152 over the sole.)
+        planted = foot.y < 40.156 && foot.distanceTo(last) < 0.001 ? planted + 1 : 0;
         longest = Math.max(longest, planted);
         last = foot;
       }
@@ -328,10 +332,49 @@ describe('the rooftop soldiers', () => {
       bodies.update(crew, eye, 1 / 60);
       const a = joint('foot_l').y, b = joint('foot_r').y;
       lifted = Math.max(lifted, a - 40, b - 40);
-      expect(Math.min(a, b)).toBeLessThan(40.15);
+      expect(Math.min(a, b)).toBeLessThan(40.17);
     }
     expect(lifted).toBeGreaterThan(0.2);
     expect(joint('foot_r').distanceTo(right)).toBeGreaterThan(0.3);
+  });
+
+  it('makes a turn of it: head first, then the hips, slow to start and to finish, and quicker with her to turn to', () => {
+    const about = (hostile: boolean) => {
+      const crew = new Gunners(roof), g = crew.gunners[0];
+      g.yaw = 0;
+      // (A different soldier each time: each has its own rig.)
+      bodies.update(crew, eye, 0);
+      const rig = bodies.group.children[0], head = bodies.group.getObjectByName('Head')!;
+      for (let i = 0; i < 30; i++) bodies.update(crew, eye, 1 / 60);
+      const facing = () => { const d = head.getWorldDirection(new Vector3()); return Math.atan2(d.x, d.z); };
+      const before = facing();
+      g.yaw = 2.4; g.hostile = hostile;
+      const hips: number[] = [], looks: number[] = [];
+      for (let i = 0; i < 120; i++) { bodies.update(crew, eye, 1 / 60); hips.push(rig.rotation.y); looks.push(facing() - before); }
+      return { hips, looks };
+    };
+    const { hips, looks } = about(false);
+    // A tenth of a second in, the head is well on its way and the hips have hardly begun.
+    expect(looks[5]).toBeGreaterThan(0.3);
+    expect(hips[5]).toBeLessThan(0.05);
+    // Never backwards, fastest in the middle, and ended on the new heading.
+    let fastest = 0, when = 0;
+    for (let i = 1; i < hips.length; i++) {
+      const rate = (hips[i] - hips[i - 1]) * 60;
+      expect(rate).toBeGreaterThanOrEqual(-1e-9);
+      if (rate > fastest) { fastest = rate; when = i / 60; }
+    }
+    const end = hips.findIndex(y => y > 2.39) / 60;
+    expect(end).toBeGreaterThan(0.8);
+    expect(end).toBeLessThan(1.3);
+    expect(when).toBeGreaterThan(0.25 * end);
+    expect(when).toBeLessThan(0.75 * end);
+    expect(fastest).toBeLessThan(6);
+    expect(hips[hips.length - 1]).toBeCloseTo(2.4, 2);
+    // After her, it comes about in two thirds of the time.
+    const hurried = about(true).hips.findIndex(y => y > 2.39) / 60;
+    expect(hurried / end).toBeGreaterThan(0.6);
+    expect(hurried / end).toBeLessThan(0.75);
   });
 
   it('lands the run and turns on the same pair of steps', () => {
@@ -348,7 +391,7 @@ describe('the rooftop soldiers', () => {
       bodies.update(crew, eye, DT);
       if (i > 10) {
         const low = Math.min(joint('foot_l').y, joint('foot_r').y);
-        expect(low).toBeLessThan(40.16);
+        expect(low).toBeLessThan(40.18);
       }
     }
     expect(joint('foot_l').distanceTo(joint('foot_r'))).toBeGreaterThan(0.45);

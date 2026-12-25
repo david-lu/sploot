@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  BLADE, CREW, FIREARMS, Gunners, HEAVIES, JAB, ROCKET_EVERY, ROSTERS, SHELL_BLAST, SHELL_RANGE, reach,
+  BEAM_FADE, BLADE, CREW, FIREARMS, Gunners, HEAVIES, JAB, ROCKET_EVERY, ROSTERS, SHELL_BLAST, SHELL_RANGE, reach,
   type Gunner, type Kind, type Target,
 } from '../src/npcs';
 import type { Block, World } from '../src/world';
@@ -132,6 +132,39 @@ describe('the marksman', () => {
     expect(hits).toBeGreaterThan(0);
     expect(cost).toBe(f.cost);
     expect(f.speed).toBeGreaterThan(FIREARMS.rifle!.speed * 1.5);
+  });
+
+  it('fires a laser: a beam from the gun that reaches her almost at once, ends on her, and hangs a moment', () => {
+    const { g, n } = lone('marksman'), t = hover(150, 70);
+    expect(f.beam).toBe(true);
+    // Across 150 m in well under a fifth of a second, where a rifle's bolt takes over a second.
+    expect(150 / f.speed).toBeLessThan(0.2);
+    expect(f.speed * f.life).toBeGreaterThan(300);
+    expect(f.cost).toBeGreaterThanOrEqual(0.5);
+    let fired = -1, landed = -1, gone = -1, struck = false;
+    const reach: number[] = [];
+    for (let k = 0; k < 8 * 120 && gone < 0; k++) {
+      const hit = g.step(t, DT);
+      if (g.shots.length && fired < 0) { fired = k; expect(g.beams.length).toBe(1); expect(g.beams[0].owner).toBe(n); }
+      if (fired < 0) { expect(g.beams.length).toBe(0); continue; }
+      const beam = g.beams[0];
+      if (beam) reach.push(Math.hypot(beam.to[0] - beam.from[0], beam.to[1] - beam.from[1], beam.to[2] - beam.from[2]));
+      if (hit) { struck = true; landed = k; expect(g.struckCost).toBe(f.cost); }
+      if (beam && !beam.live && landed < 0) landed = k;
+      if (!beam) gone = k;
+    }
+    expect(fired).toBeGreaterThan(0);
+    // It grows from the muzzle (which the beam is drawn from, in place of a bolt), and never shrinks.
+    for (let i = 1; i < reach.length; i++) expect(reach[i]).toBeGreaterThanOrEqual(reach[i - 1] - 1e-9);
+    expect(g.bolts.every(b => !b.beam)).toBe(true);
+    expect((landed - fired) * DT).toBeLessThan(0.45);
+    // On her, if it hit: it stops where she is, not beyond.
+    if (struck) expect(Math.abs(reach[reach.length - 1] - Math.hypot(150, 8.5))).toBeLessThan(3);
+    // And it's cleared a moment after it lands.
+    expect((gone - landed) * DT).toBeGreaterThan(BEAM_FADE - 0.02);
+    expect((gone - landed) * DT).toBeLessThan(BEAM_FADE + 0.05);
+    g.reset();
+    expect(g.beams.length).toBe(0);
   });
 
   it('loses its charge when she breaks the line', () => {

@@ -4,7 +4,7 @@
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { charcoalMaterial, ROOFTOP_PAINT } from './charcoal';
+import { charcoalMaterial, SOLDIER_PAINT } from './charcoal';
 import { CLOUD_VISIBILITY_GLSL } from './cloudDepth';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { GunnerDrawList } from './gunnerBody';
@@ -12,7 +12,7 @@ import { jetpackGeometry } from './jetpackView';
 import { GUNNER_BASE_HEIGHT, GUNNER_HEIGHT, GUNNER_SCALE } from './figureSize';
 import { SOLDIER_LAYER } from './actorShadows';
 import { uploadPrefix } from './uploads';
-import { BOLT_SPEED, GUNNER_HP, MUZZLE, REEL, blocked, facingYaw, type Gunner, type Gunners, type Kind } from './npcs';
+import { BEAM_FADE, BOLT_SPEED, GUNNER_HP, MUZZLE, REEL, blocked, facingYaw, type Gunner, type Gunners, type Kind } from './npcs';
 import type { World } from './world';
 
 const MAX_BOLTS = 96, MAX_MISSILES = 64;
@@ -22,8 +22,11 @@ const LAMP: Record<Kind, THREE.Color> = {
   rifle: RIFLE, rocket: ROCKET, shotgun: new THREE.Color(0xffd21c), marksman: new THREE.Color(0xf2f2ff),
   grenadier: new THREE.Color(0x7dff3a), blade: new THREE.Color(0xff2fd0),
 };
-const MAX_SIGHTS = 32, SIGHT = new THREE.Color(1.6, 0.08, 0.1);
-const Z = new THREE.Vector3(0, 0, 1), d = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1);
+/** How many lasers at once, and the red of one at full strength (the shader makes it dimmer or hotter by its charge). */
+const MAX_SIGHTS = 32, SIGHT = new THREE.Color(1, 0.05, 0.065);
+/** Half the width of a sighting laser's core and of a shot's as it leaves (m), and how far short of her middle the laser's spot is put (her side nearest the rifle). */
+const SIGHT_WIDE = 0.004, SHOT_WIDE = 0.055, SPOT_SHORT = 0.24;
+const Z = new THREE.Vector3(0, 0, 1), d = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1), nothing = new THREE.Vector3(0, 0, 0);
 
 function publish(mesh: THREE.InstancedMesh) {
   mesh.visible = mesh.count > 0;
@@ -100,7 +103,7 @@ export class GunnersView {
   /** A marksman's laser: on her from the moment it starts to charge, and the measure of how near the shot is. */
   private sights: THREE.InstancedMesh;
   /** The glare of that laser at its muzzle. Pointed at her, the beam is seen nearly end on: this is what she sees swell. */
-  private glints: THREE.InstancedMesh;
+  private sightTime = { value: 0 };
   private boltMat!: THREE.ShaderMaterial;
   /** The bolts drawn after the clouds (a pass of their own, takram.ts: or the clouds would be laid over their glow), testing the world's depth and the clouds' themselves. */
   drawBoltsAfterClouds(layer: number, uniforms: Record<string, THREE.IUniform>) {
@@ -111,7 +114,7 @@ export class GunnersView {
     this.bolts.layers.set(layer);
   }
   private readonly trail = new THREE.Vector3(1, 1, 1);
-  private tmp = { m: new THREE.Matrix4(), q: new THREE.Quaternion(), p: new THREE.Vector3(), s: new THREE.Vector3(), c: new THREE.Color(), Y: new THREE.Vector3(0, 1, 0), flat: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2) };
+  private tmp = { m: new THREE.Matrix4(), q: new THREE.Quaternion(), p: new THREE.Vector3(), s: new THREE.Vector3(), c: new THREE.Color(), res: new THREE.Vector2(), Y: new THREE.Vector3(0, 1, 0), flat: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2) };
 
   constructor(readonly npcs: Gunners) {
     const n = npcs.gunners.length;
@@ -226,29 +229,124 @@ export class GunnersView {
     this.missiles = new THREE.InstancedMesh(missile, charcoalMaterial(new THREE.MeshLambertMaterial({ color: 0x5a5e52 }), 'prop'), MAX_MISSILES);
     this.missiles.renderOrder = 1;
     this.missiles.frustumCulled = false; this.missiles.count = 0;
-    // (Laid over what's behind it, not added to it: added light goes pink against a bright sky or a pale roof.)
-    this.sights = new THREE.InstancedMesh(new THREE.BoxGeometry(0.03, 0.03, 1).translate(0, 0, 0.5),
-      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.82, depthWrite: false }), MAX_SIGHTS);
+    // A laser is a ribbon turned to face the eye, as wide on the screen at its far end as at its near one: a hard
+    // core, never thinner than a pixel across however far off and never fatter than a few however near, inside a
+    // soft glow, with the dust in the air drifting through it. Its two ends are points of light drawn the same
+    // way: the glare at the muzzle and the spot where it falls. (Laid over what's behind it, not added to it:
+    // added light goes pink against a bright sky or a pale roof.)
+    //
+    // Each instance's matrix is not a placement but four facts: where it starts (the last column), the way and
+    // how far it goes (the third; nothing, for a point of light), half the core's width in metres (the first
+    // column's w) and its heat (the second's: a sighting laser's charge, 0 to 1, or 2 and up for a shot on its
+    // way out). Drawn as an ordinary mesh that comes to nothing, so it casts no shadow. The WebGPU picture draws
+    // the same thing from the same instances: sightVertex and sightColour in gpu/mesh.wgsl, kept in step with this.
+    const sightGeo = new THREE.PlaneGeometry(2, 2);
+    sightGeo.userData.sight = true;
+    const resY = { value: 900 };
+    const ribbon = new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, premultipliedAlpha: true, side: THREE.DoubleSide,
+      uniforms: { uResY: resY, uTime: this.sightTime },
+      vertexShader: /* glsl */ `
+        #include <common>
+        #include <logdepthbuf_pars_vertex>
+        uniform float uResY;
+        varying vec3 vColor;
+        varying vec2 vAt;
+        varying float vDepth, vFocal;
+        varying vec4 vShape;
+        void main() {
+          vec3 a = (modelViewMatrix * vec4(instanceMatrix[3].xyz, 1.0)).xyz, ab = (modelViewMatrix * vec4(instanceMatrix[2].xyz, 0.0)).xyz;
+          float len = length(ab), wide = instanceMatrix[0].w, heat = instanceMatrix[1].w;
+          float focal = 0.5 * uResY * projectionMatrix[1][1];
+          vColor = instanceColor; vFocal = focal;
+          vec3 p;
+          if (len < 1e-4) {
+            // A point of light: a hand's width nearer than what it sits on, and never smaller than a couple of pixels.
+            vec3 c = a - normalize(a) * 0.07;
+            float radius = max(wide, 2.2 * -c.z / focal) * 3.0;
+            p = c + vec3(position.xy * radius, 0.0);
+            vAt = position.xy * 3.0; vShape = vec4(0.0, wide, heat, 1.0);
+          } else {
+            float shot = step(1.5, heat), last = smoothstep(0.86, 0.92, heat) * (1.0 - shot);
+            float core = mix(1.1 + 0.5 * last, 16.0, shot);
+            float halfWide = core + mix(2.5 + 2.5 * min(heat, 1.0) + 2.0 * last, 4.0 + 1.2 * core, shot);
+            float t = position.y * 0.5 + 0.5;
+            p = a + ab * t;
+            // (The same way across at both ends, and so many pixels at each. Behind the eye that comes out
+            // backwards, which is what keeps the part in front of it straight.)
+            vec3 across = cross(ab / len, a);
+            p += across / max(length(across), 1e-6) * (position.x * halfWide * -p.z / focal);
+            vAt = vec2(position.x, t * len); vShape = vec4(halfWide, wide, heat, 0.0);
+          }
+          vDepth = -p.z;
+          gl_Position = projectionMatrix * vec4(p, 1.0);
+          #include <logdepthbuf_vertex>
+        }`,
+      fragmentShader: /* glsl */ `
+        #include <logdepthbuf_pars_fragment>
+        uniform float uTime;
+        varying vec3 vColor;
+        varying vec2 vAt;
+        varying float vDepth, vFocal;
+        varying vec4 vShape;
+        void main() {
+          #include <logdepthbuf_fragment>
+          float heat = vShape.z, shot = step(1.5, heat), charge = min(heat, 1.0), last = smoothstep(0.86, 0.92, heat) * (1.0 - shot);
+          // Its heart: dim red at first, brighter and brighter as the charge builds, white-hot for the last of it
+          // (and a shot whiter still, cooling as it fades). The light around it stays the laser's own red.
+          float hot = charge * charge * charge, left = heat - 2.0;
+          vec3 heart = vColor.r * mix(
+            vec3(0.42 + 1.5 * charge + 2.2 * last, 0.01 + 0.2 * hot + 1.5 * last, 0.02 + 0.14 * hot + 1.1 * last),
+            vec3(3.4, 1.9 + 1.2 * left, 1.5 + 1.2 * left), shot);
+          vec3 around = mix(vColor * (0.55 + 0.6 * charge + 0.25 * last), vColor + 0.5 * vColor.r, shot);
+          float hard, soft;
+          if (vShape.w > 0.5) {
+            // A soft disc with a level streak through it, as a lens gives a point of light.
+            float r = length(vAt), halo = exp(-1.3 * r * r);
+            float streak = exp(-0.6 * abs(vAt.x) - 14.0 * abs(vAt.y)) * (0.8 + 0.2 * sin(uTime * 31.0));
+            hard = 1.0 - smoothstep(0.7, 1.05, r);
+            soft = clamp(0.6 * halo + 0.55 * streak, 0.0, 1.0) * (1.0 - smoothstep(2.2, 3.0, r));
+          } else {
+            float pixels = vShape.y * vFocal / max(vDepth, 0.01);
+            float core = clamp(pixels, 0.55, mix(1.1 + 0.5 * last, 16.0, shot));
+            float glowWide = mix(2.5 + 2.5 * charge + 2.0 * last, 4.0 + 1.2 * core, shot);
+            float r = abs(vAt.x) * vShape.x;
+            // (Thinner than a pixel across, it's drawn a pixel across and that much fainter.)
+            hard = (1.0 - smoothstep(core - 0.5, core + 0.5, r)) * mix(min(1.0, pixels / 0.55), 1.0, 0.4);
+            float off = clamp((r - core) / glowWide, 0.0, 1.0), glow = (1.0 - off) * (1.0 - off) * (1.0 - off);
+            // Dust in the beam: slow swells along it, and now and then a mote lit as it crosses.
+            float swell = 0.72 + 0.28 * sin(vAt.y * 1.7 - uTime * 5.0) * sin(vAt.y * 0.41 + uTime * 1.3);
+            float mote = pow(max(0.0, sin(vAt.y * 9.0 - uTime * 13.0) * sin(vAt.y * 3.7 + uTime * 4.1)), 8.0);
+            soft = clamp(glow * (mix(0.14 + 0.24 * charge + 0.3 * last, 0.6, shot) * swell + 0.45 * mote * (1.0 - shot)), 0.0, 1.0);
+            // (Nothing of it right in front of the lens.)
+            float near = smoothstep(0.15, 1.6, vDepth);
+            hard *= near; soft *= near;
+          }
+          soft *= 1.0 - hard;
+          gl_FragColor = vec4(heart * hard + around * soft, hard + soft);
+        }`,
+    });
+    this.sights = new THREE.InstancedMesh(sightGeo, ribbon, 3 * MAX_SIGHTS);
     this.sights.setColorAt(0, SIGHT);
     this.sights.frustumCulled = false; this.sights.count = 0;
-    this.glints = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 12, 8),
-      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.82, depthWrite: false }), MAX_SIGHTS);
-    this.glints.setColorAt(0, SIGHT);
-    this.glints.frustumCulled = false; this.glints.count = 0;
-    this.group.add(this.figures, this.lamps, this.bolts, this.missiles, this.sights, this.glints);
+    this.sights.onBeforeRender = (renderer) => {
+      const target = renderer.getRenderTarget();
+      resY.value = target ? target.height : renderer.getDrawingBufferSize(this.tmp.res).y;
+    };
+    this.group.add(this.figures, this.lamps, this.bolts, this.missiles, this.sights);
   }
 
   /** One instanced draw per prop for soldiers beyond the animated pool.
    * Each mesh has the two-handed idle pose and colours baked into its vertices. */
   async loadFigures(url: string) {
     const model = await new GLTFLoader().loadAsync(url);
-    const robot = model.scene.getObjectByName('ScifiSMGIdle');
+    const robot = model.scene.getObjectByName('RifleIdle');
     const heavy = model.scene.getObjectByName('RocketLauncherIdle');
     if (!(robot instanceof THREE.Mesh && heavy instanceof THREE.Mesh)) throw new Error('soar: missing distant soldier mesh');
     this.figures.geometry.dispose();
     this.figures.geometry = robot.geometry.scale(GUNNER_SCALE, GUNNER_SCALE, GUNNER_SCALE);
     const paint = this.figures.material as THREE.MeshLambertMaterial;
-    paint.color.copy(ROOFTOP_PAINT);
+    paint.color.copy(SOLDIER_PAINT);
     paint.vertexColors = true;
     paint.needsUpdate = true;
     const launchers = this.figures.clone();
@@ -264,14 +362,38 @@ export class GunnersView {
     this.packs = packs;
   }
 
-  update({ nearby, riggedCount }: GunnerDrawList, unit = 1) {
+  /**
+   * Where a marksman's rifle ends: the animated body's own muzzle where it has one, or else where the far
+   * figure's gun is drawn (see the gun in the constructor: at its right side, pointing the way it faces).
+   */
+  private muzzleOf(g: Gunner, rigged: Map<Gunner, THREE.Vector3> | undefined, out: THREE.Vector3) {
+    const known = rigged?.get(g);
+    if (known) return out.copy(known);
+    // (A far figure stands with its rifle carried across it: the muzzle is where scripts/bake-far.py left it.)
+    const yaw = facingYaw(g), s = Math.sin(yaw), c = Math.cos(yaw), side = 0.3, ahead = 0.65, up = 1.4;
+    return out.set(g.pos[0] + side * c + ahead * s, g.pos[1] + up, g.pos[2] - side * s + ahead * c);
+  }
+
+  /** One more line of laser light for this frame, from a point and along a way, or with no way to go a point of light there, in the colour that's in tmp.c. */
+  private light(from: THREE.Vector3, along: THREE.Vector3 | null, wide: number, heat: number) {
+    const mesh = this.sights;
+    if (mesh.count >= mesh.instanceMatrix.count) return;
+    const e = this.tmp.m.elements.fill(0);
+    if (along) { e[8] = along.x; e[9] = along.y; e[10] = along.z; }
+    e[12] = from.x; e[13] = from.y; e[14] = from.z; e[15] = 1;
+    e[3] = wide; e[7] = heat;
+    mesh.setColorAt(mesh.count, this.tmp.c);
+    mesh.setMatrixAt(mesh.count++, this.tmp.m);
+  }
+
+  update({ nearby, riggedCount, muzzles }: GunnerDrawList, unit = 1) {
     const { m, q, p } = this.tmp;
     const n = Math.min(this.npcs.bolts.length, MAX_BOLTS);
     const launchers = this.launcherFigures;
     if (launchers) launchers.count = 0;
     const packs = this.packs;
     if (packs) packs.count = 0;
-    this.figures.count = this.lamps.count = this.sights.count = this.glints.count = 0;
+    this.figures.count = this.lamps.count = this.sights.count = 0;
     for (let i = 0; i < nearby.length; i++) {
       const g = nearby[i];
       if (g.down === Infinity) continue;
@@ -286,23 +408,29 @@ export class GunnersView {
       if (g.down > 0) continue;
       this.lamps.setColorAt(this.lamps.count, g.jetpack ? JET : LAMP[g.kind]);
       this.lamps.setMatrixAt(this.lamps.count++, m.makeTranslation(x, y + GUNNER_HEIGHT + 0.3, z));
-      if (g.kind === 'marksman' && g.sees && g.hostile && g.aim > 0 && g.burst === 0 && this.sights.count < MAX_SIGHTS) {
-        // From the muzzle to her. A thin thread that trembles while the charge is low, thickening and brightening
-        // as it builds, and hard and steady for the last half second: that's the moment to break the line.
-        const from = p.set(x, y + MUZZLE, z), to = d.fromArray(g.at).sub(from), far = to.length();
-        const charge = g.aim, last = THREE.MathUtils.smoothstep(charge, 0.86, 0.92);
-        const shake = (1 - last) * (0.8 + 0.2 * Math.sin(charge * 230 + x)), glow = (0.75 + 0.5 * charge) * (0.8 + 0.2 * shake + 0.6 * last) * unit;
-        const wide = 1.5 + 6.5 * charge * charge + 2 * last;
-        this.tmp.s.set(wide, wide, far);
-        this.sights.setColorAt(this.sights.count, this.tmp.c.copy(SIGHT).multiplyScalar(glow));
-        this.sights.setMatrixAt(this.sights.count++, m.compose(from, q.setFromUnitVectors(Z, to.divideScalar(far || 1)), this.tmp.s));
-        // (The glare: bigger the farther off it is, so it reads from across a gap as it does up close.)
-        const glare = (0.15 + 0.5 * charge * charge + 0.25 * last) * Math.max(1, far / 60) * (0.85 + 0.15 * shake);
-        this.glints.setColorAt(this.glints.count, this.tmp.c.copy(SIGHT).multiplyScalar(glow * 1.3));
-        this.glints.setMatrixAt(this.glints.count++, m.compose(from, q, this.tmp.s.setScalar(glare)));
+      if (g.kind === 'marksman' && g.sees && g.hostile && g.aim > 0 && g.burst === 0) {
+        // From the rifle's muzzle to her: a hair of a line all the way through, dim red at first and brighter and
+        // brighter as the charge builds, white-hot for the last half second. That's the moment to break the line.
+        const from = this.muzzleOf(g, muzzles, p), to = d.fromArray(g.at).sub(from), far = to.length();
+        const charge = g.aim, last = THREE.MathUtils.smoothstep(charge, 0.86, 0.92), hot = charge * charge * charge;
+        this.tmp.c.copy(SIGHT).multiplyScalar(unit);
+        this.light(from, to, SIGHT_WIDE, charge);
+        // (The glint at the muzzle: small, and brightening with it. Pointed at her, the line itself is seen end on.)
+        this.light(from, null, 0.012 + 0.02 * hot + 0.03 * last, charge);
+        // (And the spot it puts on her, on the side of her it comes from.)
+        this.light(from.addScaledVector(to, Math.max(0, 1 - SPOT_SHORT / (far || 1))), null, 0.016 + 0.014 * hot + 0.03 * last, charge);
       }
     }
-    publish(this.glints);
+    // Their shots: one hard line from the muzzle to as far as each has got, thinning away once it lands.
+    for (const beam of this.npcs.beams) {
+      const from = this.muzzleOf(beam.owner, muzzles, p), to = d.fromArray(beam.to).sub(from);
+      const left = 1 - beam.age / BEAM_FADE;
+      this.tmp.c.copy(SIGHT).multiplyScalar(unit);
+      this.light(from, to, SHOT_WIDE * left * left, 2 + left);
+      this.light(from, null, 0.07 * left, 2 + left);
+      this.light(from.add(to), null, 0.12 * left, 2 + left);
+    }
+    this.sightTime.value = performance.now() / 1000 % 1000;
     publish(this.sights);
     publish(this.figures);
     if (launchers) publish(launchers);
@@ -312,7 +440,8 @@ export class GunnersView {
       const b = this.npcs.bolts[i];
       // The tip follows the collision point. Grow the wake out of the barrel.
       this.trail.z = THREE.MathUtils.clamp((b.age ?? 0) * BOLT_SPEED, 0, 8);
-      this.bolts.setMatrixAt(i, m.compose(p.fromArray(b.pos), q.setFromUnitVectors(Z, d.fromArray(b.vel).normalize()), this.trail));
+      // (A marksman's shot is drawn whole as its beam, above, not as a bolt.)
+      this.bolts.setMatrixAt(i, m.compose(p.fromArray(b.pos), q.setFromUnitVectors(Z, d.fromArray(b.vel).normalize()), b.beam ? nothing : this.trail));
     }
     this.boltMat.uniforms.uUnit.value = unit;
     this.bolts.count = n;
@@ -320,7 +449,7 @@ export class GunnersView {
     let k = Math.min(this.npcs.missiles.length, MAX_MISSILES);
     for (let i = 0; i < k; i++) {
       const s = this.npcs.missiles[i];
-      this.missiles.setMatrixAt(i, m.compose(p.set(s.pos[0], s.pos[1], s.pos[2]), q.setFromUnitVectors(Z, d.set(s.vel[0], s.vel[1], s.vel[2]).normalize()), one));
+      this.missiles.setMatrixAt(i, m.compose(p.set(s.pos[0], s.pos[1], s.pos[2]), q.setFromUnitVectors(Z, d.set(s.vel[0], s.vel[1], s.vel[2]).normalize()), s.warhead ? this.tmp.s.setScalar(s.warhead.size) : one));
     }
     // A grenadier's shells: the same shape, stubbier, nose along the arc.
     for (const s of this.npcs.shells) {

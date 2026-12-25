@@ -120,7 +120,7 @@ describe('the gunners', () => {
     steps(g, still([65, 80, 0], 'air'), 3);
     for (const n of g.gunners) expect(n.hostile).toBe(true);
     let closest = Infinity, widest = 0;
-    for (let k = 0; k < Math.round(30 / DT); k++) {
+    for (let k = 0; k < Math.round((SEARCH_TIME + 20) / DT); k++) {
       g.step(k * DT < SEARCH_TIME ? below : far, DT);
       if (k === Math.round((SEARCH_TIME - 0.5) / DT)) for (const n of g.gunners) expect(n.pos[0]).toBeGreaterThan(33);
       for (const a of g.gunners) for (const b of g.gunners) if (a !== b) {

@@ -34,11 +34,14 @@ describe('gunners on the walls', () => {
     g.step(t, DT);
     expect(n.hostile).toBe(true);
     t.pos = [-65, 400, 0];
-    for (let k = 0; k < 120 * 6; k++) {
-      g.step(t, DT);
-      expect(n.pos[1]).toBeCloseTo(100);
-      expect(solid.canStand(n.pos[0], n.pos[1], n.pos[2], GUNNER_HEIGHT, GIRTH)).toBe(true);
-    }
+    const run = (seconds: number) => {
+      for (let k = 0; k < 120 * seconds; k++) {
+        g.step(t, DT);
+        expect(n.pos[1]).toBeCloseTo(100);
+        expect(solid.canStand(n.pos[0], n.pos[1], n.pos[2], GUNNER_HEIGHT, GIRTH)).toBe(true);
+      }
+    };
+    run(5);
     expect(n.speed).toBe(0);
     if (x === 6) {
       // There's no place to stand directly below her. Stop nearby to scan.
@@ -47,6 +50,11 @@ describe('gunners on the walls', () => {
       expect(n.pos[0]).toBeCloseTo(13.8);
       expect(n.pos[2]).toBeCloseTo(0);
     }
+    // It goes on to look from other places, and those are places it can stand too.
+    const first = [...n.pos];
+    let furthest = 0;
+    for (let k = 0; k < 20; k++) { run(1); furthest = Math.max(furthest, Math.hypot(n.pos[0] - first[0], n.pos[2] - first[2])); }
+    expect(furthest).toBeGreaterThan(2);
   });
 
   it('one whose building is not in yet is nowhere (not drawn, not shooting); once its walls are in, a whole crew is on them, none in the air', () => {
