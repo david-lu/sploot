@@ -427,6 +427,18 @@ async function city(query, expected, hideGPU = false) {
   await page.evaluate(() => document.querySelector('#setting-fps').click());
   assert.equal(await page.locator('#fps').isVisible(), false);
 
+  // Settings → Debug mode switches the sidebar off and on, with ?debug in step.
+  const debugMode = (on) => page.evaluate((on) => {
+    const box = document.querySelector('#setting-debug');
+    box.checked = on;
+    box.dispatchEvent(new Event('change', { bubbles: true }));
+    return [document.documentElement.classList.contains('debug'), new URLSearchParams(location.search).get('debug')];
+  }, on);
+  assert.deepEqual(await debugMode(false), [false, null]);
+  assert.equal(await page.locator('#panel').isVisible(), false);
+  assert.deepEqual(await debugMode(true), [true, '1']);
+  assert.equal(await page.locator('#panel').isVisible(), true);
+
   if (expected === 'webgpu') {
     await page.setViewportSize({ width: 1580, height: 720 });
     await page.waitForFunction(() => soar.renderer.domElement.width === 1280 && soar.renderer.domElement.height === 720);

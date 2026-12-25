@@ -70,18 +70,26 @@ export class Panel {
   private readonly debugPanel = this.settingsPanel('Debug');
   private readonly debug = el('div', { id: 'debug-options', className: 'panel-scroll' });
 
+  private readonly collapse = el('button', { id: 'collapse', type: 'button' });
+  private mounted = false;
+
   constructor(mount: boolean) {
     this.debugPanel.body.append(this.debug);
+    this.collapse.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>';
+    this.header.append(el('div', { className: 'title' }, el('h1', { className: 'title-name' }, aboutButton()), this.collapse));
+    if (mount) this.mount();
+  }
+
+  /** The settings and link validators still use the controls in play mode, so
+   * they're built either way. Until debug mode first turns on they stay
+   * detached: no space taken and no dock listeners. */
+  mount() {
+    if (this.mounted) return;
+    this.mounted = true;
     const controls = el('div', { id: 'controls' });
-    const collapse = el('button', { id: 'collapse', type: 'button' });
-    collapse.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>';
     const resizer = el('div', { id: 'panel-resize', tabIndex: 0, ariaLabel: 'Resize sidebar', title: 'Drag to resize or double-click for the default width' });
     resizer.setAttribute('role', 'separator');
     resizer.setAttribute('aria-orientation', 'vertical');
-    this.header.append(el('div', { className: 'title' }, el('h1', { className: 'title-name' }, aboutButton()), collapse));
-    // The settings and link validators still use the controls in play mode.
-    // Leave them detached so they take no space and install no dock listeners.
-    if (!mount) return;
     const panel = el('aside', { id: 'panel' }, resizer, this.header, controls);
     panel.setAttribute('aria-label', 'Soar options');
     // (Nothing done in the panel is the game's: no look-round from a drag in it, no keys from typing in it.)
@@ -89,7 +97,7 @@ export class Panel {
     document.body.append(panel);
     const state = restoreLayout(read(KEY, {}));
     if (document.documentElement.dataset.touch) state.collapsed = true;
-    dock(controls, [this.stylePanel, this.qualityPanel, this.debugPanel], collapse, resizer, state, () => write(KEY, state));
+    dock(controls, [this.stylePanel, this.qualityPanel, this.debugPanel], this.collapse, resizer, state, () => write(KEY, state));
   }
 
   /** Each panel keeps its own fold state. Debug inherits the old section's preference. */
