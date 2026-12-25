@@ -1,0 +1,22 @@
+schema_version = "1.0.0"
+
+id = "sploot"
+version = "0.1.0"
+name = "Sploot"
+tagline = "Paint Gaussian splats as brush strokes"
+maintainer = "sploot"
+type = "add-on"
+website = "https://www.gsploot.com/"
+
+tags = ["Render", "Import-Export"]
+
+blender_version_min = "4.2.0"
+
+# The manifest needs a licence, and Blender's extension platform takes GPL add-ons: change this to the project's own.
+license = ["SPDX:GPL-3.0-or-later"]
+
+[permissions]
+files = "Import Gaussian splat files"
+
+[build]
+paths_exclude_pattern = ["__pycache__/", "/.git/", "/*.zip"]
