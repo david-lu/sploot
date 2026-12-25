@@ -16,6 +16,13 @@ import { ragdollReady, type Ragdoll } from './ragdoll';
 /** How many are bodies at once and how near (m) the camera one has to be. */
 const BODIES = 8;
 const CREW_REACH = 320;
+/**
+ * Who gets the animated bodies when there are more soldiers than bodies: the nearest, but a soldier on the move
+ * counts as MOVER times nearer than it is, and goes on counting so for MOVED seconds after it stops (so a body
+ * isn't passed back and forth at every halt). A stand-in can't walk: one sliding across a roof is seen from much
+ * further off than one standing a little too still.
+ */
+const MOVER = 3, MOVED = 1.5;
 export { GUNNER_HEIGHT };
 /** The first riggedCount soldiers have animated bodies. The rest need a nearby fallback. */
 export interface GunnerDrawList { nearby: Gunner[]; riggedCount: number; /** Where the muzzle of each animated marksman's rifle is. */ muzzles?: Map<Gunner, THREE.Vector3> }
@@ -49,6 +56,9 @@ export class GunnerBodies {
   private falls = new WeakMap<Gunner, GunnerFall | null>();
 
   private limit = BODIES;
+  /** When (by this clock, s) each soldier was last on the move. */
+  private clock = 0;
+  private moved = new WeakMap<Gunner, number>();
   private createBody?: () => void;
 
   /** Grow on demand. Reuse the parked rigs when switching back and forth. */
@@ -169,8 +179,9 @@ export class GunnerBodies {
   update(npcs: Gunners, eye: THREE.Vector3, dt: number, alpha = 1, effects?: Effects): GunnerDrawList {
     this.ragdolls.length = 0;
     // Most of the city is out of range. Only allocate sort entries for
-    // visible crews, keeping the same priority and nearest-first order.
+    // visible crews, keeping the same priority and nearest-first order (those on the move counted nearer: see MOVER).
     const candidates: { g: Gunner; distanceSq: number; priority: boolean }[] = [];
+    this.clock += dt;
     for (const g of npcs.gunners) {
       const fall = this.falls.get(g);
       if (fall === null) continue;
@@ -179,7 +190,9 @@ export class GunnerBodies {
       if (distanceSq >= CREW_REACH * CREW_REACH || !npcs.grounded(g)) continue;
       // Reserve a rig through impact, even if the camera passes other soldiers mid-swoop.
       const priority = (!!g.jet && !g.down) || !!g.pinned || (g.down === Infinity && !fall) || !!fall?.ragdoll;
-      candidates.push({ g, distanceSq, priority });
+      if (g.speed > 0 || g.turn > 0 || g.leap) this.moved.set(g, this.clock);
+      const mover = this.clock - (this.moved.get(g) ?? -Infinity) < MOVED;
+      candidates.push({ g, distanceSq: mover ? distanceSq / (MOVER * MOVER) : distanceSq, priority });
     }
     const nearby = candidates.sort((a, b) => Number(b.priority) - Number(a.priority) || a.distanceSq - b.distanceSq).map(x => x.g);
     const rigged = this.ready ? nearby.slice(0, this.limit) : [];

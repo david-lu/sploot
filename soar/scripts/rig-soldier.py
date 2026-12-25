@@ -8,7 +8,8 @@ The mesh is stood 1.793 units tall on its soles, as that one was, and each joint
 bends (the table `J`, read off it). Rest orientations are kept, except that each limb is swung to lie along its
 own bone, which is what the game's inverse kinematics assumes. Then it's bound with automatic weights and
 cleaned: below the armpit an arm is its own island of the surface, nothing off it follows an arm bone, and what
-a vertex loses that way goes to the bone of the body it mostly follows. Four bones a vertex.
+a vertex loses that way goes to the bone of the body it mostly follows. From the collar up the weights are set
+by hand (the helmet rigid on the head, the collar bones kept off the centre line). Four bones a vertex.
 """
 import bpy, sys, numpy as np, mathutils, bmesh
 from mathutils import Vector, Matrix
@@ -147,6 +148,42 @@ bpy.ops.object.mode_set(mode='WEIGHT_PAINT')
 bpy.ops.object.vertex_group_smooth(group_select_mode='ALL', factor=0.5, repeat=2)
 bpy.ops.object.mode_set(mode='OBJECT')
 print('RIG smoothed')
+# From the collar up, by hand. Automatic weights hang the collar, the base of the neck and the top of the chest off the
+# collar bones, which run through there on their way to the shoulders: 35 to 45% each side on the centre line, so the
+# neck sheared whenever an arm came forward. And they share the helmet's rim between the head and the neck, so it bent
+# as the head turned. Instead:
+#   - the collar bones (and upper arms) have nothing on the centre line, growing to their own share by the shoulder,
+#     and what they lose goes to the chest;
+#   - the collar inside the shoulders passes from the chest to the neck bone going up;
+#   - the seal under the helmet passes from the neck bone to the head;
+#   - the helmet, down to its chin and the guard at its nape, is all the head's.
+HELMET, SEAL, COLLAR = 1.578, 1.535, 1.47             # heights (z): the helmet's lower edge, the seal's, and where the collar starts to follow the neck
+CLAV_IN, CLAV_OUT, NECK_IN, NECK_OUT = 0.05, 0.17, 0.09, 0.15   # |x|: where a collar bone's share starts and is whole; where the neck's is whole and ends
+ease = lambda x, a, b: (lambda t: t * t * (3 - 2 * t))(min(1.0, max(0.0, (x - a) / (b - a))))
+names = {g.index: g.name for g in low.vertex_groups}
+changed = 0
+for v in low.data.vertices:
+    z, x = v.co.z, abs(v.co.x)
+    if z < 1.36: continue
+    w = {names[e.group]: e.weight for e in v.groups}
+    total = sum(w.values())
+    if total <= 0: continue
+    w = {k: a / total for k, a in w.items()}
+    before = dict(w)
+    keep = ease(x, CLAV_IN, CLAV_OUT)
+    for k in list(w):
+        if k.startswith(('clavicle', 'upperarm')):
+            w['spine_03'] = w.get('spine_03', 0) + w[k] * (1 - keep); w[k] *= keep
+    neck = ease(z, COLLAR, SEAL) * (1 - ease(x, NECK_IN, NECK_OUT))
+    head = 1.0 if z >= HELMET else ease(z, SEAL, HELMET) * (1 - ease(x, 0.11, 0.14))
+    w = {k: a * (1 - neck) for k, a in w.items()}; w['neck_01'] = w.get('neck_01', 0) + neck
+    w = {k: a * (1 - head) for k, a in w.items()}; w['Head'] = w.get('Head', 0) + head
+    if all(abs(w.get(k, 0) - before.get(k, 0)) < 1e-4 for k in set(w) | set(before)): continue
+    changed += 1
+    for k in set(w) | set(before):
+        if w.get(k, 0) > 1e-4: low.vertex_groups[k].add([v.index], w[k], 'REPLACE')
+        elif k in before: low.vertex_groups[k].remove([v.index])
+print('RIG collar, neck and helmet reweighted on', changed, 'vertices')
 bpy.ops.object.vertex_group_limit_total(limit=4); bpy.ops.object.vertex_group_clean(group_select_mode='ALL', limit=0.02); bpy.ops.object.vertex_group_normalize_all(lock_active=False)
 # The texture at the size the game carries.
 img = bpy.data.images['diffuse']; img.scale(1024, 1024); img.pack()

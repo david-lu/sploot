@@ -84,7 +84,9 @@ describe('hunting on foot', () => {
     const { leapt: found, t } = chase(45);
     for (const n of found) {
       expect(n).toMatchObject({ sees: true, hostile: true, mind: 'engage' });
-      expect(n.pos[0]).toBeGreaterThan(51);
+      // (Level with the wall's end, or past it: the wall is from 50 to 51.)
+      expect(n.pos[0]).toBeGreaterThan(50);
+      expect(Math.abs(n.pos[2])).toBeGreaterThan(6);
       expect(n.at).toEqual(t.pos);
     }
     expect(new Set([...found].map(n => Math.sign(n.pos[2]))).size).toBe(2);

@@ -12,7 +12,7 @@ import { jetpackGeometry } from './jetpackView';
 import { GUNNER_BASE_HEIGHT, GUNNER_HEIGHT, GUNNER_SCALE } from './figureSize';
 import { SOLDIER_LAYER } from './actorShadows';
 import { uploadPrefix } from './uploads';
-import { BEAM_FADE, BOLT_SPEED, GUNNER_HP, MUZZLE, REEL, blocked, facingYaw, type Gunner, type Gunners, type Kind } from './npcs';
+import { BEAM_FADE, BOLT_SPEED, GUNNER_HP, MUZZLE, REEL, blocked, facingYaw, turningYaw, type Gunner, type Gunners, type Kind } from './npcs';
 import type { World } from './world';
 
 const MAX_BOLTS = 96, MAX_MISSILES = 64;
@@ -370,7 +370,7 @@ export class GunnersView {
     const known = rigged?.get(g);
     if (known) return out.copy(known);
     // (A far figure stands with its rifle carried across it: the muzzle is where scripts/bake-far.py left it.)
-    const yaw = facingYaw(g), s = Math.sin(yaw), c = Math.cos(yaw), side = 0.3, ahead = 0.65, up = 1.4;
+    const yaw = facingYaw(g), s = Math.sin(yaw), c = Math.cos(yaw), side = 0.3, ahead = 0.7, up = 1.43;
     return out.set(g.pos[0] + side * c + ahead * s, g.pos[1] + up, g.pos[2] - side * s + ahead * c);
   }
 
@@ -399,7 +399,7 @@ export class GunnersView {
       if (g.down === Infinity) continue;
       const [x, y, z] = g.pos;
       if (i >= riggedCount) {
-        q.setFromAxisAngle(this.tmp.Y, facingYaw(g));
+        q.setFromAxisAngle(this.tmp.Y, turningYaw(g));
         if (g.down > 0) q.multiply(this.tmp.flat);
         const batch = (g.kind === 'rocket' || g.kind === 'grenadier') && launchers ? launchers : this.figures;
         batch.setMatrixAt(batch.count++, m.compose(p.set(x, y + (g.down > 0 ? 0.2 * GUNNER_SCALE : 0), z), q, one));

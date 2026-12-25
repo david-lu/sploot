@@ -20,8 +20,13 @@ import { NavGrid, blockProbe, solidProbe, type NavAgent, type Route, type Search
 import { BLAST_LETHAL, BLAST_RADIUS, GUNNER_RANGE, blocked, detectionTime, type Gunners, type Missile, type Target, type Warhead } from './npcs';
 import type { Block, Vec3 } from './world';
 
+/**
+ * How much taller than it was modelled it stands (m): on legs opened out from the model's crouch (mechView.ts), which
+ * lifts everything above the hips by this much.
+ */
+export const RISE = 0.25;
 /** Its height and half its breadth (m). */
-export const MECH_HEIGHT = 4.5, MECH_GIRTH = 1.5;
+export const MECH_HEIGHT = 4.5 + RISE, MECH_GIRTH = 1.5;
 /** One on every so many staffed roofs that are at least this broad (m) each way. */
 export const MECH_EVERY = 4, MECH_ROOF = 36;
 export const WALKER: NavAgent = { radius: MECH_GIRTH, height: MECH_HEIGHT, step: 0.9, speed: 2.4, leapUp: 0, leapAcross: 0, drop: 0, dropAcross: 0, leapSpeed: 0 };
@@ -57,16 +62,16 @@ export const REMEMBER = 30;
 
 /**
  * Each part's box in the mech's own frame (+z ahead, +x its left): centre and half-size, fitted to the model
- * (scripts/bake-mech.py). All three turn with the hull. An arm's launcher tips about its elbow (`pivot`), the
- * box and the tubes' mouths with it.
+ * (scripts/bake-mech.py) and lifted by RISE with the rest of what's above its hips. All three turn with the hull.
+ * An arm's launcher tips about its elbow (`pivot`), the box and the tubes' mouths with it.
  */
 export const BOXES: Record<PartName, { at: Vec3; half: Vec3; pivot?: Vec3 }> = {
-  armL: { at: [1.6, 2.75, 0.2], half: [0.42, 0.5, 1.4], pivot: [1.45, 3.1, -0.35] },
-  armR: { at: [-1.6, 2.75, 0.2], half: [0.42, 0.5, 1.4], pivot: [-1.45, 3.1, -0.35] },
-  head: { at: [0, 3.68, 0.45], half: [0.5, 0.6, 0.58] },
+  armL: { at: [1.6, 2.75 + RISE, 0.2], half: [0.42, 0.5, 1.4], pivot: [1.45, 3.1 + RISE, -0.35] },
+  armR: { at: [-1.6, 2.75 + RISE, 0.2], half: [0.42, 0.5, 1.4], pivot: [-1.45, 3.1 + RISE, -0.35] },
+  head: { at: [0, 3.68 + RISE, 0.45], half: [0.5, 0.6, 0.58] },
 };
 /** The middle of an arm's four tubes at their mouths (as the left arm's, level), and how far each is from that middle. */
-export const MUZZLE: Vec3 = [1.62, 2.73, 1.55], TUBES = 0.1;
+export const MUZZLE: Vec3 = [1.62, 2.73 + RISE, 1.55], TUBES = 0.1;
 /** How far a wreck's top sinks (m). */
 export const SLUMP = 1.2;
 /** How far its launchers tip down and up (rad). */

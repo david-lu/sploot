@@ -2,10 +2,12 @@
  * The mech drawn: the Mechanized Sentinel, remeshed and cut into rigid pieces at its joints by scripts/retopo.py and
  * scripts/bake-mech.py (public/characters/mech.glb), and posed here piece by piece.
  *
- * It walks on its own legs. Each is a walker's: a thigh forward and down to a knee in front, a short link level
- * back to a second knee, and a shin down from there. The link is kept level, so the ankle is solved as two
- * lengths from a hip that sits the link's length further back. A foot is planted for six tenths of a stride and
- * swung through for the rest, and the hull rides over them.
+ * It walks on its own legs. Each is a walker's: a thigh forward and down to a knee in front, a short link back
+ * to a second knee, and a shin down from there. The model crouches on them, the link level and the three folded
+ * close enough to run into each other and into the hull as soon as they move. Here it stands RISE taller: the
+ * link is tipped down toward the back (TILT) and held at that, which opens the fold, and the ankle is solved as
+ * two lengths from a hip that sits the link's length away. A foot is planted for six tenths of a stride and swung
+ * through for the rest, and the hull rides over them.
  *
  * It turns on its feet. A planted foot stays where it was put while the mech comes about over it, the leg
  * splaying and the foot turning under the shin to hold its place. Once a foot is far enough off where it belongs
@@ -21,16 +23,20 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { SOLDIER_LAYER } from './actorShadows';
 import { charcoalMaterial } from './charcoal';
-import { ARMS, BOXES, PARTS, PART_HP, SLUMP, STAGGER, STOMP, armoured, partCentre, type Mech, type Mechs, type PartName } from './mech';
+import { ARMS, BOXES, PARTS, PART_HP, RISE, SLUMP, STAGGER, STOMP, armoured, partCentre, type Mech, type Mechs, type PartName } from './mech';
 import { blocked } from './npcs';
 import type { World } from './world';
 
 const { smoothstep, lerp, clamp } = THREE.MathUtils;
 /**
- * Metres to a full stride (both feet), the share of it a foot is planted for, how far the hips drop to walk, and
- * how far behind the hips the middle of a stride falls: under the middle of the hull, which sits back over its legs.
+ * Metres to a full stride (both feet), the share of it a foot is planted for, how far the hips drop to walk and
+ * how far they bob at each footfall, and how far behind the hips the middle of a stride falls: under the middle of
+ * the hull, which sits back over its legs. (The drop is what lets the leading foot reach its mark: at this stride
+ * the leg is all but straight as it lands.)
  */
-const STRIDE = 2.2, PLANTED = 0.6, CROUCH = 0.3, UNDER = -0.3, REACH = 420;
+const STRIDE = 2.2, PLANTED = 0.6, CROUCH = 0.1, BOB = 0.04, UNDER = -0.3, REACH = 420;
+/** How far the link between a leg's two knees is tipped down toward the back (rad). Level, as modelled, the leg can't straighten. */
+const TILT = 0.48;
 /** Turning on the spot: how far (rad) a foot is left behind before it's picked up, how long the step takes (s) and how high it goes (m). */
 const TURN_SLACK = 0.17, TURN_STEP = 0.42, TURN_LIFT = 0.3;
 /** How much brighter than its texture it's painted: the model is black, and has to read against a roof. */
@@ -115,19 +121,20 @@ export class MechsView {
   /**
    * Put an ankle where it's wanted: `ahead` of the hip, `down` from it and `out` to the mech's left of where it
    * hangs. The leg swings out sideways from the hip as far as that takes, and in its own plane the two lengths are
-   * solved from the hip (less the link, which stays level) with the front knee forwards. The foot is turned back
-   * level and to `yaw` off the mech's heading, plus `toe` to tip it.
+   * solved from the hip (less the link, which is held `tilt` down toward the back) with the front knee forwards.
+   * The foot is turned back level and to `yaw` off the mech's heading, plus `toe` to tip it.
    */
-  private pose(leg: Leg, ahead: number, down: number, out: number, yaw: number, toe: number) {
-    const f = this.frame!;
-    const splay = Math.atan2(out, down), z = ahead - f.link[1], y = Math.hypot(down, out) + f.link[0];
+  private pose(leg: Leg, ahead: number, down: number, out: number, yaw: number, toe: number, tilt: number) {
+    const f = this.frame!, ct = Math.cos(tilt), st = Math.sin(tilt);
+    const linkDown = f.link[0] * ct + f.link[1] * st, linkAhead = f.link[1] * ct - f.link[0] * st;
+    const splay = Math.atan2(out, down), z = ahead - linkAhead, y = Math.hypot(down, out) + linkDown;
     const d = clamp(Math.hypot(z, y), Math.abs(f.thigh - f.shin) + 0.02, f.thigh + f.shin - 0.005);
     const to = Math.atan2(z, y), bend = Math.acos(clamp((f.thigh * f.thigh + d * d - f.shin * f.shin) / (2 * f.thigh * d), -1, 1));
     const upper = to + bend;
     const lower = Math.atan2(d * Math.sin(to) - f.thigh * Math.sin(upper), d * Math.cos(to) - f.thigh * Math.cos(upper));
     leg.thigh.rotation.set(-(upper - f.upper), 0, splay);
-    leg.link.rotation.x = upper - f.upper;
-    leg.shin.rotation.x = -(lower - f.lower);
+    leg.link.rotation.x = upper - f.upper - tilt;
+    leg.shin.rotation.x = tilt - (lower - f.lower);
     leg.foot.quaternion.setFromAxisAngle(X, lower - f.lower).multiply(Q1.setFromAxisAngle(Z, -splay)).multiply(Q2.setFromAxisAngle(Y, yaw)).multiply(Q1.setFromAxisAngle(X, toe));
   }
 
@@ -175,12 +182,14 @@ export class MechsView {
     const breath = Math.sin(this.clock * 1.3) * (1 - rig.slump), still = 1 - rig.moving;
     // A foot in the air as it turns: the hips dip and roll off it.
     const lifted = rig.legs.find(leg => leg.step !== null), air = lifted ? Math.sin(Math.PI * lifted.step!) * still : 0;
-    // The hips: down a little to stand, more to walk, a bob with each footfall, and right down as a wreck.
-    const bob = 0.07 * Math.abs(Math.sin(turn)) * rig.moving;
-    const sink = lerp(Math.max(0.08, CROUCH * Math.max(rig.moving, 0.6 * stomp)) + 0.05 * air, SLUMP * 0.75, rig.slump) + bob - 0.012 * breath;
+    // The hips: RISE over where they were modelled to stand, down a little to walk or to bring a foot up, a bob
+    // with each footfall, and right down as a wreck, on legs folded as they were made.
+    const bob = BOB * Math.abs(Math.sin(turn)) * rig.moving;
+    const sink = lerp(CROUCH * Math.max(rig.moving, 2 * stomp) + 0.05 * air, SLUMP * 0.75 + RISE, rig.slump) + bob - 0.012 * breath;
+    const hip = f.hip + RISE - sink, tilt = TILT * (1 - rig.slump);
     rig.root.position.set(m.pos[0], m.pos[1], m.pos[2]);
     rig.root.rotation.set(0, m.yaw, 0);
-    rig.pelvis.position.y = f.hip - sink;
+    rig.pelvis.position.y = hip;
     rig.pelvis.rotation.set(0.05 * rig.moving + 0.12 * rig.slump, 0, 0.025 * Math.sin(turn) * rig.moving + (lifted ? -lifted.side * 0.03 * air : 0));
     rig.legs.forEach((leg, i) => {
       const p = (phase + i * 0.5) % 1, swing = clamp((p - PLANTED) / (1 - PLANTED), 0, 1), walk = rig.moving;
@@ -200,10 +209,10 @@ export class MechsView {
       off *= still;
       const s = Math.sin(off), c = Math.cos(off), x = leg.side * f.out;
       // (The pelvis is tipped forward a little; take that back out of the legs so the feet stay under it.)
-      this.pose(leg, -x * s + ahead * c, f.hip - sink - f.ankle - lift, x * c + ahead * s - x, off, toe);
+      this.pose(leg, -x * s + ahead * c, hip - f.ankle - lift, x * c + ahead * s - x, off, toe, tilt);
       leg.thigh.rotation.x -= rig.pelvis.rotation.x;
     });
-    rig.hull.position.set(0, f.waist - sink - 0.25 * rig.slump, 0.3 * rig.slump + 0.06 * rig.moving);
+    rig.hull.position.set(0, f.waist + RISE - sink - 0.25 * rig.slump, 0.3 * rig.slump + 0.06 * rig.moving);
     rig.hull.rotation.set(
       0.12 * reel + 0.34 * rig.slump - 0.1 * stomp + 0.04 * rig.moving + 0.012 * breath + 0.02 * air,
       m.aim - m.yaw,

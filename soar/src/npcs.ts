@@ -300,6 +300,8 @@ export interface Gunner {
   leap: { arc: Leap; t: number } | null;
   /** Seconds left absorbing a landing, of how many. */
   land: number; landFor: number;
+  /** Turning on the spot to face the way it's about to go: seconds left, of how many, from which facing (rad), and when (s) the last such turn ended. */
+  turn: number; turnFor: number; turnFrom: number; turned: number;
   /** Down off its roof with no way back up: it guards where it is. */
   stranded: boolean;
   /** The speed it'll pick up again once it has a route. */
@@ -321,6 +323,23 @@ export interface Gunner {
 /** A retreat reverses the stride and keeps the soldier facing the player. */
 export const backingUp = (g: Gunner) => g.sees && g.speed === BACK_OFF;
 export const facingYaw = (g: Gunner) => g.yaw + (backingUp(g) ? Math.PI : 0);
+/**
+ * A soldier faces the way it goes. Setting off, or doubling back, somewhere ABOUT_FACE (rad) or more off the way it
+ * faces, it first turns there on the spot, which takes TURN_TIME[0] seconds and TURN_TIME[1] more per radian (and
+ * TURN_CALM times as long at a walk). Anything less its stride carries round as it goes. It doesn't
+ * turn so for a step round a crewmate or along a wall, nor twice within TURN_REST seconds. (Sent somewhere else while
+ * it turns, it turns on from where it had got to.)
+ */
+export const ABOUT_FACE = 1, TURN_TIME = [0.24, 0.13], TURN_CALM = 1.4, TURN_REST = 0.5;
+/** How fast it's walking (m/s): its speed, but nothing while it turns to face the way it means to go. */
+export const striding = (g: Gunner) => g.turn > 0 ? 0 : g.speed;
+/** Where it faces, part-way through such a turn (the turn eased in and out) and otherwise. */
+export function turningYaw(g: Gunner) {
+  const to = facingYaw(g);
+  if (g.turn <= 0) return to;
+  const u = 1 - g.turn / g.turnFor, by = to - g.turnFrom;
+  return to - Math.atan2(Math.sin(by), Math.cos(by)) * (1 - u * u * (3 - 2 * u));
+}
 
 /** A quiet approach within 60° of a roof guard's back escapes its first look.
  * A guard that has already recognised her keeps tracking her. */
@@ -379,7 +398,7 @@ function atStart(start: GunnerStart): Gunner {
     ...start, pos: [x, y, z], roofStart: start.pos, offset: [...start.offset], missile: null, jet: null, jetReady: 0,
     detection: 0, hostile: false, aim: 0, sees: false, at: [x, y + MUZZLE, z + 1], since: 99,
     goal: null, speed: 0, lastSeen: null, burst: 0, gap: 0, meant: false, swing: null, rest: 0,
-    mind: 'patrol', path: null, plan: null, planned: -9, leap: null, land: 0, landFor: 0, stranded: false, pace: 0,
+    mind: 'patrol', path: null, plan: null, planned: -9, leap: null, land: 0, landFor: 0, turn: 0, turnFor: 0, turnFrom: 0, turned: -9, stranded: false, pace: 0,
     hp: GUNNER_HP, lastHit: undefined, reel: 0, down: 0, launch: 0, blow: 'punch', knockback: null, pinned: false,
   };
 }
@@ -445,6 +464,8 @@ export class Gunners {
   /** When (s, this.clock) each not yet on top of its building is next tried. */
   private retry = new WeakMap<Gunner, number>();
   private clock = 0;
+  /** This step, the soldier being moved stepped round something in its way, off the line it means to take. */
+  private aside = false;
   /** Where they can walk and leap. Made on the first step, from whatever is solid by then. */
   nav: NavGrid | null = null;
   private navFor: unknown;
@@ -733,6 +754,7 @@ export class Gunners {
         if (crew.some(o => o !== g && !o.jet && !o.down && this.grounded(o) && Math.hypot(o.pos[0] - x, o.pos[2] - z) < PERSONAL_SPACE)) continue;
         if (!this.clearStep(g, solid, vx, vz)) continue;
         seen.side = side;
+        this.aside = true;
         g.pos = [x, g.pos[1], z];
         g.yaw = Math.atan2(vx, vz);
         return true;
@@ -879,6 +901,7 @@ export class Gunners {
           Math.hypot(end[0] - g.pos[0], end[2] - g.pos[2]) < 3) { this.arrive(g); return; }
       // Round it the shorter way, if there's floor that side. Otherwise wait for it to move.
       const side = ox * uz - oz * ux >= 0 ? 1 : -1;
+      this.aside = true;
       for (const turn of [side, -side]) {
         const vx = -turn * oz / d, vz = turn * ox / d;
         if (nav.at(g.pos[0] + vx * go, g.pos[1], g.pos[2] + vz * go, undefined, undefined, false) < 0) continue;
@@ -908,6 +931,30 @@ export class Gunners {
     } else g.path = null;
   }
 
+  /**
+   * A step of its business on foot: but turned to face the way it's going before it goes (see ABOUT_FACE). While
+   * it turns its mind goes on as ever, and its feet stay where they are.
+   */
+  private afoot(g: Gunner, target: Target, dt: number) {
+    const was = g.pos, faced = facingYaw(g), body = turningYaw(g), turning = g.turn > 0;
+    this.aside = false;
+    this.moveOnRoof(g, target, dt);
+    if (turning) {
+      g.turn = Math.max(0, g.turn - dt);
+      if (!g.turn) g.turned = this.clock;
+    }
+    if (g.jet || g.leap || !g.speed || (g.pos[0] === was[0] && g.pos[2] === was[2])) return;
+    const between = (a: number, b: number) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+    const to = facingYaw(g);
+    // (A step round a crewmate or along a wall isn't a new way to go: no stopping to turn for those.)
+    if (!this.aside && between(to, faced) >= ABOUT_FACE && (turning || this.clock - g.turned >= TURN_REST)) {
+      g.turn = g.turnFor = (TURN_TIME[0] + TURN_TIME[1] * between(to, body)) * (g.speed > WALK ? 1 : TURN_CALM);
+      g.turnFrom = body;
+    }
+    // (The step is taken back: it goes when it's round.)
+    if (g.turn > 0) g.pos = was;
+  }
+
   /** A step toward its place, passing round a crewmate if their paths cross. */
   private move(g: Gunner, crew: Gunner[], dt: number) {
     if (g.leap || g.land > 0) return;
@@ -929,11 +976,15 @@ export class Gunners {
       if (Math.hypot(other.pos[0] - x, other.pos[2] - z) >= Math.min(d, PERSONAL_SPACE)) continue;
       // Take the shorter way round, staying on the roof at a corner.
       const side = ox * uz - oz * ux >= 0 ? 1 : -1;
+      this.aside = true;
       ux = -side * oz / d; uz = side * ox / d;
       [x, z] = this.onRoof(g, g.pos[0] + ux * go, g.pos[2] + uz * go);
-      if (Math.hypot(x - g.pos[0], z - g.pos[2]) < go * 0.99) {
+      // (At the roof's edge the step round can come out as a step closer after all: then the other way, or none.)
+      const closer = () => Math.hypot(other.pos[0] - x, other.pos[2] - z) < Math.min(d, PERSONAL_SPACE) - 1e-9;
+      if (Math.hypot(x - g.pos[0], z - g.pos[2]) < go * 0.99 || closer()) {
         ux = -ux; uz = -uz;
         [x, z] = this.onRoof(g, g.pos[0] + ux * go, g.pos[2] + uz * go);
+        if (closer()) return;
       }
       break;
     }
@@ -1501,8 +1552,8 @@ export class Gunners {
       this.alert = { seen: caller.lastSeen!, from: caller.pos, crew: caller.block, since: fresh ? this.clock : this.alert!.since, at: this.clock };
     }
     for (const g of ready) {
-      if (!g.jet) this.moveOnRoof(g, target, dt);
-      if (g.jet) this.fly(g, g.jet, dt);
+      if (!g.jet) this.afoot(g, target, dt);
+      if (g.jet) { g.turn = 0; this.fly(g, g.jet, dt); }
       // (A blow in progress is all it does. A blade has nothing else.)
       if (g.swing !== null || g.kind === 'blade') { this.slash(g, target, fair, dt); g.aim = 0; continue; }
       if (!fair) continue;

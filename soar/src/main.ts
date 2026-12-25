@@ -2720,7 +2720,7 @@ export function play() {
 }
 
 // For poking at in the console.
-Object.assign(window, { soar: { gpuFailure, picture, flyer, world, camera, cam, fey, view, gunners, mechs, gunnerBodies, effects, renderer, where, goTo, showNav, get noclip() { return flyer.noclip; }, set noclip(on: boolean) { setNoclip(on); }, get timeScale() { return timeScale.value; }, set timeScale(v: number) { timeScale.value = v; } } });
+Object.assign(window, { soar: { gpuFailure, picture, flyer, world, camera, cam, fey, view, gunners, mechs, gunnerBodies, mechsView, effects, renderer, where, goTo, showNav, get noclip() { return flyer.noclip; }, set noclip(on: boolean) { setNoclip(on); }, get timeScale() { return timeScale.value; }, set timeScale(v: number) { timeScale.value = v; } } });
 
 // --- The animation's state, as monet shows its pose blend, for watching the mechanics.
 const animEl = $('anim');

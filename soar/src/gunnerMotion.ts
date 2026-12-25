@@ -4,7 +4,7 @@
 import { Bone, Euler, Group, MathUtils, Matrix4, Mesh, Quaternion, Vector3 } from 'three';
 import { JET_SPEED } from './jetpack';
 import { LEAP_WINDUP } from './nav';
-import { BURST_GAP, DOWN, MUZZLE, REEL, RUN, backingUp, facingYaw, meleeOf, reloadTime, type Gunner } from './npcs';
+import { BURST_GAP, DOWN, MUZZLE, REEL, RUN, backingUp, facingYaw, meleeOf, reloadTime, striding, type Gunner } from './npcs';
 
 const { clamp, lerp, smoothstep } = MathUtils;
 const { sin, cos, PI } = Math;
@@ -21,10 +21,15 @@ class Joint {
   readonly p = new Vector3();
   readonly q = new Quaternion();
   readonly offset: Vector3;
+  /** As the body was modelled: which way this bone was turned, in the body's own frame, and how far it was tipped forward (rad). The skin is undisturbed when it's back there. */
+  readonly made: Quaternion;
+  readonly rest: number;
   constructor(readonly bone: Bone, readonly parent: Joint | undefined, scale: number) {
     this.offset = bone.position.clone().multiplyScalar(scale);
     this.q.copy(bone.quaternion);
     if (parent) this.q.premultiply(parent.q);
+    this.made = this.q.clone();
+    this.rest = axes.setFromQuaternion(this.q, 'YXZ').x;
   }
 
   place() {
@@ -39,6 +44,11 @@ class Joint {
   turn(pitch: number, yaw = 0, roll = 0) {
     this.place();
     this.orient(rotation(pitch, yaw, roll));
+  }
+
+  /** Tip it `pitch` further forward than it was modelled (or, lying down, to `lying` outright), and turn and bank it. */
+  bend(pitch: number, yaw = 0, roll = 0, lying = 0, down = 0) {
+    this.turn(lerp(this.rest + pitch, lying, down), yaw, roll);
   }
 }
 
@@ -118,13 +128,25 @@ const ANKLE = 0.152, ARMOUR = 0.02;
  * the hips drop WALK_DROP and the boots come in to WALK_WIDE, a pair of steps covering WALK_STRIDE (m) and at
  * a run RUN_STRIDE; they rise and fall BOUNCE either side of that, lowest as the weight comes onto a boot
  * (a walk) or passes over it (a run: RUN_LATE of a turn later), and at a run they drop RUN_DROP more and each
- * boot lands RUN_UNDER nearer under the body than it leaves. LEAN is how far the hips and the small of the back
- * tip forward at rest (rad), and RUN_LEAN how much further the back goes into a run.
+ * boot lands RUN_UNDER nearer under the body than it leaves. RUN_LEAN is how far the back goes into a run (rad).
  */
 const HIPS = 1.145, STANCE = 0.21, STAGGER = 0.1, TOES = [0.14, -0.22] as const;
 const WALK_DROP = 0.015, WALK_WIDE = 0.14, WALK_STRIDE = 1.42, RUN_STRIDE = 2.8, BOUNCE = 0.025;
 const RUN_DROP = 0.025, RUN_LATE = 1.2, RUN_UNDER = 0.12;
-const LEAN = 0.07, RUN_LEAN = 0.28;
+const RUN_LEAN = 0.28;
+/**
+ * How it carries itself: how far each part of the back is tipped forward (rad) from the way the body was modelled,
+ * which is standing straight. A little, and more the higher up, with the helmet level on top: a soldier on its
+ * feet with a weapon in front of it, not at attention. (These were once whole angles, set for a machine that
+ * stood hunched: on this body they tucked the hips under, rounded the back and pushed the neck out ahead.)
+ */
+const POSTURE = { hips: 0.01, low: 0.02, mid: 0.035, chest: 0.05, neck: 0.035, head: 0 };
+/**
+ * The collar bones, from where they were modelled: how far each shoulder is brought forward and up (as a share of
+ * the bone's length) with the weapon carried, and how much more, or less, with it raised. The left reaches for
+ * the fore-end. The right stays back behind the stock.
+ */
+const COLLAR = { l: { ahead: 0.16, up: 0.02, aimAhead: 0.2, aimUp: 0.06 }, r: { ahead: 0.1, up: 0.02, aimAhead: -0.07, aimUp: 0.05 } };
 
 /**
  * A standing turn. Anything past TURN_START (rad) off where the body faces is a turn made on purpose: the head and
@@ -141,6 +163,8 @@ const SIGHT_GRIP: [number, number, number] = [-0.1, 0.085, 0.2], SIGHT_YAW = 0, 
 
 export class GunnerMotion {
   private rig: Rig = {};
+  /** Each collar bone as modelled, in the chest's frame: the way it runs, and how it's turned. */
+  private collars!: Record<Side, { along: Vector3; turned: Quaternion }>;
   private wrist: Quaternion;
   private fingers: { bone: Bone; flat: Quaternion; closed: Quaternion; left: boolean }[] = [];
   private clock = 0;
@@ -178,6 +202,12 @@ export class GunnerMotion {
         this.fingers.push({ bone, left, flat, closed: flat.clone().multiply(rotation(bend)) });
       }
     }
+    const chest = this.rig.spine_03.made.clone().invert();
+    const collar = (side: Side) => {
+      const turned = chest.clone().multiply(this.rig['clavicle_' + side].made);
+      return { along: new Vector3(0, 1, 0).applyQuaternion(turned), turned };
+    };
+    this.collars = { l: collar('l'), r: collar('r') };
   }
 
   /** Ease the empty hands out of their grip after the physics handoff. Straighten
@@ -211,7 +241,7 @@ export class GunnerMotion {
   /** Turn in place by lifting one foot at a time. The planted foot keeps its world
    * bearing until the hips have swung far enough to need a new point of support. */
   private pivotFeet(g: Gunner, dt: number) {
-    if (g.jet || g.speed || g.down || g.reel > 0) {
+    if (g.jet || striding(g) || g.down || g.reel > 0) {
       this.planted.l = this.planted.r = this.yaw;
       this.pivot = null;
       return;
@@ -251,23 +281,25 @@ export class GunnerMotion {
     this.clock += dt;
     const follow = 1 - Math.exp(-12 * dt);
     const turn = angle(facingYaw(g) - this.yaw);
-    if (g.speed || g.jet || g.down || g.reel > 0) {
+    if (striding(g) || g.jet || g.down || g.reel > 0) {
       // On the move the stride carries it round.
-      const maxTurn = (g.speed ? 10 : 6) * dt;
+      const maxTurn = (striding(g) ? 10 : 6) * dt;
       this.yaw += clamp(turn * follow, -maxTurn, maxTurn);
       this.swing = null;
     } else {
-      if (!this.swing && Math.abs(turn) > TURN_START) {
+      // (Wherever she goes meanwhile, a turn ends on her. But sent off a new way altogether, it's a new turn from here.)
+      const aside = this.swing ? angle(facingYaw(g) - (this.swing.from + this.swing.by)) : 0;
+      if (this.swing && Math.abs(aside) <= TURN_START) this.swing.by += aside;
+      else if (this.swing || Math.abs(turn) > TURN_START) {
         const hurry = g.sees || g.hostile ? 1 : 1.5;
-        this.swing = { from: this.yaw, by: turn, time: 0, span: hurry * lerp(TURN_SHORT, TURN_LONG, Math.abs(turn) / PI) };
+        // (Turning to face the way it's about to go, it's round when the sim lets it go.)
+        this.swing = { from: this.yaw, by: turn, time: 0, span: g.turn > 0 ? Math.max(0.18, g.turn) : hurry * lerp(TURN_SHORT, TURN_LONG, Math.abs(turn) / PI) };
         // The foot on the side it's turning to goes first: out toward the new heading, for the hips to follow.
         const side = turn > 0 ? 'l' : 'r';
         if (!this.pivot && this.stopTime >= 0.32) this.pivot = { side, from: this.planted[side], to: this.yaw + clamp(turn, -TURN_REACH, TURN_REACH), time: 0 };
       }
       const swing = this.swing;
       if (swing) {
-        // (Wherever she goes meanwhile, it ends on her.)
-        swing.by += angle(facingYaw(g) - (swing.from + swing.by));
         swing.time = Math.min(1, swing.time + dt / swing.span);
         // The hips wait a moment for the head and the first foot, then come round and settle.
         const u = smoothstep(swing.time, 0.1, 1);
@@ -276,7 +308,7 @@ export class GunnerMotion {
       } else this.yaw += clamp(turn * (1 - Math.exp(-7 * dt)), -3 * dt, 3 * dt);
     }
     this.lead += (clamp(angle(facingYaw(g) - this.yaw), -0.72, 0.72) - this.lead) * (1 - Math.exp(-18 * dt));
-    if (g.speed) {
+    if (striding(g)) {
       this.stopTime = 0;
       this.stopYaw = this.yaw;
     } else if (g.down || g.reel > 0) {
@@ -317,14 +349,14 @@ export class GunnerMotion {
 
     // Stride is the distance between two contacts of the same boot. A retreat has a
     // shorter, wider step and keeps the body low. The clock always runs forwards.
-    this.moving += ((g.speed > 0 ? 1 : 0) - this.moving) * follow;
-    this.running += ((g.speed >= RUN ? 1 : 0) - this.running) * follow;
-    this.reverse += ((backingUp(g) ? 1 : 0) - this.reverse) * follow;
+    this.moving += ((striding(g) > 0 ? 1 : 0) - this.moving) * follow;
+    this.running += ((striding(g) >= RUN ? 1 : 0) - this.running) * follow;
+    this.reverse += ((backingUp(g) && striding(g) ? 1 : 0) - this.reverse) * follow;
     const { moving, running, reverse, clock, attention } = this;
     const stride = WALK_STRIDE + (RUN_STRIDE - WALK_STRIDE) * running - 0.12 * reverse;
     // The simulation steps at 120 Hz. Use its displacement so a planted foot stays
     // still even on render frames that straddle an extra step. Exclude knockback.
-    if (g.speed && dt > 0) this.phase = (this.phase + Math.min(travel, (dt + 1 / 120) * RUN) / stride) % 1;
+    if (striding(g) && dt > 0) this.phase = (this.phase + Math.min(travel, (dt + 1 / 120) * RUN) / stride) % 1;
     const cycle = TAU * this.phase;
     const weight = sin(cycle - 0.18) * moving;
     const drive = cos(cycle - 0.32) * moving * (1 - 2 * reverse);
@@ -371,7 +403,7 @@ export class GunnerMotion {
     hips.p.set((0.032 * shift * idle + 0.055 * weight - 0.13 * twist) * upright,
       lerp(height, pose[1] + ARMOUR, down), lerp(-0.055 - 0.045 * brace - 0.06 * catchStep, pose[2], down));
     const pelvisYaw = (-0.1 - 0.13 * aim - 0.16 * drive + 0.28 * twist) * upright;
-    hips.orient(rotation(lerp(LEAN + brace - 0.085 * hit, pose[3], down), pelvisYaw, -0.04 * weight * upright));
+    hips.orient(rotation(lerp(hips.rest + POSTURE.hips + brace - 0.085 * hit, pose[3], down), pelvisYaw, -0.04 * weight * upright));
     hips.bone.position.copy(hips.p).applyQuaternion(hips.parent!.q.clone().invert()).divideScalar(this.scale);
     // Lean into travel. Fold the boots after lift-off and extend them
     // again over the last metre before touching down.
@@ -387,15 +419,16 @@ export class GunnerMotion {
     const yaw = -0.13 - 0.42 * aim + 0.16 * drive + 0.2 * scan + 0.45 * lead + twist + 0.2 * reload - (blade ? 0.5 : 0.75) * raise + (blade ? 0.45 : 0.5) * chop;
     const bank = (0.04 * weight - 0.12 * lead + 0.33 * twist + 0.06 * reload - 0.3 * across) * upright;
     const { spine_01, spine_02, spine_03, neck_01, Head } = this.rig;
-    spine_01.turn(lerp(LEAN + 0.42 * lean, pose[4], down), lerp(pelvisYaw, yaw * upright, 0.38), 0.3 * bank);
-    spine_02.turn(lerp(0.008 + 0.78 * lean, pose[5], down), lerp(pelvisYaw, yaw * upright, 0.72), 0.72 * bank);
-    spine_03.turn(lerp(0.075 + lean + 0.018 * settle, pose[6], down), yaw * upright, bank);
+    spine_01.bend(POSTURE.low + 0.42 * lean, lerp(pelvisYaw, yaw * upright, 0.38), 0.3 * bank, pose[4], down);
+    spine_02.bend(POSTURE.mid + 0.78 * lean, lerp(pelvisYaw, yaw * upright, 0.72), 0.72 * bank, pose[5], down);
+    spine_03.bend(POSTURE.chest + lean + 0.018 * settle, yaw * upright, bank, pose[6], down);
     const gaze = (scan + 0.9 * lead - 0.2 * reload + 0.38 * twist) * upright - 0.19 * down;
-    const nod = 0.045 + 0.055 * idle * sin(clock * 1.4) + 0.17 * reload - look - 0.64 * hit + 0.24 * catchStep;
-    neck_01.turn(lerp(0.35 + 0.5 * lean + 0.38 * nod, pose[6] - 0.04, down), gaze * 0.64, 0.6 * bank);
+    const nod = 0.03 * idle * sin(clock * 1.4) + 0.17 * reload - look - 0.64 * hit + 0.24 * catchStep;
+    // The neck goes half the way with the chest and half with the head, so neither shows as a kink in it.
+    neck_01.bend(POSTURE.neck + 0.5 * lean + 0.4 * nod, gaze * 0.5, 0.6 * bank, pose[6] - 0.04, down);
     // (Sighting, the head goes down and over onto the stock, the visor behind the scope.)
     const sight = marksman ? aim : 0;
-    Head.turn(lerp(nod + SIGHT_NOD * sight, pose[7], down), gaze, 0.24 * bank - 0.065 * scan * upright + SIGHT_TILT * sight);
+    Head.bend(POSTURE.head + nod + SIGHT_NOD * sight, gaze, 0.24 * bank - 0.065 * scan * upright + SIGHT_TILT * sight, pose[7], down);
     this.arms({ heavy, aim, sight, look, kick, reload: reload * upright, release: release * upright, load,
       hit, catchStep, down, remaining: g.down, blade, raise: raise * upright, chop: chop * upright });
   }
@@ -553,12 +586,12 @@ export class GunnerMotion {
     }
     for (const side of sides) {
       const l = side === 'l', sign = l ? 1 : -1;
-      const collar = rig['clavicle_' + side];
-      // Swing each collar forward from its socket as the arms come across.
-      const forward = l ? 0.46 + 0.38 * aim : 0.31 - 0.14 * aim;
-      const clavicle = new Vector3(sign, -0.18 + 0.105 * aim, forward).normalize();
+      const collar = rig['clavicle_' + side], { along, turned } = this.collars[side], c = COLLAR[side];
+      // Bring each shoulder forward and up a little from where it was modelled as the arms come across: swung
+      // from that, so the collar keeps the twist it was made with (the skin over the shoulder is hung on it).
+      const to = new Vector3(along.x, along.y + c.up + c.aimUp * aim, along.z + c.ahead + c.aimAhead * aim).normalize();
       collar.place();
-      collar.orient(new Quaternion().setFromUnitVectors(new Vector3(0, 1, 0), clavicle).premultiply(chest.q));
+      collar.orient(new Quaternion().setFromUnitVectors(along, to).multiply(turned).premultiply(chest.q));
       const elbow = new Vector3(sign * (0.5 + 0.2 * carry + 0.32 * hit),
         -0.86 - 0.21 * aim, -0.68 * carry - 0.16 + 0.14 * down).applyQuaternion(chest.q);
       if (l && open) elbow.lerp(new Vector3(0.07, -1, -0.12).applyQuaternion(chest.q), open);

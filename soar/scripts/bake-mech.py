@@ -24,7 +24,7 @@ back from there to a second knee behind, and the shin comes down from that. The 
 swings, which is what mechView.ts solves for.
 
 The cut planes and joints below were read off the model at the game's size. BOXES in mech.ts has the arms and the
-head where this puts them.
+head where this puts them, lifted by its RISE: the game stands the mech taller than it's modelled here.
 """
 import bpy, bmesh, sys, math
 import numpy as np
@@ -43,6 +43,8 @@ JOINT = {
     'hip': Vector((0.9, 2.25, 0.0)), 'knee': Vector((1.0, 1.62, 0.39)), 'back': Vector((1.02, 1.57, -0.29)), 'ankle': Vector((1.15, 0.46, -0.10)),
     'shoulder': Vector((1.08, 3.69, -0.3)), 'elbow': Vector((1.45, 3.1, -0.35)),
 }
+# A loose shell smaller than this (m2) and thinner than this (m) is a slice a cut left on the wrong side, and is dropped.
+SCRAP_AREA, SCRAP_THIN = 0.4, 0.16
 # The middle of a launcher's four barrels at their mouths, and the lamp in its head.
 MUZZLE, LAMP = Vector((1.62, 2.73, 1.55)), (0.0, 3.45)
 
@@ -101,6 +103,7 @@ class Part:
         self.name, self.origin, self.parent, self.material = name, Vector(origin), parent, material
         self.bm = bmesh.new()
         self.uv = self.bm.loops.layers.uv.new('UVMap')
+        self.added = self.bm.faces.layers.int.new('added')
         parts.append(self)
 
     def take(self, tmp, paint=None, smooth=None):
@@ -115,6 +118,7 @@ class Part:
             try: face = self.bm.faces.new([made[v] for v in f.verts])
             except ValueError: continue
             face.smooth = f.smooth if smooth is None else smooth
+            face[self.added] = 1 if paint else 0
             for a, b in zip(face.loops, f.loops): a[self.uv].uv = SWATCH[paint] if paint else b[layer].uv
         tmp.free()
 
@@ -164,7 +168,10 @@ class Part:
     def build(self):
         mesh = bpy.data.meshes.new(self.name)
         bmesh.ops.remove_doubles(self.bm, verts=self.bm.verts[:], dist=1e-5)
-        # Scraps a cut left hanging in the air (the end of a cable that belonged to the piece next door).
+        # Scraps a cut left hanging in the air: the end of a cable that belonged to the piece next door, or a thin
+        # slice off the bottom of its armour (the rim of a knee's disc, below the plane the shin is cut at). Left
+        # in, a slice stays behind when its own piece moves and floats beside the joint. A scrap is a loose shell
+        # of the model that's tiny, or small and no thicker than a slice. (Its antennae are neither. What's added here stays.)
         seen, scraps = set(), []
         for f in self.bm.faces:
             if f in seen: continue
@@ -174,7 +181,11 @@ class Part:
                 for e in g.edges:
                     for h in e.link_faces:
                         if h not in seen: seen.add(h); stack.append(h)
-            if sum(g.calc_area() for g in shell) < 0.02: scraps += shell
+            if any(g[self.added] for g in shell): continue
+            area = sum(g.calc_area() for g in shell)
+            co = np.array([v.co[:] for g in shell for v in g.verts])
+            if area < 0.02 or (area < SCRAP_AREA and (co.max(0) - co.min(0)).min() < SCRAP_THIN):
+                scraps += shell; print('BAKE scrap off', self.name, 'area', round(area, 3), 'size', (co.max(0) - co.min(0)).round(2))
         if scraps: bmesh.ops.delete(self.bm, geom=scraps, context='FACES')
         self.bm.to_mesh(mesh); self.bm.free()
         mesh.materials.append(materials[self.material])
