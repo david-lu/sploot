@@ -73,7 +73,8 @@ import { makeWorld, type Block, type Vec3 } from './world';
 import { galleryCast, galleryWorld, hub, slabMesh, slabs, stations, START, type Slab } from './gallery';
 
 const query = new URLSearchParams(location.search);
-const debug = debugEnabled(query);
+// Settings → Debug mode switches it too (setDebug), keeping the URL in step.
+let debug = debugEnabled(query);
 document.documentElement.classList.toggle('debug', debug);
 // (The rogues' gallery: the same game on a platform with a different kind of enemy on each side. See gallery.ts.)
 const gallery = query.has('gallery') ? stations() : null, cast = gallery && galleryCast(gallery);
@@ -1257,6 +1258,20 @@ function applyOptions() {
   try { if (!nativeRun) localStorage.setItem('soar.options', JSON.stringify(options)); } catch { /* (not kept, then) */ }
 }
 const panel = new Panel(debug);
+/** Debug mode on or off while playing: the sidebar, readouts and debug drawing,
+ * and ?debug in the address bar so a reload keeps it. */
+function setDebug(on: boolean) {
+  if (on === debug) return;
+  debug = on;
+  document.documentElement.classList.toggle('debug', on);
+  if (on) panel.mount();
+  const url = new URL(location.href);
+  if (on) url.searchParams.set('debug', '1');
+  else url.searchParams.delete('debug');
+  history.replaceState(history.state, '', url);
+  applyOptions();
+  syncPause();
+}
 let sharing: ReturnType<typeof sharePanel>;
 let mouseLook: HTMLInputElement;
 {
@@ -1696,7 +1711,7 @@ let mouseLook: HTMLInputElement;
     refreshLook();
     resize();
   };
-  syncPlayerSettings = playerSettings(settings, canvas, options, refreshSettings);
+  syncPlayerSettings = playerSettings(settings, canvas, options, refreshSettings, { get: () => debug, set: setDebug });
   // Sharpness can come from a higher-density screen. applyOptions caps it for this device.
   sharing = sharePanel(panel, options, (key, value) =>
     key === 'sharp' ? value >= 0.25 && value <= 2 : panel.inRange(SKY_KNOBS[key], value),

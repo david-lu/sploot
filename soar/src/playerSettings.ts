@@ -20,7 +20,8 @@ export function adjustSetting(control: Element | null, step: number) {
 
 /** The pause menu edits the same options as the sidebar, including custom
  * looks and temporary previews from shared links. */
-export function playerSettings(dialog: HTMLDialogElement, canvas: HTMLCanvasElement, options: Options & { customHaze: HazeProfile | null }, refresh: () => void) {
+export function playerSettings(dialog: HTMLDialogElement, canvas: HTMLCanvasElement, options: Options & { customHaze: HazeProfile | null }, refresh: () => void,
+  debugMode: { get: () => boolean; set: (on: boolean) => void }) {
   function choices(id: string, names: readonly string[]) {
     const select = dialog.querySelector<HTMLSelectElement>(id)!;
     for (const name of names) select.add(new Option(name, name));
@@ -41,6 +42,7 @@ export function playerSettings(dialog: HTMLDialogElement, canvas: HTMLCanvasElem
   const percent = dialog.querySelector('#volume-percent')!;
   const steering = dialog.querySelector<HTMLInputElement>('#setting-steering')!;
   const shake = dialog.querySelector<HTMLInputElement>('#setting-shake')!;
+  const debug = dialog.querySelector<HTMLInputElement>('#setting-debug')!;
 
   // Preview the percentage while dragging. Apply the renderer settings once on release.
   const showVolume = () => { percent.textContent = volume.value + '%'; };
@@ -58,6 +60,8 @@ export function playerSettings(dialog: HTMLDialogElement, canvas: HTMLCanvasElem
     if (target === volume) options.volume = volume.valueAsNumber / 100;
     if (target === steering) options.steerWithCamera = steering.checked;
     if (target === shake) options.shake = shake.checked;
+    // (Not one of the options: it's the page's mode, kept in the URL.)
+    if (target === debug) { debugMode.set(debug.checked); return; }
     refresh();
   });
 
@@ -72,5 +76,6 @@ export function playerSettings(dialog: HTMLDialogElement, canvas: HTMLCanvasElem
     showVolume();
     steering.checked = options.steerWithCamera;
     shake.checked = options.shake;
+    debug.checked = debugMode.get();
   };
 }
