@@ -2610,19 +2610,33 @@ const COMPOSITE_GLSL = /* glsl */ `
     return clamp(2.94 * (sweep - 0.5) + 2.03 * (tip - 0.5), -1.0, 1.0);
   }
 
-  // Trace the silhouette and overlapping banks. The outer taps only find
-  // the direction of the edge. They never average the cloud into the sky.
+  // At a mixed pixel the resolved depth can jump between banks as we pan.
+  // Fade the bristles when the root falls behind the nearest surface by
+  // several brush widths. The pigment painted before MSAA resolve stays put.
+  float contourWeight(float metres, float nearest) {
+    float offset = (metres - nearest) / (textureScale * edgeBrush.x);
+    return 1.0 - smoothstep(4.0, 40.0, offset);
+  }
+  vec3 contourPoint(vec2 uv, float metres) {
+    vec4 view = ccProjInv * vec4(uv * 2.0 - 1.0, 1.0, 1.0);
+    return ccViewInv[3].xyz + normalize(mat3(ccViewInv) * view.xyz) * metres;
+  }
+
+  // Trace the silhouette and overlapping banks. The outer taps find the
+  // direction and nearest surface without averaging the cloud into the sky.
   void paintFringe(vec2 uv, inout float wash, inout vec4 cl, inout vec4 data, out vec3 overlap) {
     overlap = vec3(0.0);
     float centre = cloudFront(data);
     vec2 radius = edgeWash.y * olRatio * texelSize;
     vec2 inward = vec2(0.0), nearer = vec2(0.0);
+    float nearest = centre;
     for (int k = 0; k < 8; k++) {
       float ang = float(k) * 0.7853982;
       vec2 dir = vec2(cos(ang), sin(ang));
       vec4 tap = texture(tCloudDist, uv + dir * radius);
       inward += dir * tap.a;
       nearer += dir * fringeCoverage(tap, centre);
+      nearest = min(nearest, cloudFront(tap));
     }
     // At a junction, fade the overlap stroke before switching back to
     // the open-sky contour. Avoid flipping between two brush directions.
@@ -2677,13 +2691,20 @@ const COMPOSITE_GLSL = /* glsl */ `
     if (layered) width = mix(min(0.5, 5.0 / edgeWash.y), 1.0, width);
     wash *= washCoverage(wet);
     if (wash <= 0.0 || abs(dist) >= width || front.a <= 0.001) return;
-    // Sample pigment evaluated on the actual surfaces before MSAA resolve.
-    // At a silhouette the mean depth can move hundreds of metres between
-    // frames, so it cannot anchor a world-space brush texture.
-    float bristles = pigmentPressure(paint.x / front.a);
     // Shift the coverage transition within the wash. Leave room for the
     // entire feather on either side so no bristle clips at the width limit.
-    float shift = clamp(0.16 + 0.52 * bristles, -0.58, 0.58);
+    float shift = 0.16 + 0.76 * (paint.x / front.a - 0.5);
+    float detail = contourWeight(metres, nearest) * (1.0 - smoothstep(320.0, 980.0, metres));
+    if (detail > 0.0) {
+      vec3 world = contourPoint(root, metres);
+      float scale = textureScale * edgeBrush.x;
+      float foot = 2.0 * ccProjInv[1][1] * texelSize.y * metres / scale;
+      float lod = log2(max(1.0, foot * float(textureSize(tDabs, 0).x) / 120.0) + edgeBlur(world)
+                       + 1.85 * diffusion(wet, washVariation));
+      float bristles = contourPaint(world / scale, dist * min(1.0, edgeWash.y / 16.0) / scale, lod);
+      shift += 0.52 * bristles * detail;
+    }
+    shift = clamp(shift, -0.58, 0.58);
     float across = dist / width;
     float pressure = wash * smoothstep(0.1, 3.2, span) * front.a * (1.0 - smoothstep(0.58, 1.0, abs(across)));
     float add = smoothstep(-0.42, 0.42, shift - across);
@@ -3095,7 +3116,16 @@ const COMPOSITE_GLSL = /* glsl */ `
     across /= width * mix(0.68, 1.0, load);
     strength *= mix(0.85 * shade, 1.0, smoothstep(0.0, 0.19, load)) * (1.0 - smoothstep(0.5, 0.94, abs(across)));
     if (strength <= overlap.z) return;
+    // The wider overlap brush can hold detail farther than the sky rim.
     float bristles = pigmentPressure(wash.x);
+    float detail = contourWeight(metres, nearest) * (1.0 - smoothstep(850.0, 1750.0, metres));
+    if (detail > 0.0) {
+      vec3 world = contourPoint(frontUV, metres);
+      float scale = textureScale * edgeBrush.x;
+      float lod = log2(max(1.0, foot * float(textureSize(tDabs, 0).x) / (100.0 * scale))
+                       + 0.6 * edgeBlur(world) + 0.28 * diffusion(wet, washVariation));
+      bristles = mix(bristles, contourPaint(world / scale, across * 0.42 / scale, lod), detail);
+    }
     float soft = mix(0.46, 0.94, shade);
     float ink = smoothstep(-soft, soft, across + 0.12 * (1.0 - shade) + mix(0.50, 0.23, shade) * bristles);
     float cover = clamp((cloudFront(back) - centre) / jump, 0.0, 1.0);
