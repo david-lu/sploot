@@ -25,7 +25,8 @@ const CREW_REACH = 320;
 const MOVER = 3, MOVED = 1.5;
 export { GUNNER_HEIGHT };
 /** The first riggedCount soldiers have animated bodies. The rest need a nearby fallback. */
-export interface GunnerDrawList { nearby: Gunner[]; riggedCount: number; /** Where the muzzle of each animated marksman's rifle is. */ muzzles?: Map<Gunner, THREE.Vector3> }
+export interface GunnerDrawList { nearby: Gunner[]; riggedCount: number; /** Each animated marksman's rifle: where its muzzle is, which way its barrel points, and how far it's up and on her (0..1). */ muzzles?: Map<Gunner, Muzzle> }
+export interface Muzzle { from: THREE.Vector3; along: THREE.Vector3; aimed: number }
 
 interface Body {
   root: THREE.Group;
@@ -172,8 +173,8 @@ export class GunnerBodies {
     this.falls = new WeakMap();
   }
 
-  private muzzles = new Map<Gunner, THREE.Vector3>();
-  private spare: THREE.Vector3[] = [];
+  private muzzles = new Map<Gunner, Muzzle>();
+  private spare: Muzzle[] = [];
 
   /** Choose the nearby soldiers once for both the animated bodies and npcsView. */
   update(npcs: Gunners, eye: THREE.Vector3, dt: number, alpha = 1, effects?: Effects): GunnerDrawList {
@@ -227,7 +228,11 @@ export class GunnerBodies {
           // (Its laser and its shot leave the rifle it's holding, wherever the pose has put that.)
           const prop = b.props.marksman;
           prop.updateWorldMatrix(true, false);
-          muzzles.set(g, prop.localToWorld((this.spare[muzzles.size] ??= new THREE.Vector3()).fromArray(RIFLE_MUZZLE)));
+          const muzzle = this.spare[muzzles.size] ??= { from: new THREE.Vector3(), along: new THREE.Vector3(), aimed: 0 };
+          prop.localToWorld(muzzle.from.fromArray(RIFLE_MUZZLE));
+          muzzle.along.set(0, 0, 1).transformDirection(prop.matrixWorld);
+          muzzle.aimed = b.motion.aimed;
+          muzzles.set(g, muzzle);
         }
         if (!visualOnly && g.jet && effects && dt > 0) exhaust(b.pack, g.jet, effects, dt);
         continue;

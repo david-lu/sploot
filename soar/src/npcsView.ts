@@ -7,7 +7,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { charcoalMaterial, SOLDIER_PAINT } from './charcoal';
 import { CLOUD_VISIBILITY_GLSL } from './cloudDepth';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import type { GunnerDrawList } from './gunnerBody';
+import type { GunnerDrawList, Muzzle } from './gunnerBody';
 import { jetpackGeometry } from './jetpackView';
 import { GUNNER_BASE_HEIGHT, GUNNER_HEIGHT, GUNNER_SCALE } from './figureSize';
 import { SOLDIER_LAYER } from './actorShadows';
@@ -26,6 +26,8 @@ const LAMP: Record<Kind, THREE.Color> = {
 const MAX_SIGHTS = 32, SIGHT = new THREE.Color(1, 0.05, 0.065);
 /** Half the width of a sighting laser's core and of a shot's as it leaves (m), and how far short of her middle the laser's spot is put (her side nearest the rifle). */
 const SIGHT_WIDE = 0.004, SHOT_WIDE = 0.055, SPOT_SHORT = 0.24;
+/** How far up a marksman's rifle has to be (0..1) before its laser shows. */
+const SIGHTED = 0.8;
 const Z = new THREE.Vector3(0, 0, 1), d = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1), nothing = new THREE.Vector3(0, 0, 0);
 
 function publish(mesh: THREE.InstancedMesh) {
@@ -366,9 +368,9 @@ export class GunnersView {
    * Where a marksman's rifle ends: the animated body's own muzzle where it has one, or else where the far
    * figure's gun is drawn (see the gun in the constructor: at its right side, pointing the way it faces).
    */
-  private muzzleOf(g: Gunner, rigged: Map<Gunner, THREE.Vector3> | undefined, out: THREE.Vector3) {
+  private muzzleOf(g: Gunner, rigged: Map<Gunner, Muzzle> | undefined, out: THREE.Vector3) {
     const known = rigged?.get(g);
-    if (known) return out.copy(known);
+    if (known) return out.copy(known.from);
     // (A far figure stands with its rifle carried across it: the muzzle is where scripts/bake-far.py left it.)
     const yaw = facingYaw(g), s = Math.sin(yaw), c = Math.cos(yaw), side = 0.3, ahead = 0.7, up = 1.43;
     return out.set(g.pos[0] + side * c + ahead * s, g.pos[1] + up, g.pos[2] - side * s + ahead * c);
@@ -411,7 +413,12 @@ export class GunnersView {
       if (g.kind === 'marksman' && g.sees && g.hostile && g.aim > 0 && g.burst === 0) {
         // From the rifle's muzzle to her: a hair of a line all the way through, dim red at first and brighter and
         // brighter as the charge builds, white-hot for the last half second. That's the moment to break the line.
+        // The line is the rifle's own: out of its muzzle and along its barrel, as far as she is. The soldier lays the
+        // rifle on her (gunnerMotion.ts), so that's where it ends; while the rifle is still coming up there's none.
+        const rifle = muzzles?.get(g);
+        if (rifle && rifle.aimed < SIGHTED) continue;
         const from = this.muzzleOf(g, muzzles, p), to = d.fromArray(g.at).sub(from), far = to.length();
+        if (rifle) to.copy(rifle.along).multiplyScalar(far);
         const charge = g.aim, last = THREE.MathUtils.smoothstep(charge, 0.86, 0.92), hot = charge * charge * charge;
         this.tmp.c.copy(SIGHT).multiplyScalar(unit);
         this.light(from, to, SIGHT_WIDE, charge);

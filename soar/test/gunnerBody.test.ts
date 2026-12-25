@@ -266,6 +266,8 @@ describe('the rooftop soldiers', () => {
       g.yaw = g.sees ? Math.PI : 0;
       for (let i = 0; i < 60; i++) {
         g.pos[2] += (g.sees ? -speed : speed) / 60;
+        // (She's ahead of it, the way it faces: it backs away from her.)
+        g.at = [g.pos[0], 40 + MUZZLE, g.pos[2] + 10];
         bodies.update(crew, eye, 1 / 60);
         for (const side of ['l', 'r']) {
           const knuckle = prop.worldToLocal(joint('middle_01_' + side));
@@ -338,7 +340,7 @@ describe('the rooftop soldiers', () => {
     expect(joint('foot_r').distanceTo(right)).toBeGreaterThan(0.3);
   });
 
-  it('makes a turn of it: head first, then the hips, slow to start and to finish, and quicker with her to turn to', () => {
+  it('comes about on its feet: head first, the hips only as the boots are stepped round, and quicker with her to turn to', () => {
     const about = (hostile: boolean) => {
       const crew = new Gunners(roof), g = crew.gunners[0];
       g.yaw = 0;
@@ -347,34 +349,67 @@ describe('the rooftop soldiers', () => {
       const rig = bodies.group.children[0], head = bodies.group.getObjectByName('Head')!;
       for (let i = 0; i < 30; i++) bodies.update(crew, eye, 1 / 60);
       const facing = () => { const d = head.getWorldDirection(new Vector3()); return Math.atan2(d.x, d.z); };
-      const before = facing();
+      const before = facing(), ground = Math.max(joint('foot_l').y, joint('foot_r').y);
       g.yaw = 2.4; g.hostile = hostile;
       const hips: number[] = [], looks: number[] = [];
-      for (let i = 0; i < 120; i++) { bodies.update(crew, eye, 1 / 60); hips.push(rig.rotation.y); looks.push(facing() - before); }
-      return { hips, looks };
+      let steps = 0, up = false, both = 0;
+      for (let i = 0; i < 180; i++) {
+        bodies.update(crew, eye, 1 / 60);
+        hips.push(rig.rotation.y); looks.push(facing() - before);
+        const l = joint('foot_l').y - ground > 0.04, r = joint('foot_r').y - ground > 0.04;
+        if (l && r) both++;
+        if ((l || r) && !up) steps++;
+        up = l || r;
+      }
+      return { hips, looks, steps, both };
     };
-    const { hips, looks } = about(false);
+    const { hips, looks, steps, both } = about(false);
     // A tenth of a second in, the head is well on its way and the hips have hardly begun.
     expect(looks[5]).toBeGreaterThan(0.3);
-    expect(hips[5]).toBeLessThan(0.05);
-    // Never backwards, fastest in the middle, and ended on the new heading.
-    let fastest = 0, when = 0;
-    for (let i = 1; i < hips.length; i++) {
-      const rate = (hips[i] - hips[i - 1]) * 60;
-      expect(rate).toBeGreaterThanOrEqual(-1e-9);
-      if (rate > fastest) { fastest = rate; when = i / 60; }
-    }
-    const end = hips.findIndex(y => y > 2.39) / 60;
+    expect(hips[5]).toBeLessThan(0.1);
+    // The hips never go backwards, and end on the new heading.
+    for (let i = 1; i < hips.length; i++) expect(hips[i] - hips[i - 1]).toBeGreaterThanOrEqual(-1e-9);
+    expect(hips[hips.length - 1]).toBeCloseTo(2.4, 1);
+    // Round on three or four steps, a boot at a time.
+    expect(steps).toBeGreaterThanOrEqual(3);
+    expect(steps).toBeLessThanOrEqual(5);
+    expect(both).toBe(0);
+    const end = hips.findIndex(y => y > 2.3) / 60;
     expect(end).toBeGreaterThan(0.8);
-    expect(end).toBeLessThan(1.3);
-    expect(when).toBeGreaterThan(0.25 * end);
-    expect(when).toBeLessThan(0.75 * end);
-    expect(fastest).toBeLessThan(6);
-    expect(hips[hips.length - 1]).toBeCloseTo(2.4, 2);
-    // After her, it comes about in two thirds of the time.
-    const hurried = about(true).hips.findIndex(y => y > 2.39) / 60;
-    expect(hurried / end).toBeGreaterThan(0.6);
+    expect(end).toBeLessThan(1.5);
+    // After her, it comes about in a good deal less time.
+    const hurried = about(true).hips.findIndex(y => y > 2.3) / 60;
+    expect(hurried / end).toBeGreaterThan(0.4);
     expect(hurried / end).toBeLessThan(0.75);
+  });
+
+  it('lays a raised gun on the line to her, and steps round to keep it there as she goes round it', () => {
+    const crew = new Gunners(roof), g = crew.gunners[0];
+    g.kind = 'marksman';
+    g.yaw = 0;
+    g.sees = g.hostile = true;
+    g.aim = 0.5;
+    const rig = () => bodies.group.children.find(c => c.visible)!;
+    const her = new Vector3();
+    let lifted = 0, worst = 0;
+    for (let i = 0; i < 300; i++) {
+      // Half a second standing, then round it she goes: a radian a second, 20 m off and a little above it.
+      const a = Math.max(0, i / 60 - 0.5);
+      her.set(g.pos[0] + 20 * Math.sin(a), 43, g.pos[2] + 20 * Math.cos(a));
+      g.at = [her.x, her.y, her.z]; g.yaw = a;
+      const { muzzles } = bodies.update(crew, eye, 1 / 60);
+      if (i < 30) continue;
+      const m = muzzles!.get(g)!;
+      expect(m.aimed).toBeGreaterThan(0.9);
+      // How far off her the barrel's own line passes.
+      const to = her.clone().sub(m.from), miss = to.clone().addScaledVector(m.along, -to.dot(m.along)).length();
+      worst = Math.max(worst, miss);
+      lifted = Math.max(lifted, Math.min(joint('foot_l').y, joint('foot_r').y) < 40.17 ? Math.max(joint('foot_l').y, joint('foot_r').y) - 40.152 : 0);
+    }
+    expect(worst).toBeLessThan(0.12);
+    // Four radians round: its boots have been picked up and put down to follow, not slid.
+    expect(lifted).toBeGreaterThan(0.06);
+    expect(Math.abs(Math.atan2(Math.sin(rig().rotation.y - 4.5), Math.cos(rig().rotation.y - 4.5)))).toBeLessThan(0.4);
   });
 
   it('lands the run and turns on the same pair of steps', () => {
@@ -387,7 +422,7 @@ describe('the rooftop soldiers', () => {
     }
     g.speed = 0;
     g.yaw = -1.15;
-    for (let i = 0; i < 60; i++) {
+    for (let i = 0; i < 120; i++) {
       bodies.update(crew, eye, DT);
       if (i > 10) {
         const low = Math.min(joint('foot_l').y, joint('foot_r').y);
