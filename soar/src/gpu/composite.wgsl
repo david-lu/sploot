@@ -368,7 +368,12 @@ fn paintFringe(uv: vec2f, c: Paint, wash: f32, sky: bool) -> Fringe {
     // Thinning it there would cut a dark hole through the cloud.
     let solid = c.data.a*smoothstep(-.5*reach,.5*reach,dist);
     let keep = mix(1.-lay-lift,1.-(1.-fade)*(1.-solid),soft);
-    result.paint = Paint(c.rgb*keep+colourAt(root)*lay,c.data*keep+tap*lay);
+    // The stroke carries the smudged paint of the bank it comes from. Raw
+    // paint here would leave a seam of the unsmudged shade along the rim.
+    // Under a fully covered pixel nothing is laid, so skip the smudge there.
+    var carried = colourAt(root);
+    if lay>.001 { carried = smudge(root,Paint(carried,tap)).rgb; }
+    result.paint = Paint(c.rgb*keep+carried*lay,c.data*keep+tap*lay);
   }
   return result;
 }
@@ -408,7 +413,8 @@ fn smudge(uv: vec2f, c: Paint) -> Paint {
   let pixel = uv*f.screen.xy;
   let ray = rayAt(pixel);
   let world = f.eye.xyz+ray*metres;
-  let drag = min(1.,f.pigment.x)*SMUDGE_REACH*max(1.,metres/320.)*smudgeDrag(world,f.pigment.y);
+  let flow = smudgeDrag(world,f.pigment.y);
+  let drag = min(1.,f.pigment.x)*SMUDGE_REACH*max(1.,metres/320.)*flow;
   // Find the step in pixels that moves this far across the surface.
   let ax = (rayAt(pixel+vec2f(1,0))-ray)*metres;
   let ay = (rayAt(pixel+vec2f(0,1))-ray)*metres;
@@ -421,15 +427,26 @@ fn smudge(uv: vec2f, c: Paint) -> Paint {
   let far = length(stride);
   let most = .03*f.screen.y;
   stride *= most*(1.-exp(-far/most))/max(far,1e-4)/f.screen.xy;
+  // Take paint only from where the drag runs the same way. Across a
+  // silhouette the drag jumps, and the two sides would trade paint: lit
+  // paint lands outside a lit lobe and shade inside it, and the swap
+  // flickers as the camera moves. Compare the drag where the stroke ends,
+  // and let each tap share that as far as its depth has moved toward the
+  // end's.
+  let end = frontOf(depthAt(uv-stride));
+  let other = smudgeDrag(f.eye.xyz+rayAt((uv-stride)*f.screen.xy)*end,f.pigment.y);
+  let agree = smoothstep(0.,.5,dot(flow,other)/max(max(dot(flow,flow),dot(other,other)),1e-8));
   var rgb = c.rgb;
   var cover = c.data.a;
   for (var k=1;k<=SMUDGE_TAPS;k++) {
     let q = uv-stride*(f32(k)/f32(SMUDGE_TAPS));
     let tap = depthAt(q);
+    let there = frontOf(tap);
     // Only paint about twice as far away, or half as far, belongs to
     // another cloud. A tighter test leaves the paint in a gap between two
     // lobes unsmudged, as a hard line.
-    let weight = 1.-smoothstep(.6,1.2,abs(log2(frontOf(tap)/metres)));
+    var weight = 1.-smoothstep(.6,1.2,abs(log2(there/metres)));
+    weight *= mix(1.,agree,saturate((there-metres)/(end-metres+select(1e-3,-1e-3,end<metres))));
     rgb += colourAt(q)*weight;
     cover += tap.a*weight;
   }
@@ -773,7 +790,8 @@ fn brushColour(uv: vec2f, colour: vec3f, base: Paint, depths: texture_2d<f32>) -
     let root = fringe.overlap.xy;
     let fd = depthAt(root);
     let front = frontOf(fd);
-    let fg = cloudInAir(colourAt(root)/fd.a,ray,front,v,horizon,fd.z/fd.a);
+    // The stroke carries the smudged paint, as the bank it comes from shows.
+    let fg = cloudInAir(smudge(root,Paint(colourAt(root),fd)).rgb/fd.a,ray,front,v,horizon,fd.z/fd.a);
     layer = mix(layer,vec4f(fg,1),fd.a*fringe.overlap.z*layerWeight(ray,front));
   }
   var farView = Distant(vec4f(0),0);

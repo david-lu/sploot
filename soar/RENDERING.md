@@ -441,9 +441,17 @@ well as triangle counts before replacing the game asset.
    - The cached path finds colour folds by comparing a pixel with its
      neighbours. The neighbours are unsmudged, so compare them with the
      unsmudged pixel.
-   - The rim and overlap strokes take their paint from the bank they come
-     from unsmudged. Smudging it again there changes almost nothing and
-     costs about half a millisecond at full resolution.
+   - A tap gives paint only where the drag runs the same way as at the
+     pixel. The drag is anchored to the surface it is read on, so it jumps
+     at a silhouette, and without this the two sides trade paint: lit paint
+     outside a lit lobe and shade inside it, which flickers as the camera
+     moves. Read the drag once, where the stroke ends, and let each tap
+     share it as far as its depth has moved toward the end's. Reading it at
+     every tap costs several milliseconds.
+   - The rim and overlap strokes carry the smudged paint of the bank they
+     come from. With raw paint, the rim stroke lays the unsmudged shade over
+     the smudged cloud, as a dark seam just inside a lit edge. Smudge the
+     rim paint only where the stroke lays some, not under a covered pixel.
    - Where one lobe overlaps another of the same cloud, the overlap stroke
      blends in softly at any distance. Bristles stay on the silhouette
      against the sky and against other clouds.

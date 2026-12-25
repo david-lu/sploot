@@ -2762,7 +2762,8 @@ const COMPOSITE_GLSL = /* glsl */ `
     if (data.a <= 0.0 || textureStrength <= 0.0) return;
     float metres = cloudFront(data);
     vec3 world = contourPoint(uv, metres);
-    vec3 drag = min(1.0, textureStrength) * ${SMUDGE_REACH}.0 * max(1.0, metres / 320.0) * smudgeDrag(world, textureScale);
+    vec3 flow = smudgeDrag(world, textureScale);
+    vec3 drag = min(1.0, textureStrength) * ${SMUDGE_REACH}.0 * max(1.0, metres / 320.0) * flow;
     // Find the step in pixels that moves this far across the surface.
     vec3 ax = contourPoint(uv + vec2(1.0 / cloudSize.x, 0.0), metres) - world;
     vec3 ay = contourPoint(uv + vec2(0.0, 1.0 / cloudSize.y), metres) - world;
@@ -2774,15 +2775,27 @@ const COMPOSITE_GLSL = /* glsl */ `
     float far = length(stride);
     float most = 0.03 * cloudSize.y;
     stride *= most * (1.0 - exp(-far / most)) / max(far, 1e-4) / cloudSize;
+    // Take paint only from where the drag runs the same way. Across a
+    // silhouette the drag jumps, and the two sides would trade paint: lit
+    // paint lands outside a lit lobe and shade inside it, and the swap
+    // flickers as the camera moves. Compare the drag where the stroke ends,
+    // and let each tap share that as far as its depth has moved toward the
+    // end's.
+    float end = cloudFront(texture(tCloudDist, uv - stride));
+    vec3 other = smudgeDrag(contourPoint(uv - stride, end), textureScale);
+    float agree = smoothstep(0.0, 0.5, dot(flow, other) / max(max(dot(flow, flow), dot(other, other)), 1e-8));
+    float toEnd = end - metres + (end < metres ? -1e-3 : 1e-3);
     vec3 rgb = cl.rgb;
     float cover = data.a;
     for (int k = 1; k <= ${SMUDGE_TAPS}; k++) {
       vec2 q = uv - stride * (float(k) / ${SMUDGE_TAPS}.0);
       vec4 tap = texture(tCloudDist, q);
+      float there = cloudFront(tap);
       // Only paint about twice as far away, or half as far, belongs to
       // another cloud. A tighter test leaves the paint in a gap between two
       // lobes unsmudged, as a hard line.
-      float weight = 1.0 - smoothstep(0.6, 1.2, abs(log2(cloudFront(tap) / metres)));
+      float weight = 1.0 - smoothstep(0.6, 1.2, abs(log2(there / metres)));
+      weight *= mix(1.0, agree, clamp((there - metres) / toEnd, 0.0, 1.0));
       rgb += texture(tClouds, q).rgb * weight;
       cover += tap.a * weight;
     }
@@ -2927,7 +2940,12 @@ const COMPOSITE_GLSL = /* glsl */ `
     // Thinning it there would cut a dark hole through the cloud.
     float solid = cl.a * smoothstep(-0.5 * reach, 0.5 * reach, dist);
     float keep = mix(1.0 - lay - 0.73 * pressure * (1.0 - add), 1.0 - (1.0 - fade) * (1.0 - solid), soft);
-    cl = cl * keep + textureLod(tClouds, root, 0.0) * lay;
+    // The stroke carries the smudged paint of the bank it comes from. Raw
+    // paint here would leave a seam of the unsmudged shade along the rim.
+    // Under a fully covered pixel nothing is laid, so skip the smudge there.
+    vec4 carried = textureLod(tClouds, root, 0.0);
+    if (lay > 0.001) smudge(root, carried, front);
+    cl = cl * keep + carried * lay;
     data = data * keep + front * lay;
   }
 
@@ -3468,6 +3486,7 @@ const COMPOSITE_GLSL = /* glsl */ `
     if (overlap.z > 0.001 && coverage < 1.0) {
       vec4 fg = textureLod(tClouds, overlap.xy, 0.0);
       vec4 fd = textureLod(tCloudDist, overlap.xy, 0.0);
+      smudge(overlap.xy, fg, fd);
       float front = cloudFront(fd);
       fg = hazeCloud(fg, fd, front, cloudWeight(front, ray), ray, v, horizon);
       cl = cl * (1.0 - fg.a * overlap.z) + fg * overlap.z;
