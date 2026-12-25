@@ -229,11 +229,32 @@ well as triangle counts before replacing the game asset.
    that amount. Apply it before the wall wash, distance tint and glints.
    The material combines character and building coverage before applying the shadow
    strength. A single watercolour wash breaks up the transition, leaving solid shade
-   and sunlit paint smooth. Cloud cover follows. The physical atmosphere sets aerial brightness and sky.
+   and sunlit paint smooth. On WebGPU the wall wash volume carries a small
+   copy of the cloud dabs in its blue channel, since the mesh pass has no texture slot
+   left for theirs. Noise in their place gives either a blur or teeth. Building surfaces also read
+   the shadow maps a few centimetres aside, by a wobble a metre long and fixed in the world, so the
+   outline wanders like a brushed shape. Ease between the wobble's samples and turn the
+   volume's cells off the building's axes, or the edge turns in steps. Performance materials and the cached atmosphere
+   take extra taps only where the first lands on a rim. Check a rebar shadow up close
+   and a slab shadow past 120 m, where the wide map takes over, for stair steps.
+   Under a low sun a floor comes a foot nearer the light with each texel of the close map, so a tap
+   beside the lookup finds the floor in front of the surface being shaded: floors shade themselves in a
+   grid and the foot of a sunlit wall darkens in steps. Each tap of the close map's filter passes whatever
+   a level surface through the lookup would cover. Don't store floors deeper in the map instead:
+   that takes the shadow off a low kerb and leaves the map's stair steps in its place. Cloud cover follows. The physical atmosphere sets aerial brightness and sky.
    The [wall wash](src/wallAO.ts) absorbs a portion of the remaining indirect light
    on nearby concrete. The [shelter volume](src/shelter.ts) stores sky cover in red
    and signed offsets to the closest nearly axis-aligned surfaces along X, Y and Z
    in the other channels. Each instance converts those offsets back to metres.
+   Cover is the share of the sky a roof hides from a floor four cells below it, a low storey,
+   beyond the half an outside wall loses: x / hypot(x, 4) at x cells inside
+   a straight edge. It keeps rising across the floor, so shade deepens into a room
+   without a band along the perimeter. A slab does not shelter its own underside.
+   Read a ceiling's cover from the air below it, and leave the base of a model open.
+   Sun glints and bare-wall exposure still stop three cells inside an opening.
+   A face that looks down keeps the quiet paint of a room, whatever its cover. The wall
+   wash smears into streaks across it.
+   Check the base of a tower and the ceilings of an open storey from below.
    In Painted mode, follow each joint with its own brush. Where the strokes meet,
    apply the second wash only to the area left uncovered by the first. Check
    ceiling corners for a diagonal seam. Inward joints use the wash alone.
@@ -269,8 +290,9 @@ well as triangle counts before replacing the game asset.
    Interpolate between **Window depth** and **Away window depth** for the fraction
    of indirect fill lost under a slab. On stacked ruins, the next section's
    base can shelter the posts and broken floors below it. Approximate that
-   floor by its footprint and soften the cover near its perimeter and farther
-   below it. Take the greater of this estimate and the model's own cover.
+   floor by its footprint. It hides the same share of the sky as a roof in the
+   volume, less near its perimeter and farther below it.
+   Take the greater of this estimate and the model's own cover.
    Check that an unobstructed low beam still enters from the side in
    [Interior light](http://localhost:5181/test/interior-light.html).
    From 35% to 100% of **Window fade distance**,
@@ -380,6 +402,108 @@ well as triangle counts before replacing the game asset.
    painted on each puff so a slow pan keeps the marks steady.
    In **Apricot sky**, check a bright crest against a darker bank at both
    the preset bleed width and 65%.
+
+   Every puff has a softness from 0 to 1, baked beside its form centre.
+   A firm puff is a rising billow and a soft one is a wisp about to
+   evaporate. Small, low and outlying puffs are softer, each cloud has an
+   age, and each puff has its own offset. The low deck stays firm. The
+   facing term of a puff is the length of the sightline through it, so a
+   soft puff takes its coverage from that thickness and stays translucent
+   far in from its rim. Dither its few coverage levels at every distance
+   and let the composite blur them. Softness also widens the wash at the
+   puff's rim and lets its dabs run together at a distance. A firm puff
+   keeps a narrow rim and more of the shape of its dabs. Sunlight crosses
+   a thin puff, so the light wraps past the terminator of a soft puff by
+   the transmittance along the sun's path through it. Seen against the
+   sun, its thin rim brightens. The sun march still shades a puff buried
+   in a bank.
+
+   The composite smudges the wet paint. Each cloud pixel mixes with the
+   paint upstream of it, along one of two directions fixed in the world.
+   A smooth field sets how far it reaches: up to 9 m within 320 m, either
+   way, changing from one streak to the next and hardly at all along a
+   streak. So a boundary between two shades is combed forward and back
+   into soft fingers, and flat colour stays flat. The streaks have one
+   size, fixed on the cloud. Beyond 320 m only the reach grows with
+   distance, so it keeps its length on the page. Solve for the step in
+   pixels that covers the reach at this pixel's depth, ease it into 3% of
+   the picture height, and average six taps along it. Coverage does not
+   change.
+
+   The smudge must add no edge of its own. Keep these rules.
+
+   - The reach is a smooth field. Do not mask the smudge with strokes or
+     dabs, and do not move the paint by an amount that jumps from pixel to
+     pixel. Both leave hard lines and rings.
+   - Only paint about twice as far away, or half as far, counts as another
+     cloud and stays out of the mix. A tighter test leaves the paint in a
+     gap between two lobes unsmudged, as a hard line.
+   - The cached path finds colour folds by comparing a pixel with its
+     neighbours. The neighbours are unsmudged, so compare them with the
+     unsmudged pixel.
+   - The rim and overlap strokes carry smudged paint from the bank they
+     come from.
+   - Where one lobe overlaps another of the same cloud, the overlap stroke
+     blends in softly at any distance. Bristles stay on the silhouette
+     against the sky and against other clouds.
+   - Do not cross-fade between sizes of streak by distance, as the rim
+     bristles do. The whole blend then shifts as the camera flies toward a
+     cloud, and it flickers.
+   - The composite already binds 16 sampled textures, the most WebGPU
+     guarantees for one shader stage. Do not bind another for the smudge.
+
+   The two coats of strokes that vary the near surface sample one level
+   above the sharpest, so they do not speckle.
+
+   Light that enters a cloud scatters many times before it leaves. Out of
+   direct sun that is the only light, so it keeps no trace of a lobe
+   narrower than the distance it travels, 110 m in a firm puff and up to
+   three times that in a soft one. Blend the shading normal of such a lobe
+   toward the form of the whole cloud by `exp(-radius / distance)`. The
+   same light fills the creases between lobes. Reduce their occlusion with
+   the multiple bounce form `o (1 - a) / (1 - a o)` at an albedo of 0.85.
+   Direct sun keeps both the lobe and its crease. This is one rule for
+   every surface. Do not add a separate case for the underside.
+
+   Paint changes with distance. Within 200 m the boundary marks are off,
+   and by 1,100 m they reach full strength. The surface of a nearby puff
+   carries two crossing coats of soft strokes from the wash volume instead.
+   Each stroke shifts hue, saturation, warmth and value together by a few
+   percent and multiplies the paint, so a shadow stays below the light
+   beside it. A stroke can dull the paint more than it can enrich it.
+   Filter the strokes by the pixel footprint so they fade as the bank
+   recedes.
+
+   The silhouette wash runs at every distance. Within 200 m it has 45% of
+   its strength and frays fewer stretches of the rim. A distant silhouette
+   takes a longer stroke, because the same brush covers more of a bank
+   that is small on the page. The softest stretch of a rim reaches twice
+   the bleed width up close and eight times at a distance. The crispest
+   stretch keeps 12% of the bleed width up close. Open sky
+   has no depth of its own, so search the full reach and shorten the stroke
+   for the bank it finds. These strokes continue past the nearby brushwork
+   range.
+
+   A distant bank is soft. Its rim fades on both sides of the contour, so
+   the cloud thins into the sky. A lighter touch narrows the fade. The dabs
+   at its colour boundaries sample a blurred level, so they run into each
+   other. Patches a few hundred metres across vary the rim. One field sets
+   how far each stretch reaches, from nearly crisp to the full reach.
+   Another marks the stretches that dried. A dry stretch keeps a shorter
+   stroke and its bristles. Beyond 320 m the
+   bristles double in size with each doubling of distance. Each size stays
+   fixed on the cloud and the two nearest cross-fade.
+
+   With cached light, four neighbours find the colour folds and the full
+   stroke runs only at silhouettes and overlapping banks. Keep those four
+   at the width of the fold. Colour pulled from the reach of a distant
+   brush turns a soft boundary into dark blotches. Four depth taps look
+   that far for a rim instead. The fade never thins a pixel the bank
+   still covers past the contour, which happens at gaps between puffs.
+   From the launch
+   tower, look straight up in **Clear day** and **Apricot sky** and compare
+   with a photograph of cumulus from below. Pan a few degrees and check
+   that the soft and dry stretches keep their place on each bank.
 
    The composite checks coverage and depth across each 8 × 8 tile and its
    eight neighbours. It can skip a filter only when the entire sampling

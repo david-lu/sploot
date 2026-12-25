@@ -174,29 +174,38 @@ fn fringeCoverage(tap: vec4f, back: f32) -> f32 {
 fn localWash(uv: vec2f) -> vec3f {
   return vec3f(textureSampleLevel(cloudDrag,clampLinear,uv,0).ba,depthAt(uv).a);
 }
+// Patches a few hundred metres across set how far a distant rim frays.
+// Smaller ones break up each patch.
+fn raggedRim(world: vec3f, share: f32) -> f32 {
+  let broad = wetness(world.zxy*.83+vec3f(71,-133,40),1.);
+  let fine = wetness(world.yzx*3.1+vec3f(-17,59,23),1.);
+  return smoothstep(.2,.8,.62*broad+.38*fine-.25*(1.-share));
+}
 // Keep a continuous base and let pigment vary the length of the tip.
 fn rimPaint(ink: f32, width: f32, dist: f32, layered: bool) -> f32 {
   let load = mix(select(.16,.38,layered),1.,ink);
   return load*(1.-smoothstep(0.,width*mix(.35,1.,ink),dist));
 }
 struct Fringe { paint: Paint, wash: f32, overlap: vec3f }
-// Reuse the same four neighbours for the colour folds, silhouettes and
-// overlapping banks. All deltas are premultiplied by both coverages.
-fn paintedEdges(uv: vec2f, c: Paint, alpha: f32, wash: f32, sky: bool) -> Fringe {
+// With cached light, four neighbours find the colour folds and tell flat
+// areas from silhouettes and overlapping banks. Only those take the full
+// stroke. All deltas are premultiplied by both coverages.
+// `unsmudged` is this pixel's paint before the smudge. The neighbours are
+// read unsmudged, so find the folds against it. Comparing them with the
+// smudged paint would mark every smudge as a fold and pull the old
+// boundary back as a hard line.
+fn paintedEdges(uv: vec2f, c: Paint, unsmudged: vec3f, alpha: f32, wash: f32, sky: bool) -> Fringe {
   var result = Fringe(c,wash,vec3f(0));
   let centre = frontOf(c.data);
   let close = 1.-smoothstep(215.,655.,centre);
   let width = mix(f.folds.x,1.85*f.folds.y,close)*colourReach(c.data);
   let reachPx = mix(f.edgeWash.y*f.layers.y,width,smoothstep(0.,.4,f.folds.z));
   let radius = reachPx/f.screen.xy;
-  var inward = vec2f(0);
-  var nearer = vec2f(0);
-  var nearest = centre;
   var light = vec4f(0);
   var dark = vec4f(0);
   var change = min(c.data.a,1.-c.data.a);
   var split = c.data.a-alpha;
-  let base = vec4f(c.rgb,c.data.z);
+  let base = vec4f(unsmudged,c.data.z);
   for (var k=0;k<4;k++) {
     let axis = select(vec2f(0,1),vec2f(1,0),k<2);
     let dir = select(axis,-axis,k%2==0);
@@ -212,53 +221,19 @@ fn paintedEdges(uv: vec2f, c: Paint, alpha: f32, wash: f32, sky: bool) -> Fringe
     let value = dot(delta.rgb,luma);
     light = select(light,delta,value>dot(light.rgb,luma));
     dark = select(dark,delta,value<dot(dark.rgb,luma));
-    inward += dir*tap.a;
-    nearer += dir*fringeCoverage(tap,centre);
-    nearest = min(nearest,frontOf(tap));
   }
   // Reuse the brush taps to skip filtering across flat areas.
   let silhouette = change>0. || f.folds.w*f.layers.y>reachPx;
   if f.folds.w>0. && (silhouette || (sky && split>.001)) {
     result.paint = softRim(uv,c,sky);
   }
-  let contour = length(inward);
-  let layered = contour<.25;
-  let stroke = select(inward,nearer,layered);
-  let span = length(stroke);
-  result.wash *= select(smoothstep(.25,.55,contour),smoothstep(.75,1.,c.data.a)*(1.-smoothstep(0.,.25,contour)),layered);
-  let rim = result.wash>0. && span>.1 && (sky || !layered);
   let scale = max(dot(c.rgb,luma),1e-5);
   let contrast = max(dot(light.rgb,luma),-dot(dark.rgb,luma))/scale;
   let shade = c.data.z/max(c.data.a,.001);
   let edge = smoothstep(.072+.096*shade,.22+.20*shade,contrast);
-  if !rim && (edge<=0. || c.data.a<.5) { return result; }
-  var dist = 0.;
-  var inside = 0.;
-  var outside = 0.;
-  var root = uv;
-  var d = c.data;
-  if rim {
-    // Integrate across the silhouette to locate the edge. Start each
-    // brush stroke just inside the cloud, including at bank overlaps.
-    let back = select(1e6,centre,layered);
-    let step = stroke/span*(f.edgeWash.y*f.layers.y/f.screen.xy);
-    // Use the nearer sample for the paint as well as the contact test.
-    root = uv+step*.25;
-    d = depthAt(root);
-    inside = fringeCoverage(d,back);
-    var covered = inside+fringeCoverage(depthAt(uv+step*.75),back);
-    if !layered {
-      outside = depthAt(uv-step*.25).a;
-      covered += outside+depthAt(uv-step*.75).a;
-    }
-    dist = 1.-.5*covered;
-  }
-  let metres = frontOf(d);
-  let quality = max(f.cloud.z,nearby(metres));
-  result.wash *= quality;
-  if d.a<=.001 || quality==0. { return result; }
-  let marks = textureSampleLevel(cloudDrag,clampLinear,root,0)/d.a;
-  if edge>0. && c.data.a>=.5 {
+  let quality = max(f.cloud.z,nearby(centre));
+  if edge>0. && c.data.a>=.5 && quality>0. {
+    let marks = textureSampleLevel(cloudDrag,clampLinear,uv,0)/c.data.a;
     let drag = (marks.r*255.-128.)/127.;
     let pull = select(dark,light,drag>0.);
     let strength = edge*quality*abs(drag)*min(1.,.38*scale/max(abs(dot(pull.rgb,luma)),1e-5));
@@ -268,30 +243,35 @@ fn paintedEdges(uv: vec2f, c: Paint, alpha: f32, wash: f32, sky: bool) -> Fringe
     result.paint.rgb += delta.rgb*coverage;
     result.paint.data.z += delta.a*coverage;
   }
-  if rim {
-    let reach = mix(select(.03,.5,layered),1.,marks.a);
-    result.wash *= smoothstep(.29,.55,marks.b);
-    if result.wash<=0. { return result; }
-    let ink = rimInk(root,metres,nearest,dist,marks.g,marks.b);
-    let pressure = result.wash*smoothstep(.1,1.25,span)*smoothstep(0.,.7,d.a);
-    // A stroke has to touch its source. The closer sample prevents a
-    // detached stripe when the outer sample hits a different puff.
-    let add = rimPaint(ink,reach,dist,layered)*inside;
-    let lift = (1.-ink)*(1.-smoothstep(0.,.74*reach,-dist))*(1.-outside);
-    if layered {
-      result.overlap = vec3f(root,pressure*add*fringeCoverage(d,centre));
-    } else {
-      let lay = pressure*add*(1.-result.paint.data.a);
-      let keep = 1.-lay-.73*pressure*lift;
-      result.paint = Paint(result.paint.rgb*keep+colourAt(root)*lay,result.paint.data*keep+d*lay);
+  // A distant brush reaches farther than a colour fold. Look that far for
+  // a rim, but leave the fold its own neighbours. Colour pulled from four
+  // times the distance turns a soft boundary into dark blotches.
+  let far = brushReach(centre);
+  if wash>0. && far>1.01 && change<=0. {
+    for (var k=0;k<4;k++) {
+      let dir = select(vec2f(-.7071),vec2f(.7071),vec2(k<2,k%2==0));
+      let tap = depthAt(uv+dir*radius*far);
+      change = max(change,abs(tap.a-c.data.a));
+      let gap = abs(tap.x*c.data.a-c.data.x*tap.a);
+      let reach = tap.y*c.data.a+c.data.y*tap.a;
+      split = max(split,smoothstep(.5,1.5,gap/max(reach,.001)));
     }
+  }
+  if wash>0. && (change>0. || (sky && split>.001)) {
+    let fringe = paintFringe(uv,result.paint,wash,sky);
+    result.paint = fringe.paint;
+    result.wash = fringe.wash;
+    result.overlap = fringe.overlap;
   }
   return result;
 }
 fn paintFringe(uv: vec2f, c: Paint, wash: f32, sky: bool) -> Fringe {
   var result = Fringe(c,wash,vec3f(0));
   let centre = frontOf(c.data);
-  let radius = f.edgeWash.y*f.layers.y/f.screen.xy;
+  // Open sky has no depth of its own. Search the full reach of a distant
+  // brush, then shorten the stroke for the bank it finds.
+  let scale = brushReach(centre);
+  let radius = f.edgeWash.y*f.layers.y*scale/f.screen.xy;
   var inward = vec2f(0);
   var nearer = vec2f(0);
   var nearest = centre;
@@ -336,14 +316,31 @@ fn paintFringe(uv: vec2f, c: Paint, wash: f32, sky: bool) -> Fringe {
   let root = uv+stroke*(dist+.24);
   let tap = depthAt(root);
   let metres = frontOf(tap);
-  result.wash *= max(f.cloud.z,nearby(metres));
+  // The frills grow with distance, so they continue past the range of the
+  // nearby brushwork.
+  let edges = edgePaint(metres);
+  result.wash *= edges;
   if result.wash<=0. { return result; }
   let along = vec2f(-n.y,n.x)*radius*.38;
   let local = localWash(root)+.6*(localWash(root-along)+localWash(root+along));
   let wet = local.x/max(local.z,.001);
   var width = clamp(local.y/max(local.z,.001),.03,1.);
   if layered { width = mix(min(.5,5./f.edgeWash.y),1.,width); }
-  result.wash *= smoothstep(.29,.55,wet);
+  // Leave some stretches of the rim nearly crisp and pull long flicks from
+  // others. The dry stretches keep a lighter touch.
+  let world = f.eye.xyz+rayAt(root*f.screen.xy)*metres;
+  let ragged = raggedRim(world,edges);
+  // A distant rim is a soft wash where the paint was wet. A dry stretch
+  // keeps a shorter stroke and its bristles.
+  let dry = dryBrush(world);
+  var soft = farPaint(metres)*(1.-.7*dry);
+  // One lobe over another of the same cloud lands on wet paint, so the
+  // stroke blends in at any distance. Bristles there would leave hard
+  // lines inside the cloud, where the smudge has softened everything else.
+  if layered { soft = max(soft,1.-smoothstep(.6,1.2,abs(log2(centre/metres)))); }
+  // The crisp stretches keep their width as the soft ones reach farther.
+  width *= brushReach(metres)*mix((.12+.2*soft)/SOFT_REACH,1.,ragged)*(1.-.45*dry)/scale;
+  result.wash *= mix(.45,1.,smoothstep(.29,.55,wet));
   if result.wash<=0. || abs(dist)>=width { return result; }
   // Keep both the colour and the brush marks on the foreground bank.
   let pool = uv+stroke*(.55+.5*dist);
@@ -351,19 +348,92 @@ fn paintFringe(uv: vec2f, c: Paint, wash: f32, sky: bool) -> Fringe {
   let weight = .45*fringeCoverage(other,back)/max(other.a,.001);
   let pigment = (textureSampleLevel(cloudDrag,clampLinear,root,0).g
                 +weight*textureSampleLevel(cloudDrag,clampLinear,pool,0).g)/max(tap.a+weight*other.a,.001);
-  let ink = rimInk(root,metres,nearest,dist,pigment,wet);
+  let ink = rimInk(root,metres,nearest,dist,pigment,wet,soft);
   let pressure = result.wash*smoothstep(.1,3.2,span)*tap.a;
-  let add = rimPaint(ink,width,dist,layered);
-  let lift = (1.-ink)*(1.-smoothstep(0.,.74*width,-dist));
+  // Up close the rim is a loaded stroke laid over the sky. A soft rim
+  // thins on both sides of the contour, so the bank fades into the sky.
+  // A lighter touch narrows that fade instead of leaving a faint halo
+  // beside a crisp edge.
+  let reach = max(width*mix(.5,1.,ink)*pressure,1.5/(radius.y*f.screen.y));
+  let fade = 1.-smoothstep(-reach,reach,dist);
+  let add = mix(pressure*rimPaint(ink,width,dist,layered),fade,soft);
   if layered {
     // Apply the other bank's own lighting and haze in compose.
-    result.overlap = vec3f(root,pressure*add*fringeCoverage(tap,back));
+    result.overlap = vec3f(root,add*fringeCoverage(tap,back));
   } else {
-    let lay = pressure*add*(1.-c.data.a);
-    let keep = 1.-lay-.73*pressure*lift;
-    result.paint = Paint(c.rgb*keep+colourAt(root)*lay,c.data*keep+tap*lay);
+    let lift = .73*pressure*(1.-ink)*(1.-smoothstep(0.,.74*width,-dist));
+    let lay = add*(1.-c.data.a);
+    // Past the contour there should be open sky. Where the bank still
+    // covers the pixel, the contour was misjudged at a gap between puffs.
+    // Thinning it there would cut a dark hole through the cloud.
+    let solid = c.data.a*smoothstep(-.5*reach,.5*reach,dist);
+    let keep = mix(1.-lay-lift,1.-(1.-fade)*(1.-solid),soft);
+    result.paint = Paint(c.rgb*keep+smudge(root,Paint(colourAt(root),tap)).rgb*lay,c.data*keep+tap*lay);
   }
   return result;
+}
+
+// Smudge the wet paint with a loaded brush. Each pixel mixes with the
+// paint upstream of it, along one of two directions fixed in the world.
+// How far it reaches changes smoothly from one streak to the next and
+// hardly at all along a streak, and it pulls either way. So a boundary
+// between two shades is combed forward and back into soft fingers. Flat
+// colour stays flat.
+//
+// The reach is a smooth field with no edges of its own, so the smudge can
+// add none. Do not mask it with strokes or dabs: their edges show as hard
+// lines and rings.
+//
+// The streaks have one size, fixed on the cloud, and only the reach grows
+// with distance to stay the same length on the page. Do not cross-fade
+// between sizes by distance as the rim bristles do: the whole blend then
+// shifts as the camera flies toward a cloud, and it flickers.
+const SMUDGE_REACH = 9.;
+const SMUDGE_TAPS = 6;
+const FIRST_ALONG = vec3f(.902,0,.431);
+const SECOND_ALONG = vec3f(-.25,.5,.829);
+fn smudgeDrag(world: vec3f, scale: f32) -> vec3f {
+  let q = world/scale;
+  let a = vec3f(dot(q,FIRST_ALONG),dot(q,vec3f(-.431,0,.902)),-q.y);
+  let b = vec3f(dot(q,SECOND_ALONG),dot(q,vec3f(-.958,0,-.288)),dot(q,vec3f(-.144,-.866,.478)));
+  let first = sin(.09*a.y+1.7*sin(.061*a.z+.4)+.011*a.x)+.6*sin(.17*a.z-1.3*sin(.05*a.y)+.008*a.x+2.1);
+  let second = sin(.057*b.y+1.5*sin(.043*b.z+1.9)+.007*b.x+.8)+.6*sin(.11*b.z-1.2*sin(.034*b.y)+.006*b.x+4.4);
+  // Some stretches of a cloud are worked more than others.
+  let worked = .65+.35*sin(.013*q.x+.021*q.y+.017*q.z+1.3*sin(.009*q.z-.011*q.x));
+  return scale*worked*(first*FIRST_ALONG+second*SECOND_ALONG)/1.6;
+}
+fn smudge(uv: vec2f, c: Paint) -> Paint {
+  if c.data.a<=0. || f.pigment.x<=0. { return c; }
+  let metres = frontOf(c.data);
+  let pixel = uv*f.screen.xy;
+  let ray = rayAt(pixel);
+  let world = f.eye.xyz+ray*metres;
+  let drag = min(1.,f.pigment.x)*SMUDGE_REACH*max(1.,metres/320.)*smudgeDrag(world,f.pigment.y);
+  // Find the step in pixels that moves this far across the surface.
+  let ax = (rayAt(pixel+vec2f(1,0))-ray)*metres;
+  let ay = (rayAt(pixel+vec2f(0,1))-ray)*metres;
+  let xx = dot(ax,ax);
+  let xy = dot(ax,ay);
+  let yy = dot(ay,ay);
+  var stride = vec2f(yy*dot(ax,drag)-xy*dot(ay,drag),xx*dot(ay,drag)-xy*dot(ax,drag))/max(xx*yy-xy*xy,1e-8);
+  // Ease into the longest reach the taps can cover without leaving steps,
+  // as a share of the picture so it does not change with the resolution.
+  let far = length(stride);
+  let most = .03*f.screen.y;
+  stride *= most*(1.-exp(-far/most))/max(far,1e-4)/f.screen.xy;
+  var rgb = c.rgb;
+  var cover = c.data.a;
+  for (var k=1;k<=SMUDGE_TAPS;k++) {
+    let q = uv-stride*(f32(k)/f32(SMUDGE_TAPS));
+    let tap = depthAt(q);
+    // Only paint about twice as far away, or half as far, belongs to
+    // another cloud. A tighter test leaves the paint in a gap between two
+    // lobes unsmudged, as a hard line.
+    let weight = 1.-smoothstep(.6,1.2,abs(log2(frontOf(tap)/metres)));
+    rgb += colourAt(q)*weight;
+    cover += tap.a*weight;
+  }
+  return Paint(rgb*(c.data.a/max(cover,1e-5)),c.data);
 }
 
 fn outline(uv: vec2f, ray: vec3f, centre: Paint, c: Paint, wash: f32) -> Paint {
@@ -457,17 +527,26 @@ fn contourWeight(metres: f32, nearest: f32) -> f32 {
   return 1.-smoothstep(4.,40.,offset);
 }
 
-fn rimInk(root: vec2f, metres: f32, nearest: f32, dist: f32, pigment: f32, wet: f32) -> f32 {
+fn rimInk(root: vec2f, metres: f32, nearest: f32, dist: f32, pigment: f32, wet: f32, wash: f32) -> f32 {
   let base = .66+.76*(pigment-.5);
-  let detail = contourWeight(metres,nearest)*(1.-smoothstep(320.,980.,metres));
+  // Past the reach of the fine bristles, double the brush with each
+  // doubling of distance. Each size stays fixed on the cloud and the two
+  // nearest sizes cross-fade, so the marks keep a steady width on the page.
+  let octave = max(0.,log2(metres/320.));
+  let size = exp2(floor(octave));
+  let detail = 1.-smoothstep(4.,40.,(metres-nearest)/(size*f.pigment.y*f.edgeBrush.x));
   if detail<=0. { return saturate(base); }
   let world = f.eye.xyz+rayAt(root*f.screen.xy)*metres;
-  let scale = f.pigment.y*f.edgeBrush.x;
+  let scale = f.pigment.y*f.edgeBrush.x*size;
   let foot = metres/(f.eye.w*scale);
   let soft = f.edgeWash.w*(1.-smoothstep(.51,.76,wet));
   let lod = log2(max(1.,foot*f32(textureDimensions(dabs).x)/120.)+edgeBlur(world)+1.85*soft);
-  let bristles = contourPaint(world/scale,dist*min(1.,f.edgeWash.y/16.)/scale,lod);
-  return saturate(base+.52*bristles*detail);
+  let across = dist*min(1.,f.edgeWash.y/16.)/(f.pigment.y*f.edgeBrush.x);
+  var bristles = contourPaint(world/scale,across,lod);
+  let next = fract(octave);
+  if next>0. { bristles = mix(bristles,contourPaint(world/(2.*scale),across,max(0.,lod-1.)),next); }
+  // Single bristles show in a loaded stroke. A soft wash blends them.
+  return saturate(base+.52*(1.-.8*wash)*bristles*detail);
 }
 
 // Trace the depth step across two opaque banks. The sampled colour stays
@@ -516,7 +595,7 @@ fn brushJoin(uv: vec2f, data: vec4f, previous: vec3f) -> vec3f {
   let back = depthAt(backUV);
   let metres = frontOf(front);
   let jump = frontOf(back)-metres;
-  strength *= smoothstep(28.,74.,metres)*(1.-smoothstep(850.,3000.,metres))*max(f.cloud.z,nearby(metres));
+  strength *= edgePaint(metres)*smoothstep(28.,74.,metres)*(1.-smoothstep(850.,3000.,metres))*max(f.cloud.z,nearby(metres));
   strength *= smoothstep(.30,.60,jump/gap)*smoothstep(span,2.2*span,jump);
   strength *= smoothstep(.75,1.,min(coverage,min(front.a,back.a)));
   if strength<=0. { return previous; }
@@ -558,7 +637,7 @@ fn brushColour(uv: vec2f, colour: vec3f, base: Paint, depths: texture_2d<f32>) -
   let footprint = metres/f.eye.w;
   let minimum = 6.5*(1.-smoothstep(2200.,3600.,metres));
   let radius = min(.045*f.screen.y,max(minimum,6.*f.pigment.y/max(footprint,.001)))*colourReach(base.data);
-  var opacity = f.colourStroke.y*smoothstep(2.,7.,radius)*smoothstep(48.,112.,metres);
+  var opacity = f.colourStroke.y*smoothstep(2.,7.,radius)*farPaint(metres);
   if opacity<=0. || strength<=0. { return colour; }
   var axis = vec2f(cos(.47),sin(.47));
   var gradient = vec2f(0);
@@ -638,8 +717,9 @@ fn brushColour(uv: vec2f, colour: vec3f, base: Paint, depths: texture_2d<f32>) -
   if f.folds.w>0. && !fastLighting { c = soften(uv,c); }
   var fringe = Fringe(c,0.,vec3f(0));
   let wash = min(1.,f.edgeWash.x*f.pigment.x);
+  c = smudge(uv,c);
   if (wash>0. || (fastLighting && f.pigment.x>0.)) && (f.cloud.z>0. || f.transition.y>0.) {
-    if fastLighting { fringe = paintedEdges(uv,c,cloud.a,wash,surface.a<1.); }
+    if fastLighting { fringe = paintedEdges(uv,c,raw.rgb,cloud.a,wash,surface.a<1.); }
     else { fringe = paintFringe(uv,c,wash,surface.a<1.); }
     if surface.a<1. && raw.data.a>.75 && wash>0. {
       fringe.overlap = brushJoin(uv,raw.data,fringe.overlap);
@@ -693,7 +773,8 @@ fn brushColour(uv: vec2f, colour: vec3f, base: Paint, depths: texture_2d<f32>) -
     let root = fringe.overlap.xy;
     let fd = depthAt(root);
     let front = frontOf(fd);
-    let fg = cloudInAir(colourAt(root)/fd.a,ray,front,v,horizon,fd.z/fd.a);
+    // The stroke carries the smudged paint, as the bank it comes from shows.
+    let fg = cloudInAir(smudge(root,Paint(colourAt(root),fd)).rgb/fd.a,ray,front,v,horizon,fd.z/fd.a);
     layer = mix(layer,vec4f(fg,1),fd.a*fringe.overlap.z*layerWeight(ray,front));
   }
   var farView = Distant(vec4f(0),0);

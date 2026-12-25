@@ -1351,7 +1351,7 @@ const BALL_INPUTS = /* glsl */ `
   uniform highp sampler2D tBalls;
   in highp uint iBall;
   vec3 iAt, iRad, iFormC, iFormE;
-  float iSeed, iSuspended;
+  float iSeed, iSuspended, iSoft;
   void readBall() {
     ivec2 p = ivec2((iBall % ${BALLS_PER_ROW}u) * 4u, iBall / ${BALLS_PER_ROW}u);
     vec4 centre = texelFetch(tBalls, p, 0);
@@ -1360,7 +1360,9 @@ const BALL_INPUTS = /* glsl */ `
     vec4 radii = texelFetchOffset(tBalls, p, 0, ivec2(1, 0));
     iRad = radii.xyz;
     iSuspended = radii.w;
-    iFormC = texelFetchOffset(tBalls, p, 0, ivec2(2, 0)).xyz;
+    vec4 formC = texelFetchOffset(tBalls, p, 0, ivec2(2, 0));
+    iFormC = formC.xyz;
+    iSoft = formC.w;
     iFormE = texelFetchOffset(tBalls, p, 0, ivec2(3, 0)).xyz;
   }`;
 
@@ -1368,10 +1370,38 @@ const BALL_INPUTS = /* glsl */ `
  * Instanced puffs provide the silhouettes and depth for every cloud. Their shared
  * density field gives the fragment shader its continuous slopes and light transport.
  */
+const FAR_BRUSH = 3;
+const NEAR_EDGES = 0.45;
+const FAR_SOFT = 4;
+// The softest stretch of a rim reaches twice the bleed width up close.
+const SOFT_REACH = 2;
+// How far the smudge drags paint across a cloud within 320 m, in metres.
+const SMUDGE_REACH = 9;
+const SMUDGE_TAPS = 6;
+// How far light travels inside a firm puff, in metres, and how much of it
+// each scattering returns.
+const SCATTER_LENGTH = 110;
+const CLOUD_ALBEDO = 0.85;
 const NEAR_DETAIL_GLSL = /* glsl */ `
   uniform vec2 nearDetailRange;
   float nearbyDetail(float metres) {
     return 1.0 - smoothstep(nearDetailRange.x, nearDetailRange.y, metres);
+  }
+  // Paint changes with distance. Up close the whole surface carries soft,
+  // blended strokes and the colour boundaries stay clean. Farther away the
+  // marks gather at colour boundaries and the bank fades into the sky.
+  float farPaint(float metres) {
+    return smoothstep(200.0, 1100.0, metres);
+  }
+  // Brush strokes leave the silhouette at every distance. A nearby cloud
+  // keeps them, with a lighter touch and on fewer stretches of the rim.
+  float edgePaint(float metres) {
+    return mix(${NEAR_EDGES}, 1.0, farPaint(metres));
+  }
+  // A distant bank is small on the page, so the same brush covers more of
+  // it. Lengthen the strokes that leave its silhouette to match.
+  float brushReach(float metres) {
+    return ${SOFT_REACH}.0 * (1.0 + ${FAR_BRUSH}.0 * farPaint(metres));
   }`;
 
 const BALL_VERT = /* glsl */ `
@@ -1395,6 +1425,7 @@ const BALL_VERT = /* glsl */ `
   flat out vec3 vFormC;
   flat out vec3 vFormE;
   flat out float vSuspended;
+  flat out float vSoft;
   flat out float vR;
   in vec4 edgeA;
   in vec4 edgeB;
@@ -1448,6 +1479,7 @@ const BALL_VERT = /* glsl */ `
     // their mesh can resolve it. The large core stays continuous.
     float lodPx = r * focal / max(dist - r, 30.0);
     vSuspended = iSuspended;
+    vSoft = iSoft;
     scale.yz *= 1.0 + 0.45 * vSuspended * smoothstep(85.0, 140.0, lodPx);
     lodPx *= detail;
     if (edgeA.w < 0.0) {
@@ -1503,6 +1535,11 @@ const WATERCOLOUR_GLSL = /* glsl */ `
   }
   // Sample a separate, offset field for the breadth of the entire wash.
   // A crisp or a diffuse patch can each taper to a hairline or pool widely.
+  // Paint dries unevenly along a rim. A dry stretch a few hundred metres
+  // across keeps a shorter stroke and its bristles. A wet one runs soft.
+  float dryBrush(vec3 world) {
+    return smoothstep(0.38, 0.68, wetness(world.yxz * 1.7 + vec3(-88.0, 21.0, 140.0), 1.0));
+  }
   float bleedScale(vec3 world) {
     float field = wetness(world.yzx * 1.23 + vec3(153.0, 37.0, -61.0), 1.0);
     // Add shorter swells so a small puff also gets more than one width.
@@ -1562,6 +1599,7 @@ const BALL_FRAG = /* glsl */ `
   flat in vec3 vFormC;
   flat in vec3 vFormE;
   flat in float vSuspended;
+  flat in float vSoft;
   flat in float vR;
   uniform sampler3D tDetail, tPuff, tWash;
   uniform vec3 puffMin, puffMax;
@@ -1758,18 +1796,55 @@ const BALL_FRAG = /* glsl */ `
   // Spread the four MSAA coverage steps across neighbouring pixels during
   // the fly-through. Use the same thresholds on overlapping puffs, so that
   // an uncovered sample sees the next bank at its own depth.
-  float puffCoverage(float rim, float metres) {
+  // The facing term is the length of the sightline through the puff, as a
+  // share of its longest. A firm puff turns opaque a short way in from its
+  // rim. A soft one is thin, so it stays translucent much farther in. Dither
+  // its few coverage levels and let the composite blur them.
+  float puffCoverage(float rim, float metres, float soft) {
     const float samples = ${BALL_SAMPLES}.0;
-    float a = smoothstep(0.02, 0.30 + 0.45 * edgeSoft, rim);
+    float firm = smoothstep(0.02, 0.30 + 0.45 * edgeSoft, rim);
+    float thin = (1.0 - exp(-2.2 * max(rim - 0.02, 0.0))) / 0.889;
+    float a = mix(firm, min(firm, thin), soft);
     float fade = smoothstep(${FADE_START}.0, ${CLOUD_FADE_END.toFixed(1)}, metres);
     float threshold = 0.5;
-    if (metres < ${NEAR_LAYER_END}.0) {
+    float dither = max(soft, 1.0 - smoothstep(${CLOUD_FADE_END.toFixed(1)}, ${NEAR_LAYER_END}.0, metres));
+    if (dither > 0.0) {
       const mat3 order = mat3(0, 7, 3, 6, 5, 2, 4, 1, 8);
       ivec2 px = ivec2(gl_FragCoord.xy) % 3;
-      threshold = mix((order[px.x][px.y] + 0.5) / 9.0, 0.5, smoothstep(${CLOUD_FADE_END.toFixed(1)}, ${NEAR_LAYER_END}.0, metres));
+      threshold = mix(0.5, (order[px.x][px.y] + 0.5) / 9.0, dither);
     }
     return floor(a * fade * samples + threshold) / samples;
   }
+
+  #ifndef DEPTH_ONLY
+  // Work soft strokes over the whole surface of a nearby cloud, as if the
+  // neighbouring paint were still wet. Every stroke in the wash volume holds
+  // one value, so each one turns hue, saturation and value together by a
+  // small amount. Two coats cross each other. The shifts multiply the paint,
+  // so a shadow keeps its place below the light beside it. Sample a level
+  // above the sharpest one, so the strokes have soft edges and never speckle.
+  vec3 blendedPaint(vec3 rgb, vec3 p, float foot, float metres) {
+    float amount = min(1.0, textureStrength) * (1.0 - farPaint(metres));
+    if (amount <= 0.0) return rgb;
+    const vec3 luma = vec3(0.2126, 0.7152, 0.0722);
+    vec3 q = p / textureScale;
+    float texel = foot * float(textureSize(tWash, 0).x) / textureScale;
+    float first = textureLod(tWash, vec3(q.x + 0.47 * q.z, q.y, q.z - 0.47 * q.x) / 58.0, log2(max(1.0, texel / 58.0)) + 1.0).r - 0.5;
+    float second = textureLod(tWash, vec3(q.z - 0.36 * q.y, q.x + 0.28 * q.z, q.y + 0.36 * q.x) / 91.0 + 0.37, log2(max(1.0, texel / 91.0)) + 1.0).r - 0.5;
+    float hue = amount * 0.16 * (first - 0.5 * second);
+    // Mixing in the paint beside it can dull a stroke more than it can enrich it.
+    float mixed = second + 0.4 * first;
+    float chroma = amount * 0.3 * min(mixed, 0.35 * mixed);
+    float value = amount * 0.1 * (0.8 * first - 0.6 * second);
+    // White paint has no hue to turn, so lean it warmer or cooler as well.
+    float warmth = amount * 0.05 * (second - 0.6 * first);
+    float y = max(dot(rgb, luma), 1e-6);
+    const vec3 axis = vec3(0.57735);
+    vec3 c = rgb * cos(hue) + cross(axis, rgb) * sin(hue) + axis * dot(axis, rgb) * (1.0 - cos(hue));
+    c = max(vec3(0.0), mix(vec3(dot(c, luma)), c, 1.0 + chroma)) * (1.0 + warmth * vec3(1.0, 0.1, -1.1));
+    return c * (y * (1.0 + value) / max(dot(c, luma), 1e-6));
+  }
+  #endif
 
   layout(location = 0) out vec4 outColour;
   layout(location = 1) out vec4 outDist;
@@ -1786,7 +1861,7 @@ const BALL_FRAG = /* glsl */ `
       float foot = max(max(length(dFdx(vWorld)), length(dFdy(vWorld))), 1e-3);
     #endif
     float rim = vFacing;
-    float a = puffCoverage(rim, fragD);
+    float a = puffCoverage(rim, fragD, vSoft);
     if (a == 0.0) discard;
     #ifdef DEPTH_ONLY
       // Colour writes are masked, but alpha still selects the depth samples.
@@ -1841,7 +1916,14 @@ const BALL_FRAG = /* glsl */ `
     // The same lighting for an isolated cloud and for a continuous deck. The field
     // supplies the main slope. The formation and its individual lobes add curvature.
     vec3 formN = mix(0.39, 0.16, underside) * (1.0 - 0.24 * sea) * normalize(form) * (1.0 - merge);
-    vec3 N = normalize(Nb + formN + mix(0.20, 0.38, underside) * (1.0 - base) * (1.0 - joint) * Ns);
+    vec3 own = normalize(Nb + formN + mix(0.20, 0.38, underside) * (1.0 - base) * (1.0 - joint) * Ns);
+    // Light that enters a cloud scatters many times before it leaves. Out of
+    // direct sun that is the only light, and it keeps no trace of a lobe
+    // narrower than the distance it travels. Blend the normal of such a lobe
+    // toward the form of the whole cloud. Light travels farther in a soft puff.
+    float shaded = 1.0 - smoothstep(-0.1, 0.35, dot(own, sunDir));
+    float through = exp(-vR / (${SCATTER_LENGTH}.0 * (1.0 + 2.0 * vSoft)));
+    vec3 N = normalize(mix(own, normalize(form), shaded * through));
     float diffuse = dot(N, sunDir);
     float ndv = clamp(dot(N, V), 0.0, 1.0);
     // Seen from a high bank the horizon dips by about sqrt(2h / R).
@@ -1862,6 +1944,10 @@ const BALL_FRAG = /* glsl */ `
     // occlusion adds depth to the narrower clefts between adjoining billows.
     float cover = smoothstep(0.05, 0.62, volumeAt(vWorld + vec3(0.0, 30.0, 0.0), 3.18));
     float occ = cloudAO > 0.0 ? occlusion(vWorld, N, underside) * cloudAO : 0.0;
+    // The same scattering lights the creases between lobes from within. A
+    // bright surface that lights itself loses most of its shallow occlusion.
+    float bounceBack = ${CLOUD_ALBEDO} * (1.0 - (1.0 - shaded) * direct);
+    occ *= (1.0 - bounceBack) / (1.0 - bounceBack * clamp(occ, 0.0, 1.0));
     // Altitude only moves the edge of the sunlight. Let exposure and
     // occlusion choose the shade within each bank, whatever its height.
     float basin = 1.0 - smoothstep(${(SEA_BASE + SEA_RELIEF * 0.16).toFixed(1)}, ${(SEA_BASE + SEA_RELIEF * 0.72).toFixed(1)}, vWorld.y);
@@ -1891,6 +1977,14 @@ const BALL_FRAG = /* glsl */ `
     // carry direct light onto a downward curve that faces the low sun.
     float lowLight = grazing * direct * max(0.12 + 0.92 * diffuse - light, 0.0);
     light += lowLight;
+    // Sunlight crosses a thin puff and leaves its far side, so the light
+    // wraps past the terminator of a soft puff. Seen against the sun, its
+    // thin rim glows. The sun march already shades a puff buried in a bank.
+    float density = mix(8.0, 2.2, vSoft);
+    float back = max(-diffuse, 0.0);
+    float against = pow(clamp(dot(-V, sunDir), 0.0, 1.0), 3.0);
+    light += vSoft * direct * daylight * (1.5 * back * exp(-2.0 * density * back)
+                                         + 0.35 * against * exp(-density * clamp(vFacing, 0.0, 1.0)));
     float feather = 0.008 + 0.015 * brushSoft + 0.04 * lightSoftness + min(0.075, 0.006 * foot);
     // Ease nearby colour steps without moving their centres or softening the silhouette.
     feather += close * mix(0.055, 0.014, deck);
@@ -1991,6 +2085,7 @@ const BALL_FRAG = /* glsl */ `
     float arc = (0.75 - mix(rim, ndv, joint)) * smoothstep(-0.1, 0.6, dot(mix(Ns, Nb, max(base, joint)), sunDir));
     float crest = smoothstep(0.32, 0.88, max(edge, arc)) * smoothstep(0.22, 0.78, beam);
     c = mix(c, max(c, crestInk), crest * 0.56 * smoothstep(-0.34, 0.45, diffuse) * daylight);
+    c = blendedPaint(c, vWorld, foot, fragD);
     // (Alpha to coverage: the colour as it is, on as many of the pixel's samples as its alpha.)
     outColour = vec4(c, a);
     // At distance a small puff and the next can differ in depth by more than a whole contact fade
@@ -2015,8 +2110,12 @@ const BALL_FRAG = /* glsl */ `
       float size = textureLod(tWash, vFormC / 815.0, 1.0).r;
       float unit = 0.009 * (1.0 + (size - 0.5) * 1.25 * edgeBrush.z) / (textureScale * edgeBrush.x);
       moisture = wetness(vWorld, washVariation);
-      breadth = bleedScale(vWorld);
-      float soft = diffusion(moisture, washVariation);
+      // A firm puff takes a narrower wash at its rim than a soft one.
+      breadth = bleedScale(vWorld) * mix(0.45, 1.0, vSoft);
+      // A distant bank is soft. Let its marks run into each other instead
+      // of keeping the outline of each dab. A firm puff keeps more of them.
+      float soft = diffusion(moisture, washVariation)
+                 + ${FAR_SOFT}.0 * farPaint(fragD) * mix(0.25, 1.0, vSoft);
       pigmentLoad = dapple(vWorld, unit, foot, soft);
       // At range the fine texture filters to grey. Crossfade to broader
       // world-fixed marks before resolve, keeping the brush on the puff.
@@ -2049,10 +2148,10 @@ const BALL_FRAG = /* glsl */ `
       float stain = mix(0.48, 1.0, washCoverage(moisture));
       drag = mix(drag, drops * stain, amount);
     }
-    // Ease the paint out as the puff dissolves during a fly-through.
     drag = mix(drag, pressure, custom) + bouncePressure;
     drag += 4.0 * brushwork * sheenDabs * sheen * (1.0 - sheen);
-    drag *= smoothstep(48.0, 112.0, fragD);
+    // Keep the boundary marks for distant banks.
+    drag *= farPaint(fragD);
     // Byte 128 is neutral. Only the later colour-boundary test admits drag.
     outDrag = vec4((128.0 + 127.0 * clamp(drag * (1.65 * textureStrength), -1.0, 1.0)) / 255.0,
                    pigmentLoad, moisture, breadth);
@@ -2622,12 +2721,83 @@ const COMPOSITE_GLSL = /* glsl */ `
     return ccViewInv[3].xyz + normalize(mat3(ccViewInv) * view.xyz) * metres;
   }
 
+  // Patches a few hundred metres across set how far a distant rim frays.
+  // Smaller ones break up each patch.
+  float raggedRim(vec3 world, float share) {
+    float broad = wetness(world.zxy * 0.83 + vec3(71.0, -133.0, 40.0), 1.0);
+    float fine = wetness(world.yzx * 3.1 + vec3(-17.0, 59.0, 23.0), 1.0);
+    return smoothstep(0.2, 0.8, 0.62 * broad + 0.38 * fine - 0.25 * (1.0 - share));
+  }
+
+  // Smudge the wet paint with a loaded brush. Each pixel mixes with the
+  // paint upstream of it, along one of two directions fixed in the world.
+  // How far it reaches changes smoothly from one streak to the next and
+  // hardly at all along a streak, and it pulls either way. So a boundary
+  // between two shades is combed forward and back into soft fingers. Flat
+  // colour stays flat.
+  //
+  // The reach is a smooth field with no edges of its own, so the smudge can
+  // add none. Do not mask it with strokes or dabs: their edges show as hard
+  // lines and rings.
+  //
+  // The streaks have one size, fixed on the cloud, and only the reach grows
+  // with distance to stay the same length on the page. Do not cross-fade
+  // between sizes by distance as the rim bristles do: the whole blend then
+  // shifts as the camera flies toward a cloud, and it flickers.
+  const vec3 FIRST_ALONG = vec3(0.902, 0.0, 0.431);
+  const vec3 SECOND_ALONG = vec3(-0.25, 0.5, 0.829);
+  vec3 smudgeDrag(vec3 world, float scale) {
+    vec3 q = world / scale;
+    vec3 a = vec3(dot(q, FIRST_ALONG), dot(q, vec3(-0.431, 0.0, 0.902)), -q.y);
+    vec3 b = vec3(dot(q, SECOND_ALONG), dot(q, vec3(-0.958, 0.0, -0.288)), dot(q, vec3(-0.144, -0.866, 0.478)));
+    float first = sin(0.09 * a.y + 1.7 * sin(0.061 * a.z + 0.4) + 0.011 * a.x)
+      + 0.6 * sin(0.17 * a.z - 1.3 * sin(0.05 * a.y) + 0.008 * a.x + 2.1);
+    float second = sin(0.057 * b.y + 1.5 * sin(0.043 * b.z + 1.9) + 0.007 * b.x + 0.8)
+      + 0.6 * sin(0.11 * b.z - 1.2 * sin(0.034 * b.y) + 0.006 * b.x + 4.4);
+    // Some stretches of a cloud are worked more than others.
+    float worked = 0.65 + 0.35 * sin(0.013 * q.x + 0.021 * q.y + 0.017 * q.z + 1.3 * sin(0.009 * q.z - 0.011 * q.x));
+    return scale * worked * (first * FIRST_ALONG + second * SECOND_ALONG) / 1.6;
+  }
+  void smudge(vec2 uv, inout vec4 cl, vec4 data) {
+    if (data.a <= 0.0 || textureStrength <= 0.0) return;
+    float metres = cloudFront(data);
+    vec3 world = contourPoint(uv, metres);
+    vec3 drag = min(1.0, textureStrength) * ${SMUDGE_REACH}.0 * max(1.0, metres / 320.0) * smudgeDrag(world, textureScale);
+    // Find the step in pixels that moves this far across the surface.
+    vec3 ax = contourPoint(uv + vec2(1.0 / cloudSize.x, 0.0), metres) - world;
+    vec3 ay = contourPoint(uv + vec2(0.0, 1.0 / cloudSize.y), metres) - world;
+    float xx = dot(ax, ax), xy = dot(ax, ay), yy = dot(ay, ay);
+    vec2 stride = vec2(yy * dot(ax, drag) - xy * dot(ay, drag), xx * dot(ay, drag) - xy * dot(ax, drag))
+      / max(xx * yy - xy * xy, 1e-8);
+    // Ease into the longest reach the taps can cover without leaving steps,
+    // as a share of the picture so it does not change with the resolution.
+    float far = length(stride);
+    float most = 0.03 * cloudSize.y;
+    stride *= most * (1.0 - exp(-far / most)) / max(far, 1e-4) / cloudSize;
+    vec3 rgb = cl.rgb;
+    float cover = data.a;
+    for (int k = 1; k <= ${SMUDGE_TAPS}; k++) {
+      vec2 q = uv - stride * (float(k) / ${SMUDGE_TAPS}.0);
+      vec4 tap = texture(tCloudDist, q);
+      // Only paint about twice as far away, or half as far, belongs to
+      // another cloud. A tighter test leaves the paint in a gap between two
+      // lobes unsmudged, as a hard line.
+      float weight = 1.0 - smoothstep(0.6, 1.2, abs(log2(cloudFront(tap) / metres)));
+      rgb += texture(tClouds, q).rgb * weight;
+      cover += tap.a * weight;
+    }
+    cl.rgb = rgb * (data.a / max(cover, 1e-5));
+  }
+
   // Trace the silhouette and overlapping banks. The outer taps find the
   // direction and nearest surface without averaging the cloud into the sky.
   void paintFringe(vec2 uv, inout float wash, inout vec4 cl, inout vec4 data, out vec3 overlap) {
     overlap = vec3(0.0);
     float centre = cloudFront(data);
-    vec2 radius = edgeWash.y * olRatio * texelSize;
+    // Open sky has no depth of its own. Search the full reach of a distant
+    // brush, then shorten the stroke for the bank it finds.
+    float reachScale = brushReach(centre);
+    vec2 radius = edgeWash.y * reachScale * olRatio * texelSize;
     vec2 inward = vec2(0.0), nearer = vec2(0.0);
     float nearest = centre;
     for (int k = 0; k < 8; k++) {
@@ -2675,10 +2845,12 @@ const COMPOSITE_GLSL = /* glsl */ `
     vec2 root = uv + normal * (dist + 0.24);
     vec4 front = textureLod(tCloudDist, root, 0.0);
     float metres = cloudFront(front);
-    #ifdef NEAR_PAINT
-      wash *= nearbyDetail(metres);
-      if (wash <= 0.0) return;
-    #endif
+    // The frills grow with distance, so they continue past the range of the
+    // nearby brushwork.
+    float far = farPaint(metres);
+    float edges = edgePaint(metres);
+    wash *= edges;
+    if (wash <= 0.0) return;
     // Average moisture and width along the contour, keeping both consistent
     // across the band even at the join between puffs at different depths.
     vec2 along = vec2(-n.y, n.x) * radius * 0.38;
@@ -2689,39 +2861,76 @@ const COMPOSITE_GLSL = /* glsl */ `
     // The depth transition between opaque banks already spans several
     // texels. Let the narrowest wash cross that transition on small views.
     if (layered) width = mix(min(0.5, 5.0 / edgeWash.y), 1.0, width);
-    wash *= washCoverage(wet);
+    // Leave some stretches of the rim nearly crisp and pull long flicks from
+    // others. The dry stretches keep a lighter touch.
+    vec3 rimPoint = contourPoint(root, metres);
+    // A distant rim is a soft wash where the paint was wet. A dry stretch
+    // keeps a shorter stroke and its bristles.
+    float dry = dryBrush(rimPoint);
+    float soft = far * (1.0 - 0.7 * dry);
+    // One lobe over another of the same cloud lands on wet paint, so the
+    // stroke blends in at any distance. Bristles there would leave hard
+    // lines inside the cloud, where the smudge has softened everything else.
+    if (layered) soft = max(soft, 1.0 - smoothstep(0.6, 1.2, abs(log2(centre / metres))));
+    // The crisp stretches keep their width as the soft ones reach farther.
+    width *= brushReach(metres) * mix((0.12 + 0.2 * soft) / ${SOFT_REACH}.0, 1.0, raggedRim(rimPoint, edges)) * (1.0 - 0.45 * dry) / reachScale;
+    wash *= mix(0.45, 1.0, washCoverage(wet));
     if (wash <= 0.0 || abs(dist) >= width || front.a <= 0.001) return;
     // Shift the coverage transition within the wash. Leave room for the
     // entire feather on either side so no bristle clips at the width limit.
     float shift = 0.16 + 0.76 * (paint.x / front.a - 0.5);
-    float detail = contourWeight(metres, nearest) * (1.0 - smoothstep(320.0, 980.0, metres));
+    // Past the reach of the fine bristles, double the brush with each
+    // doubling of distance. Each size stays fixed on the cloud and the two
+    // nearest sizes cross-fade, so the marks keep a steady width on the page.
+    float octave = max(0.0, log2(metres / 320.0));
+    float size = exp2(floor(octave));
+    float detail = 1.0 - smoothstep(4.0, 40.0, (metres - nearest) / (size * textureScale * edgeBrush.x));
     if (detail > 0.0) {
       vec3 world = contourPoint(root, metres);
-      float scale = textureScale * edgeBrush.x;
+      float scale = textureScale * edgeBrush.x * size;
       float foot = 2.0 * ccProjInv[1][1] * texelSize.y * metres / scale;
       float lod = log2(max(1.0, foot * float(textureSize(tDabs, 0).x) / 120.0) + edgeBlur(world)
                        + 1.85 * diffusion(wet, washVariation));
-      float bristles = contourPaint(world / scale, dist * min(1.0, edgeWash.y / 16.0) / scale, lod);
-      shift += 0.52 * bristles * detail;
+      float load = dist * min(1.0, edgeWash.y / 16.0) / (textureScale * edgeBrush.x);
+      float bristles = contourPaint(world / scale, load, lod);
+      float next = fract(octave);
+      if (next > 0.0) bristles = mix(bristles, contourPaint(world / (2.0 * scale), load, max(0.0, lod - 1.0)), next);
+      // Single bristles show in a loaded stroke. A soft wash blends them.
+      shift += 0.52 * (1.0 - 0.8 * soft) * bristles * detail;
     }
     shift = clamp(shift, -0.58, 0.58);
     float across = dist / width;
-    float pressure = wash * smoothstep(0.1, 3.2, span) * front.a * (1.0 - smoothstep(0.58, 1.0, abs(across)));
+    float touch = wash * smoothstep(0.1, 3.2, span) * front.a;
+    float pressure = touch * (1.0 - smoothstep(0.58, 1.0, abs(across)));
     float add = smoothstep(-0.42, 0.42, shift - across);
     // Anchor the outer bristles to the rim even when the stroke is
     // several pixels wide. Shorten the dry tips as pressure falls.
     float tip = smoothstep(0.0, width * clamp(0.68 + shift, 0.22, 1.0), dist);
     add = max(add, 0.48 * (1.0 - tip) * smoothstep(-0.42, 0.0, shift));
+    // Up close the rim is a loaded stroke laid over the sky. A soft rim
+    // thins on both sides of the contour, so the bank fades into the sky.
+    // A lighter touch narrows that fade instead of leaving a faint halo
+    // beside a crisp edge.
+    float reach = max(width * mix(0.5, 1.0, clamp(shift + 0.5, 0.0, 1.0)) * touch, 1.5 * texelSize.y / radius.y);
+    float fade = 1.0 - smoothstep(-reach, reach, dist);
+    float laid = mix(pressure * add, fade, soft);
     if (layered) {
       // The two layers need their own light and haze. Carry the location
       // of the brush tip forward without changing either depth.
-      overlap = vec3(root, pressure * add * fringeCoverage(front, back));
+      overlap = vec3(root, laid * fringeCoverage(front, back));
       return;
     }
     // Keep depth and shade with the paint as it crosses the silhouette.
-    float lay = pressure * add * (1.0 - cl.a);
-    float keep = 1.0 - lay - 0.73 * pressure * (1.0 - add);
-    cl = cl * keep + textureLod(tClouds, root, 0.0) * lay;
+    float lay = laid * (1.0 - cl.a);
+    // Past the contour there should be open sky. Where the bank still
+    // covers the pixel, the contour was misjudged at a gap between puffs.
+    // Thinning it there would cut a dark hole through the cloud.
+    float solid = cl.a * smoothstep(-0.5 * reach, 0.5 * reach, dist);
+    float keep = mix(1.0 - lay - 0.73 * pressure * (1.0 - add), 1.0 - (1.0 - fade) * (1.0 - solid), soft);
+    // The stroke carries the smudged paint, as the bank it comes from shows.
+    vec4 carried = textureLod(tClouds, root, 0.0);
+    smudge(root, carried, front);
+    cl = cl * keep + carried * lay;
     data = data * keep + front * lay;
   }
 
@@ -2976,7 +3185,7 @@ const COMPOSITE_GLSL = /* glsl */ `
     float footprint = 2.0 * ccProjInv[1][1] * metres / cloudSize.y;
     float minimum = 6.5 * (1.0 - smoothstep(2200.0, 3600.0, metres));
     float radius = min(0.045 * cloudSize.y, max(minimum, 6.0 * textureScale / max(footprint, 0.001))) * colourReach(data);
-    float opacity = colourStrokeOpacity * smoothstep(2.0, 7.0, radius) * smoothstep(48.0, 112.0, metres);
+    float opacity = colourStrokeOpacity * smoothstep(2.0, 7.0, radius) * farPaint(metres);
     if (opacity <= 0.0) return colour;
 
     // Measure the original tones. A dab from the fold wash must never
@@ -3088,7 +3297,7 @@ const COMPOSITE_GLSL = /* glsl */ `
     // range. Require a step concentrated at the root of the brush.
     // Use the front depth on both sides. Scaling each half by the
     // surface underneath it leaves a second rim behind the stroke.
-    strength *= smoothstep(28.0, 74.0, metres) * (1.0 - smoothstep(850.0, 3000.0, metres));
+    strength *= edgePaint(metres) * smoothstep(28.0, 74.0, metres) * (1.0 - smoothstep(850.0, 3000.0, metres));
     #ifdef NEAR_PAINT
       strength *= nearbyDetail(metres);
     #endif
@@ -3154,11 +3363,13 @@ const COMPOSITE_GLSL = /* glsl */ `
     bool solid = bounds.x == 1.0;
     float ratio = olRatio * max(cloudSize.x * texelSize.x, cloudSize.y * texelSize.y);
     const float margin = ${EDGE_TILE - 1}.0;
+    // A distant silhouette takes the longest stroke.
+    float farReach = edgeWash.y * ${SOFT_REACH * (1 + FAR_BRUSH)}.0;
     bool silhouette = !(sky || solid) || softEdge * ratio > margin;
     // An opaque wall nearer than every contact sample receives no cloud.
     // Mixed silhouettes, dissolves and wide brushes still take the full path.
     bool blocked = solid && !silhouette && bounds.y >= -1.0 && coverage == 1.0 && fade == 0.0
-      && here + 1.0 < bounds.z && max(edgeWash.y, 3.0 * olWidth) * ratio <= margin;
+      && here + 1.0 < bounds.z && max(farReach, 3.0 * olWidth) * ratio <= margin;
     vec4 dc = vec4(0.0), cl = vec4(0.0), data = vec4(0.0), layers = vec4(0.0);
     vec3 overlap = vec3(0.0);
     if (!blocked) {
@@ -3167,10 +3378,13 @@ const COMPOSITE_GLSL = /* glsl */ `
       cl = cc;
       data = dc;
       if (softEdge > 0.0 && silhouette) softenCloud(uv, cl, data);
+      #ifndef SKIP_PIGMENT
+      if (!sky) smudge(uv, cl, data);
+      #endif
       float wash = 0.0;
       #ifndef SKIP_PIGMENT
       #ifdef NEAR_PAINT
-        if (bounds.z < nearDetailRange.y || edgeWash.y * ratio > margin)
+        if (bounds.z < nearDetailRange.y || farReach * ratio > margin)
       #endif
       wash = min(1.0, edgeWash.x * textureStrength);
       // At full coverage, a wash only reaches from a nearer bank and
@@ -3178,7 +3392,7 @@ const COMPOSITE_GLSL = /* glsl */ `
       // this pixel, leaving headroom below the 8% and 10% shader thresholds.
       // Keep the layered wash on the sky samples of a partial wall pixel.
       bool wet = solid && coverage < 1.0 && dc.x - bounds.z > 0.075 * min(dc.x, 520.0);
-      if (wash > 0.0 && (silhouette || wet || edgeWash.y * ratio > margin)) paintFringe(uv, wash, cl, data, overlap);
+      if (wash > 0.0 && (silhouette || wet || farReach * ratio > margin)) paintFringe(uv, wash, cl, data, overlap);
       if (coverage < 1.0 && dc.a > 0.75) brushJoin(uv, dc, overlap);
       #endif
       #ifndef SKIP_INK
@@ -3257,6 +3471,7 @@ const COMPOSITE_GLSL = /* glsl */ `
     if (overlap.z > 0.001 && coverage < 1.0) {
       vec4 fg = textureLod(tClouds, overlap.xy, 0.0);
       vec4 fd = textureLod(tCloudDist, overlap.xy, 0.0);
+      smudge(overlap.xy, fg, fd);
       float front = cloudFront(fd);
       fg = hazeCloud(fg, fd, front, cloudWeight(front, ray), ray, v, horizon);
       cl = cl * (1.0 - fg.a * overlap.z) + fg * overlap.z;

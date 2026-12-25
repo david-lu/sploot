@@ -54,6 +54,17 @@ function ballData(puffs: readonly Puff[], meta: PuffMeta): Balls {
     const deck = SEA_BASE + SEA_RELIEF;
     data[o + 7] = MathUtils.smoothstep(data[o + 9], deck, deck + 100)
       * (1 - MathUtils.smoothstep(r / Math.max(data[o + 12], data[o + 14]), 0.65, 1));
+    // How soft the puff is, from a firm rising billow at 0 to a wisp about
+    // to evaporate at 1. Small, low and outlying puffs are softer. Each
+    // cloud has an age and each puff its own offset, so no two match. The
+    // low deck is seen from above and stays firm.
+    const small = 1 - MathUtils.smoothstep(r / Math.max(data[o + 12], data[o + 13], data[o + 14]), 0.12, 0.45);
+    const low = MathUtils.clamp((data[o + 9] - p.y) / data[o + 13], 0, 1);
+    const out = Math.min(1, Math.hypot((p.x - data[o + 8]) / data[o + 12], (p.z - data[o + 10]) / data[o + 14]));
+    const age = Math.abs(Math.sin(c * 78.233 + 1.7) * 43758.5453) % 1;
+    const own = Math.abs(data[o + 3]);
+    data[o + 11] = MathUtils.clamp(0.05 + 0.3 * age + 0.3 * small + 0.2 * low + 0.1 * out + 0.4 * (own - 0.5), 0, 1)
+      * MathUtils.smoothstep(data[o + 9], deck, deck + 100);
     radius[k] = r;
   });
   close();

@@ -13,13 +13,42 @@ haze lift limit through both layers. Preserve the artist's controls.
 
 # Cloud texture
 
-For every new or revised preset and every cloud shader change, keep visible cloud
-texture confined to the boundaries between different colours. Brush marks can
-break up the transition from light to half-tone or from half-tone to shadow.
-Broad areas of one colour should stay smooth, even up close.
+Cloud texture depends on distance. Check every new or revised preset and
+every cloud shader change both up close and from far below.
 
-Existing presets show too much texture inside those areas. Treat visible grain
-or strokes there as a defect when reviewing a look.
+Up close, keep the dabs off the colour boundaries. The whole surface
+carries a subtle painterly texture instead, like neighbouring paint blended
+while wet. Each soft stroke shifts hue, saturation and value a little.
+Varying the lighting alone is not enough. Visible grain, speckle or
+hard-edged marks up close are a defect. Large patches of stronger colour are
+a defect too.
+
+Brush strokes leave the silhouette at every distance. Up close they cover
+fewer stretches of the rim with a lighter touch. Never remove them.
+
+The farther a cloud is, the softer it gets. Its silhouette fades into the
+sky on both sides of the rim, and the marks at its colour boundaries run
+into each other. Compare it with photographs of real cumulus seen from
+below. A distant cloud should never read as a solid cut-out or a blocky
+outline. Hard-edged dabs and single bristles on a distant cloud read as
+dirt.
+
+Blend one shade into the next as a painterly smudge: soft streaks of
+neighbouring paint pulled into each other. A smooth, airbrushed gradient
+between two shades makes each lobe read as a ball. The smudge must never
+add a hard boundary. Specks, grit, rings, thin lines and hard-edged
+patches inside a cloud are defects. Check a view looking down on the low
+deck as well as one from below.
+
+Each puff has its own softness. Render from it. A soft puff is thin and
+translucent toward its rim, with a wide wash and blended marks. A firm one
+has a crisp rim and keeps its marks. Do not replace it with a world-space
+pattern.
+
+Vary the softness and the brushwork so the cloud looks natural. Along one
+rim, some stretches fade widely, some stay nearly crisp and some keep a
+shorter dry stroke with its bristles. Noise that eats holes into the cloud
+reads as soap scum. Keep the marks fixed on the cloud as the camera pans.
 
 # Lighting and atmosphere
 

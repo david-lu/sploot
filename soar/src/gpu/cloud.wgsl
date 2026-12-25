@@ -262,7 +262,7 @@ struct PuffVertex {
   @location(2) form: vec3f,
   @location(3) facing: f32,
   @location(4) @interpolate(flat) bank: vec4f,
-  @location(5) @interpolate(flat) centre: vec3f,
+  @location(5) @interpolate(flat) centre: vec4f,
   @location(6) lighting: vec4f,
   @location(7) pressure: vec4f,
 }
@@ -272,6 +272,31 @@ fn puffJoin(metres: f32) -> f32 {
 }
 fn nearby(metres: f32) -> f32 {
   return 1.-smoothstep(f.transition.x, max(f.transition.y, f.transition.x+.01), metres);
+}
+// Paint changes with distance. Up close the whole surface carries soft,
+// blended strokes and the colour boundaries stay clean. Farther away the
+// marks gather at colour boundaries and the bank fades into the sky.
+fn farPaint(metres: f32) -> f32 {
+  return smoothstep(200.,1100.,metres);
+}
+// Brush strokes leave the silhouette at every distance. A nearby cloud
+// keeps them, with a lighter touch and on fewer stretches of the rim.
+const NEAR_EDGES = .45;
+fn edgePaint(metres: f32) -> f32 {
+  return mix(NEAR_EDGES,1.,farPaint(metres));
+}
+// A distant bank is small on the page, so the same brush covers more of
+// it. Lengthen the strokes that leave its silhouette to match.
+const FAR_BRUSH = 3.;
+const FAR_SOFT = 4.;
+// How far light travels inside a firm puff, in metres, and how much of it
+// each scattering returns.
+const SCATTER_LENGTH = 110.;
+const CLOUD_ALBEDO = .85;
+// The softest stretch of a rim reaches twice the bleed width up close.
+const SOFT_REACH = 2.;
+fn brushReach(metres: f32) -> f32 {
+  return SOFT_REACH*(1.+FAR_BRUSH*farPaint(metres));
 }
 fn surface(b: Ball, dir: vec3f, scale: vec3f, r: f32) -> vec3f {
   let offset = dir*b.radii.xyz;
@@ -352,7 +377,7 @@ fn curvedPuff(b: Ball, first: vec4f, last: vec4f, scale: vec3f, r: f32) -> PuffP
     facing = mix(.5*(fa+fb),facing,t);
   }
   let bank = vec4f(b.form.y,b.radii.w,r,r/max(b.extent.x,b.extent.z));
-  var result = PuffVertex(f.vp*vec4f(p,1),p,n,(p-b.form.xyz)/b.extent.xyz,facing,bank,b.form.xyz,vec4f(0),vec4f(0));
+  var result = PuffVertex(f.vp*vec4f(p,1),p,n,(p-b.form.xyz)/b.extent.xyz,facing,bank,b.form,vec4f(0),vec4f(0));
   if fastLighting {
     let eye = p-f.eye.xyz;
     let colour = cloudPaint(result,normalize(eye),length(eye),length(eye)/f.eye.w);
@@ -484,14 +509,21 @@ fn cloudTones(light: f32, feather: f32, width: f32, soft: f32) -> vec3f {
 }
 
 const PUFF_FADE_START = 22.;
-fn puffCoverage(rim: f32, metres: f32, pixel: vec2f) -> f32 {
-  let a = smoothstep(.02,.30+.45*f.atmosphere.w,rim);
+// The facing term is the length of the sightline through the puff, as a
+// share of its longest. A firm puff turns opaque a short way in from its
+// rim. A soft one is thin, so it stays translucent much farther in. Dither
+// its few coverage levels and let the composite blur them.
+fn puffCoverage(rim: f32, metres: f32, pixel: vec2f, soft: f32) -> f32 {
+  let firm = smoothstep(.02,.30+.45*f.atmosphere.w,rim);
+  let thin = (1.-exp(-2.2*max(rim-.02,0.)))/.889;
+  let a = mix(firm,min(firm,thin),soft);
   let fade = smoothstep(PUFF_FADE_START,112.,metres);
   var threshold = .5;
-  if metres<160. {
+  let dither = max(soft,1.-smoothstep(112.,160.,metres));
+  if dither>0. {
     let order = array<f32,9>(0,7,3,6,5,2,4,1,8);
     let px = vec2u(vec2f(pixel.x,f.screen.y-pixel.y))%3u;
-    threshold = mix((order[px.x*3u+px.y]+.5)/9.,.5,smoothstep(112.,160.,metres));
+    threshold = mix(.5,(order[px.x*3u+px.y]+.5)/9.,dither);
   }
   return floor(a*fade*4.+threshold)*.25;
 }
@@ -524,7 +556,14 @@ fn cloudPaint(v: PuffVertex, ray: vec3f, dist: f32, foot: f32) -> CloudPigment {
     nb = normalize(nb-vec3f(0,.18*base,0));
   }
   let form = mix(.39,.16,underside)*(1.-.24*sea)*normalize(v.form)*(1.-merge);
-  let n = normalize(nb+form+mix(.20,.38,underside)*(1.-base)*(1.-joint)*ns);
+  let own = normalize(nb+form+mix(.20,.38,underside)*(1.-base)*(1.-joint)*ns);
+  // Light that enters a cloud scatters many times before it leaves. Out of
+  // direct sun that is the only light, and it keeps no trace of a lobe
+  // narrower than the distance it travels. Blend the normal of such a lobe
+  // toward the form of the whole cloud. Light travels farther in a soft puff.
+  let shaded = 1.-smoothstep(-.1,.35,dot(own,f.sun.xyz));
+  let through = exp(-v.bank.z/(SCATTER_LENGTH*(1.+2.*v.centre.w)));
+  let n = normalize(mix(own,normalize(v.form),shaded*through));
   let diffuse = dot(n,f.sun.xyz);
   let ndv = saturate(dot(n,-ray));
   let horizon = sqrt(2.*max(p.y-f.sea.x,0.)/6371000.);
@@ -536,6 +575,10 @@ fn cloudPaint(v: PuffVertex, ray: vec3f, dist: f32, foot: f32) -> CloudPigment {
   let cover = smoothstep(.05,.62,volumeAt(p+vec3f(0,30,0),3.18));
   var occ = 0.;
   if f.cloudLight.y>0 { occ = cloudOcclusion(p,n,underside)*f.cloudLight.y; }
+  // The same scattering lights the creases between lobes from within. A
+  // bright surface that lights itself loses most of its shallow occlusion.
+  let bounceBack = CLOUD_ALBEDO*(1.-(1.-shaded)*direct);
+  occ *= (1.-bounceBack)/(1.-bounceBack*saturate(occ));
   let basin = 1.-smoothstep(f.sea.x+.16*f.sea.y,f.sea.x+.72*f.sea.y,p.y);
   let exposed = saturate(.58+.4*n.y-1.4*occ-.81*cover);
   let edge = (1.-ndv)*(1.-ndv);
@@ -554,6 +597,13 @@ fn cloudPaint(v: PuffVertex, ray: vec3f, dist: f32, foot: f32) -> CloudPigment {
   light = mix(light*.5-.02,light,day);
   let lowLight = grazing*direct*max(.12+.92*diffuse-light,0.);
   light += lowLight;
+  // Sunlight crosses a thin puff and leaves its far side, so the light
+  // wraps past the terminator of a soft puff. Seen against the sun, its
+  // thin rim glows. The sun march already shades a puff buried in a bank.
+  let density = mix(8.,2.2,v.centre.w);
+  let back = max(-diffuse,0.);
+  let against = pow(saturate(dot(ray,f.sun.xyz)),3.);
+  light += v.centre.w*direct*day*(1.5*back*exp(-2.*density*back)+.35*against*exp(-density*saturate(v.facing)));
   // Ease nearby colour steps without moving their centres or softening the silhouette.
   let feather = .008+.015*f.bounce.w+.04*f.pigment.w+min(.075,.006*foot)+close*mix(.055,.014,deck);
   let away = cloudAway(ray);
@@ -662,7 +712,7 @@ fn cloudPaint(v: PuffVertex, ray: vec3f, dist: f32, foot: f32) -> CloudPigment {
     if f.pigment.x<=0. || (f.cloud.z==0. && f.transition.y<=0.) {
       return CloudPigment(vec4f(rgb,1.-sun),vec4f(0));
     }
-    let size = textureSampleLevel(water,repeatLinear,v.centre/815.,1).r;
+    let size = textureSampleLevel(water,repeatLinear,v.centre.xyz/815.,1).r;
     let amount = 1.-pow(1.-f.folds.z,2.2+1.6*deck);
     let dry = f.awayBounce.w+f.strokes.x*(1.+bounce*f.strokes.y)+f.strokes.z*sun+f.strokes.w*beam;
     let band = (128.+127.*(custom*pressure+bouncePressure))/255.;
@@ -693,6 +743,11 @@ fn wetness(world: vec3f, variation: f32) -> f32 {
   let patches = sin(world*.017+world.yzx*.009+bend);
   return saturate(.5+variation*dot(patches,vec3f(.26,-.20,.22)));
 }
+// Paint dries unevenly along a rim. A dry stretch a few hundred metres
+// across keeps a shorter stroke and its bristles. A wet one runs soft.
+fn dryBrush(world: vec3f) -> f32 {
+  return smoothstep(.38,.68,wetness(world.yxz*1.7+vec3f(-88,21,140),1.));
+}
 fn bleedScale(world: vec3f) -> f32 {
   var field = wetness(world.yzx*1.23+vec3f(153,37,-61),1.);
   field += .16*sin(dot(world,vec3f(.053,-.033,.047))+2.*field);
@@ -717,7 +772,10 @@ fn dapple(world: vec3f, unit: f32, foot: f32, soft: f32) -> f32 {
   return .72*pools+.28*drops;
 }
 // Blend fixed scales on each puff before MSAA mixes different depths.
-fn puffPigment(p: vec3f, unit: f32, foot: f32, soft: f32, dist: f32) -> f32 {
+fn puffPigment(p: vec3f, unit: f32, foot: f32, wet: f32, dist: f32, softness: f32) -> f32 {
+  // A distant bank is soft. Let its marks run into each other instead of
+  // keeping the outline of each dab. A firm puff keeps more of them.
+  let soft = wet+FAR_SOFT*farPaint(dist)*mix(.25,1.,softness);
   let fine = dapple(p,unit,foot,soft);
   if dist<=540. { return fine; }
   let broad = dapple(p,unit*.34,foot,soft);
@@ -779,11 +837,11 @@ fn strokePressure(v: PuffVertex, n: vec3f, dist: f32, foot: f32, deck: f32, sun:
   var moisture = .5;
   var breadth = 1.;
   if f.edgeWash.x>0. || f.folds.z>0. {
-    let size = textureSampleLevel(water,repeatLinear,v.centre/815.,1).r;
+    let size = textureSampleLevel(water,repeatLinear,v.centre.xyz/815.,1).r;
     let unit = .009*(1.+(size-.5)*1.25*f.edgeBrush.z)/(f.pigment.y*f.edgeBrush.x);
     moisture = wetness(v.p,f.edgeWash.w);
-    breadth = bleedScale(v.p);
-    pigment = puffPigment(v.p,unit,foot,f.edgeWash.w*(1.-smoothstep(.51,.76,moisture)),dist);
+    breadth = bleedScale(v.p)*mix(.45,1.,v.centre.w);
+    pigment = puffPigment(v.p,unit,foot,f.edgeWash.w*(1.-smoothstep(.51,.76,moisture)),dist,v.centre.w);
     sheenDabs = f.folds.z*(2.*smoothstep(.34,.66,pigment)-1.);
     let close = 1.-smoothstep(215.,655.,dist);
     if close>0. {
@@ -804,22 +862,23 @@ fn strokePressure(v: PuffVertex, n: vec3f, dist: f32, foot: f32, deck: f32, sun:
   }
   drag = mix(drag,bandDrag,custom)+bouncePressure;
   drag += 4.*f.material.x*sheenDabs*sheen*(1.-sheen);
-  drag *= smoothstep(48.,112.,dist);
+  drag *= farPaint(dist);
   let pressure = clamp(drag*1.65*f.pigment.x,-1.,1.);
   return mix(neutral,vec4f((128.+127.*pressure)/255.,pigment,moisture,breadth),quality);
 }
 
 // Cache the lighting at vertices, but sample paint on each puff before
 // MSAA combines it with another bank. Mixed depth has no stable world point.
-fn cachedMarks(p: vec3f, dist: f32, signal: vec4f) -> vec4f {
+fn cachedMarks(p: vec3f, dist: f32, signal: vec4f, softness: f32) -> vec4f {
   let neutral = vec4f(128./255.,.5,.5,1);
   if f.pigment.x<=0. || max(f.cloud.z,nearby(dist))<=0. { return neutral; }
   let foot = dist/f.eye.w;
   let moisture = wetness(p,f.edgeWash.w);
-  let breadth = bleedScale(p);
+  // A firm puff takes a narrower wash at its rim than a soft one.
+  let breadth = bleedScale(p)*mix(.45,1.,softness);
   let unit = .009*(1.+(signal.g-.5)*1.25*f.edgeBrush.z)/(f.pigment.y*f.edgeBrush.x);
   let soft = f.edgeWash.w*(1.-smoothstep(.51,.76,moisture));
-  var pigment = puffPigment(p,unit,foot,soft,dist);
+  var pigment = puffPigment(p,unit,foot,soft,dist,softness);
   if dist<655. {
     let close = 1.-smoothstep(215.,655.,dist);
     let fine = unit*4.5;
@@ -832,8 +891,35 @@ fn cachedMarks(p: vec3f, dist: f32, signal: vec4f) -> vec4f {
   let broad = textureSampleLevel(detail,repeatLinear,p/(265.*f.pigment.y),0);
   let band = (signal.x*255.-128.)/127.;
   let drag = (broad.r-.5)*signal.z*4.+drops*stain*signal.w+band;
-  let pressure = clamp(drag*1.65*f.pigment.x*smoothstep(48.,112.,dist),-1.,1.);
+  let pressure = clamp(drag*1.65*f.pigment.x*farPaint(dist),-1.,1.);
   return vec4f((128.+127.*pressure)/255.,pigment,moisture,breadth);
+}
+
+// Work soft strokes over the whole surface of a nearby cloud, as if the
+// neighbouring paint were still wet. Every stroke in the wash volume holds
+// one value, so each one turns hue, saturation and value together by a
+// small amount. Two coats cross each other. The shifts multiply the paint,
+// so a shadow keeps its place below the light beside it. Sample a level
+// above the sharpest one, so the strokes have soft edges and never speckle.
+fn blendedPaint(rgb: vec3f, p: vec3f, foot: f32, metres: f32) -> vec3f {
+  let amount = min(1.,f.pigment.x)*(1.-farPaint(metres));
+  if amount<=0. { return rgb; }
+  let q = p/f.pigment.y;
+  let texel = foot*f32(textureDimensions(water).x)/f.pigment.y;
+  let first = textureSampleLevel(water,repeatLinear,vec3f(q.x+.47*q.z,q.y,q.z-.47*q.x)/58.,log2(max(1.,texel/58.))+1.).r-.5;
+  let second = textureSampleLevel(water,repeatLinear,vec3f(q.z-.36*q.y,q.x+.28*q.z,q.y+.36*q.x)/91.+.37,log2(max(1.,texel/91.))+1.).r-.5;
+  let hue = amount*.16*(first-.5*second);
+  // Mixing in the paint beside it can dull a stroke more than it can enrich it.
+  let mixed = second+.4*first;
+  let chroma = amount*.3*min(mixed,.35*mixed);
+  let value = amount*.1*(.8*first-.6*second);
+  // White paint has no hue to turn, so lean it warmer or cooler as well.
+  let warmth = amount*.05*(second-.6*first);
+  let y = max(dot(rgb,luma),1e-6);
+  let axis = vec3f(.57735);
+  var c = rgb*cos(hue)+cross(axis,rgb)*sin(hue)+axis*dot(axis,rgb)*(1.-cos(hue));
+  c = max(vec3f(0),mix(vec3f(dot(c,luma)),c,1.+chroma))*(1.+warmth*vec3f(1.,.1,-1.1));
+  return c*(y*(1.+value)/max(dot(c,luma),1e-6));
 }
 
 struct CloudOutput {
@@ -846,13 +932,14 @@ struct CloudOutput {
   let ray = normalize(v.p-f.eye.xyz);
   let dist = distance(f.eye.xyz,v.p);
   let foot = max(.001,max(length(dpdx(v.p)),length(dpdy(v.p))));
-  let alpha = puffCoverage(v.facing,dist,v.clip.xy);
+  let alpha = puffCoverage(v.facing,dist,v.clip.xy,v.centre.w);
   if !fastLighting && alpha==0. { discard; }
   var colour = CloudPigment(v.lighting,v.pressure);
   if fastLighting {
     colour.paint = vec4f(v.lighting.rgb*v.lighting.rgb,v.lighting.a);
-    colour.marks = cachedMarks(v.p,dist,v.pressure);
+    colour.marks = cachedMarks(v.p,dist,v.pressure,v.centre.w);
   } else { colour = cloudPaint(v,ray,dist,foot); }
+  colour.paint = vec4f(blendedPaint(colour.paint.rgb,v.p,foot,dist),colour.paint.a);
   let span = max(clamp(v.bank.z*.3,8.,60.),dist*.035);
   return CloudOutput(vec4f(colour.paint.rgb,alpha),vec4f(dist,span,colour.paint.a,1),colour.marks,
                      vec2f(dist,1)*(1.-smoothstep(112.,160.,dist)));
