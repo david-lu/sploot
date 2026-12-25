@@ -158,17 +158,19 @@ const COLLAR = { l: { ahead: 0.16, up: 0.02, aimAhead: 0.2, aimUp: 0.06 }, r: { 
 
 /**
  * Turning on its feet: the one way a soldier comes about while it stands, whatever for (looking round, following
- * her with a weapon up, facing the way it's about to go, turning back to its post). The hips ride between the two
- * boots, so they come round only as the boots are stepped round, and the back, the head and the weapon turn ahead
- * of them as far as a back twists. A boot is stepped once it points STEP_AT rad off the heading wanted (STEP_CALM
- * with nothing to hurry for), and the stepping goes on until both are within STEP_DONE of it: the boot further
- * behind goes, or level, the one on the side it's turning to, set down toward the heading and no more than
- * STEP_REACH round from the other. A step takes STEP_TIME s, down to STEP_QUICK when there's far to go or the sim
- * is holding it until it's round (STEP_SLOW with nothing to hurry for), the boot lifted STEP_LIFT (m) and the
- * hips shifted STEP_SHIFT (m) over the other. HIPS_FOLLOW is how soon the hips settle between the boots (1/s).
+ * her with a weapon up, facing the way it's about to go, turning back to its post). A turn is one thing, begun and
+ * finished: the hips sweep round once, slow to start and to finish, and the boots carry them in two long steps
+ * (three for more than TURN_WIDE rad): the boot on the side it's turning to is swung out to the new heading, the
+ * other is brought round after it. Anything short of a turn is taken up in the back, the head and the weapon, over
+ * boots that stay where they are: a turn begins only when the heading wanted is TURN_AT rad off the hips
+ * (TURN_CALM with nothing to hurry for), or has been TURN_SETTLE off for TURN_PATIENCE seconds. So it doesn't
+ * shuffle after every small change. It takes TURN_TIME[0] s and TURN_TIME[1] more per radian (TURN_EASY times as
+ * long with nothing to hurry for, and just as long as the sim holds it when it's turning to set off), and ends
+ * TURN_AHEAD seconds ahead of a heading that's still going round, so it isn't behind again as it finishes. Each
+ * boot is lifted STEP_LIFT (m), more for a longer step, and the hips are shifted STEP_SHIFT (m) over the other.
  */
-const STEP_AT = 0.3, STEP_CALM = 0.5, STEP_DONE = 0.06, STEP_REACH = 1.2;
-const STEP_TIME = 0.24, STEP_QUICK = 0.14, STEP_SLOW = 0.32, STEP_LIFT = 0.11, STEP_SHIFT = 0.03, HIPS_FOLLOW = 16;
+const TURN_AT = 0.5, TURN_CALM = 0.65, TURN_SETTLE = 0.14, TURN_PATIENCE = 1.1, TURN_WIDE = 1.7;
+const TURN_TIME = [0.34, 0.15], TURN_EASY = 1.4, TURN_AHEAD = 0.3, STEP_LIFT = 0.1, STEP_SHIFT = 0.035;
 
 /**
  * Down the sights, which is how every gun but a launcher is aimed and fired: where the grip goes from the chest
@@ -190,10 +192,17 @@ export class GunnerMotion {
   private clock = 0;
   private lead = 0;
   private planted = { l: 0, r: 0 };
-  /** A boot in the air, being stepped round: which, the way it pointed when it left the ground, how far through (0..1) and how long the step takes (s). */
-  private pivot: { side: Side; from: number; time: number; span: number } | null = null;
-  /** Coming about: set once a boot is far enough off the heading to step, until both are on it. */
-  private turning = false;
+  /** A boot in the air, being stepped round: which, how far through its step (0..1) and how high it's lifted (m). */
+  private pivot: { side: Side; time: number; lift: number } | null = null;
+  /**
+   * A turn under way: the heading the hips began at, how far round they're going, how far through (0..1), how long
+   * it takes (s), the boot that goes first, how many steps, which step it's on and where that boot pointed before it.
+   */
+  private turn: { from: number; by: number; time: number; span: number; lead: Side; steps: number; step: number; start: number } | null = null;
+  /** The heading wanted last frame, how fast it's going round (rad/s), and how long (s) the hips have been a little off it. */
+  private wanted = 0;
+  private drift = 0;
+  private off = 0;
   private yaw = 0;
   private pitch = 0;
   private aim = 0;
@@ -257,20 +266,26 @@ export class GunnerMotion {
     this.lead = 0;
     this.stopTime = Infinity;
     this.pivot = null;
-    this.turning = false;
+    this.turn = null;
+    this.wanted = this.yaw; this.drift = this.off = 0;
     this.pitch = this.aim = this.attention = this.phase = 0;
     this.aimYaw = this.yaw; this.aimPitch = 0;
     this.moving = this.running = this.reverse = 0;
   }
 
-  /** Turn in place, a boot at a time (see STEP_AT), and settle the hips between the two. */
+  /** Turn in place (see TURN_AT): the hips' one sweep, and the boots stepped round under them. */
   private pivotFeet(g: Gunner, dt: number) {
     const want = facingYaw(g);
+    // (How fast she's taking the heading round. A heading that jumps isn't going round: it's somewhere new.)
+    const moved = angle(want - this.wanted);
+    this.wanted = want;
+    if (dt > 0) this.drift += ((Math.abs(moved) < 0.3 ? clamp(moved / dt, -3, 3) : 0) - this.drift) * (1 - Math.exp(-5 * dt));
     if (g.jet || striding(g) || g.down || g.reel > 0) {
       // (On the move the stride carries it round: see draw.)
       this.planted.l = this.planted.r = this.yaw;
       this.pivot = null;
-      this.turning = false;
+      this.turn = null;
+      this.off = 0;
       return;
     }
     if (this.stopTime < 0.32) {
@@ -280,35 +295,50 @@ export class GunnerMotion {
         const u = this.stopStep(side);
         if (u < 1) this.planted[side] = this.stopYaw + (to - this.stopYaw) * u;
       }
-    } else {
-      const hurried = g.sees || g.hostile || g.turn > 0;
-      if (!this.pivot) {
-        const l = angle(want - this.planted.l), r = angle(want - this.planted.r);
-        const worst = Math.max(Math.abs(l), Math.abs(r));
-        if (worst < STEP_DONE) this.turning = false;
-        else if (worst > (hurried ? STEP_AT : STEP_CALM)) this.turning = true;
-        if (this.turning) {
-          const level = Math.abs(Math.abs(l) - Math.abs(r)) < 0.05;
-          const side: Side = level ? (l + r > 0 ? 'l' : 'r') : Math.abs(l) > Math.abs(r) ? 'l' : 'r';
-          // (However many steps are left, they fit in the time the sim allows for the turn.)
-          const steps = 1 + Math.ceil(worst / STEP_REACH);
-          const span = g.turn > 0 ? clamp(g.turn / steps, STEP_QUICK, STEP_TIME)
-            : hurried ? lerp(STEP_TIME, STEP_QUICK, smoothstep(worst, 0.5, 1.8)) : STEP_SLOW;
-          this.pivot = { side, from: this.planted[side], time: 0, span };
-        }
-      }
-      const step = this.pivot;
-      if (step) {
-        // Wherever she goes while it's in the air, it comes down toward her.
-        const other = this.planted[step.side === 'l' ? 'r' : 'l'];
-        const to = other + clamp(angle(want - other), -STEP_REACH, STEP_REACH);
-        step.time = Math.min(1, step.time + dt / step.span);
-        this.planted[step.side] = step.from + angle(to - step.from) * smoothstep(step.time, 0, 1);
-        if (step.time === 1) this.pivot = null;
-      }
+      const between = this.planted.r + angle(this.planted.l - this.planted.r) / 2;
+      this.yaw += angle(between - this.yaw) * (1 - Math.exp(-16 * dt));
+      return;
     }
-    const between = this.planted.r + angle(this.planted.l - this.planted.r) / 2;
-    this.yaw += angle(between - this.yaw) * (1 - Math.exp(-HIPS_FOLLOW * dt));
+    const hurried = g.sees || g.hostile || g.turn > 0;
+    const ahead = clamp(this.drift * TURN_AHEAD, -0.35, 0.35);
+    const begin = (by: number) => {
+      const span = g.turn > 0 ? Math.max(0.3, g.turn) : (TURN_TIME[0] + TURN_TIME[1] * Math.abs(by)) * (hurried ? 1 : TURN_EASY);
+      const lead: Side = by > 0 ? 'l' : 'r';
+      this.turn = { from: this.yaw, by, time: 0, span, lead, steps: Math.abs(by) > TURN_WIDE ? 3 : 2, step: -1, start: 0 };
+      this.off = 0;
+    };
+    const err = angle(want - this.yaw);
+    if (!this.turn) {
+      this.off = Math.abs(err) > TURN_SETTLE ? this.off + dt : 0;
+      if (Math.abs(err) > (g.turn > 0 ? TURN_SETTLE : hurried ? TURN_AT : TURN_CALM) || this.off > TURN_PATIENCE) begin(err + ahead);
+    } else {
+      // Wherever she goes meanwhile, the turn ends on her. But sent off a new way altogether, it's a new turn from here.
+      const aside = angle(want + ahead - (this.turn.from + this.turn.by));
+      if (Math.abs(aside) > 0.8) begin(err + ahead); else this.turn.by += aside * (1 - Math.exp(-10 * dt));
+    }
+    const turn = this.turn;
+    if (!turn) return;
+    turn.time = Math.min(1, turn.time + dt / turn.span);
+    const u = turn.time, trail: Side = turn.lead === 'l' ? 'r' : 'l';
+    this.yaw = turn.from + turn.by * smoothstep(u, 0.04, 0.96);
+    // Which boot is in the air, between which moments of the turn, and what share of the way round it's set down.
+    const steps: [Side, number, number, number][] = turn.steps === 2 ? [[turn.lead, 0, 0.5, 1], [trail, 0.5, 1, 1]]
+      : [[turn.lead, 0, 0.34, 0.52], [trail, 0.34, 0.68, 1], [turn.lead, 0.68, 1, 1]];
+    const next = steps.findIndex(([, , end]) => u < end), i = next < 0 ? steps.length - 1 : next;
+    const [side, start, end, share] = steps[i];
+    if (turn.step !== i) {
+      // (The one before is down where it was going.)
+      if (i > 0) this.planted[steps[i - 1][0]] = turn.from + turn.by * steps[i - 1][3];
+      turn.step = i; turn.start = this.planted[side];
+    }
+    const k = clamp((u - start) / (end - start), 0, 1), to = turn.from + turn.by * share;
+    const round = angle(to - turn.start);
+    this.planted[side] = turn.start + round * smoothstep(k, 0, 1);
+    this.pivot = { side, time: k, lift: STEP_LIFT * (0.6 + 0.5 * Math.min(1.4, Math.abs(round))) };
+    if (u === 1) {
+      this.planted.l = this.planted.r = this.yaw;
+      this.turn = this.pivot = null;
+    }
   }
 
   /** How far the weapon is up and on her (0..1). */
@@ -521,7 +551,7 @@ export class GunnerMotion {
     y += ANKLE * cos(roll) + pivot * sin(roll);
     z += ANKLE * sin(roll) + pivot * (1 - cos(roll));
     const swivel = angle(this.planted[side] - this.yaw);
-    if (this.pivot?.side === side) y += STEP_LIFT * sin(this.pivot.time * PI);
+    if (this.pivot?.side === side) y += this.pivot.lift * sin(this.pivot.time * PI);
     const target = new Vector3(x * cos(swivel) + z * sin(swivel), y, z * cos(swivel) - x * sin(swivel));
     const pole = new Vector3(sign * (0.18 + 0.42 * down) + 0.55 * sin(swivel), down, 1);
     const boot = rotation(2.107 + roll, turnOut + swivel);

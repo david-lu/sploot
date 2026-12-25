@@ -383,6 +383,43 @@ describe('the rooftop soldiers', () => {
     expect(hurried / end).toBeLessThan(0.75);
   });
 
+  it('takes a small change of heading in its back over planted boots, and a quarter turn in two long steps', () => {
+    const crew = new Gunners(roof), g = crew.gunners[0];
+    g.yaw = 0; g.hostile = true;
+    bodies.update(crew, eye, 0);
+    const rig = bodies.group.children.find(c => c.visible)!, head = bodies.group.getObjectByName('Head')!;
+    for (let i = 0; i < 30; i++) bodies.update(crew, eye, 1 / 60);
+    const left = joint('foot_l'), right = joint('foot_r'), ground = Math.max(left.y, right.y);
+    const looking = () => { const d = head.getWorldDirection(new Vector3()); return Math.atan2(d.x, d.z); };
+    const before = looking();
+    g.yaw = 0.35;
+    for (let i = 0; i < 40; i++) bodies.update(crew, eye, 1 / 60);
+    // The head has gone with it. The boots and the hips haven't moved.
+    expect(looking() - before).toBeGreaterThan(0.2);
+    expect(joint('foot_l').distanceTo(left)).toBeLessThan(0.003);
+    expect(joint('foot_r').distanceTo(right)).toBeLessThan(0.003);
+    expect(rig.rotation.y).toBeCloseTo(0, 3);
+    g.yaw = 1.5;
+    let steps = 0, up = false, highest = 0;
+    const hips: number[] = [];
+    for (let i = 0; i < 60; i++) {
+      bodies.update(crew, eye, 1 / 60);
+      hips.push(rig.rotation.y);
+      const l = joint('foot_l').y - ground, r = joint('foot_r').y - ground, air = Math.max(l, r) > 0.03;
+      expect(Math.min(l, r)).toBeLessThan(0.03);
+      highest = Math.max(highest, l, r);
+      if (air && !up) steps++;
+      up = air;
+    }
+    // One sweep of the hips, never back, on two steps that are steps: a boot well clear of the roof and set down somewhere else.
+    for (let i = 1; i < hips.length; i++) expect(hips[i] - hips[i - 1]).toBeGreaterThanOrEqual(-1e-9);
+    expect(hips[hips.length - 1]).toBeCloseTo(1.5, 2);
+    expect(steps).toBe(2);
+    expect(highest).toBeGreaterThan(0.09);
+    expect(joint('foot_l').distanceTo(left)).toBeGreaterThan(0.25);
+    expect(joint('foot_r').distanceTo(right)).toBeGreaterThan(0.25);
+  });
+
   it('lays a raised gun on the line to her, and steps round to keep it there as she goes round it', () => {
     const crew = new Gunners(roof), g = crew.gunners[0];
     g.kind = 'marksman';

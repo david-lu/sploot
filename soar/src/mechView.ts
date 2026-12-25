@@ -37,8 +37,14 @@ const { smoothstep, lerp, clamp } = THREE.MathUtils;
 const STRIDE = 2.2, PLANTED = 0.6, CROUCH = 0.1, BOB = 0.04, UNDER = -0.3, REACH = 420;
 /** How far the link between a leg's two knees is tipped down toward the back (rad). Level, as modelled, the leg can't straighten. */
 const TILT = 0.48;
-/** Turning on the spot: how far (rad) a foot is left behind before it's picked up, how long the step takes (s) and how high it goes (m). */
-const TURN_SLACK = 0.17, TURN_STEP = 0.42, TURN_LIFT = 0.3;
+/**
+ * Turning on the spot. It walks itself round in long steps, not a shuffle: a foot stays where it was set down until
+ * the mech has come TURN_SLACK (rad) round past it, then is picked up TURN_LIFT (m), swung round over TURN_STEP
+ * seconds and set down as far ahead of the turn as TURN_AHEAD seconds of it (no more than TURN_SLACK), so each
+ * step is a good fifth of a circle. Once it has stood still TURN_REST seconds a foot more than TURN_SQUARE (rad)
+ * off is brought back under it.
+ */
+const TURN_SLACK = 0.36, TURN_STEP = 0.85, TURN_LIFT = 0.42, TURN_AHEAD = 0.85, TURN_REST = 0.7, TURN_SQUARE = 0.1;
 /** How much brighter than its texture it's painted: the model is black, and has to read against a roof. */
 const MECH_PAINT = 2.6;
 const X = new THREE.Vector3(1, 0, 0), Y = new THREE.Vector3(0, 1, 0), Z = new THREE.Vector3(0, 0, 1), [Q1, Q2] = Array.from({ length: 2 }, () => new THREE.Quaternion());
@@ -50,7 +56,7 @@ interface Leg { thigh: THREE.Object3D; link: THREE.Object3D; shin: THREE.Object3
 interface Arm { upper: THREE.Mesh; gun: THREE.Object3D; rest: number; charred: boolean }
 interface Rig {
   root: THREE.Object3D; pelvis: THREE.Object3D; hull: THREE.Object3D; legs: [Leg, Leg]; arms: [Arm, Arm]; visor: THREE.Mesh;
-  moving: number; slump: number; yaw: number; spin: number; pop: Record<PartName, THREE.Object3D>;
+  moving: number; slump: number; yaw: number; spin: number; /** How long (s) since it last turned. */ rested: number; pop: Record<PartName, THREE.Object3D>;
 }
 /**
  * The model's own measure, read off its joints: where the hips and waist stand, the two lengths of a leg and the
@@ -115,7 +121,7 @@ export class MechsView {
     const arms: [Arm, Arm] = [arm('L'), arm('R')];
     this.group.add(root);
     return { root, pelvis: get('pelvis'), hull: get('hull'), legs: [leg('L', 1), leg('R', -1)], arms, visor,
-      moving: 0, slump: 0, yaw: m.yaw, spin: 0, pop: { armL: arms[0].gun, armR: arms[1].gun, head: visor } };
+      moving: 0, slump: 0, yaw: m.yaw, spin: 0, rested: 9, pop: { armL: arms[0].gun, armR: arms[1].gun, head: visor } };
   }
 
   /**
@@ -156,8 +162,10 @@ export class MechsView {
     // (Walking, the stride puts them where they go. A wreck's stay where they were. If it was set down afresh, so are they.)
     if (rig.moving > 0.5 || rig.legs.some(leg => Math.abs(wrap(leg.plant - m.yaw)) > 1.2)) { for (const leg of rig.legs) { leg.plant = m.yaw; leg.step = null; } return; }
     if (m.down) return;
-    // Set down a little ahead of the turn, so it isn't behind again the moment it lands.
-    const lead = clamp(rig.spin * 0.25, -0.14, 0.14);
+    const turning = Math.abs(rig.spin) > 0.05;
+    rig.rested = turning ? 0 : rig.rested + dt;
+    // Set down well ahead of the turn, so the turn comes round onto it.
+    const lead = this.lead(rig);
     const stepping = rig.legs.find(leg => leg.step !== null);
     if (stepping) {
       stepping.step! += dt / TURN_STEP;
@@ -166,8 +174,14 @@ export class MechsView {
     }
     const [a, b] = rig.legs, da = Math.abs(wrap(a.plant - m.yaw - lead)), db = Math.abs(wrap(b.plant - m.yaw - lead));
     const worst = da >= db ? a : b;
-    // (Still turning: once it's a step's worth behind. Stopped: squared up from much less.)
-    if (Math.max(da, db) > (Math.abs(rig.spin) > 0.05 ? TURN_SLACK : 0.05) && m.stomp === null) { worst.step = 0; worst.from = worst.plant; }
+    // (Still turning: once it's a step's worth behind, counting from where the step would land. Stopped a while: squared up.)
+    const behind = Math.abs(wrap(worst.plant - m.yaw));
+    if ((turning ? behind > TURN_SLACK && Math.max(da, db) > TURN_SLACK : rig.rested > TURN_REST && behind > TURN_SQUARE) && m.stomp === null) { worst.step = 0; worst.from = worst.plant; }
+  }
+
+  /** How far ahead of where it faces a foot is set down as it turns (rad). */
+  private lead(rig: Rig) {
+    return clamp(rig.spin * TURN_AHEAD, -TURN_SLACK, TURN_SLACK);
   }
 
   private draw(m: Mech, rig: Rig, dt: number) {
@@ -202,7 +216,7 @@ export class MechsView {
       let off = wrap(leg.plant - m.yaw);
       if (leg.step !== null) {
         const k = smoothstep(leg.step, 0, 1);
-        off = lerp(wrap(leg.from - m.yaw), clamp(rig.spin * 0.25, -0.14, 0.14), k);
+        off = lerp(wrap(leg.from - m.yaw), this.lead(rig), k);
         lift += TURN_LIFT * Math.sin(Math.PI * leg.step) * still;
         toe += 0.12 * Math.sin(2 * Math.PI * leg.step) * still;
       }
