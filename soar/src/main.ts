@@ -90,6 +90,7 @@ for (const href of [feyUrl, animationsUrl, leapUrl, airUrl, assetBase + 'animati
     rel: 'preload', as: 'fetch', crossOrigin: 'anonymous', href,
   }));
 }
+const whaleReady = SkyWhale.load(assetBase);
 const flyer = new Flyer(world);
 const platformCount = world.blocks.filter((b) => b.kind === 'platform').length;
 const hud = playerHud(flyer, document.getElementById('hud')!, document.getElementById('banner')!, platformCount);
@@ -344,7 +345,7 @@ view.drawWispsAfterClouds(SEE_THROUGH_LAYER, {
 scene.add(view.group);
 const fish = new SkyFish(world, picture.cloudShadows);
 picture.schoolLight = fish.lighting;
-const whale = new SkyWhale();
+const whale = await whaleReady;
 world.movingFloor = whale.floor;
 const walrus = new WalrusView();
 scene.add(fish, whale, walrus);

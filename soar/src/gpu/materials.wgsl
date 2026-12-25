@@ -469,37 +469,37 @@ fn charcoalSample(p: vec3f, weights: vec3f) -> f32 {
 fn actorStroke(uv: vec2f) -> vec2f {
   return textureSampleBias(garden,repeatLinear,uv,.85*select(0.,1.,draw.features.x==1.)).rg-.5;
 }
-// The flank and flippers use different regions of the same atlas.
-// Keep the stroke coordinates in the rest pose as the whale swims.
+// Sweep the washes along the whale's length and around its girth in rest
+// space, as whalePaint does in animalPaint.ts. The baked sheet is sampled
+// where it lies, so no stroke drags colour across a seam.
 fn whalePaint(v: Surface) -> vec3f {
-  let uv = v.uv;
-  let blade = v.root;
-  var flow = mix(uv,blade.xy,blade.z);
+  let rest = vec3f(abs(v.paper.x),v.paper.yz)/2.4;
+  var flow = vec2f((46.9-rest.z)/89.8,.8*atan2(rest.x,rest.y)/3.14159265);
   flow.y += .035*sin(flow.x*14.+flow.y*5.);
   let wash = actorStroke(flow*vec2f(3.4,1.85));
   let dry = actorStroke(flow*vec2f(11,6)+wash*.075);
-  let away = smoothstep(.02,.08,length(uv-vec2f(.274,.636)));
+  let away = smoothstep(1.5,5.,distance(rest,vec3f(11.6,3,23.7)));
   let strength = f.material.x*mix(.24,1.,away);
-  var drag = (wash.yx*.017+dry*.012)*strength;
-  drag.y *= smoothstep(0.,.02,abs(uv.y-.2));
-  let body = textureSampleGrad(albedo,filtering,uv+drag,dpdx(uv),dpdy(uv)).rgb;
-  let fin = textureSampleGrad(albedo,filtering,blade.xy+drag,dpdx(blade.xy),dpdy(blade.xy)).rgb;
   let detail = v.paper.zx+vec2f(-.46,.57)*v.paper.y;
   let scumble = actorStroke(detail*.058+dry*.052);
   let bristles = actorStroke(detail*vec2f(.32,.41)+scumble*.06);
   let pigment = .78*wash+.62*dry+.46*scumble+.32*bristles;
-  var paint = mix(body,fin,blade.z)*(1.+strength*(pigment.x+vec3f(.45,.02,-.38)*pigment.y));
-  if uv.x<0. {
-    let p = blade.xy-vec2f(.09,0);
-    let r = length(p);
-    let ray = sin(56.*atan2(p.y,p.x)+9.*r);
-    let iris = smoothstep(.395,.455,r)*(1.-smoothstep(.57,.69,r));
-    let amber = vec3f(.69,.33,.115)*(.62-p.y*.55+.12*ray);
-    paint = vec3f(.018,.014,.017)+amber*iris;
-    paint += vec3f(.12,.17,.21)*smoothstep(.06,.39,p.y-.2*p.x)*(1.-smoothstep(.59,.87,r));
-    paint += vec3f(2.1,2.2,2.3)*(1.-smoothstep(.08,.125,length(p-vec2f(.23,.23))));
-  }
-  return max(paint,vec3f(0));
+  // From close by, repaint the sheet by hand: broad strokes along the
+  // body and shorter dabs across them drag its edges and leave their own paint.
+  let weights = pow(abs(v.projection),vec3f(4));
+  let w = weights/max(.001,weights.x+weights.y+weights.z);
+  let close = strength*(1.-smoothstep(70.,260.,distance(v.p,f.eye.xyz)));
+  var near = v.paper/2.4;
+  near.y += .4*sin(.8*near.z+.5*near.x);
+  near.x += .4*sin(.7*near.z+.6*near.y);
+  let broad = w.x*actorStroke(near.zy*.42)+w.y*actorStroke(near.zx*.42+.35)+w.z*actorStroke(near.xy*.42-.4);
+  near = near*1.15+vec3f(.3*broad,0);
+  let turn = mat2x2f(.83,.56,-.56,.83);
+  let dabs = w.x*actorStroke(turn*near.zy)+w.y*actorStroke(turn*near.zx+.35)+w.z*actorStroke(turn*near.xy-.4);
+  let hand = close*(broad+.5*dabs);
+  var paint = textureSample(albedo,filtering,v.uv+.004*hand).rgb;
+  paint *= 1.+strength*(pigment.x+vec3f(.45,.02,-.38)*pigment.y);
+  return max(.3*paint,paint+max(paint,vec3f(.02,.024,.045))*(.7*hand.x+vec3f(.26,.02,-.22)*hand.y));
 }
 // Project the same two brush scales, weathering and dry seams as
 // outpostFinish.ts. Use local metres so paint follows the moving parts.

@@ -1,38 +1,32 @@
 import * as THREE from 'three';
 import { SOLDIER_LAYER } from './actorShadows';
-import { whaleMaterial, whaleSkin } from './whaleSkin';
-import { whaleGeometry } from './whaleGeometry';
+import { charcoalMaterial } from './charcoal';
+import { coarseVertices, whaleGeometry, type WhaleJoint } from './whaleGeometry';
 import { SkinFloor } from './skinFloor';
 import { SkinCollider } from './skinCollider';
 
 const TAU = 2 * Math.PI;
 
-/** A humpback, nose along +Z. The first five joints run down the spine.
- * Each flipper has its own shoulder and a flexible outer blade. */
-function rig() {
+/** A humpback, nose along +Z. The model lists the root, four joints down
+ * the spine, a shoulder and outer blade for each flipper (left first),
+ * then the tip of each fluke. */
+function rig(joints: WhaleJoint[]) {
   const bones: THREE.Bone[] = [];
-  function joint(parent: number, x: number, y: number, z: number) {
+  for (const [parent, x, y, z] of joints) {
     const bone = new THREE.Bone();
     bone.position.set(x, y, z);
     if (parent >= 0) bones[parent].add(bone);
     bones.push(bone);
   }
-  joint(-1, 0, 0, 0);
-  joint(0, 0, 0, 0);
-  for (let i = 1; i <= 3; i++) joint(i, 0, 0, -12);
-  for (const side of [-1, 1]) {
-    joint(0, side * 9, -2, 12);
-    joint(bones.length - 1, side * 11, -3, -10);
-  }
-  // Separate upper and lower lids on each side, then the flexible fluke tips.
-  for (let i = 0; i < 4; i++) joint(0, 0, 0, 0);
-  for (let i = 0; i < 2; i++) joint(4, 0, 0, -6);
   return new THREE.Skeleton(bones);
 }
 
 const SCALE = 7.5;
 const BOUNDS = 62 * SCALE;
 const HEIGHT = 1964, SWELL = 24;
+// The flippers hang steeply in the model's rest pose. Carry them
+// closer to level so they read as wings from above and below.
+const SPREAD = 0.5;
 
 // Keep the pass beyond the first thermal at 1940 m. Stay nearly level
 // around the far side so a rider can follow the turn without a big climb.
@@ -55,17 +49,10 @@ function swim(root: THREE.Object3D, skeleton: THREE.Skeleton, t: number) {
   for (const i of [5, 7]) {
     const side = i === 5 ? -1 : 1;
     const stroke = 0.5 * beat + side * 0.36;
-    bones[i].rotation.z = side * (0.22 * Math.cos(stroke - 2.8) - 0.16);
+    bones[i].rotation.z = side * (0.22 * Math.cos(stroke - 2.8) + SPREAD);
     bones[i + 1].rotation.z = side * 0.2 * Math.cos(stroke - 4);
     bones[i + 1].rotation.x = .13 * Math.sin(stroke - 3.6);
-    bones[i === 5 ? 13 : 14].rotation.z = side * .18 * Math.cos(beat - 2.94);
-
-    // The lids slide out over the cornea before coming together.
-    const phase = (t + 26 + side * .034) % 32 - .6;
-    const blink = 1 - THREE.MathUtils.smoothstep(Math.abs(phase), .09, phase < 0 ? .61 : .87);
-    const lift = side * (.22 * blink + .29 * Math.sin(Math.PI * blink));
-    bones[i + 4].position.set(lift, -.98 * blink, 0);
-    bones[i + 5].position.set(lift, .64 * blink, 0);
+    bones[i === 5 ? 9 : 10].rotation.z = side * .18 * Math.cos(beat - 2.94);
   }
 }
 
@@ -73,11 +60,25 @@ export class SkyWhale extends THREE.SkinnedMesh {
   readonly floor: SkinFloor;
   readonly collider: SkinCollider;
 
-  constructor(map: THREE.Texture = whaleSkin()) {
-    const coarse: number[] = [];
-    super(whaleGeometry(coarse), whaleMaterial(map));
+  /** Fetch the skin and its colours from `characters/` under `base`. */
+  static async load(base: string) {
+    const [model, map] = await Promise.all([
+      fetch(base + 'characters/whale.bin').then(r => {
+        if (!r.ok) throw Error(`${r.url}: ${r.status}`);
+        return r.arrayBuffer();
+      }),
+      new THREE.TextureLoader().loadAsync(base + 'characters/whale.webp'),
+    ]);
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.anisotropy = 4;
+    return new SkyWhale(model, map);
+  }
+
+  constructor(model: ArrayBuffer, map: THREE.Texture) {
+    const { geometry, joints } = whaleGeometry(model);
+    super(geometry, charcoalMaterial(new THREE.MeshLambertMaterial({ map }), { kind: 'whale' }));
     this.name = 'Sky whale';
-    const skeleton = rig();
+    const skeleton = rig(joints);
     this.add(skeleton.bones[0]);
     this.bind(skeleton);
     // Include the full sweep of the flukes without reskinning to cull each frame.
@@ -95,8 +96,8 @@ export class SkyWhale extends THREE.SkinnedMesh {
     caster.layers.set(SOLDIER_LAYER);
     this.add(caster);
 
-    this.floor = new SkinFloor(this.geometry, rig(), swim, BOUNDS, HEIGHT - SWELL - 1 - BOUNDS);
-    this.collider = new SkinCollider(this.floor, new Uint32Array(coarse));
+    this.floor = new SkinFloor(this.geometry, rig(joints), swim, BOUNDS, HEIGHT - SWELL - 1 - BOUNDS);
+    this.collider = new SkinCollider(this.floor, coarseVertices(this.geometry));
     this.update(0);
   }
 

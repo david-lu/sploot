@@ -202,7 +202,6 @@ export class Geometry {
     const uv = inputs.use(a.uvStart ? undefined : a.corner ?? a.uv);
     const extra = inputs.use(a.skinIndex ?? a.aFlow ?? a.b ?? a.ink ?? a.edges ?? a.uv1 ?? a.fishLevel);
     const weights = inputs.use(a.skinWeight ?? a.aTan ?? a.otherNormal);
-    const blade = inputs.use(a.blade);
     const uvStart = inputs.use(a.uvStart);
     const uvEnd = inputs.use(uvStart ? a.uvEnd : undefined);
     if (count !== stream.count) {
@@ -219,9 +218,6 @@ export class Geometry {
       if (uv) read(data, j + 6, uv, i);
       data[j + 8] = data[j + 9] = data[j + 10] = data[j + 11] = 1;
       if (vertexColour) read(data, j + 8, vertexColour, i);
-      // Whale vertex tints are greyscale. Use the other three components for
-      // the flipper coordinates and blend while keeping all the skin weights.
-      if (blade) read(data, j + 9, blade, i);
       // A clipped ribbon needs both pairs of face UVs at both ends.
       // The vertex index supplies the quad corner, freeing uv and both spare w slots.
       if (uvStart && uvEnd) {

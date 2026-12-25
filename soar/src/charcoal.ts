@@ -308,10 +308,6 @@ export function charcoalMaterial(material: THREE.MeshLambertMaterial, surface: s
         .replace('#include <color_vertex>', '#include <color_vertex>\nvColor.rgb *= fishPaint.rgb;')
         .replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\n' + fishBend)
         .replace('#include <begin_vertex>', '#include <begin_vertex>\n' + fishMotion);
-    } else if (detail?.kind === 'whale') {
-      shader.vertexShader = 'attribute vec3 blade; varying vec3 vBlade;\n' + shader.vertexShader
-        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvBlade = blade;');
-      shader.fragmentShader = 'varying vec3 vBlade;\n' + shader.fragmentShader;
     } else if (detail?.kind === 'outpost') {
       bindOutpostFinish(shader, detail.paint);
       bindDissolve(shader);

@@ -581,9 +581,11 @@ export class SceneDraw {
       } else {
         // Three reverses the default side when generating directional
         // shadows. The static city and actor cameras render depth directly.
+        // Actors cast both sides, save a closed skin that brings its own
+        // back-face caster to keep self-shadow off its lit side.
         const side =
           cascade >= 2
-            ? cascade < 6
+            ? cascade < 6 && !(material.side === THREE.BackSide && material.allowOverride === false)
               ? THREE.DoubleSide
               : material.side
             : (material.shadowSide ??

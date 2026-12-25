@@ -112,10 +112,6 @@ fn dissolvePixel(centre: vec3f) -> vec2f {
   var paper = v.pos;
   var projection = abs(v.normal);
   var rootInfo = vec3f(0);
-  if draw.features.x==2. {
-    rootInfo = v.colour.gba;
-    colour = draw.base*v.tint*vec4f(vec3f(v.colour.r),1);
-  }
   var axis = vec2f(1,0);
   if draw.charcoal.w>0. {
     paper *= 2.4;

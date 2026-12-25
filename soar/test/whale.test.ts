@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { beforeAll, describe, expect, it, onTestFinished } from 'vitest';
-import { SkyWhale } from '../src/whale';
+import { skyWhale } from './skyWhale';
 import { CitySolid } from '../src/solid';
 import { Flyer, type Controls } from '../src/flight';
 import { floorBelow, makeWorld, type Vec3 } from '../src/world';
@@ -8,7 +8,7 @@ import { Ragdoll } from '../src/ragdoll';
 import { DT, STANCE, flying, keys } from './helpers';
 
 function setup(t = 8) {
-  const whale = new SkyWhale(new THREE.Texture());
+  const whale = skyWhale();
   const floor = whale.floor;
   floor.time = t;
   whale.update(t);
@@ -30,9 +30,17 @@ describe('sky whale', () => {
     const { geometry } = setup().whale;
     const index = geometry.index!.array, p = geometry.attributes.position;
     const edges = new Set<number>(), a = new THREE.Vector3(), b = new THREE.Vector3();
+    // The colour map's seams repeat a vertex. Match those by position.
+    const places = new Map<string, number>();
+    const welded = Array.from({ length: p.count }, (_, i) => {
+      const key = a.fromBufferAttribute(p, i).toArray().join();
+      if (!places.has(key)) places.set(key, i);
+      return places.get(key)!;
+    });
+    expect(places.size).toBeGreaterThan(0.9 * p.count);
     let shortest = Infinity, longest = 0;
     for (let i = 0; i < index.length; i++) {
-      const u = index[i], v = index[i % 3 === 2 ? i - 2 : i + 1];
+      const u = welded[index[i]], v = welded[index[i % 3 === 2 ? i - 2 : i + 1]];
       if (!edges.delete(v * p.count + u)) edges.add(u * p.count + v);
       const length = a.fromBufferAttribute(p, u).distanceTo(b.fromBufferAttribute(p, v));
       shortest = Math.min(shortest, length);
@@ -40,7 +48,7 @@ describe('sky whale', () => {
     }
     expect(edges.size).toBe(0);
     expect(shortest).toBeGreaterThan(1e-6);
-    expect(longest).toBeLessThan(3);
+    expect(longest).toBeLessThan(6);
   });
 
   it('predicts the same surface that is drawn, without moving the render pose', () => {
@@ -70,7 +78,7 @@ describe('sky whale', () => {
     const position = whale.geometry.attributes.position;
     const ray = new THREE.Raycaster(new THREE.Vector3(), new THREE.Vector3(0, -1, 0));
     const p = new THREE.Vector3();
-    for (const [x, z] of [[19, 7], [-19, 7], [15, -46], [-15, -46]]) {
+    for (const [x, z] of [[19, 11], [-19, 11], [13, -47], [-13, -47]]) {
       // Follow a column through the middle of the blade as it turns.
       let distance = Infinity, index = 0;
       for (let i = 0; i < position.count; i++) {

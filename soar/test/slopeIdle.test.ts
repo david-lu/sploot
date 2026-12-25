@@ -1,9 +1,9 @@
-import { Texture, Vector3 } from 'three';
+import { Vector3 } from 'three';
 import { beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { TOE_HEIGHT } from '../../monet/src/sneak';
 import { Flyer } from '../src/flight';
 import { CitySolid } from '../src/solid';
-import { SkyWhale } from '../src/whale';
+import { skyWhale } from './skyWhale';
 import type { Vec3, World } from '../src/world';
 import { useCharacter } from './character';
 import { DT, empty, keys } from './helpers';
@@ -101,7 +101,7 @@ describe('standing on an incline', () => {
   });
 
   it('balances as the whale banks, then releases the stance on takeoff', () => {
-    const whale = new SkyWhale(new Texture()), movingFloor = whale.floor;
+    const whale = skyWhale(), movingFloor = whale.floor;
     movingFloor.time = 8;
     const spot = movingFloor.sample(-70, 1391.25)!;
     const f = stand({ ...empty, movingFloor }, spot.point, Math.atan2(spot.normal[0], spot.normal[2]));
