@@ -1135,6 +1135,27 @@ describe('sky walrus', () => {
     expect(shift).toBeLessThan(stride / 2);
   });
 
+  it('heads for where a runner is now instead of copying her movement', () => {
+    const standing = new Flyer(world), running = new Flyer(world);
+    for (const f of [standing, running]) f.step(keys({ summon: true }), DT);
+    const shift = () => Math.hypot(...running.walrus!.seat.map((p, i) => p - standing.walrus!.seat[i]));
+    // A sidestep while he is still far off barely changes his course.
+    run(standing, 0.6);
+    run(running, 0.6, keys({ right: true, shift: true }));
+    const stride = Math.hypot(running.pos[0] - standing.pos[0], running.pos[2] - standing.pos[2]);
+    expect(stride).toBeGreaterThan(3);
+    expect(shift()).toBeLessThan(stride / 3);
+    // He only moves the way he's swimming, never sideways along with her.
+    let slide = 0;
+    run(running, 3, (f) => {
+      const w = f.walrus!, [x, , z] = w.velocity;
+      if (w.arriving && Math.hypot(x, z) > 2) slide = Math.max(slide, Math.abs(x * Math.cos(w.yaw) - z * Math.sin(w.yaw)) / Math.hypot(x, z));
+      return keys({ right: true, shift: true });
+    }, () => running.canMount);
+    expect(running.canMount).toBe(true);
+    expect(slide).toBeLessThan(0.5);
+  });
+
   it('keeps the same swim arc when Fey jumps during the approach', () => {
     const standing = new Flyer(world), jumping = new Flyer(world);
     for (const f of [standing, jumping]) {

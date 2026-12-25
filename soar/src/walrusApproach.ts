@@ -46,13 +46,17 @@ function clearSwim(w: World, a: Vec3, b: Vec3) {
   return b[1] >= (w.bottom ?? 0) + HOVER && clear(BELLY_Y, BELLY) && clear(HEAD_Y, HEAD);
 }
 
-// The offsets follow a smoothed point on foot. Only a wingsuit intercept
-// uses Fey's instantaneous position and velocity for the final stroke.
+// The swim ends at the goal, beside a smoothed point on foot. Its far end
+// stays where it is in the world, so he heads for wherever she is now
+// without copying her movement. Only a wingsuit intercept carries the
+// whole curve along with Fey's instantaneous position and velocity.
 interface Course {
   ground: Vec3 | null;
-  origin: Vec3;
   goal: Vec3;
+  /** From the goal back to the far end of the curve. */
+  reach: Vec3;
   bend: Vec3;
+  travel: number;
   rise: number;
   riseTime: number;
   swimTime: number;
@@ -60,12 +64,17 @@ interface Course {
   elapsed: number;
 }
 
+/** How much of the swim is left, easing to rest at the goal. */
+function remaining(route: Course, elapsed: number) {
+  const time = Math.max(0, Math.min(1, (elapsed - route.riseTime) / route.swimTime));
+  return 1 - time * (1.35 + time * (0.3 - 0.65 * time));
+}
+
 function sample(route: Course, f: Flyer, ahead: number): Vec3 {
   const elapsed = route.elapsed + ahead;
-  const time = Math.max(0, Math.min(1, (elapsed - route.riseTime) / route.swimTime));
-  const t = time * (1.35 + time * (0.3 - 0.65 * time)), u = 1 - t;
+  const u = remaining(route, elapsed), t = 1 - u;
   const axis = (i: number) => (route.ground ? route.ground[i] : f.pos[i] + f.vel[i] * ahead)
-    + (route.goal[i] + u * (route.origin[i] - route.goal[i] + 2 * t * route.bend[i]));
+    + (route.goal[i] + u * (route.reach[i] + 2 * t * route.bend[i]));
   // Clear a nearby lip before travelling across it. Raising the middle
   // of a long curve to clear the first few centimetres can send him skyward.
   let y = axis(1);
@@ -81,7 +90,7 @@ function openCourse(f: Flyer, start: Vec3, route: Course) {
   // Only project the next part of a long flight. A bank can change the
   // rest of her path completely. Check each actual step again below.
   const horizon = route.ground ? route.duration : Math.min(route.duration, 34 / Math.max(1, hypot(...f.vel)));
-  const steps = Math.ceil((distance(route.origin, route.goal) + hypot(...route.bend)) / 3) + 2;
+  const steps = Math.ceil((hypot(...route.reach) + hypot(...route.bend)) / 3) + 2;
   function clearTo(time: number) {
     const p = sample(route, f, time);
     const ground = route.ground;
@@ -108,12 +117,16 @@ function groundAnchor(f: Flyer): Vec3 {
   return [x, onRoof || altitude < f.hip ? y - altitude + f.hip : y, z];
 }
 
-function followGround(ground: Vec3, f: Flyer, dt: number) {
-  const blend = 1 - Math.exp(-10 * dt);
-  ground[0] += (f.pos[0] - ground[0]) * blend;
-  ground[2] += (f.pos[2] - ground[2]) * blend;
+// Move the goal with her and leave him where he is. The rest of the
+// curve then closes the new gap in the time that's left.
+function followGround(route: Course, ground: Vec3, f: Flyer, dt: number) {
+  const blend = 1 - Math.exp(-10 * dt), left = remaining(route, route.elapsed);
   // Hold the last support height from takeoff to touchdown.
-  if (f.mode === 'ground') ground[1] += (f.pos[1] - ground[1]) * blend;
+  for (const i of f.mode === 'ground' ? [0, 1, 2] : [0, 2]) {
+    const step = (f.pos[i] - ground[i]) * blend;
+    ground[i] += step;
+    if (left > 0) route.reach[i] -= step / left;
+  }
 }
 
 const offset = ([x,y,z]: Vec3, angle: number, radius: number, height: number): Vec3 =>
@@ -175,13 +188,14 @@ function plot(f: Flyer, heading: number, current?: Vec3, inView?: (point: Vec3) 
     const turn = angle + side * (behind && !air ? 1.35 : -0.26);
     const course = (end: Vec3, bend: Vec3, rise = 0) => {
       const goal: Vec3 = [end[0] - x, end[1] - y, end[2] - z];
-      const span = distance(start, end);
+      const reach: Vec3 = [start[0] - end[0], start[1] - end[1], start[2] - end[2]];
+      const span = hypot(...reach), travel = span + 2 * hypot(...bend);
       const swimTime = air ? intercept : Math.min(6, Math.max(current ? 0.65 : 2.25,
-        0.6 + span / 7.8, (span + 2 * hypot(...bend)) / 16));
+        0.6 + span / 7.8, travel / 16));
       // Smoothstep peaks at 1.5 times the average speed. Keep any
       // extra lift below 6 m/s, independent of the time to intercept.
       const riseTime = rise ? Math.max(0.26, Math.abs(rise) / 4) : 0;
-      const route = { ground, origin, goal, bend, rise, riseTime, swimTime, duration: swimTime + 2 * riseTime, elapsed: 0 };
+      const route = { ground, goal, reach, bend, travel, rise, riseTime, swimTime, duration: swimTime + 2 * riseTime, elapsed: 0 };
       if (openCourse(f, start, route)) return { start, route };
     };
     const straight: Vec3 = [0,0,0];
@@ -250,12 +264,12 @@ export class SwimIn {
       this.lookAhead = 0;
     }
     const route = this.route;
-    if (route.ground) followGround(route.ground, f, dt);
+    if (route.ground) followGround(route, route.ground, f, dt);
     const target = sample(route, f, dt);
-    // Distinguish a discontinuity in her position from a tight turn.
-    // The peak derivative of the easing curve is less than 1.4.
-    const travel = distance(route.origin, route.goal) + 2 * hypot(...route.bend);
-    const limit = (Math.max(24, 1.5 * travel / route.swimTime) + (route.ground ? 0 : hypot(...f.vel))) * dt;
+    // Plot again if she gets too far ahead of the course he planned, or
+    // on a discontinuity in her position during a flight. The peak
+    // derivative of the easing curve is less than 1.4.
+    const limit = (Math.max(24, 1.5 * route.travel / route.swimTime) + (route.ground ? 0 : hypot(...f.vel))) * dt;
     const remain = route.duration - route.elapsed;
     const next = route.elapsed < route.riseTime ? route.riseTime - route.elapsed
       : remain > route.riseTime ? remain - route.riseTime : remain;
