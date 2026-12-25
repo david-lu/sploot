@@ -441,8 +441,9 @@ well as triangle counts before replacing the game asset.
    - The cached path finds colour folds by comparing a pixel with its
      neighbours. The neighbours are unsmudged, so compare them with the
      unsmudged pixel.
-   - The rim and overlap strokes carry smudged paint from the bank they
-     come from.
+   - The rim and overlap strokes take their paint from the bank they come
+     from unsmudged. Smudging it again there changes almost nothing and
+     costs about half a millisecond at full resolution.
    - Where one lobe overlaps another of the same cloud, the overlap stroke
      blends in softly at any distance. Bristles stay on the silhouette
      against the sky and against other clouds.

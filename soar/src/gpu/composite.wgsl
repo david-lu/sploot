@@ -368,7 +368,7 @@ fn paintFringe(uv: vec2f, c: Paint, wash: f32, sky: bool) -> Fringe {
     // Thinning it there would cut a dark hole through the cloud.
     let solid = c.data.a*smoothstep(-.5*reach,.5*reach,dist);
     let keep = mix(1.-lay-lift,1.-(1.-fade)*(1.-solid),soft);
-    result.paint = Paint(c.rgb*keep+smudge(root,Paint(colourAt(root),tap)).rgb*lay,c.data*keep+tap*lay);
+    result.paint = Paint(c.rgb*keep+colourAt(root)*lay,c.data*keep+tap*lay);
   }
   return result;
 }
@@ -773,8 +773,7 @@ fn brushColour(uv: vec2f, colour: vec3f, base: Paint, depths: texture_2d<f32>) -
     let root = fringe.overlap.xy;
     let fd = depthAt(root);
     let front = frontOf(fd);
-    // The stroke carries the smudged paint, as the bank it comes from shows.
-    let fg = cloudInAir(smudge(root,Paint(colourAt(root),fd)).rgb/fd.a,ray,front,v,horizon,fd.z/fd.a);
+    let fg = cloudInAir(colourAt(root)/fd.a,ray,front,v,horizon,fd.z/fd.a);
     layer = mix(layer,vec4f(fg,1),fd.a*fringe.overlap.z*layerWeight(ray,front));
   }
   var farView = Distant(vec4f(0),0);

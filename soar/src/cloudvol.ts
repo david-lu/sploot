@@ -2927,10 +2927,7 @@ const COMPOSITE_GLSL = /* glsl */ `
     // Thinning it there would cut a dark hole through the cloud.
     float solid = cl.a * smoothstep(-0.5 * reach, 0.5 * reach, dist);
     float keep = mix(1.0 - lay - 0.73 * pressure * (1.0 - add), 1.0 - (1.0 - fade) * (1.0 - solid), soft);
-    // The stroke carries the smudged paint, as the bank it comes from shows.
-    vec4 carried = textureLod(tClouds, root, 0.0);
-    smudge(root, carried, front);
-    cl = cl * keep + carried * lay;
+    cl = cl * keep + textureLod(tClouds, root, 0.0) * lay;
     data = data * keep + front * lay;
   }
 
@@ -3471,7 +3468,6 @@ const COMPOSITE_GLSL = /* glsl */ `
     if (overlap.z > 0.001 && coverage < 1.0) {
       vec4 fg = textureLod(tClouds, overlap.xy, 0.0);
       vec4 fd = textureLod(tCloudDist, overlap.xy, 0.0);
-      smudge(overlap.xy, fg, fd);
       float front = cloudFront(fd);
       fg = hazeCloud(fg, fd, front, cloudWeight(front, ray), ray, v, horizon);
       cl = cl * (1.0 - fg.a * overlap.z) + fg * overlap.z;
