@@ -23,6 +23,10 @@ export const OPTIMIZATIONS = {
     label: 'Bounce light: rebuild 4× a second',
     tip: 'Rebuild the bounce-light tree at most every quarter second as props stream in and out. In flight it was rebuilt every eighth frame, about 5 ms each time.',
   },
+  directReads: {
+    label: 'Direct attribute reads',
+    tip: 'Copy plain vertex and instance attributes straight from their arrays when repacking animated meshes, instead of one accessor call per value.',
+  },
 } satisfies Record<string, { label: string; tip: string; off?: boolean; shader?: boolean }>;
 
 export type Optimization = keyof typeof OPTIMIZATIONS;

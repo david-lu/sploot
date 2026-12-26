@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { onOptimization, optimized } from '../optimizations';
 import { buffer, upload } from '../../engine/device';
 
 type Attribute = THREE.BufferAttribute | THREE.InterleavedBufferAttribute;
@@ -57,11 +58,24 @@ export const layouts: GPUVertexBufferLayout[] = [
 
 function read(out: Float32Array, at: number, a: Attribute, i: number) {
   if (a instanceof THREE.InstancedBufferAttribute) i = Math.floor(i / a.meshPerAttribute);
+  // A plain attribute holds exactly what getX returns. Repacking the cloth
+  // and the fading storeys every frame spent most of its time in those calls.
+  if (directReads && !a.normalized && !(a instanceof THREE.InterleavedBufferAttribute)) {
+    const array = a.array, size = a.itemSize, k = i * size;
+    out[at] = array[k];
+    if (size > 1) out[at + 1] = array[k + 1];
+    if (size > 2) out[at + 2] = array[k + 2];
+    if (size > 3) out[at + 3] = array[k + 3];
+    return;
+  }
   out[at] = a.getX(i);
   if (a.itemSize > 1) out[at + 1] = a.getY(i);
   if (a.itemSize > 2) out[at + 2] = a.getZ(i);
   if (a.itemSize > 3) out[at + 3] = a.getW(i);
 }
+
+let directReads = optimized('directReads');
+onOptimization((key) => { if (key === 'directReads') directReads = optimized(key); });
 
 function storageOf(attribute?: Attribute) {
   return attribute instanceof THREE.InterleavedBufferAttribute ? attribute.data : attribute;
