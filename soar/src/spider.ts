@@ -346,6 +346,8 @@ export class Spiders {
    * the one being made to take its place (`next`) once the building has been left alone (`quiet`) after a change.
    */
   readonly maps = new Map<Block, { live: SurfaceNav | null; next: SurfaceNav | null; quiet: number; min: Vec3; max: Vec3 }>();
+  /** How its routes have gone, all told: set out on, got to the end of, given up held up on the way, and given up having come out somewhere else. */
+  readonly routes = { planned: 0, done: 0, stuck: 0, lost: 0 };
   private mapsFor: unknown;
 
   /** One on every so many staffed roofs, leaving out those in `avoid` (the mechs'). Or, given `spots`, one at each of exactly those. */
@@ -788,6 +790,7 @@ export class Spiders {
   }
 
   private setRoute(s: Spider, nav: SurfaceNav, nodes: number[], kind: SpiderRoute['kind'], goal: Vec3) {
+    this.routes.planned++;
     s.route = { nav, nodes, at: 0, kind, goal: [...goal], stuck: 0, crossed: s.crossed, landed: s.walked };
   }
 
@@ -873,7 +876,18 @@ export class Spiders {
     });
     const here = face(start), others = [...faces.keys()].filter(k => k !== here);
     const pick = others.length && (this.rnd() < 0.7 || !faces.has(here)) ? others[Math.floor(this.rnd() * others.length)] : faces.has(here) ? here : null;
-    if (!pick) return false;
+    if (!pick) {
+      // Strayed from its post (after her, or having fallen): back toward it, as near as its map goes.
+      let home = -1, gap = Infinity;
+      const back = nav.explore(start, 4 * ROUND_FAR, this.clock, id => {
+        const d = len(sub(nav.p[id], post));
+        if (d < gap) { gap = d; home = id; }
+        return d < LEASH / 2;
+      });
+      if (home < 0 || home === start) return false;
+      this.setRoute(s, nav, back.route(home), 'round', post);
+      return true;
+    }
     const on = faces.get(pick)!;
     this.setRoute(s, nav, search.route(on[Math.floor(this.rnd() * on.length)]), 'round', post);
     return true;
@@ -890,9 +904,10 @@ export class Spiders {
     // Over a fold: onto the face the route goes on along, it's hoped. If not, it thinks again.
     if (s.crossed !== r.crossed) {
       r.crossed = s.crossed; r.landed = s.walked;
+      if (r.at >= nodes.length) return null;
       let k = r.at;
       while (k < Math.min(nodes.length, r.at + 3) && !this.onFace(s, nav, nodes[k])) k++;
-      if (k >= nodes.length || !this.onFace(s, nav, nodes[k])) { s.route = null; s.replan = this.clock + 0.2; return undefined; }
+      if (k >= nodes.length || !this.onFace(s, nav, nodes[k])) { this.routes.lost++; s.route = null; s.replan = this.clock + 0.2; return undefined; }
       r.at = k;
     }
     // On past the places it's got to: within reach, or passed on the way to the next (as it will be, at a fold:
@@ -905,7 +920,7 @@ export class Spiders {
       if (d < ARRIVE || passed || (s.walked - r.landed < 1 && d < 3)) { r.at++; r.stuck = 0; continue; }
       break;
     }
-    if (r.at >= nodes.length) return null;
+    if (r.at >= nodes.length) { if (r.at === nodes.length) { this.routes.done++; r.at++; } return null; }
     // Straight for the furthest place ahead on this face with nothing between, the whole breadth of its hull.
     for (let k = r.at + 1; k < Math.min(nodes.length, r.at + 6) && this.onFace(s, nav, nodes[k]); k++) {
       const way = sub(nav.hip(nodes[k]), s.centre), far = len(way);
@@ -919,6 +934,7 @@ export class Spiders {
     if ((s.blocked || s.pace > 0.3 && s.speed < 0.05) && Math.abs(s.spin) < 0.05) r.stuck += dt;
     else r.stuck = Math.max(0, r.stuck - dt);
     if (r.stuck > STUCK) {
+      this.routes.stuck++;
       nav.avoid(id, this.clock);
       s.route = null; s.replan = this.clock + 0.3;
       return undefined;
