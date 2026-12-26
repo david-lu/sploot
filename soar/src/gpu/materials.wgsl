@@ -55,7 +55,16 @@ fn dabMarks(along: vec2f, dx: vec2f, dy: vec2f, far: f32) -> vec2f {
 }
 // The bed's coordinates on walls facing x, on roofs and on walls facing z
 // (MOSS_U and MOSS_V in moss.ts): p*mossAxes(i) is the position in the bed.
+const mossAxesTable = array<mat2x3f,3>(
+  mat2x3f(0,0,1.25,0,1.25,0),
+  mat2x3f(1,1,-1,.57,-.22,1),
+  mat2x3f(1.25,0,0,0,1.25,0),
+);
+// Written as a switch, this made every wall pixel three or four times slower
+// on Apple GPUs, mossy or not (Debug → Optimizations → Moss axes from a table).
+override mossTable: bool = true;
 fn mossAxes(i: i32) -> mat2x3f {
+  if mossTable { return mossAxesTable[i]; }
   switch i {
     case 0: { return mat2x3f(0,0,1.25,0,1.25,0); }
     case 1: { return mat2x3f(1,1,-1,.57,-.22,1); }

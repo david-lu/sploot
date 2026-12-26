@@ -13,7 +13,7 @@ import { OUTPOST_FINISHES } from '../outpostFinish';
 import { brushTexture } from '../brushstroke';
 import { leafBrush } from '../garden';
 import { plasterTexture, stippleTexture, washField } from '../plaster';
-import { onOptimization, optimized } from '../optimizations';
+import { isShaderOptimization, onOptimization, optimized, shaderOverrideKey, shaderOverrides } from '../optimizations';
 
 const uniformStride = 256;
 type WorldPass = 'buildingDepth' | 'meshColour' | 'effectColour' | 'particleColour' | 'boltColour' | 'sightColour' | 'pencilDepth' | 'pencilColour';
@@ -146,7 +146,7 @@ export class SceneDraw {
     this.pipeline('back', 'buildingDepth');
     this.pipeline('none', 'buildingDepth');
     this.warmWorld();
-    onOptimization((key) => { if (key === 'shaderClasses') this.warmWorld(); });
+    onOptimization((key) => { if (key === 'shaderClasses' || isShaderOptimization(key)) this.warmWorld(); });
   }
 
   private warmWorld() {
@@ -249,6 +249,7 @@ export class SceneDraw {
       (single ? ' 1x' : '') +
       (lines ? ' lines' : '') +
       (shading ? ' class' + shading : '') +
+      (shaded ? ' o' + shaderOverrideKey() : '') +
       (additive ? '+' : '');
     let pipeline = this.pipelines.get(key);
     if (!pipeline) {
@@ -267,7 +268,7 @@ export class SceneDraw {
           module,
           entryPoint: bolt && single ? 'boltSingle' : entryPoint,
           constants: shaded
-            ? { translucent: +transparent, fastLighting: +this.fast, cachedSun: +cachedSun, shading }
+            ? { translucent: +transparent, fastLighting: +this.fast, cachedSun: +cachedSun, shading, ...shaderOverrides() }
             : undefined,
           targets: [{ format: 'rgba16float', blend, writeMask: depthOnly ? 0 : GPUColorWrite.ALL }],
         },

@@ -10,7 +10,12 @@ export const OPTIMIZATIONS = {
     label: 'Material shaders by class',
     tip: 'Compile walls, figures, plants and plain meshes as separate shaders. One shader for every material holds enough registers for the largest of them, which slows the walls the most.',
   },
-} satisfies Record<string, { label: string; tip: string; off?: boolean }>;
+  mossTable: {
+    label: 'Moss axes from a table',
+    tip: 'Read the three moss projections from a table. Written as a switch, Apple GPUs shaded every wall three or four times slower, with moss or without.',
+    shader: true,
+  },
+} satisfies Record<string, { label: string; tip: string; off?: boolean; shader?: boolean }>;
 
 export type Optimization = keyof typeof OPTIMIZATIONS;
 export const OPTIMIZATION_KEYS = Object.keys(OPTIMIZATIONS) as Optimization[];
@@ -54,6 +59,17 @@ export function setOptimized(key: Optimization, on: boolean, save = true) {
   }
   for (const fn of listeners) fn(key);
 }
+
+const shaderKeys = OPTIMIZATION_KEYS.filter((k) => (OPTIMIZATIONS[k] as { shader?: boolean }).shader);
+/** The switches that choose code inside the shaders, as override constants
+ * of the same name. Pipelines must include them in their cache key. */
+export function shaderOverrides(): Record<string, number> {
+  return Object.fromEntries(shaderKeys.map((k) => [k, +state[k]]));
+}
+export function shaderOverrideKey() {
+  return shaderKeys.map((k) => +state[k]).join('');
+}
+export const isShaderOptimization = (key: Optimization) => shaderKeys.includes(key);
 
 export function onOptimization(fn: (key: Optimization) => void) {
   listeners.add(fn);
