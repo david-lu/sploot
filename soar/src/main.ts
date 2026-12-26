@@ -72,7 +72,7 @@ import { EDGE_LAYER, SEE_THROUGH_LAYER, Picture, createRenderer } from './takram
 import { ActionSounds } from './actionSounds';
 import { AMBIENT_SOUNDS, Sound, validAmbientSound } from './sound';
 import { makeWorld, type Block, type Vec3 } from './world';
-import { galleryCast, galleryWorld, hub, slabMesh, slabs, stations, SPIDER, START, type Slab } from './gallery';
+import { galleryCast, galleryWorld, hub, mechSpots, slabMesh, slabs, spiderSpots, stations, ROOM, SPAWNS, SPIDER, START, type Slab, type Spawn } from './gallery';
 
 const query = new URLSearchParams(location.search);
 // Settings → Debug mode switches it too (setDebug), keeping the URL in step.
@@ -443,7 +443,7 @@ function gallerySpawn(): typeof world.spawn {
 const gunners = cast ? new Gunners(world, 0, 23, 60, cast.posts) : new Gunners(world);
 flyer.opponents = gunners;
 let roofProps: RoofProps;
-const gunnersView = new GunnersView(gunners);
+const gunnersView = new GunnersView(gunners, gallery ? ROOM.soldiers : 0);
 const soldierHealth = new SoldierHealthBars(document.getElementById('app')!, world);
 let warmProps = true;
 scene.add(gunnersView.group);
@@ -866,12 +866,72 @@ function respawnAtCheckpoint() {
   hudClock = 1;
 }
 // --- The gallery: which enemy is on which side of her as she starts, along the top. ---
+/** The place among `spots` that nothing of `taken` is standing on or near. */
+function freeSpot<S extends { pos?: Vec3 }>(spots: readonly S[], taken: readonly Vec3[]): S | undefined {
+  return spots.find(s => taken.every(t => Math.hypot(t[0] - s.pos![0], t[1] - s.pos![1], t[2] - s.pos![2]) > SPAWN_CLEAR));
+}
+/** How clear (m) of every other of its kind a machine is set down. */
+const SPAWN_CLEAR = 5.5;
+/** Where one more of a kind would go in the gallery, if there's room for it: a call that puts it there. */
+function spawnable(what: Spawn): (() => void) | null {
+  if (!gallery) return null;
+  if (what.mech) {
+    const at = gallery.find(s => s.mech), spot = at && mechs.mechs.length < ROOM.mechs && freeSpot(mechSpots(at), mechs.mechs.map(m => m.pos));
+    return spot ? () => mechs.add(spot) : null;
+  }
+  if (what.spider) {
+    const spot = spiders.spiders.length < ROOM.spiders && freeSpot(spiderSpots(), spiders.spiders.map(s => s.centre));
+    return spot ? () => spiders.add(spot) : null;
+  }
+  const at = gallery.find(s => s.name === what.station);
+  return at && what.kind && gunners.gunners.length < ROOM.soldiers && gunners.room(at.roof) ? () => gunners.post(at.roof, what.kind!, what.jetpack) : null;
+}
+/** One more of a kind, on its own platform. */
+function spawnEnemy(what: Spawn) {
+  spawnable(what)?.();
+  showSpawnRoom();
+}
+/** Every enemy gone, with whatever they had in the air: the platforms are left as they were. */
+function clearEnemies() {
+  gunners.clear();
+  mechs.clear();
+  spiders.clear();
+  gunnerBodies.reset();
+  threat.reset();
+  bow.arrows.length = 0;
+  execTarget = executing = null;
+  showSpawnRoom();
+}
+const spawnButtons = new Map<Spawn, HTMLButtonElement>();
+/** Gray the buttons there's no room to act on (a machine's spots all stood on, a platform full of soldiers, or as many of them as can be drawn). */
+function showSpawnRoom() {
+  for (const [what, button] of spawnButtons) {
+    const full = !spawnable(what);
+    button.classList.toggle('inactive', full);
+    button.setAttribute('aria-disabled', String(full));
+    button.title = full ? `No room for another ${what.name.toLowerCase()}: clear some first` : `Put one more ${what.name.toLowerCase()} on its platform`;
+  }
+}
+// --- The gallery: which enemy is on which side of her as she starts, along the top, and under that a button for
+// one more of each kind and one to take them all away. The number keys press them. ---
 if (gallery) {
   document.title = 'Rogues’ gallery · Soar';
-  const legend = document.getElementById('stations')!;
-  legend.hidden = false;
-  legend.append(...[...gallery, SPIDER].map(s => el('span', {}, el('small', {}, s.side), s.name)),
+  document.getElementById('gallery')!.hidden = false;
+  document.getElementById('stations')!.append(...[...gallery, SPIDER].map(s => el('span', {}, el('small', {}, s.side), s.name)),
     el('a', { href: import.meta.env.BASE_URL, title: 'Back to the city' }, 'City'));
+  // (A button that keeps the focus would be pressed again by the next Space or Enter meant for her.)
+  const press = (act: () => void) => (e: Event) => { act(); (e.currentTarget as HTMLElement).blur(); };
+  const row = document.getElementById('spawn')!;
+  row.append(el('span', {}, el('small', {}, 'Spawn')));
+  SPAWNS.forEach((what, i) => {
+    const button = el('button', { type: 'button', onclick: press(() => spawnEnemy(what)) }, el('small', {}, String(i + 1)), what.name);
+    spawnButtons.set(what, button);
+    row.append(button);
+  });
+  row.append(el('button', { type: 'button', className: 'clear', title: 'Take every enemy away', onclick: press(clearEnemies) }, el('small', {}, '0'), 'Clear'));
+  showSpawnRoom();
+  // (A machine walks off the spot it was set on, and then there's room there for another.)
+  setInterval(showSpawnRoom, 500);
 }
 function resetFromMenu() {
   respawnAtCheckpoint();
@@ -953,7 +1013,13 @@ window.addEventListener('keydown', (e) => {
     case 'KeyW': case 'KeyA': case 'KeyS': case 'KeyD':
     case 'ArrowUp': case 'ArrowLeft': case 'ArrowDown': case 'ArrowRight':
     case 'ShiftLeft': case 'ShiftRight': break;
-    default: return;
+    default: {
+      // (In the gallery, a number key presses the spawn button with that number on it, and 0 the one that clears.)
+      const digit = gallery && /^(?:Digit|Numpad)(\d)$/.exec(e.code)?.[1];
+      if (digit === '0') clearEnemies();
+      else if (digit && SPAWNS[+digit - 1]) spawnEnemy(SPAWNS[+digit - 1]);
+      return;
+    }
   }
   usePadHints(false);
   keys.add(e.code);

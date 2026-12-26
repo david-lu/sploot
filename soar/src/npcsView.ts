@@ -118,8 +118,9 @@ export class GunnersView {
   private readonly trail = new THREE.Vector3(1, 1, 1);
   private tmp = { m: new THREE.Matrix4(), q: new THREE.Quaternion(), p: new THREE.Vector3(), s: new THREE.Vector3(), c: new THREE.Color(), res: new THREE.Vector2(), Y: new THREE.Vector3(0, 1, 0), flat: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2) };
 
-  constructor(readonly npcs: Gunners) {
-    const n = npcs.gunners.length;
+  /** `room`: how many it may have to draw, where more can be posted than it starts with (the gallery). */
+  constructor(readonly npcs: Gunners, room = 0) {
+    const n = Math.max(npcs.gunners.length, room);
     // The figure: legs, trunk and head, and the weapon held out ahead (+z).
     const part = (g: THREE.BufferGeometry, x: number, y: number, z: number) => g.translate(x, y, z);
     const figure = mergeGeometries([

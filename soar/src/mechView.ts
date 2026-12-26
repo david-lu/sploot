@@ -144,9 +144,16 @@ export class MechsView {
     leg.foot.quaternion.setFromAxisAngle(X, lower - f.lower).multiply(Q1.setFromAxisAngle(Z, -splay)).multiply(Q2.setFromAxisAngle(Y, yaw)).multiply(Q1.setFromAxisAngle(X, toe));
   }
 
+  private cleared = 0;
+
   update(eye: THREE.Vector3, dt: number) {
     this.clock += dt;
     if (!this.template) return;
+    // (They've been taken away since: so is what was built of them.)
+    if (this.cleared !== this.mechs.cleared) {
+      this.cleared = this.mechs.cleared;
+      for (const [m, rig] of this.rigs) if (!this.mechs.mechs.includes(m)) { this.group.remove(rig.root); this.rigs.delete(m); }
+    }
     for (const m of this.mechs.mechs) {
       let rig = this.rigs.get(m);
       const near = m.placed && Math.hypot(m.pos[0] - eye.x, m.pos[1] - eye.y, m.pos[2] - eye.z) < REACH;

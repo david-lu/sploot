@@ -43,6 +43,9 @@ import type { Block, Vec3, World } from './world';
 export const RIDE = 1.126;
 /** Half its hull's breadth and length, and how far its muzzle is from its middle: ahead, and above its hips. */
 export const SPIDER_GIRTH = 1.11, SPIDER_LENGTH = 1.4, MUZZLE_AHEAD = 2.78, MUZZLE_OVER = 1.33;
+/** How near (m, middle to middle) one will walk to another on its building: about where their feet would meet. And how far on round a fold (m) it looks for one before setting out over it: past the turn, onto the face beyond. */
+export const SPIDER_APART = 4.6;
+const CROSS_OUT = 4;
 /** Its legs in order: left and right of the front, the middle and the rear pair. */
 export const LEGS = ['LF', 'RF', 'LM', 'RM', 'LR', 'RR'] as const;
 /** Each hip (x, z) at the height of its middle, and where each foot rests on the face under it (x, z). */
@@ -308,11 +311,7 @@ export class Spiders {
     // The soldiers keep their launchers off it, as they do off each other.
     crew.allies.push((at, within) => this.spiders.some(s => this.active(s) && len(sub(s.centre, at)) < within + SPIDER_LENGTH));
     if (spots) {
-      for (const spot of spots) {
-        const s = this.make(spot.block);
-        this.spots.set(s, spot);
-        this.spiders.push(s);
-      }
+      for (const spot of spots) this.add(spot);
       return;
     }
     let n = 0;
@@ -321,6 +320,25 @@ export class Spiders {
       if (n++ % every !== every - 2) continue;
       this.spiders.push(this.make(b));
     }
+  }
+
+  /** How many times they've all been taken away: what draws them (spiderView.ts) drops what it built when this changes. */
+  cleared = 0;
+
+  /** One more, at a spot of its own (the gallery's spawn buttons). */
+  add(spot: SpiderSpot): Spider {
+    const s = this.make(spot.block);
+    this.spots.set(s, spot);
+    this.spiders.push(s);
+    return s;
+  }
+
+  /** None left. */
+  clear() {
+    this.spiders.length = 0;
+    this.spots.clear();
+    this.cleared++;
+    this.reset();
   }
 
   private make(block: Block): Spider {
@@ -452,12 +470,16 @@ export class Spiders {
         continue;
       }
       this.observe(s, target, fair, dt);
+      this.mover = s;
       this.decide(s, target, probe, dt);
       if (firm) { this.move(s, probe, dt); this.strideFeet(s, probe, dt); } else { s.moving = false; s.speed = s.pace = 0; s.spin = 0; }
+      this.mover = null;
       this.aim(s, target, fair, dt);
       if (fair) this.jab(s, target, dt);
     }
   }
+  /** The one whose way is being felt for, to tell the others it shares a building with from itself (see `ahead`). */
+  private mover: Spider | null = null;
 
   /** Blasts are no kinder to it than to anyone: one that goes off against a part costs that part one health, whoever fired it. */
   private shaken() {
@@ -623,6 +645,8 @@ export class Spiders {
       // that, it's only that it can't cut the corner.)
       if (next === 'blocked') { s.speed = 0; s.blocked = left < 0.05; }
       else if (next && !this.worth(s, next)) { s.speed = 0; s.moving = Math.abs(s.spin) > 0.05; return; }
+      // (Nor does it set out over a fold with another of its own where it would come out.)
+      else if (next && this.crowds(s, s.centre, this.pose({ ...next, s: next.s + CROSS_OUT }).centre)) { s.speed = 0; s.blocked = left < 0.05; }
       else if (next) { s.cross = next; this.carry(s, go); return; }
       else {
         s.centre = add(s.centre, mul(s.fwd, go));
@@ -692,6 +716,8 @@ export class Spiders {
    */
   private ahead(s: Pose, probe: Probe): Crossing | 'blocked' | null {
     const down = mul(s.up, -1);
+    // Another of its own in its way is as good as a wall: it stops short of it, and feels for a way round.
+    if (this.mover && this.crowds(this.mover, s.centre, add(s.centre, mul(s.fwd, 0.6)))) return 'blocked';
     const wall = probe(s.centre, s.fwd, WHISKER);
     if (wall) {
       const f = this.fold(s, wall.point, wall.normal);
@@ -798,9 +824,24 @@ export class Spiders {
     return { centre, up: upAt(a), fwd: unit(add(mul(gAt(a), c.cos), mul(c.e, c.sin))), done: x >= c.start + arc + c.lead };
   }
 
+  /**
+   * Whether going from one place to another would bring it in among another of its own on the same building.
+   * (Away from one it's too near already, it may go.)
+   */
+  private crowds(me: Spider, from: Vec3, to: Vec3) {
+    for (const o of this.spiders) {
+      if (o === me || !o.placed || o.block !== me.block) continue;
+      const gap = len(sub(o.centre, to));
+      if (gap < SPIDER_APART && gap < len(sub(o.centre, from))) return true;
+    }
+    return false;
+  }
+
   /** Carry it along the crossing it's making. */
   private carry(s: Spider, go: number) {
     const c = s.cross!;
+    // (Another of its own where the fold would take it: it waits where it is on the fold.)
+    if (this.crowds(s, s.centre, this.pose({ ...c, s: c.s + go }).centre)) { s.speed = 0; s.moving = false; return; }
     c.s += go; s.walked += go;
     const p = this.pose(c);
     s.centre = p.centre; s.up = p.up; s.fwd = p.fwd;

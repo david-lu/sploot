@@ -1,14 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { GAP, HUB, RAMP, RISE, ROOF, SLAB, SPIRE, START, galleryCast, galleryWorld, hub, slabMesh, slabs, stations } from '../src/gallery';
-import { Mechs } from '../src/mech';
+import { GAP, HUB, KEEP, RAMP, RISE, ROOF, ROOM, SLAB, SPAWNS, SPIRE, START, galleryCast, galleryWorld, hub, mechSpots, slabMesh, slabs, spiderSpots, stations } from '../src/gallery';
+import { MECH_APART, Mechs } from '../src/mech';
+import { SPIDER_APART, Spiders } from '../src/spider';
 import { Gunners, type Kind, type Target } from '../src/npcs';
-import { WALKABLE_Y } from '../src/world';
+import { WALKABLE_Y, type World } from '../src/world';
 
 const DT = 1 / 120;
 
 describe('the rogues’ gallery', () => {
   const at = stations(), world = galleryWorld(at), cast = galleryCast(at), middle = hub();
   const centre = (b: { min: number[]; max: number[] }) => [(b.min[0] + b.max[0]) / 2, (b.min[2] + b.max[2]) / 2];
+  /** The same with the spider tank's tower as boxes too (in the game it's solid by its slabs), for a tank to cling to. */
+  const towered: World = { ...world, bottom: undefined, blocks: [...world.blocks, SPIRE, KEEP] };
   /** Her, standing this far out from the middle of the middle platform toward a station. */
   const stood = (s: (typeof at)[number], out: number): Target => ({ pos: [s.out[0] * out, middle.max[1] + 1, s.out[1] * out], vel: [0, 0, 0], mode: 'ground' });
 
@@ -170,5 +173,116 @@ describe('the rogues’ gallery', () => {
     g.reset();
     g.gunners.forEach((x, i) => x.pos.forEach((v, k) => expect(v).toBeCloseTo(before[i][k], 6)));
     expect(g.gunners.every(x => !x.hostile && x.down === 0)).toBe(true);
+  });
+
+  it('has one of every kind to ask for, each with a platform to be put on', () => {
+    // The two machines, and every weapon a soldier carries, the jetpack among them.
+    expect(SPAWNS.filter(x => x.mech).length).toBe(1);
+    expect(SPAWNS.filter(x => x.spider).length).toBe(1);
+    const kinds = new Set(at.flatMap(s => s.kinds));
+    expect(new Set(SPAWNS.filter(x => x.kind && !x.jetpack).map(x => x.kind))).toEqual(kinds);
+    expect(SPAWNS.filter(x => x.jetpack).map(x => x.kind)).toEqual(['rifle']);
+    // (One to a number key, 1 to 9.)
+    expect(SPAWNS.length).toBeLessThanOrEqual(9);
+    for (const x of SPAWNS) if (x.kind) expect(at.some(s => s.name === x.station && s.kinds.includes(x.kind!))).toBe(true);
+    // A machine's places are its first and others well clear of it and of each other, on what it stands on.
+    const walker = at.find(s => s.mech)!, stands = mechSpots(walker), clings = spiderSpots();
+    expect(stands[0]).toEqual(cast.mechs[0]);
+    expect(clings[0]).toEqual(cast.spiders[0]);
+    expect(stands.length).toBe(ROOM.mechs);
+    expect(clings.length).toBe(ROOM.spiders);
+    for (const a of stands) {
+      expect(Math.abs(a.pos![0] - centre(walker.roof)[0])).toBeLessThan(ROOF / 2 - 3);
+      expect(Math.abs(a.pos![2] - centre(walker.roof)[1])).toBeLessThan(ROOF / 2 - 3);
+      for (const b of stands) if (a !== b) expect(Math.hypot(a.pos![0] - b.pos![0], a.pos![2] - b.pos![2])).toBeGreaterThan(MECH_APART + 2);
+    }
+    for (const a of clings) {
+      // On a face of the tower: on its top, or flat against a wall below the top.
+      const on = a.up[1] ? a.pos[1] === SPIRE.max[1] : a.pos[1] < SPIRE.max[1] && (a.pos[0] === SPIRE.min[0] || a.pos[2] === SPIRE.min[2]);
+      expect(on).toBe(true);
+      expect(a.up[0] * a.fwd![0] + a.up[1] * a.fwd![1] + a.up[2] * a.fwd![2]).toBeCloseTo(0, 9);
+      for (const b of clings) if (a !== b) expect(Math.hypot(a.pos[0] - b.pos[0], a.pos[1] - b.pos[1], a.pos[2] - b.pos[2])).toBeGreaterThan(SPIDER_APART + 1);
+    }
+  });
+
+  it('posts one more soldier of a kind to a platform, clear of the others, until it is full', () => {
+    const g = new Gunners(world, 0, 23, 60, cast.posts);
+    const soldiers = at.find(s => s.name === 'Soldiers')!, team = g.rooftops.get(soldiers.roof)!, before = team.length, all = g.gunners.length;
+    const one = g.post(soldiers.roof, 'blade')!;
+    expect(one.kind).toBe('blade');
+    expect(team.length).toBe(before + 1);
+    expect(g.gunners.length).toBe(all + 1);
+    expect(g.post(at.find(s => s.jetpack)!.roof, 'rifle', true)!.jetpack).toBe(true);
+    // (Not to a roof that isn't a post.)
+    expect(g.post({ kind: 'rock', min: [500, 0, 500], max: [530, 100, 530] }, 'rifle')).toBeNull();
+    // It takes its part with the rest: she shows herself at their edge, and it comes for her.
+    const there = stood(soldiers, HUB / 2 - 1);
+    for (let k = 0; k < 6 * 120; k++) g.step(there, DT);
+    expect(one.hostile).toBe(true);
+    // Filled: every one on the deck, clear of every other as they were stood, and then no more.
+    g.reset();
+    let n = 0;
+    while (g.post(soldiers.roof, 'rifle') && n++ < 99);
+    expect(team.length).toBeGreaterThan(12);
+    expect(g.room(soldiers.roof)).toBeNull();
+    for (const a of team) {
+      expect(Math.abs(a.pos[0] - centre(soldiers.roof)[0])).toBeLessThan(ROOF / 2 - 2);
+      expect(Math.abs(a.pos[2] - centre(soldiers.roof)[1])).toBeLessThan(ROOF / 2 - 2);
+      for (const b of team) if (a !== b) expect(Math.hypot(a.pos[0] - b.pos[0], a.pos[2] - b.pos[2])).toBeGreaterThan(3);
+    }
+    // And they're all there again when she starts over.
+    const count = g.gunners.length;
+    g.reset();
+    expect(g.gunners.length).toBe(count);
+  });
+
+  it('takes every enemy away, leaves the platforms to be posted to again, and stays clear when she starts over', () => {
+    const g = new Gunners(towered, 0, 23, 60, cast.posts), m = new Mechs(g, undefined, undefined, cast.mechs), t = new Spiders(g, cast.spiders);
+    const walker = at.find(s => s.mech)!, there = stood(walker, HUB / 2 - 1);
+    for (let k = 0; k < 4 * 120; k++) { g.step(there, DT); m.step(there, DT); t.step(there, DT); }
+    g.clear(); m.clear(); t.clear();
+    expect(g.gunners.length + m.mechs.length + t.spiders.length).toBe(0);
+    expect(g.bolts.length + g.missiles.length + g.shells.length).toBe(0);
+    expect(g.rooftops.size).toBe(at.length + 1);
+    expect([...g.rooftops.values()].every(team => team.length === 0)).toBe(true);
+    expect([m.cleared, t.cleared]).toEqual([1, 1]);
+    // Nothing to step, and nothing comes back.
+    for (let k = 0; k < 120; k++) { g.step(there, DT); m.step(there, DT); t.step(there, DT); }
+    g.reset(); m.reset(); t.reset();
+    expect(g.gunners.length + m.mechs.length + t.spiders.length).toBe(0);
+    // One of each, alone.
+    const mech = m.add(mechSpots(walker)[0]), tank = t.add(spiderSpots()[0]), blade = g.post(at.find(s => s.name === 'Soldiers')!.roof, 'blade')!;
+    expect([g.gunners, m.mechs, t.spiders]).toEqual([[blade], [mech], [tank]]);
+    for (let k = 0; k < 8 * 120; k++) { g.step(there, DT); m.step(there, DT); t.step(there, DT); }
+    expect(mech.placed && mech.hostile).toBe(true);
+    expect(tank.placed).toBe(true);
+    // And those are what a fresh start brings back.
+    g.reset(); m.reset(); t.reset();
+    expect([g.gunners, m.mechs, t.spiders]).toEqual([[blade], [mech], [tank]]);
+    expect(mech.placed).toBe(true);
+  });
+
+  it('keeps its machines out of each other: mechs on one platform, and tanks on one tower, stop short of one another', () => {
+    const g = new Gunners(towered, 0, 23, 60, cast.posts), m = new Mechs(g, undefined, undefined, []), t = new Spiders(g, []);
+    const walker = at.find(s => s.mech)!;
+    for (const spot of mechSpots(walker)) m.add(spot);
+    for (const spot of spiderSpots()) t.add(spot);
+    // She stands at the mechs' edge, in sight of the tower too: they all come the same way.
+    const there = stood(walker, HUB / 2 - 1);
+    let mechs = Infinity, tanks = Infinity, walked = 0;
+    for (let k = 0; k < 40 * 120; k++) {
+      g.step(there, DT); m.step(there, DT); t.step(there, DT);
+      if (k % 12) continue;
+      for (const a of m.mechs) for (const b of m.mechs) if (a !== b) mechs = Math.min(mechs, Math.hypot(a.pos[0] - b.pos[0], a.pos[2] - b.pos[2]));
+      for (const a of t.spiders) for (const b of t.spiders) if (a !== b && a.placed && b.placed) tanks = Math.min(tanks, Math.hypot(a.centre[0] - b.centre[0], a.centre[1] - b.centre[1], a.centre[2] - b.centre[2]));
+    }
+    for (const a of m.mechs) walked += a.walked;
+    expect(m.mechs.every(a => a.placed)).toBe(true);
+    expect(t.spiders.every(a => a.placed)).toBe(true);
+    // (They did move.)
+    expect(walked).toBeGreaterThan(5);
+    expect(t.spiders.reduce((sum, a) => sum + a.walked, 0)).toBeGreaterThan(20);
+    expect(mechs).toBeGreaterThanOrEqual(MECH_APART - 1e-6);
+    expect(tanks).toBeGreaterThanOrEqual(SPIDER_APART - 1e-6);
   });
 });

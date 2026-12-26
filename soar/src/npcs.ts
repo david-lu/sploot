@@ -164,6 +164,8 @@ export const ROSTERS: readonly (readonly Kind[])[] = [
 export const HEAVIES: readonly Kind[] = ['rocket', 'grenadier'];
 /** Spacing in metres around the leader, along an edge and when passing each other. */
 const PATROL_RADIUS = 4, POST_GAP = 2.5, PERSONAL_SPACE = 1.3;
+/** How clear of the others (m) one posted to a roof later is stood, and how far apart the rings of places tried for it are. */
+const POST_APART = 4, POST_RING = 5;
 /** The grid they're kept in (m to a cell): the ones in the cells round her are awake. */
 const CELL = GUNNER_RANGE;
 /** Seconds of recovery on the roof and time between airborne bursts. */
@@ -562,6 +564,47 @@ export class Gunners {
       this.crews.set(b, team);
     }
     this.startSeed = this.seed;
+  }
+
+  /**
+   * One more soldier on a roof that's already a post (the gallery's spawn buttons): in the roof's middle if
+   * nobody is near it, or the nearest place round it that's clear of the living. Null if the roof is full.
+   */
+  post(block: Block, kind: Kind, jetpack = false): Gunner | null {
+    const team = this.crews.get(block), pos = this.room(block);
+    if (!team || !pos) return null;
+    const g = this.place(block, pos, [(block.min[0] + block.max[0]) / 2, block.max[1], (block.min[2] + block.max[2]) / 2], kind);
+    if (jetpack) g.jetpack = true;
+    team.push(g);
+    // (Whoever is awake was worked out for the cell she's in: again, with this one in it.)
+    this.awakeCell = undefined;
+    return g;
+  }
+
+  /** Where the next one posted to a roof would stand, if it's a post and there's room on it: rings round its middle, tried from the inside out. */
+  room(block: Block): Vec3 | null {
+    const team = this.crews.get(block);
+    if (!team) return null;
+    const cx = (block.min[0] + block.max[0]) / 2, cz = (block.min[2] + block.max[2]) / 2;
+    const reach = Math.min(block.max[0] - block.min[0], block.max[2] - block.min[2]) / 2 - EDGE - 1;
+    const clear = (x: number, z: number) => team.every(g => g.down === Infinity
+      || (Math.hypot(g.pos[0] - x, g.pos[2] - z) >= POST_APART && Math.hypot(g.roofStart[0] - x, g.roofStart[2] - z) >= POST_APART));
+    for (let ring = 0; ring * POST_RING <= reach; ring++) {
+      const r = ring * POST_RING, places = Math.max(1, ring * 6);
+      for (let k = 0; k < places; k++) {
+        const a = (k * Math.PI * 2) / places + ring * 0.5, x = cx + Math.cos(a) * r, z = cz + Math.sin(a) * r;
+        if (clear(x, z)) return [x, block.max[1], z];
+      }
+    }
+    return null;
+  }
+
+  /** Nobody left anywhere, and nothing of theirs in the air. Their roofs are still posts, to be posted to again. */
+  clear() {
+    this.gunners.length = this.starts.length = 0;
+    for (const team of this.crews.values()) team.length = 0;
+    this.cells.clear();
+    this.reset();
   }
 
   /** Restore the original crews in place so the grid and crew lists still refer to them. */

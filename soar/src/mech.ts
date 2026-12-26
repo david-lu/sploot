@@ -27,6 +27,8 @@ import type { Block, Vec3 } from './world';
 export const RISE = 0.25;
 /** Its height and half its breadth (m). */
 export const MECH_HEIGHT = 4.5 + RISE, MECH_GIRTH = 1.5;
+/** How near (m) one will walk to another on its roof. */
+export const MECH_APART = 2 * MECH_GIRTH + 1;
 /** One on every so many staffed roofs that are at least this broad (m) each way. */
 export const MECH_EVERY = 4, MECH_ROOF = 36;
 export const WALKER: NavAgent = { radius: MECH_GIRTH, height: MECH_HEIGHT, step: 0.9, speed: 2.4, leapUp: 0, leapAcross: 0, drop: 0, dropAcross: 0, leapSpeed: 0 };
@@ -161,11 +163,7 @@ export class Mechs {
     // The soldiers keep their launchers off it, as they do off each other.
     crew.allies.push((at, within) => this.mechs.some(m => this.active(m) && Math.hypot(m.pos[0] - at[0], m.pos[1] + MECH_HEIGHT / 2 - at[1], m.pos[2] - at[2]) < within + MECH_GIRTH));
     if (spots) {
-      for (const spot of spots) {
-        const m = this.make(spot.block, middle(spot.block), spot);
-        this.spots.set(m, spot);
-        this.mechs.push(m);
-      }
+      for (const spot of spots) this.add(spot);
       return;
     }
     let n = 0;
@@ -174,6 +172,25 @@ export class Mechs {
       if (n++ % every) continue;
       this.mechs.push(this.make(b, middle(b)));
     }
+  }
+
+  /** How many times they've all been taken away: what draws them (mechView.ts) drops what it built when this changes. */
+  cleared = 0;
+
+  /** One more, at a spot of its own (the gallery's spawn buttons). */
+  add(spot: MechSpot): Mech {
+    const m = this.make(spot.block, middle(spot.block), spot);
+    this.spots.set(m, spot);
+    this.mechs.push(m);
+    return m;
+  }
+
+  /** None left. */
+  clear() {
+    this.mechs.length = 0;
+    this.spots.clear();
+    this.cleared++;
+    this.reset();
   }
 
   private make(block: Block, middle: Vec3, spot?: MechSpot): Mech {
@@ -378,6 +395,13 @@ export class Mechs {
     if (off(m.yaw, heading) > 0.5) return;
     const x = m.pos[0] + (dx / left) * go, z = m.pos[2] + (dz / left) * go;
     if (nav.at(x, m.pos[1], z, undefined, undefined, false) === -1) { m.goal = null; m.route = null; return; }
+    // Nor into another of its own on the same roof, standing or wrecked: it stops short of it. (Away from one
+    // it's too near already, it may go.)
+    for (const o of this.mechs) {
+      if (o === m || !o.placed || o.block !== m.block) continue;
+      const gap = Math.hypot(o.pos[0] - x, o.pos[2] - z);
+      if (gap < MECH_APART && gap < Math.hypot(o.pos[0] - m.pos[0], o.pos[2] - m.pos[2])) { m.goal = null; m.route = null; return; }
+    }
     m.pos[0] = x; m.pos[2] = z;
     m.walked += go; m.moving = true;
   }

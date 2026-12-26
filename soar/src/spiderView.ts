@@ -108,9 +108,16 @@ export class SpidersView {
       lift: sprung(), pitch: sprung(), roll: sprung(), yaw: sprung(), sway: sprung(), surge: sprung() };
   }
 
+  private cleared = 0;
+
   update(eye: THREE.Vector3, dt: number) {
     this.clock += dt;
     if (!this.template) return;
+    // (They've been taken away since: so is what was built of them.)
+    if (this.cleared !== this.spiders.cleared) {
+      this.cleared = this.spiders.cleared;
+      for (const [s, rig] of this.rigs) if (!this.spiders.spiders.includes(s)) { this.group.remove(rig.root); this.rigs.delete(s); }
+    }
     for (const s of this.spiders.spiders) {
       let rig = this.rigs.get(s);
       const near = s.placed && s.feet.length > 0 && Math.hypot(s.centre[0] - eye.x, s.centre[1] - eye.y, s.centre[2] - eye.z) < REACH;

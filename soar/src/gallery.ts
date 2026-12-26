@@ -9,6 +9,9 @@
  * fight with that side. The game is the city's own (main.ts), with this world in place of the city's and these
  * crews in place of the scattered ones.
  *
+ * Any of them can be had again, or had alone: a row of buttons under the legend (and the number keys) puts one
+ * more of a kind on its own platform, and one takes every enemy away (SPAWNS, and main.ts).
+ *
  * The platforms are built for it, not ruins: flat decks on columns, with two walls for cover on each. A ruin's
  * top is broken unevenly and its crew camps on it, so what can see what from where is a matter of luck there.
  */
@@ -160,23 +163,64 @@ export function galleryWorld(at: readonly Station[] = stations(), ruins: boolean
   return { ...city, blocks, updrafts, clouds: cloudsOver(7, city.size, updrafts), spawn: START };
 }
 
+/**
+ * What can be asked for one at a time, in the order of the number keys (1 to 9): its name on its button, whose
+ * platform a soldier of that kind is posted to, and which of the two machines it is if it's one.
+ */
+export interface Spawn { name: string; kind?: Kind; jetpack?: boolean; station?: string; mech?: boolean; spider?: boolean }
+export const SPAWNS: readonly Spawn[] = [
+  { name: 'Mech', mech: true },
+  { name: 'Spider tank', spider: true },
+  { name: 'Marksman', kind: 'marksman', station: 'Marksmen' },
+  { name: 'Rifle', kind: 'rifle', station: 'Soldiers' },
+  { name: 'Shotgun', kind: 'shotgun', station: 'Soldiers' },
+  { name: 'Grenadier', kind: 'grenadier', station: 'Soldiers' },
+  { name: 'Rocket', kind: 'rocket', station: 'Soldiers' },
+  { name: 'Blade', kind: 'blade', station: 'Soldiers' },
+  { name: 'Jetpack', kind: 'rifle', jetpack: true, station: 'Jetpack pair' },
+];
+/** How many of each there can be at once, the wrecked and the dead counted: what's drawn of them is made for this many. */
+export const ROOM = { soldiers: 40, mechs: 4, spiders: 6 };
+
+/**
+ * Where a mech can be stood on its platform, the first of them where the one it starts with stands: facing the
+ * middle from a little nearer it than the platform's own middle (or from behind its crew, where it has one), then
+ * to either side of that and behind it, clear of the cover.
+ */
+export function mechSpots(s: Station): MechSpot[] {
+  const x = (s.roof.min[0] + s.roof.max[0]) / 2, z = (s.roof.min[2] + s.roof.max[2]) / 2, [sx, sz] = s.out;
+  const first = s.kinds.length ? 11 : -7;
+  return [[first, 0], [-2, 8], [-2, -8], [first < 0 ? 6 : 4, 0]].slice(0, ROOM.mechs).map(([along, across]) => ({
+    block: s.roof, yaw: s.yaw + Math.PI, pos: [x + sx * along + sz * across, s.roof.max[1], z + sz * along - sx * across],
+  }));
+}
+
+/**
+ * Where a spider tank can be set on its tower, the first of them where the one it starts with clings: on the
+ * wall that faces the jetpack pair's side, a little under the roof and headed up, so the first she sees of it is
+ * it coming over the edge. Then the wall that faces the mech's side, the roof, and lower on both walls.
+ */
+export function spiderSpots(): SpiderSpot[] {
+  const x = (SPIRE.min[0] + SPIRE.max[0]) / 2, z = (SPIRE.min[2] + SPIRE.max[2]) / 2, top = SPIRE.max[1];
+  const spots: SpiderSpot[] = [
+    { block: SPIRE, pos: [x, top - 5, SPIRE.min[2]], up: [0, 0, -1], fwd: [0, 1, 0] },
+    { block: SPIRE, pos: [SPIRE.min[0], top - 5, z], up: [-1, 0, 0], fwd: [0, 1, 0] },
+    { block: SPIRE, pos: [SPIRE.min[0] + 4, top, SPIRE.min[2] + 4], up: [0, 1, 0], fwd: [-Math.SQRT1_2, 0, -Math.SQRT1_2] },
+    { block: SPIRE, pos: [x, top - 13, SPIRE.min[2]], up: [0, 0, -1], fwd: [0, 1, 0] },
+    { block: SPIRE, pos: [SPIRE.min[0], top - 13, z], up: [-1, 0, 0], fwd: [0, 1, 0] },
+    { block: SPIRE, pos: [x, top - 21, SPIRE.min[2]], up: [0, 0, -1], fwd: [0, 1, 0] },
+  ];
+  return spots.slice(0, ROOM.spiders);
+}
+
 /** The crews to post, where each mech stands, and where the spider tank clings. */
 export function galleryCast(at: readonly Station[]): { posts: Post[]; mechs: MechSpot[]; spiders: SpiderSpot[] } {
   return {
     // (A platform the mech holds alone is still a post, with nobody on it: the roofs with posts are the ones
     // whose floors are kept solid at a distance. The spider tank's tower is one for the same reason.)
     posts: [...at.map(s => ({ block: s.roof, kinds: s.kinds, jetpack: s.jetpack })), { block: SPIRE, kinds: [] }],
-    // The spider tank: on the wall of its tower that faces the jetpack pair's side, a little under the roof and
-    // headed up, so the first she sees of it is it coming over the edge.
-    spiders: [{ block: SPIRE, pos: [(SPIRE.min[0] + SPIRE.max[0]) / 2, SPIRE.max[1] - 5, SPIRE.min[2]], up: [0, 0, -1], fwd: [0, 1, 0] }],
-    // The mech faces the middle from a little nearer it than its platform's own middle, or from behind its crew
-    // where it has one. The deck is flat and its top is the box's, so it's stood there outright.
-    mechs: at.filter(s => s.mech).map(s => {
-      const back = s.kinds.length ? 11 : -7;
-      return {
-        block: s.roof, yaw: s.yaw + Math.PI,
-        pos: [(s.roof.min[0] + s.roof.max[0]) / 2 + s.out[0] * back, s.roof.max[1], (s.roof.min[2] + s.roof.max[2]) / 2 + s.out[1] * back],
-      };
-    }),
+    spiders: [spiderSpots()[0]],
+    // (The deck is flat and its top is the box's, so a mech is stood where it's put outright.)
+    mechs: at.filter(s => s.mech).map(s => mechSpots(s)[0]),
   };
 }
