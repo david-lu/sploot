@@ -168,9 +168,10 @@ const COLLAR = { l: { ahead: 0.16, up: 0.02, aimAhead: 0.2, aimUp: 0.06 }, r: { 
  * long with nothing to hurry for, and just as long as the sim holds it when it's turning to set off), and ends
  * TURN_AHEAD seconds ahead of a heading that's still going round, so it isn't behind again as it finishes. Each
  * boot is lifted STEP_LIFT (m), more for a longer step, and the hips are shifted STEP_SHIFT (m) over the other.
+ * A step's down and round by STEP_DOWN of its time (the last of it is never drawn: a frame's a good part of it).
  */
 const TURN_AT = 0.5, TURN_CALM = 0.65, TURN_SETTLE = 0.14, TURN_PATIENCE = 1.1, TURN_WIDE = 1.7;
-const TURN_TIME = [0.34, 0.15], TURN_EASY = 1.4, TURN_AHEAD = 0.3, STEP_LIFT = 0.1, STEP_SHIFT = 0.035;
+const TURN_TIME = [0.34, 0.15], TURN_EASY = 1.4, TURN_AHEAD = 0.3, STEP_LIFT = 0.1, STEP_SHIFT = 0.035, STEP_DOWN = 0.85;
 
 /**
  * Down the sights, which is how every gun but a launcher is aimed and fired: where the grip goes from the chest
@@ -182,6 +183,19 @@ const TURN_TIME = [0.34, 0.15], TURN_EASY = 1.4, TURN_AHEAD = 0.3, STEP_LIFT = 0
  */
 const SIGHT_GRIP: [number, number, number] = [-0.1, 0.085, 0.2], SIGHT_ROLL = 0, SIGHT_NOD = 0.1, SIGHT_TILT = -0.12, IRONS = 0.035;
 const AIM_SWING = 7, AIM_REACH = 1.1, BORE_UP = 0.06;
+/**
+ * A boot on the roof stays where it is (lifted less than BOOT_DOWN, m, by the gait, and within BOOT_LAND of the
+ * roof), whatever the gait would have it do, so setting off never drags one along. What's left between it and
+ * where the gait wants it is made up as it swings through, or (with no swing to time it by: stumbling, falling,
+ * flying) at BOOT_CATCH a second. One left more than BOOT_REACH (m) from where the gait wants it (as when a run
+ * drops to a walk, and the stride's suddenly shorter) is stepped there while the other's down, and one stretched
+ * out BOOT_STRETCH (m) further from under the hips than the gait would have it whatever the other's doing: lifted
+ * BOOT_STEP_LIFT (m) over BOOT_STEP seconds.
+ */
+const BOOT_DOWN = 0.004, BOOT_LAND = 0.02, BOOT_CATCH = 10, BOOT_REACH = 0.25, BOOT_STRETCH = 0.15;
+const BOOT_STEP = 0.22, BOOT_STEP_LIFT = 0.09;
+/** Where a boot is over the roof (x, z), how high (y, as the gait has it) and which way it points (rad about y). */
+interface Footing { x: number; y: number; z: number; yaw: number }
 
 export class GunnerMotion {
   private rig: Rig = {};
@@ -191,6 +205,8 @@ export class GunnerMotion {
   private fingers: { bone: Bone; flat: Quaternion; closed: Quaternion; left: boolean }[] = [];
   private clock = 0;
   private lead = 0;
+  private raise = 0;
+  private chop = 0;
   private planted = { l: 0, r: 0 };
   /** A boot in the air, being stepped round: which, how far through its step (0..1) and how high it's lifted (m). */
   private pivot: { side: Side; time: number; lift: number } | null = null;
@@ -221,6 +237,19 @@ export class GunnerMotion {
   private moving = 0;
   private running = 0;
   private reverse = 0;
+  /**
+   * Each boot: where it's held while it's down (null: in the air), the gap to where the gait wants it that's still
+   * to be made up, what's left of the swing that makes it up and whether that swing times it, how far through a
+   * catching-up step of its own it is (null: none), where it was last drawn, and what was carrying it there.
+   */
+  private boots: Record<Side, {
+    held: Footing | null; gap: Footing; left: number; timed: boolean; step: number | null; last: Footing | null; by: string;
+  }> = {
+    l: { held: null, gap: { x: 0, y: 0, z: 0, yaw: 0 }, left: 0, timed: false, step: null, last: null, by: '' },
+    r: { held: null, gap: { x: 0, y: 0, z: 0, yaw: 0 }, left: 0, timed: false, step: null, last: null, by: '' },
+  };
+  private dt = 0;
+  private flying = false;
 
   constructor(private root: Group, skeleton: Bone[], private scale: number, prop: Mesh) {
     this.wrist = prop.quaternion.clone().invert();
@@ -268,9 +297,10 @@ export class GunnerMotion {
     this.pivot = null;
     this.turn = null;
     this.wanted = this.yaw; this.drift = this.off = 0;
-    this.pitch = this.aim = this.attention = this.phase = 0;
+    this.pitch = this.aim = this.attention = this.phase = this.raise = this.chop = 0;
     this.aimYaw = this.yaw; this.aimPitch = 0;
     this.moving = this.running = this.reverse = 0;
+    for (const side of sides) Object.assign(this.boots[side], { held: null, step: null, last: null });
   }
 
   /** Turn in place (see TURN_AT): the hips' one sweep, and the boots stepped round under them. */
@@ -333,7 +363,7 @@ export class GunnerMotion {
     }
     const k = clamp((u - start) / (end - start), 0, 1), to = turn.from + turn.by * share;
     const round = angle(to - turn.start);
-    this.planted[side] = turn.start + round * smoothstep(k, 0, 1);
+    this.planted[side] = turn.start + round * smoothstep(k, 0, STEP_DOWN);
     this.pivot = { side, time: k, lift: STEP_LIFT * (0.6 + 0.5 * Math.min(1.4, Math.abs(round))) };
     if (u === 1) {
       this.planted.l = this.planted.r = this.yaw;
@@ -351,6 +381,7 @@ export class GunnerMotion {
 
   draw(g: Gunner, dt: number) {
     this.clock += dt;
+    this.dt = dt; this.flying = !!g.jet;
     const follow = 1 - Math.exp(-12 * dt);
     if (striding(g) || g.jet || g.down || g.reel > 0) {
       // On the move the stride carries it round. (Standing, its feet do: see pivotFeet.)
@@ -358,6 +389,11 @@ export class GunnerMotion {
       this.yaw += clamp(angle(facingYaw(g) - this.yaw) * follow, -maxTurn, maxTurn);
     }
     if (striding(g)) {
+      // Setting off, a boot that's up in a step round steps first, or else the one behind (the right, standing):
+      // from the start of its swing.
+      if (this.stopTime > 0 && this.moving < 0.05) {
+        this.phase = (((this.pivot?.side ?? 'r') === 'r' ? 0.5 : 0) + lerp(0.6, RUN_CONTACT, this.running) - 0.05 * this.reverse) % 1;
+      }
       this.stopTime = 0;
       this.stopYaw = this.yaw;
     } else if (g.down || g.reel > 0) {
@@ -390,8 +426,10 @@ export class GunnerMotion {
     // A blow at arm's length: the wind-up, then the stroke. The blade goes up and back over the right shoulder
     // in both hands and down through her. A gun is drawn back to the hip and driven forward.
     const stroke = g.swing ?? -1, hand = meleeOf(g.kind);
-    const raise = stroke < 0 ? 0 : smoothstep(stroke, 0, hand.hit - 0.1) * (1 - smoothstep(stroke, hand.hit - 0.07, hand.hit + 0.05));
-    const chop = stroke < 0 ? 0 : smoothstep(stroke, hand.hit - 0.07, hand.hit + 0.05) * (1 - smoothstep(stroke, hand.hit + 0.14, hand.time));
+    // (A blow broken off part way, as when she's gone, is let go of over a moment, not dropped.)
+    const letGo = Math.exp(-10 * dt);
+    const raise = this.raise = stroke < 0 ? this.raise * letGo : smoothstep(stroke, 0, hand.hit - 0.1) * (1 - smoothstep(stroke, hand.hit - 0.07, hand.hit + 0.05));
+    const chop = this.chop = stroke < 0 ? this.chop * letGo : smoothstep(stroke, hand.hit - 0.07, hand.hit + 0.05) * (1 - smoothstep(stroke, hand.hit + 0.14, hand.time));
     this.aim += (ready - this.aim) * follow;
     this.attention += ((active ? 1 : g.lastSeen ? 0.65 : 0) - this.attention) * follow;
     const distance = Math.hypot(g.at[0] - g.pos[0], g.at[2] - g.pos[2]);
@@ -407,7 +445,9 @@ export class GunnerMotion {
     const stride = WALK_STRIDE + (RUN_STRIDE - WALK_STRIDE) * running - 0.12 * reverse;
     // The simulation steps at 120 Hz. Use its displacement so a planted foot stays
     // still even on render frames that straddle an extra step. Exclude knockback.
-    if (striding(g) && dt > 0) this.phase = (this.phase + Math.min(travel, (dt + 1 / 120) * RUN) / stride) % 1;
+    // (A boot on the roof goes back by stride × moving for each turn of the clock, so while the stride is still
+    // coming in, the clock runs faster to keep up with the body, or a held boot would be left behind.)
+    if (striding(g) && dt > 0) this.phase = (this.phase + Math.min(travel, (dt + 1 / 120) * RUN) / (stride * Math.max(0.5, moving))) % 1;
     const cycle = TAU * this.phase;
     const weight = sin(cycle - 0.18) * moving;
     const drive = cos(cycle - 0.32) * moving * (1 - 2 * reverse);
@@ -453,7 +493,7 @@ export class GunnerMotion {
     const height = HIPS - 0.06 * smoothstep(swivel, 0.1, 1.2) - WALK_DROP * moving - 0.055 * brake - 0.2 * spring - 0.3 * absorb
       - (BOUNCE + RUN_BOUNCE * running) * bounce - RUN_DROP * running - 0.042 * reverse
       - 0.037 * aim + 0.008 * idle * settle - 0.013 * kick - 0.14 * catchStep + (blade ? 0.03 : -0.05) * raise - 0.12 * chop;
-    const stepping = this.pivot ? (this.pivot.side === 'l' ? -1 : 1) * sin(PI * this.pivot.time) : 0;
+    const stepping = this.pivot ? (this.pivot.side === 'l' ? -1 : 1) * sin(PI * Math.min(1, this.pivot.time / STEP_DOWN)) : 0;
     hips.p.set((0.032 * shift * idle + 0.055 * weight - 0.13 * twist + STEP_SHIFT * stepping) * upright,
       lerp(height, pose[1] + ARMOUR, down), lerp(-0.055 - 0.045 * brace - 0.06 * catchStep + 0.03 * running, pose[2], down));
     const pelvisYaw = (-0.1 * (1 - running) - 0.13 * aim - (0.16 + RUN_TWIST * running) * drive + 0.28 * twist) * upright;
@@ -526,7 +566,8 @@ export class GunnerMotion {
       y = from.y * (1 - land) + 0.083 * sin(PI * u);
       z = lerp(from.z, rest, u);
       turnOut = lerp(from.yaw, restingYaw, u);
-      roll = from.roll * (1 - u);
+      // (A boot waiting for its step on its toe stays there, but one come down on its heel lets the toe down.)
+      roll = from.roll * (1 - (from.roll < 0 ? Math.max(u, land) : u));
     }
     if (side === 'r') {
       z -= 0.24 * catchStep;
@@ -546,13 +587,36 @@ export class GunnerMotion {
       roll = lerp(roll, (-0.32 + sign * 0.27) * (1 - fold) + 0.28 * flying, down);
       x += sign * down * (0.113 * flying + 0.064 * sin(PI * fold));
     }
+    const swivel = angle(this.planted[side] - this.yaw);
+    // Where that has the boot on the roof. Down, it's held there; lifted, it's carried to where the gait wants it.
+    const free = down > 1e-3 || tuck > 1e-3 || hit > 1e-3 || catchStep > 1e-3 || this.flying;
+    // (A boot being stepped round in a turn is in the air the whole step, though it's barely up at either end.)
+    const turning = this.pivot?.side === side;
+    if (turning) y += this.pivot!.lift * sin(Math.min(1, this.pivot!.time / STEP_DOWN) * PI);
+    // (What moves it, and what times its step: a step round, the steps of a halt (the halt's clock is 0 while it's
+    // on the move), or the stride's swing.)
+    const halting = this.stopTime > 0 && this.stopTime < 0.32;
+    const by = free ? 'free' : turning ? 'turn' : halting ? 'halt' : 'stride';
+    const timing = turning ? this.pivot!.time : halting ? this.stopStep(side) : moving > 0.01 && swing > 0 ? swing : null;
+    const held = this.footing(side, { x, y, z, yaw: turnOut + swivel }, turning ? Infinity : y, by, timing, free);
+    x = held.x; y = held.y; z = held.z; turnOut = held.yaw - swivel;
     // Roll the rigid boot about the toe or heel instead of rotating through the roof.
     const pivot = roll > 0 ? 0.247 : -0.158;
     y += ANKLE * cos(roll) + pivot * sin(roll);
     z += ANKLE * sin(roll) + pivot * (1 - cos(roll));
-    const swivel = angle(this.planted[side] - this.yaw);
-    if (this.pivot?.side === side) y += this.pivot.lift * sin(this.pivot.time * PI);
     const target = new Vector3(x * cos(swivel) + z * sin(swivel), y, z * cos(swivel) - x * sin(swivel));
+    if (!tuck && !down) {
+      // A boot the leg can't reach (one struck out ahead as a run halts and the hips come up, say) is drawn in along
+      // the roof toward the hip, and stays where it's drawn to, rather than lifted off it.
+      const hip = rig['thigh_' + side].place(), most = rig['calf_' + side].offset.length() + rig['foot_' + side].offset.length() - 0.003;
+      const dx = target.x - hip.x, dz = target.z - hip.z, flat = Math.hypot(dx, dz);
+      const room = Math.sqrt(Math.max(0, most * most - (hip.y - target.y) ** 2));
+      if (flat > room) {
+        const k = room / flat - 1, mx = dx * k, mz = dz * k, held = this.boots[side].held;
+        target.x += mx; target.z += mz;
+        if (held) { held.x += mx * cos(this.yaw) + mz * sin(this.yaw); held.z += mz * cos(this.yaw) - mx * sin(this.yaw); }
+      }
+    }
     const pole = new Vector3(sign * (0.18 + 0.42 * down) + 0.55 * sin(swivel), down, 1);
     const boot = rotation(2.107 + roll, turnOut + swivel);
     if (tuck) {
@@ -561,6 +625,70 @@ export class GunnerMotion {
       boot.slerp(rotation(2.74 + 0.24 * forward, 0.17 * sign, 0.22 * across), tuck);
     }
     solve(rig['thigh_' + side], rig['calf_' + side], rig['foot_' + side], target, pole, boot);
+  }
+
+  /**
+   * A boot where the gait wants it (`x` across and `z` ahead in the body's frame, before it's swivelled, pointing
+   * `yaw` off the hips), or held where it was set down: in the same terms. `lift`: how high the gait has it;
+   * `swing`: how far through the step that lifted it (null: nothing to time it by); `free`: stumbling, falling,
+   * tucked or flying, when the gait has it all.
+   */
+  private footing(side: Side, gait: Footing, lift: number, by: string, swing: number | null, free: boolean) {
+    const boot = this.boots[side], gap = boot.gap, root = this.root.position;
+    const sw = angle(this.planted[side] - this.yaw), cs = cos(sw), ss = sin(sw), cy = cos(this.yaw), sy = sin(this.yaw);
+    // (On the roof: swivelled, then turned with the hips and put where they are.)
+    const X = gait.x * cs + gait.z * ss, Z = gait.z * cs - gait.x * ss;
+    const want = { x: root.x + X * cy + Z * sy, y: gait.y, z: root.z - X * sy + Z * cy, yaw: this.yaw + gait.yaw };
+    const rest = (t: number | null) => t === null ? 0 : 1 - smoothstep(t, 0, 0.6);
+    // From where it is, the gap to where it's wanted: made up over what's left of a swing (with half of it or more
+    // left), or at BOOT_CATCH.
+    const from = (at: Footing, timed: boolean) => {
+      gap.x = at.x - want.x; gap.y = at.y - want.y; gap.z = at.z - want.z; gap.yaw = angle(at.yaw - want.yaw);
+      boot.timed = timed && rest(swing) > 0.5; boot.left = boot.timed ? rest(swing) : 1;
+    };
+    const lifting = (timed: boolean) => { if (boot.held) { from(boot.held, timed); boot.held = null; } };
+    // Whatever was carrying it hands over to whatever carries it now from where it was (a step round, say, cut
+    // short by setting off).
+    if (!boot.held && boot.last && by !== boot.by) from(boot.last, !free);
+    boot.by = by;
+    // (How high it was is let go of quicker, on its own: the boot drops.)
+    const close = (left: number) => {
+      const k = boot.left > 1e-4 ? clamp(left / boot.left, 0, 1) : 0;
+      boot.left = left; gap.x *= k; gap.z *= k; gap.yaw *= k; gap.y *= Math.min(k, Math.exp(-3 * BOOT_CATCH * this.dt));
+    };
+    const gapped = () => ({ x: want.x + gap.x, y: want.y + gap.y, z: want.z + gap.z, yaw: want.yaw + gap.yaw });
+    let at: Footing;
+    if (boot.held && by === 'stride' && boot.step === null) {
+      // (Where the hips are over the roof. Out of their reach, it has to go, whatever the other boot's doing. A halt
+      // or a step round has steps of its own.)
+      const hips = this.rig.pelvis.p, hx = root.x + hips.x * cy + hips.z * sy, hz = root.z - hips.x * sy + hips.z * cy;
+      if (Math.hypot(boot.held.x - hx, boot.held.z - hz) - Math.hypot(want.x - hx, want.z - hz) > BOOT_STRETCH
+        || this.boots[side === 'l' ? 'r' : 'l'].held && Math.hypot(boot.held.x - want.x, boot.held.z - want.z) > BOOT_REACH) {
+        lifting(false); boot.step = 0;
+      }
+    }
+    if (boot.step !== null && !free) {
+      // A step of its own, to catch up with the gait.
+      boot.step = Math.min(1, boot.step + this.dt / BOOT_STEP);
+      close(1 - smoothstep(boot.step, 0, 0.9));
+      at = gapped(); at.y += BOOT_STEP_LIFT * sin(PI * boot.step);
+      if (boot.step >= 1) { boot.step = null; if (lift < BOOT_DOWN) boot.held = { ...at }; }
+    } else if (lift < BOOT_DOWN && gap.y < BOOT_LAND && !free) {
+      // (Down, it settles the last of the way.)
+      boot.held ??= gapped();
+      gap.x = gap.z = gap.yaw = 0; gap.y *= Math.exp(-3 * BOOT_CATCH * this.dt);
+      at = { ...boot.held, y: want.y + gap.y };
+    } else {
+      boot.step = null;
+      lifting(!free);
+      // (Never faster than twice BOOT_CATCH, though: a swing that's all but over when it sets off is done in a frame.)
+      close(Math.max(boot.timed && swing !== null ? rest(swing) : 0, boot.left * Math.exp(-BOOT_CATCH * this.dt * (boot.timed ? 2 : 1))));
+      at = gapped();
+    }
+    boot.last = at;
+    // (Back into the body's frame, unswivelled.)
+    const dx = at.x - root.x, dz = at.z - root.z, bx = dx * cy - dz * sy, bz = dx * sy + dz * cy;
+    return { x: bx * cs - bz * ss, y: at.y, z: bz * cs + bx * ss, yaw: angle(at.yaw - this.yaw) };
   }
 
   private arms(action: {
@@ -668,6 +796,9 @@ export class GunnerMotion {
       const elbow = new Vector3(sign * (0.5 + 0.2 * carry + 0.32 * hit),
         -0.86 - 0.21 * aim, -0.68 * carry - 0.16 + 0.14 * down).applyQuaternion(chest.q);
       if (l && open) elbow.lerp(new Vector3(0.07, -1, -0.12).applyQuaternion(chest.q), open);
+      // (With a blade up over the shoulder the elbows go out and forward: with the hands above them, elbows hung
+      // down and back would be pointing the wrong way, and flip over as it came down.)
+      if (blade) elbow.lerp(new Vector3(sign * 0.9, -0.15, 0.45).applyQuaternion(chest.q), Math.max(raise, chop));
       solve(rig['upperarm_' + side], rig['lowerarm_' + side], rig['hand_' + side],
         l ? left : grip, elbow, l ? palm : frame.clone().multiply(this.wrist));
     }
