@@ -467,6 +467,17 @@ describe('the spider tank as an enemy', () => {
     expect(s.centre[0]).toBeGreaterThan(15);
   });
 
+  it('on a plinth too small for its map, does not take the roof under it for where it is', () => {
+    // Nowhere on the plinth's top is on its map (it's too small), and the roof round it is, a step down.
+    const plinth: Block = { kind: 'rock', min: [-2, 60, -2], max: [2, 62.5, 2] };
+    const { s, tick, spiders } = posted(town(plinth), [0, 62.5, 0], [0, 1, 0], [0, 0, 1]);
+    for (let k = 0; k < 20 * 120; k++) tick(nowhere);
+    expect([...spiders.maps.values()][0].live!.size).toBeGreaterThan(100);
+    // It never set out for a place on the roof as if it were on it already, to be held up at the edge of the plinth.
+    expect(spiders.routes.stuck).toBe(0);
+    expect(s.placed).toBe(true);
+  });
+
   it('fallen off its wall to the ground, finds its way back up to its post by its map', () => {
     const ground: Block = { kind: 'rock', min: [-100, -5, -100], max: [100, 0, 100] };
     const { s, tick, spiders } = posted(town(ground), [-20, 50, 0], [-1, 0, 0], [0, 1, 0]);

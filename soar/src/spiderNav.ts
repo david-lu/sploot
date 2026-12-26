@@ -156,6 +156,8 @@ export class SurfaceNav {
       const s = this.samples[this.cursor++], nc = this.grid(s.dir).nc, grid = this.grids[s.dir];
       // The same face all round: every neighbour on its grid on it, near enough flat.
       const broad = NEAR.every(([di, dj]) => {
+        // (Off the end of its row is off the grid, not the far end of the next.)
+        if (s.j + dj < 0 || s.j + dj >= nc) return false;
         const o = grid.get((s.i + di) * nc + s.j + dj);
         if (o === undefined) return false;
         const t = this.samples[o];
@@ -246,10 +248,10 @@ export class SurfaceNav {
   }
 
   /** The nearest place within `reach` of a point on a face facing `up` (-1: none). */
-  nearest(at: Vec3, up: Vec3, reach = 2 * SPACING): number {
+  nearest(at: Vec3, up: Vec3, reach = 2 * SPACING, ok?: (id: number) => boolean): number {
     let best = -1, gap = reach;
     for (const id of this.around(at, reach)) {
-      if (dot(this.n[id], up) < 0.9) continue;
+      if (dot(this.n[id], up) < 0.9 || (ok && !ok(id))) continue;
       const d = len(sub(this.p[id], at));
       if (d < gap) { gap = d; best = id; }
     }
