@@ -111,7 +111,6 @@ export const OUTPOST_COLLIDERS: Record<PropKind, Part[]> = {
     box(0, 0, 0, 3.2, 0.38, 2),
     box(0, 0.38, 0, 3.05, 2.36, 1.93),
     box(0, 2.74, 0, 3.19, 0.135, 1.96),
-    ...sides.map(s => drum(1.02, 2.875, s * 0.43, 0.21, 1.345)),
   ],
   cargo: [
     box(0, 0, 0, 10.4, CARGO_DECK, 5.16),

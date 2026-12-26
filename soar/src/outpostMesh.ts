@@ -296,9 +296,7 @@ function tanks(p: Parts) {
     p.box(olive, s * 2.59, 4.24, 0, 0.179, 0.16, 2.8);
     p.box(iron, x, 2.61, 1.15, 0.72, 0.35, 0.073);
     label(p, x, 2.61, 1.19);
-    p.box(zinc, 0.24 * s, 2.58, 1.425, 0.043, 3.68, 0.06);
   }
-  if (!p.far) for (let i = 0; i < 11; i++) p.box(steel, 0, 0.99 + i * 0.326, 1.45, 0.51, 0.048, 0.048);
 }
 
 function pipes(p: Parts) {
@@ -323,11 +321,7 @@ function generator(p: Parts) {
   p.box(olive, 0, 2.79, 0, 3.19, 0.17, 1.96);
   for (const s of sides) {
     p.grille(-0.58, 1.61, s * 0.895, 1.42, 1.79, 10, s);
-    p.drum(iron, 1.02, 3.37, s * 0.43, 0.212, 1.05);
-    p.drum(rust, 1.02, 4, s * 0.43, 0.151, 0.44);
     if (p.far) continue;
-    p.drum(black, 1.02, 4.215, s * 0.43, 0.119, 0.02);
-    for (const h of [3.04, 3.72]) p.drum(zinc, 1.02, h, s * 0.43, 0.246, 0.064);
     for (const x of [-1.45, 1.45]) p.box(iron, x, 1.55, s * 0.93, 0.143, 2.53, 0.134);
     p.box(steel, 0.774, 1.6, s * 0.886, 1.06, 1.98, 0.09);
     p.box(olive, 0.774, 1.6, s * 0.93, 0.985, 1.89, 0.056);

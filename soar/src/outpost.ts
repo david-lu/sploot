@@ -2,7 +2,7 @@ import { random, type Block, type Vec3 } from './world';
 
 // Placement bounds in metres. The individual contact surfaces fit inside these.
 export const SIZE = {
-  cargo: [10.5, 5.5, 5.2], generator: [3.2, 4.22, 2], relay: [2, 4.1, 2],
+  cargo: [10.5, 5.5, 5.2], generator: [3.2, 2.88, 2], relay: [2, 4.1, 2],
   base: [3.5, 2.5, 3.5], chest: [1.9, 0.8, 1.2],
   shelter: [7.2, 4.4, 8.4], tower: [4.8, 10, 4.8], turbine: [5.6, 4.1, 6.2],
   tanks: [5.4, 4.6, 3.1], pipes: [3.2, 1.35, 2.1], mast: [1.8, 7.6, 1.8],
