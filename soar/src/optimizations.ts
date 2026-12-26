@@ -66,6 +66,7 @@ export function optimized(key: Optimization) {
 export function setOptimized(key: Optimization, on: boolean, save = true) {
   if (state[key] === on) return;
   state[key] = on;
+  overrideKey = undefined;
   if (save) {
     try {
       const defaults = !(OPTIMIZATIONS[key] as { off?: boolean }).off;
@@ -86,8 +87,10 @@ const shaderKeys = OPTIMIZATION_KEYS.filter((k) => (OPTIMIZATIONS[k] as { shader
 export function shaderOverrides(): Record<string, number> {
   return Object.fromEntries(shaderKeys.map((k) => [k, +state[k]]));
 }
+// Every draw reads this, so build it again only when a switch changes.
+let overrideKey: string | undefined;
 export function shaderOverrideKey() {
-  return shaderKeys.map((k) => +state[k]).join('');
+  return (overrideKey ??= shaderKeys.map((k) => +state[k]).join(''));
 }
 export const isShaderOptimization = (key: Optimization) => shaderKeys.includes(key);
 

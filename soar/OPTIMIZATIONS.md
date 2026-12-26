@@ -62,7 +62,7 @@ unloaded machine.
 
 | Candidate | Estimate | Risk |
 |---|---|---|
-| **Skip cloud compositing in tiles with no cloud.** Build a small max-filtered cloud mask, then return early from `compose` where no cloud lies within the brush reach. The composite shader is about 55% of the 5.5 ms pass, and its edge painting alone is 2–3.5 ms. | 1–2 ms | Low if the mask is conservative. Check the pixel diff. |
+| **Skip cloud compositing in tiles with no cloud**, like WebGL's 8 px edge bounds. Skipping the edge paint and the outline at every pixel with no cloud saved only 0.3–0.7 ms. That is the most a tile mask could save, and even that rough version changed a few pixels. | ≤0.5 ms at 1080p, more at high pixel ratios | Low if the mask is conservative. Not worth it at 1080p. |
 | **One lighting value per puff for the two coarsest meshes**, puffs 2.5–25 px across. They hold about half of all cloud vertices, and per-vertex lighting is about 40% of the cloud repaint. | 2–3 ms | Changes the look of distant clouds, so it needs an art review. |
 | **Reuse the cloud repaint for small camera moves**, by reprojecting it. | Up to the whole repaint | High. Clouds could swim or lag behind the city. |
 | **Cloud repaint at 2× instead of 4× MSAA while moving** | 2–4 ms | Visible: rims go rougher. Better offered as a quality setting. |
@@ -88,5 +88,9 @@ Tried, with no gain:
   pass's end time past the previous end.
 - Take each pixel diff at a frozen time (`soar.timeScale = 0`), and compare
   it with two runs of the same setting.
+- Toggling a shader switch rebuilds pipelines, and the frames right after
+  can take seconds. So warm each setting up before timing it. On a fresh
+  page, the first flight across the city peaked at 72–164 ms a frame with
+  the defaults.
 - For pop-in, fly a scripted path. Compare the worst 16 px tile change frame
   to frame, with the switch on and with it off.
