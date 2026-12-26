@@ -774,11 +774,13 @@ export class GunnerMotion {
       palm.slerp(rotation(-0.45, 0.38, -1.27), open);
     }
     if (release > 0) {
-      const reach = pulse(load, 0.15, 0.39, 0.61);
-      const tap = pulse(load, 0.42, 0.57, 0.72);
-      left.lerp(new Vector3(0.065 + 0.24 * reach, -0.21 - 0.34 * reach + 0.1 * tap, 0.44 - 0.29 * reach)
-        .applyQuaternion(chest.q).add(chest.p), release);
-      palm.slerp(rotation(0.3, 0.73, 0.34).multiply(support), release);
+      // Out with the spent one and in with the next: the hand goes from the fore-end to the magazine under the gun,
+      // down with it to the pouches at the belt and back up with another, pushes that home, and goes back.
+      const below = new Vector3(0, -1, 0).applyQuaternion(chest.q);
+      const well = grip.clone().lerp(left, 0.32).addScaledVector(below, 0.1 - 0.05 * pulse(load, 0.5, 0.56, 0.64));
+      const away = pulse(load, 0.2, 0.36, 0.52);
+      left.lerp(well.lerp(new Vector3(0.3, -0.55, 0.15).applyQuaternion(chest.q).add(chest.p), away), release);
+      palm.slerp(rotation(0.3, 0.73, 0.34).multiply(support), release * away);
     }
 
     for (const { bone, flat, closed, left } of this.fingers) {
