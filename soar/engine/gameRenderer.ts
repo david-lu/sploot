@@ -29,6 +29,7 @@ import composite from '../src/gpu/composite.wgsl?raw';
 import cloud from '../src/gpu/cloud.wgsl?raw';
 import materials from '../src/gpu/materials.wgsl?raw';
 import mesh from '../src/gpu/mesh.wgsl?raw';
+import { SHADE_RESPONSE_WGSL } from '../src/shadeResponse';
 import { DECK_CURVE_SCALE } from '../src/cloudvol';
 import pencil from '../src/gpu/pencil.wgsl?raw';
 import schools from '../src/gpu/schools.wgsl?raw';
@@ -210,7 +211,7 @@ export class GameRenderer extends Lighting {
     this.shadows.push(city.createView({ baseArrayLayer: 2, arrayLayerCount: 1, dimension: '2d' }));
     const module = device.createShaderModule({
       label: 'Sky, air and surfaces',
-      code: frame + medium + air + trace + field + cloud + composite + materials + mesh + pencil + schools,
+      code: frame + medium + air + trace + field + cloud + composite + SHADE_RESPONSE_WGSL + materials + mesh + pencil + schools,
     });
     this.transport.prepare(module, lighting);
     this.sceneDraw = new SceneDraw(device, module, uniform, lighting, this.input);

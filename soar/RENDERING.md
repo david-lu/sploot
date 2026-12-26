@@ -223,6 +223,9 @@ well as triangle counts before replacing the game asset.
    reflected fill, occlusion and specular reflection. Local and distant shadows
    borrow hue from the cloud shadow and deep shadow swatches in a 65/35 mix.
    Normalizing that mixture to unit luminance keeps the material’s value.
+   [Shade response](src/shadeResponse.ts) sets how much of its own colour each
+   paint keeps under these hues. Concrete takes the shade's hue. Moss and plants
+   are lit by it like coloured light, so they stay green and cooler at the same value.
    **Facade bounce** mixes the opposite sky with this hue on shaded building
    faces. Open walls recover up to 34% of the light lost to shade, limited
    by the available skylight. Full shelter reduces the return to 24% of

@@ -226,7 +226,7 @@ fn pencilFace(surface: Surface, ink: Ink, n: vec3f, base: vec3f,
   if f.material.y>0. { paint = concreteGrain(base,1.-smoothstep(20.,145.,d))*ink.ground; }
   paint = mix(paint,ink.moss.rgb,ink.moss.a);
   let tint = max(vec3f(0),mix(vec3f(dot(paint,luma)),paint,f.wall.y));
-  let colour = paintedSurface(surface,n,n,tint,d,ray,blocked,ink.recess,ink.joint,0.,0.,0.);
+  let colour = paintedSurface(surface,n,n,tint,d,ray,blocked,ink.recess,ink.joint,0.,0.,0.,keepHueConcrete);
   // Carry sun exposure so a recessed line receives cloud shade only once.
   return vec4f(colour,visibility*facing);
 }
@@ -275,7 +275,7 @@ fn pencilSample(v: Pencil) -> vec4f {
   let lit = pencilFace(surface,ink,v.normal,v.colour*sample.rgb,d,ray,cover,footprint);
   var colour = lit.rgb;
   if !fastLighting && cover<1. {
-    colour = paintShadow(colour,(1.-cover)*f.shadowStyle.w,(1.-cover)*lit.a,ray,d,v.normal.y,0.,0.,false);
+    colour = paintShadow(colour,(1.-cover)*f.shadowStyle.w,(1.-cover)*lit.a,ray,d,v.normal.y,0.,0.,false,keepHueConcrete);
   }
   if draw.params.x==0. { coverage *= 1.38-.38*coverage; }
   return vec4f(colour,coverage*min(2.*draw.base.a,1.));

@@ -3,6 +3,7 @@ import { ACTOR_SHADOW_GLSL } from './actorShadows';
 import { BRUSHWORK } from './brushstroke';
 import { CLOUD_DIRECTION_GLSL } from './cloudLighting';
 import { PAINTED_SKY_GLSL, type PaintedSky } from './paintsky';
+import { SHADE_RESPONSE_GLSL } from './shadeResponse';
 
 export const SHADOW_FROM = 60;
 export const SHADOW_BRUSH = {
@@ -112,6 +113,7 @@ export const BUILDING_SUN_GLSL = /* glsl */ `
 
 export const SHADOW_COLOUR_GLSL = /* glsl */ `
   ${PAINTED_SKY_GLSL}
+  ${SHADE_RESPONSE_GLSL}
   ${CLOUD_DIRECTION_GLSL}
   uniform float localShadowFade, localShadowOpacity, skyShadowDarkenFactor, lightSkyBlend;
   uniform float localShadowDepth, localShadowStart, lightSkyFade, skyShadowContrast, skyShadowFill;
@@ -169,7 +171,7 @@ export const SHADOW_COLOUR_GLSL = /* glsl */ `
     return ShadowView(ray, distanceToEye, cloudAway(ray, shadowSun));
   }
   const float lightStart = ${SHADOW_FROM.toFixed(1)};
-  vec3 paintShadow(vec3 lit, float strength, float blocked, vec3 sky, ShadowView view, float height, float normalY, float shelter, float coverage, float daylight) {
+  vec3 paintShadow(vec3 lit, float strength, float blocked, vec3 sky, ShadowView view, float height, float normalY, float shelter, float coverage, float daylight, float keepHue) {
     // Only the surface pass supplies daylight. Cloud cover must never add
     // the light blend a second time.
     float shade = smoothstep(0.0, 0.65, strength);
@@ -190,12 +192,13 @@ export const SHADOW_COLOUR_GLSL = /* glsl */ `
     float below = 0.5 * (1.0 - normalY) * (1.0 - shelter);
     vec3 bounce = mix(vec3(1.0), localBounceGain * (1.0 + below * bounceShift), blocked);
     vec3 local = lit * mix(vec3(1.0), localLight * bounce, localShadowOpacity);
-    // Keep the material's value and the contrast of its recesses. Only the
-    // hue of the shadow follows the bank. Direct glints are added later.
+    // Keep the material's value and the contrast of its recesses. The
+    // shadow's hue follows the bank, as far as the paint lets it (see
+    // shadeResponse.ts). Direct glints are added later.
     const vec3 Y = vec3(0.2126, 0.7152, 0.0722);
     vec3 cloudInk = mix(cloudShadowColour.rgb, awayShadowColour.rgb, view.bearing * awayShadowColour.a);
     float matchCloud = cloudShadowColour.a * shade;
-    local = mix(local, cloudInk * dot(local, Y), matchCloud * localShadowOpacity);
+    local = mix(local, shadeHue(local, cloudInk, keepHue), matchCloud * localShadowOpacity);
     #ifdef CITY_SHELTER
       // Open walls see the bright sky and cloud deck even on the unlit
       // side. Return part of the missing diffuse light before the local
@@ -212,13 +215,13 @@ export const SHADOW_COLOUR_GLSL = /* glsl */ `
       vec3 reflected = mix(opposite, cloudInk, cloudShadowColour.a);
       vec3 hue = mix(vec3(1.0), reflected, 0.48);
       float value = dot(local, Y);
-      local = mix(local, hue * value, amount * shade * localShadowOpacity);
+      local = mix(local, shadeHue(local, hue, keepHue), amount * shade * localShadowOpacity);
       // A fixed share of the gap preserves ordering under a cast shadow.
       float gap = max(dot(lit, Y) - value, 0.0);
       local += hue * (gap * 0.34 * amount * (1.0 - 0.76 * shelter));
       // Keep the value and some of the material colour. The existing
       // distance blend below takes both shadow colours to the same sky.
-      local = mix(local, buildingAwayShade * dot(local, Y), 0.65 * away * shade * localShadowOpacity);
+      local = mix(local, shadeHue(local, buildingAwayShade, keepHue), 0.65 * away * shade * localShadowOpacity);
     #endif
     float distanceToEye = view.distanceToEye;
     // A long local shadow range must not delay the independent light tint.
@@ -570,7 +573,7 @@ export function surfaceShadows(shader: THREE.WebGLProgramParametersWithUniforms)
         }
       }
       outgoingLight = paintShadow(lit, strength, blocked, sky, view, cameraPosition.y + fromEye.y,
-        dot(geometryNormal, viewMatrix[1].xyz), shelter, 1.0, luminance(daylight) * RECIPROCAL_PI) + totalEmissiveRadiance;
+        dot(geometryNormal, viewMatrix[1].xyz), shelter, 1.0, luminance(daylight) * RECIPROCAL_PI, materialKeepHue) + totalEmissiveRadiance;
       #ifdef CITY_CONCRETE
         // Attenuate only the remaining indirect share after shelter. The
         // same dry paint can be crossed by a sunbeam or catch a glint.

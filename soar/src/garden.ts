@@ -279,6 +279,7 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
       ${ROOT_LIGHT}
     ` + shader.fragmentShader.replace('#include <color_fragment>', /* glsl */ `
         #include <color_fragment>
+        materialKeepHue = KEEP_HUE_PLANTS;
         float t = clamp(vStroke.x, 0., 1.), side = clamp(vStroke.y, -1., 1.), part = vStroke.z;
         bool blade = part < ${PART.stem}.0 - 0.5;
         if (part < ${PART.stem}.0 + 0.5) {

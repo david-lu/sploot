@@ -256,6 +256,7 @@ const CONCRETE_PAINT = /* glsl */ `
     vec3 slope = cross(dFdx(vShelter), dFdy(vShelter));
     vec3 wallAO = wallOcclusion(slope / max(length(slope), 1e-20), length(vViewPosition));
   #endif
+  materialKeepHue = KEEP_HUE_CONCRETE;
   float paintDetail = 1.0;
   float polish = 0.5;
   float bareConcrete = 1.0;
@@ -344,6 +345,7 @@ const CONCRETE_PAINT = /* glsl */ `
             }
           #endif
           diffuseColor.rgb = mix(diffuseColor.rgb, moss, cover);
+          materialKeepHue = mix(materialKeepHue, KEEP_HUE_MOSS, cover);
           // Lose the concrete relief under moss. End both the broad reflection
           // and the sharp glint in the thin outer fringe of the wash.
           paintDetail *= 1.0 - cover;

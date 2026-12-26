@@ -265,9 +265,10 @@ export class CloudShadowEffect extends Effect {
             sun *= mix(1.0, actor, exposed);
           }
         }
-        // The input still carries the MSAA coverage of the world.
+        // The input still carries the MSAA coverage of the world. This pass
+        // can't tell moss from concrete, so every surface takes the shade's hue.
         outputColor.rgb = paintShadow(inputColor.rgb, (1.0 - sun) * sunShare, blocked, shadowSky,
-          shadowView(mat3(csViewInv) * viewPos), p.y, normalY, 0.0, inputColor.a, 0.0);
+          shadowView(mat3(csViewInv) * viewPos), p.y, normalY, 0.0, inputColor.a, 0.0, 0.0);
         if (mask.g > 0.5 && sun < 1.0) {
           // Preserve the same diffuse fill on characters and props under
           // dense cloud. Cap it at the original paint so ink stays dark.

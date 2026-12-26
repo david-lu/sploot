@@ -246,8 +246,9 @@ fn paintedCast(p: vec3f, n: vec3f, player: bool, footprint: f32) -> f32 {
 
 // shadowColour.ts applies the local tint before borrowing light from the sky.
 // The second call, for cloud cover, has no direct daylight contribution.
+// keep is the paint's keepHue from shadeResponse.ts.
 fn paintShadow(lit: vec3f, strength: f32, blocked: f32, ray: vec3f, d: f32, normalY: f32,
-               recess: f32, daylight: f32, wall: bool) -> vec3f {
+               recess: f32, daylight: f32, wall: bool, keep: f32) -> vec3f {
   var shade = smoothstep(0.,.65,strength);
   if wall { shade *= mix(blocked,1.,abs(normalY)); }
   var amount = select(0.,f.local.w*(1.-shade),daylight>0.);
@@ -260,7 +261,7 @@ fn paintShadow(lit: vec3f, strength: f32, blocked: f32, ray: vec3f, d: f32, norm
   let bearing = cloudAway(ray);
   let ink = mix(f.cloudInk.rgb,f.awayInk.rgb,bearing*f.awayInk.a);
   let matchCloud = f.cloudInk.a*shade;
-  local = mix(local,ink*dot(local,luma),matchCloud*f.local.z);
+  local = mix(local,shadeHue(local,ink,keep),matchCloud*f.local.z);
   if wall {
     let vertical = 1.-smoothstep(.65,.98,normalY);
     let available = saturate(dot(f.fill.rgb,luma)/max(daylight,1e-6));
@@ -271,10 +272,10 @@ fn paintShadow(lit: vec3f, strength: f32, blocked: f32, ray: vec3f, d: f32, norm
     let opposite = select(vec3f(1),f.anti.rgb/max(value,1e-6),value>1e-6);
     let hue = mix(vec3f(1),mix(opposite,ink,f.cloudInk.a),.48);
     let y = dot(local,luma);
-    local = mix(local,hue*y,reflected*shade*f.local.z);
+    local = mix(local,shadeHue(local,hue,keep),reflected*shade*f.local.z);
     let gap = max(dot(lit,luma)-y,0.);
     local += hue*(gap*.34*reflected*(1.-.76*recess));
-    local = mix(local,f.awayShade.rgb*dot(local,luma),.65*away*shade*f.local.z);
+    local = mix(local,shadeHue(local,f.awayShade.rgb,keep),.65*away*shade*f.local.z);
   }
   if (f.shadowStyle.x==0. || d<=f.local.x) && (amount<=0. || d<=60.) { return local; }
   var tint = max(f.fill.rgb,vec3f(0))*invPi;
@@ -403,7 +404,7 @@ fn recessed(cover: f32) -> f32 {
   return smoothstep(0.,jamb,cover);
 }
 fn paintedSurface(v: Surface, n: vec3f, plane: vec3f, base: vec3f, d: f32, ray: vec3f,
-                  occluded: f32, recess: f32, joint: vec3f, polish: f32, bare: f32, stroke: f32) -> vec3f {
+                  occluded: f32, recess: f32, joint: vec3f, polish: f32, bare: f32, stroke: f32, keep: f32) -> vec3f {
   let wall = draw.uv1.w>0.;
   let away = f.shift.w*cloudAway(ray);
   var sun = f.beam.rgb;
@@ -447,7 +448,7 @@ fn paintedSurface(v: Surface, n: vec3f, plane: vec3f, base: vec3f, d: f32, ray: 
   let shaded = received+indirect-cover*fill;
   let strength = max(.5*occluded,saturate((dot(lit,luma)-dot(shaded,luma))/max(dot(lit,luma),1e-6)));
   blocked = mix(blocked,1.,occluded);
-  var c = paintShadow(lit,strength,blocked,ray,d,n.y,shelterAmount,dot(daylight,luma)*invPi,wall);
+  var c = paintShadow(lit,strength,blocked,ray,d,n.y,shelterAmount,dot(daylight,luma)*invPi,wall,keep);
   let share = min(vec3f(1),(1.-cover)*fill/max(shaded,vec3f(1e-6)));
   // A local return may spend part of the remaining gap to daylight.
   // Apply the painter's bounce control and the same recessed-wall mask.

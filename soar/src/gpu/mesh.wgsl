@@ -450,12 +450,15 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
   var recess = 0.;
   var polish = .5;
   var bare = 1.;
+  // The paint's keepHue (shadeResponse.ts). Unlisted paint keeps none.
+  var keep = 0.;
   var surfaceNormal = v.normal;
   if draw.uv1.w > 0 && fastLighting && f.wallAO.w==0. {
     let n = normalize(select(-v.normal,v.normal,front));
     let ray = normalize(v.p-f.eye.xyz);
     let recess = skyCover(v.volume,n);
     var paint = base.rgb;
+    keep = keepHueConcrete;
     if f.material.y>0. {
       let pools = textureSample(plaster,repeatLinear,vec2f(v.paper.x-v.paper.z,v.paper.y)/64.).rgb-.5;
       let coat = vec3f(.207,.201,.192)*(1.+pools.r*.42+vec3f(.27,-.05,-.36)*pools.g);
@@ -468,6 +471,7 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
       let depth = abs(roof.g/max(roof.a,1e-5)-v.volume.y);
       let cover = smoothstep(.15,.58,roof.r)*(1.-smoothstep(.02,.12,depth))*smoothstep(.26,.29,v.volume.y);
       paint = mix(paint,mossGreen(roof.r-.67),cover);
+      keep = mix(keep,keepHueMoss,cover);
     }
     paint = max(vec3f(0),mix(vec3f(dot(paint,luma)),paint,f.wall.y));
     let visibility = paintedCast(v.p,n,false,footprint);
@@ -476,7 +480,7 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
       sun *= mix(1.,cover,f.shadowStyle.w);
     }
     let blocked = (1.-sun)*smoothstep(0.,.1,dot(n,f.sun.xyz));
-    let colour = paintedSurface(v,n,n,paint,d,ray,blocked,recess,vec3f(1),.5,1.,wallStroke(v));
+    let colour = paintedSurface(v,n,n,paint,d,ray,blocked,recess,vec3f(1),.5,1.,wallStroke(v),keep);
     checkCoverage(v,base.a);
     return vec4f(colour,select(1.,base.a,translucent));
   }
@@ -492,6 +496,7 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
     let face = normalize(select(-v.normal,v.normal,front));
     recess = skyCover(v.volume,face);
     var paint = base.rgb;
+    keep = keepHueConcrete;
     if f.material.y>0. {
       let wash = concrete(v,paint,d,paintCover(recess,face));
       paint = wash.rgb;
@@ -500,6 +505,7 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
     if f.wall.z>0. {
       let moss = roofPaint(v);
       paint = mix(paint,moss.rgb,moss.a);
+      keep = mix(keep,keepHueMoss,moss.a);
       surfaceNormal = mix(surfaceNormal,v.normal,moss.a);
       bare = 1.-smoothstep(0.,.18,moss.a);
     }
@@ -509,7 +515,10 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
     let relief = textureSample(plaster,filtering,v.uv).xyz*2.-1.;
     surfaceNormal = v.normal*relief.z+reliefOffset(v,relief.xy)*draw.params.w;
   }
-  if kind==2 { base = plantPaint(v); }
+  if kind==2 {
+    base = plantPaint(v);
+    keep = keepHuePlants;
+  }
   let plane = normalize(select(-v.normal,v.normal,front || kind==2));
   let normal = normalize(select(-surfaceNormal,surfaceNormal,front || kind==2));
   let ray = normalize(v.p-f.eye.xyz);
@@ -531,7 +540,7 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
     if draw.charcoal.x>0. {
       colour = charcoal(v,normal,-ray,base.rgb,occluded);
     } else if draw.uv1.w>0. || kind==2 {
-      colour = paintedSurface(v,normal,plane,base.rgb,d,ray,occluded,recess,joint,polish,bare,stroke);
+      colour = paintedSurface(v,normal,plane,base.rgb,d,ray,occluded,recess,joint,polish,bare,stroke,keep);
     } else {
       let direct = f.beam.rgb*saturate(dot(normal,f.sun.xyz))*(1.-occluded);
       colour = base.rgb*((irradiance(normal)+direct)*invPi + .65*indirectAt(v.p,normal));
@@ -546,7 +555,7 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
       var cloud = 1.-sharedShadow.g;
       if detail>0. { cloud = mix(cloud,cover,detail); }
       let exposed = smoothstep(0.,.1,dot(normal,f.sun.xyz))*visibility;
-      let shadow = paintShadow(colour,(1.-cloud)*f.shadowStyle.w,(1.-cloud)*exposed,ray,d,normal.y,0.,0.,false);
+      let shadow = paintShadow(colour,(1.-cloud)*f.shadowStyle.w,(1.-cloud)*exposed,ray,d,normal.y,0.,0.,false,keep);
       if draw.charcoal.x>0. {
         let bounce = min(colour,f.fill.rgb*.015);
         colour = shadow+.75*max(bounce-shadow,vec3f(0));
