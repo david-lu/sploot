@@ -478,6 +478,19 @@ describe('the spider tank as an enemy', () => {
     expect(s.placed).toBe(true);
   });
 
+  it('hit by her from out of its sight, goes round its building after her', () => {
+    // On the far wall from her: she's out of its sight behind the building.
+    const { s, tick, spiders } = posted(town(), [-20, 30, 0], [-1, 0, 0], [0, 1, 0]), her = hover(70, 40, 0);
+    tick(her, 2);
+    expect(s.sees).toBe(false);
+    expect(s.hostile).toBe(false);
+    spiders.damage(s, 'hull', partCentre(s, 'hull'));
+    let after = false;
+    for (let k = 0; k < 40 * 120 && !s.sees; k++) { tick(her); after ||= s.route?.kind === 'hunt' || s.route?.kind === 'look'; }
+    expect(after).toBe(true);
+    expect(s.sees).toBe(true);
+  });
+
   it('fallen off its wall to the ground, finds its way back up to its post by its map', () => {
     const ground: Block = { kind: 'rock', min: [-100, -5, -100], max: [100, 0, 100] };
     const { s, tick, spiders } = posted(town(ground), [-20, 50, 0], [-1, 0, 0], [0, 1, 0]);

@@ -576,6 +576,8 @@ export class Spiders {
       return;
     }
     if (!s.hostile) s.detection = Math.max(0, s.detection - dt / 2);
+    // (Hit, and so after her, with no idea yet where she is: it knows where the hit came from.)
+    else if (!s.lastSeen && fair) { s.lastSeen = { pos: [...target.pos], age: 0 }; s.at = [...target.pos]; }
     const call = this.crew.heardAt(eye);
     if (call) { s.lastSeen = { pos: [...call.pos], age: 0 }; s.at = [...call.pos]; }
     else if (s.lastSeen && (s.lastSeen.age += dt) > REMEMBER) this.forget(s);
