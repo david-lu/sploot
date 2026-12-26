@@ -453,6 +453,21 @@ describe('the spider tank as an enemy', () => {
     expect(s.lastSeen!.age).toBe(0);
   });
 
+  it('fallen off its wall to the ground, finds its way back up to its post by its map', () => {
+    const ground: Block = { kind: 'rock', min: [-100, -5, -100], max: [100, 0, 100] };
+    const { s, tick, spiders } = posted(town(ground), [-20, 50, 0], [-1, 0, 0], [0, 1, 0]);
+    tick(nowhere, 6);
+    s.fall = [-3, 0, 0]; s.cross = null;
+    let routed = false;
+    for (let k = 0; k < 12 * 120 && !routed; k++) { tick(nowhere); routed = !s.fall && !s.settle && s.route !== null; }
+    // Its map now goes down to where it is, and it has a way back up by it.
+    expect(routed).toBe(true);
+    expect(s.centre[1]).toBeLessThan(2);
+    expect([...spiders.maps.values()][0].min[1]).toBeLessThan(0);
+    for (let k = 0; k < 40 * 120 && s.centre[1] < 40; k++) tick(nowhere);
+    expect(s.centre[1]).toBeGreaterThan(40);
+  });
+
   it('moves on to another place to fire from after a couple of shells, firing as it goes', () => {
     const { g, s, tick } = posted(town(), [0, 60, 0]), her = hover(0, 66, 80);
     const from: Vec3[] = [];

@@ -758,9 +758,16 @@ export class Spiders {
       }
     }
     const b = s.block, top = b.max[1];
-    // Down its walls as far as any of them on it was posted, and a way further.
+    // Down its walls as far as any of them on it was posted, and a way further. And down to where any of them has
+    // come to by it, having fallen, say, so that it can find its way back up (in good steps, so that one coming down
+    // by feel doesn't have it made again every metre).
     let low = Math.max(b.min[1], top - MAP_DOWN);
-    for (const o of this.spiders) if (o.block === b && o.placed) low = Math.min(low, o.home.centre[1] - 12);
+    for (const o of this.spiders) {
+      if (o.block !== b || !o.placed) continue;
+      low = Math.min(low, o.home.centre[1] - 12);
+      const by = o.centre[0] > b.min[0] - MAP_OUT && o.centre[0] < b.max[0] + MAP_OUT && o.centre[2] > b.min[2] - MAP_OUT && o.centre[2] < b.max[2] + MAP_OUT;
+      if (by && !o.fall && !o.settle && !o.down && o.centre[1] - RIDE - 2 < low) low = Math.min(low, Math.floor((o.centre[1] - RIDE - 2) / 10) * 10);
+    }
     let map = this.maps.get(b);
     if (!map || low < map.min[1] - 1e-6) {
       const min: Vec3 = [b.min[0] - MAP_OUT, low, b.min[2] - MAP_OUT], max: Vec3 = [b.max[0] + MAP_OUT, top + MAP_UP, b.max[2] + MAP_OUT];
@@ -1521,6 +1528,8 @@ export class Spiders {
   private tumble(s: Spider, probe: Probe, dt: number) {
     const dangle = () => { for (let i = 0; i < s.feet.length; i++) { const f = s.feet[i]; f.at = inWorld(s, FEET[i][0] * 0.8, -RIDE, FEET[i][1] * 0.8); f.normal = [...s.up]; f.step = null; f.grip = false; } };
     const level = () => { s.fwd = unit(along(len(along(s.fwd, s.up)) > 0.1 ? s.fwd : [0, 0, 1], s.up)); };
+    // (Wherever it was going, it thinks again once it's up.)
+    if (s.route) { s.route = null; s.replan = 0; }
     if (s.settle) {
       const k = Math.min(1, 9 * dt);
       s.centre = mix(s.centre, s.settle.centre, k); s.up = unit(mix(s.up, s.settle.up, k)); level();
