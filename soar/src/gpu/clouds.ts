@@ -2,10 +2,14 @@ import type { FrameTextures } from './frameTextures';
 import type { CloudsEffect } from '../cloudvol';
 import { Textures, volume } from './textures';
 import { bind, buffer, upload } from '../../engine/device';
+import { cacheOrder } from '../../engine/vertexCache';
+import { optimized } from '../optimizations';
 
 interface Lod {
   vertices: GPUBuffer[];
   indices: GPUBuffer;
+  /** The same triangles in vertex cache order. */
+  ordered: GPUBuffer;
   ids: GPUBuffer;
   version: number;
 }
@@ -317,6 +321,7 @@ export class Clouds {
     const visible = this.clouds.visiblePuffs(focal, detailScale);
     pass.setPipeline(this.cloud[+target.fast]);
     pass.setBindGroup(1, this.field!.balls);
+    const ordered = optimized('cloudIndexOrder');
     for (let i = visible.length - 1; i >= 0; i--) {
       const { geo, ids } = visible[i];
       if (!geo.instanceCount) continue;
@@ -326,6 +331,7 @@ export class Clouds {
           .filter((k) => geo.hasAttribute(k))
           .map((k) => upload(this.device, geo.attributes[k].array, GPUBufferUsage.VERTEX, k)),
         indices: upload(this.device, index.array, GPUBufferUsage.INDEX, 'Cloud indices'),
+        ordered: upload(this.device, cacheOrder(index.array as Uint16Array | Uint32Array), GPUBufferUsage.INDEX, 'Cloud indices'),
         ids: buffer(this.device, 'Visible puffs', ids.array.byteLength, GPUBufferUsage.VERTEX),
         version: -1,
       });
@@ -346,7 +352,7 @@ export class Clouds {
         pass.setVertexBuffer(4, lod.vertices[2]);
       }
       pass.setVertexBuffer(5, lod.ids);
-      pass.setIndexBuffer(lod.indices, index.array instanceof Uint32Array ? 'uint32' : 'uint16');
+      pass.setIndexBuffer(ordered ? lod.ordered : lod.indices, index.array instanceof Uint32Array ? 'uint32' : 'uint16');
       pass.drawIndexed(index.count, geo.instanceCount);
     }
     pass.end();

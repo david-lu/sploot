@@ -27,6 +27,10 @@ export const OPTIMIZATIONS = {
     label: 'Direct attribute reads',
     tip: 'Copy plain vertex and instance attributes straight from their arrays when repacking animated meshes, instead of one accessor call per value.',
   },
+  cloudIndexOrder: {
+    label: 'Cloud triangles in cache order',
+    tip: 'Draw each cloud puff mesh\'s triangles in an order that reuses recently lit vertices, so the per-vertex cloud lighting runs fewer times. The same triangles, so the same picture.',
+  },
 } satisfies Record<string, { label: string; tip: string; off?: boolean; shader?: boolean }>;
 
 export type Optimization = keyof typeof OPTIMIZATIONS;
