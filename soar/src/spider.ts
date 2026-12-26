@@ -119,6 +119,13 @@ const ARRIVE = 0.9, STUCK = 1.5;
 const HUNT_FAR = 40, STANDOFF = 30, LOOKS = 1500;
 /** A round goes somewhere it can get to within this many seconds. */
 const ROUND_FAR = 14;
+/**
+ * Shells it fires from one place before it moves on to another it can fire from (firing as it goes), how far on
+ * that is at least (m), and how far (s) it will go for it.
+ */
+const SHIFT_AFTER = 2, SHIFT_APART = 7, SHIFT_FAR = 9;
+/** How long (s) it keeps out of her sight once it's badly hurt, and how far (s) it will go for that. */
+const COVER = 6, COVER_FAR = 20;
 /** What its map needs to know of it. */
 const CLIMBER: Climber = { ride: RIDE, step: STEP, fold: FOLD, open: OPEN, speed: RUN, cross: CROSS };
 
@@ -214,6 +221,8 @@ export interface Spider {
   route: SpiderRoute | null; replan: number;
   /** Its round was chosen by feel, with no map to go by yet: it's given up for one by the map as soon as there is one. */
   blind: boolean;
+  /** Seconds left keeping out of her sight; whether it has done that for its hull already; and shells fired from where it is. */
+  cover: number; hurt: boolean; shells: number;
   /** The cannon: how far laid on her (0..1), the reload, and seconds since it fired. */
   cannon: { aim: number; cool: number; since: number };
   /** Seconds into a stab (null: none), and until the next. */
@@ -229,11 +238,12 @@ export interface Spider {
 }
 /**
  * A way over its building: the places on its map (`nodes`) it's making for in turn, the one it's making for now
- * (`at`), and what for: after her (`goal` is where she was), or on its round. `stuck`: how long it's been held up
+ * (`at`), and what for: after her (`goal` is where she was), on to another place to fire from, out of her sight,
+ * or on its round. `stuck`: how long it's been held up
  * on the way to this place. `crossed` and `landed`: the folds it had crossed as it last looked, and how far it had
  * walked when it last came over one.
  */
-export interface SpiderRoute { nav: SurfaceNav; nodes: number[]; at: number; kind: 'hunt' | 'round'; goal: Vec3; stuck: number; crossed: number; landed: number }
+export interface SpiderRoute { nav: SurfaceNav; nodes: number[]; at: number; kind: 'hunt' | 'shift' | 'cover' | 'round'; goal: Vec3; stuck: number; crossed: number; landed: number }
 /** A part hit or broken (`broke`). `final`: the tank went with it. */
 export interface SpiderHit { spider: Spider; part: PartName; at: Vec3; broke: boolean; deflected: boolean; final: boolean }
 export interface Stab { at: Vec3; hurt: number; push: Vec3 }
@@ -382,7 +392,7 @@ export class Spiders {
       feet: [], tripod: 0, looked: 0, stood: 9, turret: 0, pitch: 0, parts: fresh(),
       detection: 0, hostile: false, sees: false, at: [at[0], at[1] + RIDE, at[2] + 1], lastSeen: null,
       want: null, hurry: false, face: null, heading: [0, 0, 1], stride: 0, wait: 1 + this.rnd() * 2,
-      blocked: false, detour: null, route: null, replan: 0, blind: false, cannon: { aim: 0, cool: 1.5, since: 9 }, stab: null, stabCool: 0,
+      blocked: false, detour: null, route: null, replan: 0, blind: false, cover: 0, hurt: false, shells: 0, cannon: { aim: 0, cool: 1.5, since: 9 }, stab: null, stabCool: 0,
       stagger: 0, down: false, wrecked: 0, fall: null, settle: null, adrift: 0, retry: 0,
     };
   }
@@ -503,6 +513,8 @@ export class Spiders {
         continue;
       }
       this.observe(s, target, fair, dt);
+      // (Its building's map, made now if it hasn't been, so it's there by the time it's needed.)
+      this.mapOf(s);
       this.mover = s;
       this.decide(s, target, probe, dt);
       if (firm) { this.move(s, probe, dt); this.strideFeet(s, probe, dt); } else { s.moving = false; s.speed = s.pace = 0; s.spin = 0; }
@@ -564,17 +576,47 @@ export class Spiders {
     s.blocked = false;
     if (s.lastSeen) {
       const to = sub(s.lastSeen.pos, s.centre), d = len(to), flat = along(to, s.up), armed = s.parts.turret.hp > 0;
-      // Laid on her with a gun that works, and not so near that it would be firing into its own feet: it stands and fires.
-      if (s.sees && armed && d > CANNON.safe + 1.5 && this.bears(s, target.pos)) { s.want = null; s.detour = null; return; }
+      // Badly hurt: out of her sight for a while, before it comes on again. (With nowhere to hide it fights on.)
+      if (s.cover > 0) {
+        // (Its time in hiding counts from when it's out of her sight.)
+        if (!s.sees) s.cover -= dt;
+        if (s.route?.kind !== 'cover' && this.clock >= s.replan && !s.cross) {
+          s.replan = this.clock + 1;
+          // (No map yet: it tries again in a moment.)
+          if (!this.planCover(s, s.lastSeen.pos) && this.mapOf(s)) s.cover = 0;
+        }
+        if (s.route?.kind === 'cover') {
+          const way = this.follow(s, probe, dt);
+          if (way) { s.hurry = true; s.detour = null; s.want = way; return; }
+          if (way === null) { s.want = null; s.face = len(flat) > 0.3 ? unit(flat) : null; return; }
+        }
+      } else if (s.route?.kind === 'cover') s.route = null;
+      // Laid on her with a gun that works, and not so near that it would be firing into its own feet: it stands and
+      // fires. After a couple of shells from one place it moves on to another it can fire from, firing as it goes,
+      // so it isn't standing still to be got at.
+      if (s.sees && armed && d > CANNON.safe + 1.5 && this.bears(s, target.pos)) {
+        if (s.shells >= SHIFT_AFTER && s.route?.kind !== 'shift' && this.clock >= s.replan && !s.cross) {
+          s.replan = this.clock + 1;
+          s.shells = 0;
+          this.planHunt(s, target.pos, 'shift');
+        }
+        if (s.route?.kind === 'shift') {
+          const way = this.follow(s, probe, dt);
+          if (way) { s.hurry = true; s.detour = null; s.want = way; return; }
+          if (way === null) s.route = null;
+        }
+        s.want = null; s.detour = null; return;
+      }
       // At arm's length it turns to her and stabs.
       if (s.sees && d < STAB.range - 0.4) { s.want = null; s.face = len(flat) > 0.3 ? unit(flat) : null; return; }
       s.hurry = true;
       // By its map: to the nearest place it would have a shot at her from (or with its gun gone, the nearest to her).
       // Thought out again when she's somewhere else, or it was held up on the way.
-      const r = s.route;
-      if ((r?.kind !== 'hunt' || len(sub(r.goal, s.lastSeen.pos)) > 6) && this.clock >= s.replan && !s.cross) {
+      // (On foot too near for its gun, it comes on for its forelegs rather than backing off.)
+      const r = s.route, close = s.sees && target.mode === 'ground' && d < CANNON.safe + 3;
+      if ((r?.kind !== 'hunt' || len(sub(r.goal, s.lastSeen.pos)) > (close ? 2 : 6)) && this.clock >= s.replan && !s.cross) {
         s.replan = this.clock + 0.5;
-        if (!this.planHunt(s, s.lastSeen.pos)) { if (s.route?.kind === 'hunt') s.route = null; s.replan = this.clock + 2; }
+        if (!this.planHunt(s, s.lastSeen.pos, close ? 'close' : 'hunt')) { if (s.route?.kind === 'hunt') s.route = null; s.replan = this.clock + 2; }
       }
       if (s.route?.kind === 'hunt') {
         const way = this.follow(s, probe, dt);
@@ -755,17 +797,18 @@ export class Spiders {
    * able to see her from there. Of two such places, the one nearer her (down to STANDOFF) is the better, by as long
    * as it would take to walk the difference. With its gun gone, the nearest place to her, for its forelegs.
    */
-  private planHunt(s: Spider, her: Vec3): boolean {
+  private planHunt(s: Spider, her: Vec3, how: 'hunt' | 'shift' | 'close' = 'hunt'): boolean {
     const nav = this.mapOf(s);
     if (!nav) return false;
     const start = this.placeOn(s, nav);
     if (start < 0) return false;
-    const armed = s.parts.turret.hp > 0;
+    const armed = s.parts.turret.hp > 0 && how !== 'close', foot = sub(s.centre, mul(s.up, RIDE));
     let best = -1, score = Infinity, looks = 0;
-    const search = nav.explore(start, HUNT_FAR, this.clock, (id, cost) => {
+    const search = nav.explore(start, how === 'shift' ? SHIFT_FAR : HUNT_FAR, this.clock, (id, cost) => {
       // (Anything further off can only be worse.)
       if (cost >= score) return true;
       const p = nav.p[id], n = nav.n[id];
+      if (how === 'shift' && len(sub(p, foot)) < SHIFT_APART) return;
       let k: number;
       if (armed) {
         const eye = add(p, mul(n, RIDE + EYE)), to = sub(her, eye), d = len(to);
@@ -783,7 +826,31 @@ export class Spiders {
       best = id; score = k;
     });
     if (best < 0) return false;
-    this.setRoute(s, nav, search.route(best), 'hunt', her);
+    this.setRoute(s, nav, search.route(best), how === 'shift' ? 'shift' : 'hunt', her);
+    return true;
+  }
+
+  /**
+   * Out of her sight: the nearest place on its map, by how long it takes to get there, that she can't see it at
+   * from where she is, its turret or its hull, and a way off from her.
+   */
+  private planCover(s: Spider, her: Vec3): boolean {
+    const nav = this.mapOf(s);
+    if (!nav) return false;
+    const start = this.placeOn(s, nav);
+    if (start < 0) return false;
+    let best = -1, looks = 0;
+    const world = this.crew.world;
+    const search = nav.explore(start, COVER_FAR, this.clock, (id, cost) => {
+      const p = nav.p[id], n = nav.n[id];
+      if (cost < 0.5 || len(sub(p, her)) < 12 || this.claimed(s, p)) return;
+      if (++looks > LOOKS) return true;
+      if (!blocked(world, add(p, mul(n, RIDE + EYE)), her) || !blocked(world, add(p, mul(n, RIDE)), her)) return;
+      best = id;
+      return true;
+    });
+    if (best < 0) return false;
+    this.setRoute(s, nav, search.route(best), 'cover', her);
     return true;
   }
 
@@ -839,10 +906,12 @@ export class Spiders {
       break;
     }
     if (r.at >= nodes.length) return null;
-    // Straight for the furthest place ahead on this face with nothing between.
+    // Straight for the furthest place ahead on this face with nothing between, the whole breadth of its hull.
     for (let k = r.at + 1; k < Math.min(nodes.length, r.at + 6) && this.onFace(s, nav, nodes[k]); k++) {
       const way = sub(nav.hip(nodes[k]), s.centre), far = len(way);
-      if (far > 1e-3 && probe(s.centre, mul(way, 1 / far), far)) break;
+      if (far < 1e-3) { r.at = k; continue; }
+      const dir = mul(way, 1 / far), side = mul(unit(cross(s.up, dir)), CLEAR);
+      if ([0, 1, -1].some(k => probe(add(s.centre, mul(side, k)), dir, far))) break;
       r.at = k;
     }
     const id = nodes[r.at];
@@ -1324,6 +1393,7 @@ export class Spiders {
     this.crew.fireShell(gun.muzzle, mul(dir, CANNON.speed), time + 0.04);
     this.shots.push({ at: gun.muzzle, dir });
     c.cool = CANNON.reload; c.aim = 0; c.since = 0;
+    s.shells++;
   }
 
   /** Anyone on foot within reach of its forelegs gets one driven down at them: a moment's warning, then the blow. */
@@ -1437,6 +1507,13 @@ export class Spiders {
     p.struck = 0;
     // Whatever hits it, it knows where from soon enough.
     s.detection = 1; s.hostile = true;
+    // Its turret knocked out, or its hull half gone (the first time): it falls back out of her sight for a while.
+    if (part === 'turret' ? !p.hp : p.hp && p.hp <= PART_HP.hull / 2 && !s.hurt) {
+      if (part === 'hull') s.hurt = true;
+      s.cover = COVER;
+      if (s.route?.kind !== 'round') s.route = null;
+      s.replan = 0;
+    }
     if (p.hp) return hit;
     hit.broke = true;
     s.stagger = STAGGER;

@@ -439,6 +439,49 @@ describe('the spider tank as an enemy', () => {
     expect([...spiders.maps.values()][0].live!.size).toBeGreaterThan(100);
   });
 
+  it('moves on to another place to fire from after a couple of shells, firing as it goes', () => {
+    const { g, s, tick } = posted(town(), [0, 60, 0]), her = hover(0, 66, 80);
+    const from: Vec3[] = [];
+    for (let k = 0; k < 30 * 120; k++) {
+      const before = g.launched;
+      tick(her);
+      if (g.launched > before) from.push([...s.centre]);
+    }
+    expect(from.length).toBeGreaterThanOrEqual(6);
+    // It never stays put for long: no more than a couple of shells from the same few metres.
+    let apart = 0;
+    for (let i = 0; i + 2 < from.length; i++) apart = Math.max(apart, len(sub(from[i + 2], from[i])));
+    expect(apart).toBeGreaterThan(5);
+    // Always from its roof, where it has her in sight.
+    for (const p of from) expect(p[1]).toBeCloseTo(60 + RIDE, 1);
+  });
+
+  it('falls back out of her sight when its hull is half gone, then comes on again', () => {
+    const { s, spiders, tick } = posted(town(), [0, 60, 0]), her = hover(0, 66, 80);
+    tick(her, 3);
+    expect(s.sees).toBe(true);
+    spiders.damage(s, 'hull', partCentre(s, 'hull'), PART_HP.hull / 2);
+    let hid = false, covered = false;
+    for (let k = 0; k < 15 * 120 && !hid; k++) { tick(her); covered ||= s.route?.kind === 'cover'; hid ||= covered && !s.sees && !s.moving; }
+    expect(covered && hid).toBe(true);
+    // Only the once for its hull.
+    let back = false;
+    for (let k = 0; k < 25 * 120 && !back; k++) { tick(her); back = s.sees && s.cover <= 0; }
+    expect(back).toBe(true);
+    spiders.damage(s, 'hull', partCentre(s, 'hull'), 1);
+    expect(s.cover).toBeLessThanOrEqual(0);
+  });
+
+  it('with its turret knocked out it hides, then comes for her on foot with its forelegs', () => {
+    const { s, spiders, tick } = posted(town(), [0, 60, 0]), her = afoot(0, 61.6, 12);
+    tick(her, 2);
+    spiders.damage(s, 'turret', partCentre(s, 'turret'), PART_HP.turret);
+    let covered = false, stabbed = false;
+    for (let k = 0; k < 40 * 120 && !stabbed; k++) { tick(her); covered ||= s.route?.kind === 'cover'; stabbed = spiders.stabs.some(x => x.hurt > 0); }
+    expect(covered).toBe(true);
+    expect(stabbed).toBe(true);
+  });
+
   it('climbs to where its gun will bear when she is straight out from the wall it is on', () => {
     const { g, s, tick } = posted(town(), [0, 50, 20], [0, 0, 1], [1, 0, 0]), her = hover(0, 66, 80);
     tick(her, 14);
