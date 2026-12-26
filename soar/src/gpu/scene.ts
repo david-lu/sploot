@@ -157,8 +157,8 @@ export class SceneDraw {
     this.pipeline('none', 'sightColour');
     this.pipeline('back', 'meshColour');
     this.pipeline('none', 'meshColour');
-    // Each class compiles on its own. Build them now, not when a figure or
-    // plant first comes into view.
+    // Each class compiles on its own, in the background. Start them now,
+    // not when a figure or plant first comes into view.
     if (optimized('shaderClasses')) {
       for (const shading of [Shading.Wall, Shading.Figure, Shading.Plant, Shading.Plain]) {
         for (const cull of ['back', 'none'] as const) this.pipeline(cull, 'meshColour', false, false, shading);

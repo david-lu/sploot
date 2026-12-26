@@ -1471,8 +1471,10 @@ let mouseLook: HTMLInputElement;
     set: v => { inspectWalls.gray = v; applyOptions(); },
   });
 
-  // Every switch here keeps the picture the same. Turn one off to check
-  // whether a pop-in, flicker or change of look comes from it.
+  // Each switch keeps the picture the same, save that the bounce-light
+  // throttle can bring light from streamed props up to 250 ms late. Turn
+  // one off to check whether a pop-in, flicker or change of look comes from
+  // it (OPTIMIZATIONS.md).
   const optimizations = panel.debugSection('Optimizations');
   for (const key of OPTIMIZATION_KEYS) {
     const { label, tip } = OPTIMIZATIONS[key];

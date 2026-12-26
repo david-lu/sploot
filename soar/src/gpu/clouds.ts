@@ -432,9 +432,11 @@ export class Clouds {
 
   /** Sample the noise for the puffs that took a new slot this frame. */
   private fillSlots(encoder: GPUCommandEncoder) {
+    // Without the balls there is nothing to sample: hand out no slots.
+    if (!this.fillGroup) return;
     const noise = this.clouds.noise;
     const count = noise.collect();
-    if (!count || !this.fillGroup) return;
+    if (!count) return;
     const tiles = noise.tiles;
     this.device.queue.writeBuffer(this.tiles, 0, tiles.buffer as ArrayBuffer, tiles.byteOffset, count * 16);
     this.device.queue.writeBuffer(this.tileCount, 0, new Uint32Array([count, 0, 0, 0]));
