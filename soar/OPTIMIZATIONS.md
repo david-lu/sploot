@@ -52,6 +52,7 @@ a pop or a flicker in motion.
 | `lightFieldThrottle` | Rebuilds the bounce-light tree at most 4 times a second while props stream in. Before, it rebuilt up to 29 times in 240 frames, at about 12 ms each. | Counted in the row above. | Bounce light from props that just streamed in can arrive up to 250 ms later. No difference was seen in motion. |
 | `directReads` | When animated meshes are repacked, copies plain attributes straight from their arrays instead of calling an accessor per value. | Geometry repack median 1.9 → 1.7 ms a frame under load. | Identical |
 | `cloudIndexOrder` | Draws each cloud puff mesh's triangles in vertex-cache order ([engine/vertexCache.ts](engine/vertexCache.ts)). They are the same triangles with the same winding. The cache simulation goes from 0.8–0.9 to about 0.63 shaded vertices per triangle. | Cloud repaint 7–11% faster | Identical (0.001% of pixels) |
+| `soldierCasters` | Walks the scene once a frame for the meshes that cast soldier shadows, and reuses that list for all three soldier cascades. Before, each cascade walked the whole scene. | Soldier cascade CPU 0.2 → 0.1 ms a frame on a quiet machine | Identical |
 | `cloudNoiseCache` | Keeps the two noise samples that shape each listed puff in slots, the way WebGL's `PuffNoise` already did. WebGPU used to sample the noise volume for every tap of every vertex, which is up to 14 taps on a curved puff, on every repaint. New slots are filled by a small compute pass, about 0.1 ms. | Cloud repaint 21–31% faster at a held view. Flight GPU p50 10–12% lower. | Identical |
 
 Two changes are always on, because they only change when work happens:
@@ -73,7 +74,7 @@ unloaded machine.
 | **One lighting value per puff for the two coarsest meshes**, puffs 2.5–25 px across. They hold about half of all cloud vertices, and per-vertex lighting is about 40% of the cloud repaint. | 2–3 ms | Changes the look of distant clouds, so it needs an art review. |
 | **Reuse the cloud repaint for small camera moves**, by reprojecting it. | Up to the whole repaint | High. Clouds could swim or lag behind the city. |
 | **Cloud repaint at 2× instead of 4× MSAA while moving** | 2–4 ms | Visible: rims go rougher. Better offered as a quality setting. |
-| **Cache the shadow cascade traversal**, and skip the soldier cascades when no soldier is near. The cascade 0 collect is 2.2 ms a call, and the soldier cascades are 0.2–0.5 ms each every frame. | 1–2 ms CPU under load | Low |
+| **Cache the city shadow cascade traversal.** The cascade 0 collect is 2.2 ms a call, though it reruns only when the shadow needs an update. `soldierCasters` already does this for the soldier cascades. | ~1 ms CPU under load | Low |
 | **Cache each draw's pipeline key** in `SceneDraw.draw`, which builds strings per item every frame. | 0.5–1 ms CPU | Low |
 | **Repack only the changed range** of the city's instance streams. There are 22 repacks a frame, 1.3 ms. | ~1 ms CPU | Low |
 | **Skin the cape on the GPU** instead of repacking its vertices every frame. | ~1.2 ms CPU | Medium |

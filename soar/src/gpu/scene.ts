@@ -150,6 +150,7 @@ export class SceneDraw {
   }
 
   private readonly compiling = new Set<string>();
+  private readonly soldierMeshes: THREE.Object3D[] = [];
 
   private warmWorld() {
     this.pipeline('back', 'pencilColour');
@@ -372,6 +373,14 @@ export class SceneDraw {
     };
     if (cascade === 2) {
       for (const player of this.players) player.traverseVisible(visit);
+    } else if (cascade >= 3 && cascade < 6 && optimized('soldierCasters')) {
+      // The three soldier cascades run one after another in a frame and look
+      // for the same meshes. Walk the scene for them once, at the first.
+      if (cascade === 3) {
+        this.soldierMeshes.length = 0;
+        scene.traverseVisible((obj) => { if (obj.layers.isEnabled(SOLDIER_LAYER)) this.soldierMeshes.push(obj); });
+      }
+      for (const obj of this.soldierMeshes) visit(obj);
     } else scene.traverseVisible(visit);
     if (cascade === -1) {
       this.solid.sort(opaqueFirst);

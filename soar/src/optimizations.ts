@@ -35,6 +35,10 @@ export const OPTIMIZATIONS = {
     label: 'Cloud displacement cache',
     tip: 'Keep the two noise samples that shape each listed cloud puff in slots, as WebGL does, instead of sampling the noise volume for every tap of every vertex each repaint.',
   },
+  soldierCasters: {
+    label: 'Soldier shadows: one scene walk',
+    tip: 'Find the meshes that cast soldier shadows once a frame and reuse the list for all three soldier cascades, instead of walking the whole scene for each.',
+  },
 } satisfies Record<string, { label: string; tip: string; off?: boolean; shader?: boolean }>;
 
 export type Optimization = keyof typeof OPTIMIZATIONS;
