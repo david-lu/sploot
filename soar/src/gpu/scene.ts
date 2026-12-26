@@ -149,6 +149,8 @@ export class SceneDraw {
     onOptimization((key) => { if (key === 'shaderClasses' || isShaderOptimization(key)) this.warmWorld(); });
   }
 
+  private readonly compiling = new Set<string>();
+
   private warmWorld() {
     this.pipeline('back', 'pencilColour');
     this.pipeline('none', 'boltColour');
@@ -159,7 +161,7 @@ export class SceneDraw {
     // plant first comes into view.
     if (optimized('shaderClasses')) {
       for (const shading of [Shading.Wall, Shading.Figure, Shading.Plant, Shading.Plain]) {
-        for (const cull of ['back', 'none', 'front'] as const) this.pipeline(cull, 'meshColour', false, false, shading);
+        for (const cull of ['back', 'none'] as const) this.pipeline(cull, 'meshColour', false, false, shading);
       }
     }
     for (const pass of ['effectColour', 'particleColour'] as const) {
@@ -232,7 +234,7 @@ export class SceneDraw {
     return pipeline;
   }
 
-  private pipeline(cullMode: GPUCullMode, entryPoint: WorldPass, additive = false, lines = false, shading = Shading.Any) {
+  private pipeline(cullMode: GPUCullMode, entryPoint: WorldPass, additive = false, lines = false, shading = Shading.Any): GPURenderPipeline {
     const depthOnly = entryPoint === 'buildingDepth' || entryPoint === 'pencilDepth';
     const pencil = entryPoint === 'pencilColour' || entryPoint === 'pencilDepth';
     const bolt = entryPoint === 'boltColour', sight = entryPoint === 'sightColour';
@@ -253,6 +255,9 @@ export class SceneDraw {
       (additive ? '+' : '');
     let pipeline = this.pipelines.get(key);
     if (!pipeline) {
+      // A class pipeline draws exactly what the general one does. Compile it
+      // in the background and draw with the general one until it is ready.
+      if (shading && this.compiling.has(key)) return this.pipeline(cullMode, entryPoint, additive, lines);
       const blend: GPUBlendState | undefined = transparent
         ? {
             color: { srcFactor: bolt || sight ? 'one' : 'src-alpha', dstFactor: additive ? 'one' : 'one-minus-src-alpha' },
@@ -260,7 +265,7 @@ export class SceneDraw {
           }
         : undefined;
       const module = this.module;
-      pipeline = this.device.createRenderPipeline({
+      const descriptor: GPURenderPipelineDescriptor = {
         label: 'World ' + key,
         layout: pencil ? this.pencilLayout : transparent ? this.effects : this.layout,
         vertex: { module, entryPoint: pencil ? 'pencilVertex' : bolt ? 'boltVertex' : sight ? 'sightVertex' : 'meshVertex', buffers: layouts },
@@ -277,7 +282,17 @@ export class SceneDraw {
         depthStencil: single ? undefined : pencil
           ? { format: 'depth32float', depthWriteEnabled: depthOnly, depthCompare: depthOnly ? 'greater' : 'equal' }
           : { format: 'depth32float', depthWriteEnabled: !transparent, depthCompare: 'greater-equal' },
-      });
+      };
+      if (shading) {
+        this.compiling.add(key);
+        this.device.createRenderPipelineAsync(descriptor).then(
+          (ready) => { this.pipelines.set(key, ready); this.compiling.delete(key); },
+          // Leave it marked as compiling: the general pipeline keeps drawing.
+          (error) => console.warn('Soar: class pipeline failed', key, error)
+        );
+        return this.pipeline(cullMode, entryPoint, additive, lines);
+      }
+      pipeline = this.device.createRenderPipeline(descriptor);
       this.pipelines.set(key, pipeline);
     }
     return pipeline;

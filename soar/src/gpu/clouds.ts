@@ -52,8 +52,9 @@ export class Clouds {
   private readonly layers: GPUBindGroupLayout;
   private readonly textures: Textures;
   private readonly contents: GPUBindGroupLayout;
-  /** By fast lighting, then by whether the puff noise comes from its slots. */
-  private readonly cloud: GPURenderPipeline[][];
+  /** By fast lighting, then by whether the puff noise comes from its slots: each built when first drawn. */
+  private readonly cloud: GPURenderPipeline[][] = [[], []];
+  private readonly cloudPipeline: (fastLighting: number, noiseCache: number) => GPURenderPipelineDescriptor;
   private readonly noise: GPUBuffer;
   private readonly tiles: GPUBuffer;
   private readonly tileCount: GPUBuffer;
@@ -160,8 +161,7 @@ export class Clouds {
       depthCompare: 'greater-equal',
       depthWriteEnabled: true,
     };
-    this.cloud = [0, 1].map((fastLighting) => [0, 1].map((noiseCache) =>
-      device.createRenderPipeline({
+    this.cloudPipeline = (fastLighting, noiseCache) => ({
         label: 'Cloud banks',
         layout,
         vertex: {
@@ -182,8 +182,7 @@ export class Clouds {
         primitive: { cullMode: 'back' },
         multisample: { count: 4, alphaToCoverageEnabled: true },
         depthStencil,
-      })
-    ));
+      });
     const noise = clouds.noise;
     this.noise = buffer(device, 'Puff noise slots', NOISE_WIDTH * noise.height * 8, GPUBufferUsage.STORAGE);
     this.tiles = buffer(device, 'Puff noise to fill', noise.tiles.byteLength, GPUBufferUsage.STORAGE);
@@ -374,7 +373,8 @@ export class Clouds {
     });
     pass.setBindGroup(0, frame);
     pass.setBindGroup(2, lighting);
-    pass.setPipeline(this.cloud[+target.fast][+cached]);
+    pass.setPipeline((this.cloud[+target.fast][+cached] ??=
+      this.device.createRenderPipeline(this.cloudPipeline(+target.fast, +cached))));
     pass.setBindGroup(1, this.field!.balls);
     const ordered = optimized('cloudIndexOrder');
     for (let i = visible.length - 1; i >= 0; i--) {
