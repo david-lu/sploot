@@ -112,7 +112,7 @@ const LEASH = 15, ROUND: [number, number] = [5, 9], PAUSE: [number, number] = [1
 /** How far round its building the map reaches (m): out past its sides, down its walls from the roof, and up over the roof. */
 const MAP_OUT = 6, MAP_DOWN = 40, MAP_UP = 24;
 /** Rays a step for building maps, across all of them; how long (s) a building has to be left alone after it changes before its map is made again. */
-const MAP_RAYS = 400, MAP_QUIET = 1;
+const MAP_RAYS = 250, MAP_QUIET = 1;
 /** How near (m) a place on its route it has to come to have got there, and how long (s) it can be held up on the way before it gives that place up and thinks again. */
 const ARRIVE = 0.9, STUCK = 1.5;
 /** After her: the furthest (s) it will go to get a shot, how near (m) it's content to come, and how many places it looks from for a sight of her. */

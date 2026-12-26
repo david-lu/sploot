@@ -194,6 +194,8 @@ export class SurfaceNav {
       const i = this.cursor++, pi = this.p[i], ni = this.n[i], hi = this.hip(i);
       for (const j of this.around(pi, reach)) {
         if (j <= i) continue;
+        // (Each pair weighed counts for a little: a fiftieth of a ray.)
+        spent += 0.02;
         const pj = this.p[j], nj = this.n[j], to = sub(pj, pi), d = len(to), c = dot(ni, nj);
         if (d > reach) continue;
         if (c >= cosFold) {
