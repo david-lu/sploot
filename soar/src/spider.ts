@@ -638,6 +638,8 @@ export class Spiders {
       const r = s.route, close = s.sees && target.mode === 'ground' && d < CANNON.safe + 3;
       const on = r && (r.kind === 'hunt' || r.kind === 'look') ? r : null;
       if (this.clock >= s.replan && !s.cross) {
+        // (She has moved, but where it's going would still do: it keeps on there.)
+        if (on && !close && on.kind === 'hunt' && len(sub(on.goal, s.lastSeen.pos)) > 6 && armed && this.shotFrom(on, s.lastSeen.pos)) on.goal = [...s.lastSeen.pos];
         if (!on || len(sub(on.goal, s.lastSeen.pos)) > (close ? 2 : 6)) {
           s.replan = this.clock + 0.5;
           if (!this.planHunt(s, s.lastSeen.pos, close ? 'close' : 'hunt') && !this.planLook(s, s.lastSeen.pos, s.lastSeen.age)) {
@@ -861,6 +863,16 @@ export class Spiders {
     this.setRoute(s, nav, search.route(best), how === 'shift' ? 'shift' : 'hunt', her);
     return true;
   }
+
+  /** Whether it would have a shot at her from a place on its map (see `planHunt`). */
+  private shot(nav: SurfaceNav, id: number, her: Vec3): boolean {
+    const n = nav.n[id], eye = add(nav.p[id], mul(n, RIDE + EYE)), to = sub(her, eye), d = len(to);
+    if (d < CANNON.safe + 3 || d > CANNON.range * 0.9) return false;
+    const pitch = Math.atan2(dot(to, n), len(along(to, n)));
+    return pitch >= PITCH[0] + 0.05 && pitch <= PITCH[1] - 0.1 && !blocked(this.crew.world, eye, her);
+  }
+  /** From the end of a route. */
+  private shotFrom(r: SpiderRoute, her: Vec3): boolean { return r.nodes.length > 0 && this.shot(r.nav, r.nodes[r.nodes.length - 1], her); }
 
   /**
    * Looking for her: the place on its map that sees the most of where she might have got to (see `lookMarks`) that
