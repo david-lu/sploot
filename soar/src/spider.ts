@@ -126,6 +126,20 @@ const ROUND_FAR = 14;
 const SHIFT_AFTER = 2, SHIFT_APART = 7, SHIFT_FAR = 9;
 /** How long (s) it keeps out of her sight once it's badly hurt, and how far (s) it will go for that. */
 const COVER = 6, COVER_FAR = 20;
+/**
+ * Lost her: having got where it was going and not seeing her, it waits this long (s) and goes to look for her,
+ * from the place on its map that sees the most of where she might have got to (worth so many seconds' walk a mark
+ * seen), and so on. Where she might be: marks where she was and on a ring about it that widens with the time since
+ * (m, m/s, m). It doesn't look again from near the last few places it looked from, and of all the looking it does
+ * in one go, so many lines are drawn.
+ */
+const LOOK_HOLD = 2.5, LOOK_WORTH = 3, LOOK_KEEP = 4, LOOK_RAYS = 900;
+const LOOK_NEAR = 8, LOOK_SPREAD = 6, LOOK_FAR = 70;
+function lookMarks(her: Vec3, age: number): Vec3[] {
+  const r = Math.min(LOOK_FAR, LOOK_NEAR + LOOK_SPREAD * age), marks: Vec3[] = [[...her], [her[0], her[1] + r / 2, her[2]]];
+  for (let k = 0; k < 6; k++) marks.push([her[0] + r * Math.cos(k * Math.PI / 3), her[1], her[2] + r * Math.sin(k * Math.PI / 3)]);
+  return marks;
+}
 /** What its map needs to know of it. */
 const CLIMBER: Climber = { ride: RIDE, step: STEP, fold: FOLD, open: OPEN, speed: RUN, cross: CROSS };
 
@@ -223,6 +237,8 @@ export interface Spider {
   blind: boolean;
   /** Seconds left keeping out of her sight; whether it has done that for its hull already; and shells fired from where it is. */
   cover: number; hurt: boolean; shells: number;
+  /** Where it has looked for her from since it last saw her, latest last. */
+  searched: Vec3[];
   /** The cannon: how far laid on her (0..1), the reload, and seconds since it fired. */
   cannon: { aim: number; cool: number; since: number };
   /** Seconds into a stab (null: none), and until the next. */
@@ -239,11 +255,13 @@ export interface Spider {
 /**
  * A way over its building: the places on its map (`nodes`) it's making for in turn, the one it's making for now
  * (`at`), and what for: after her (`goal` is where she was), on to another place to fire from, out of her sight,
- * or on its round. `stuck`: how long it's been held up
+ * to look for her, or on its round. `stuck`: how long it's been held up
  * on the way to this place. `crossed` and `landed`: the folds it had crossed as it last looked, and how far it had
  * walked when it last came over one.
  */
-export interface SpiderRoute { nav: SurfaceNav; nodes: number[]; at: number; kind: 'hunt' | 'shift' | 'cover' | 'round'; goal: Vec3; stuck: number; crossed: number; landed: number }
+export interface SpiderRoute { nav: SurfaceNav; nodes: number[]; at: number; kind: 'hunt' | 'shift' | 'cover' | 'look' | 'round'; goal: Vec3; stuck: number; crossed: number; landed: number;
+  /** When it got there (Infinity: not yet). */
+  ended: number }
 /** A part hit or broken (`broke`). `final`: the tank went with it. */
 export interface SpiderHit { spider: Spider; part: PartName; at: Vec3; broke: boolean; deflected: boolean; final: boolean }
 export interface Stab { at: Vec3; hurt: number; push: Vec3 }
@@ -394,7 +412,7 @@ export class Spiders {
       feet: [], tripod: 0, looked: 0, stood: 9, turret: 0, pitch: 0, parts: fresh(),
       detection: 0, hostile: false, sees: false, at: [at[0], at[1] + RIDE, at[2] + 1], lastSeen: null,
       want: null, hurry: false, face: null, heading: [0, 0, 1], stride: 0, wait: 1 + this.rnd() * 2,
-      blocked: false, detour: null, route: null, replan: 0, blind: false, cover: 0, hurt: false, shells: 0, cannon: { aim: 0, cool: 1.5, since: 9 }, stab: null, stabCool: 0,
+      blocked: false, detour: null, route: null, replan: 0, blind: false, cover: 0, hurt: false, shells: 0, searched: [], cannon: { aim: 0, cool: 1.5, since: 9 }, stab: null, stabCool: 0,
       stagger: 0, down: false, wrecked: 0, fall: null, settle: null, adrift: 0, retry: 0,
     };
   }
@@ -554,7 +572,7 @@ export class Spiders {
       s.detection = Math.min(1, s.detection + dt / detectionTime(d));
       if (s.detection >= 1) s.hostile = true;
       s.at = [...target.pos];
-      if (s.hostile) { s.lastSeen = { pos: [...target.pos], age: 0 }; this.crew.call(eye, s.block, target); }
+      if (s.hostile) { s.lastSeen = { pos: [...target.pos], age: 0 }; s.searched.length = 0; this.crew.call(eye, s.block, target); }
       return;
     }
     if (!s.hostile) s.detection = Math.max(0, s.detection - dt / 2);
@@ -565,8 +583,8 @@ export class Spiders {
   }
 
   private forget(s: Spider) {
-    s.lastSeen = null; s.hostile = false; s.detection = 0; s.detour = null;
-    if (s.route?.kind === 'hunt') s.route = null;
+    s.lastSeen = null; s.hostile = false; s.detection = 0; s.detour = null; s.searched.length = 0;
+    if (s.route && s.route.kind !== 'round') s.route = null;
   }
 
   /** Which way to go along the face it's on: after her while there's word of her, else its round. */
@@ -615,12 +633,23 @@ export class Spiders {
       // By its map: to the nearest place it would have a shot at her from (or with its gun gone, the nearest to her).
       // Thought out again when she's somewhere else, or it was held up on the way.
       // (On foot too near for its gun, it comes on for its forelegs rather than backing off.)
+      // If there's nowhere it would have a shot at her from, it makes for where it would see her from (see `planLook`).
+      // There, and she isn't, it waits a moment and goes to look for her: from one place and then another.
       const r = s.route, close = s.sees && target.mode === 'ground' && d < CANNON.safe + 3;
-      if ((r?.kind !== 'hunt' || len(sub(r.goal, s.lastSeen.pos)) > (close ? 2 : 6)) && this.clock >= s.replan && !s.cross) {
-        s.replan = this.clock + 0.5;
-        if (!this.planHunt(s, s.lastSeen.pos, close ? 'close' : 'hunt')) { if (s.route?.kind === 'hunt') s.route = null; s.replan = this.clock + 2; }
+      const on = r && (r.kind === 'hunt' || r.kind === 'look') ? r : null;
+      if (this.clock >= s.replan && !s.cross) {
+        if (!on || len(sub(on.goal, s.lastSeen.pos)) > (close ? 2 : 6)) {
+          s.replan = this.clock + 0.5;
+          if (!this.planHunt(s, s.lastSeen.pos, close ? 'close' : 'hunt') && !this.planLook(s, s.lastSeen.pos, s.lastSeen.age)) {
+            if (on) s.route = null;
+            s.replan = this.clock + 2;
+          }
+        } else if (!s.sees && this.clock - on.ended > LOOK_HOLD) {
+          s.replan = this.clock + 1;
+          if (!this.planLook(s, s.lastSeen.pos, s.lastSeen.age)) s.replan = this.clock + 2;
+        }
       }
-      if (s.route?.kind === 'hunt') {
+      if (s.route?.kind === 'hunt' || s.route?.kind === 'look') {
         const way = this.follow(s, probe, dt);
         if (way) { s.detour = null; s.want = way; return; }
         // There: it waits for her, turned to where she was.
@@ -644,7 +673,7 @@ export class Spiders {
       return;
     }
     s.detour = null;
-    if (s.route?.kind === 'hunt') s.route = null;
+    if (s.route && s.route.kind !== 'round') s.route = null;
     // On its round. Its way closed, it feels for one that's open and takes that; with none, it stays where it is a while.
     // (Going by its map it doesn't: see `follow`.)
     if (closed && !s.route) {
@@ -791,7 +820,7 @@ export class Spiders {
 
   private setRoute(s: Spider, nav: SurfaceNav, nodes: number[], kind: SpiderRoute['kind'], goal: Vec3) {
     this.routes.planned++;
-    s.route = { nav, nodes, at: 0, kind, goal: [...goal], stuck: 0, crossed: s.crossed, landed: s.walked };
+    s.route = { nav, nodes, at: 0, kind, goal: [...goal], stuck: 0, crossed: s.crossed, landed: s.walked, ended: Infinity };
   }
 
   /**
@@ -830,6 +859,47 @@ export class Spiders {
     });
     if (best < 0) return false;
     this.setRoute(s, nav, search.route(best), how === 'shift' ? 'shift' : 'hunt', her);
+    return true;
+  }
+
+  /**
+   * Looking for her: the place on its map that sees the most of where she might have got to (see `lookMarks`) that
+   * it can't see from here, against how long it takes to get there, and not near where it is or has just looked from.
+   */
+  private planLook(s: Spider, her: Vec3, age: number): boolean {
+    const nav = this.mapOf(s);
+    if (!nav) return false;
+    const start = this.placeOn(s, nav);
+    if (start < 0) return false;
+    const world = this.crew.world, foot = sub(s.centre, mul(s.up, RIDE)), eye = this.eye(s);
+    // (Only the marks it can't see from here count.)
+    const marks = lookMarks(her, age).filter(m => len(sub(m, eye)) > GUNNER_RANGE || blocked(world, eye, m));
+    if (!marks.length) return false;
+    let rays = marks.length;
+    const sees = (eye: Vec3, need: number) => {
+      let n = 0;
+      for (let k = 0; k < marks.length && marks.length - k + n >= need; k++) {
+        if (len(sub(marks[k], eye)) > GUNNER_RANGE) continue;
+        rays++;
+        if (!blocked(world, eye, marks[k])) n++;
+      }
+      return n;
+    };
+    let best = -1, score = Infinity;
+    const search = nav.explore(start, HUNT_FAR, this.clock, (id, cost) => {
+      // (Even seeing every mark, it couldn't do better.)
+      if (cost - LOOK_WORTH * marks.length >= score || rays > LOOK_RAYS) return true;
+      const p = nav.p[id];
+      if (len(sub(p, foot)) < SHIFT_APART || this.claimed(s, p) || s.searched.some(q => len(sub(p, q)) < SHIFT_APART)) return;
+      const need = Math.max(1, Math.floor((cost - score) / LOOK_WORTH) + 1);
+      const n = sees(add(p, mul(nav.n[id], RIDE + EYE)), need);
+      if (n < need) return;
+      best = id; score = cost - LOOK_WORTH * n;
+    });
+    if (best < 0) return false;
+    s.searched.push([...nav.p[best]]);
+    if (s.searched.length > LOOK_KEEP) s.searched.shift();
+    this.setRoute(s, nav, search.route(best), 'look', her);
     return true;
   }
 
@@ -920,7 +990,7 @@ export class Spiders {
       if (d < ARRIVE || passed || (s.walked - r.landed < 1 && d < 3)) { r.at++; r.stuck = 0; continue; }
       break;
     }
-    if (r.at >= nodes.length) { if (r.at === nodes.length) { this.routes.done++; r.at++; } return null; }
+    if (r.at >= nodes.length) { if (r.at === nodes.length) { this.routes.done++; r.at++; r.ended = this.clock; } return null; }
     // Straight for the furthest place ahead on this face with nothing between, the whole breadth of its hull.
     for (let k = r.at + 1; k < Math.min(nodes.length, r.at + 6) && this.onFace(s, nav, nodes[k]); k++) {
       const way = sub(nav.hip(nodes[k]), s.centre), far = len(way);

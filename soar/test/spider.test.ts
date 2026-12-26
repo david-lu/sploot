@@ -439,6 +439,20 @@ describe('the spider tank as an enemy', () => {
     expect([...spiders.maps.values()][0].live!.size).toBeGreaterThan(100);
   });
 
+  it('not finding her where it last saw her, goes to look for her from somewhere that sees what it could not', () => {
+    // A screen stands off its wall. It's told she was out past the screen's end; by the time it has got where it
+    // would have a shot at her there she's gone behind the screen, out of its sight from anywhere on that wall.
+    const screen: Block = { kind: 'rock', min: [30, 0, -12], max: [32, 80, 10] };
+    const { s, tick } = posted(town(screen), [20, 30, 0], [1, 0, 0], [0, 0, 1]), her = afoot(60, 30, -40);
+    s.hostile = true; s.detection = 1; s.lastSeen = { pos: [60, 30, 0], age: 0 };
+    let looked = false;
+    for (let k = 0; k < 40 * 120 && !s.sees; k++) { tick(her); looked ||= s.route?.kind === 'look'; }
+    expect(looked).toBe(true);
+    // And it has her in sight again.
+    expect(s.sees).toBe(true);
+    expect(s.lastSeen!.age).toBe(0);
+  });
+
   it('moves on to another place to fire from after a couple of shells, firing as it goes', () => {
     const { g, s, tick } = posted(town(), [0, 60, 0]), her = hover(0, 66, 80);
     const from: Vec3[] = [];
