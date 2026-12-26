@@ -2630,18 +2630,24 @@ function frame(now: number) {
     }
     // (A bolt that's gone past her close without finding her: the whiz of it going by.)
     if (flyer.mode !== 'crashed') nearMisses();
-    // And they're solid: on her feet she's stopped by one (walked round, not through); flying into one knocks her down.
+    // And they're solid: on her feet she's stopped by one (walked round, not through); flying into one hurts as a wall would.
     if (flyer.mode !== 'crashed' && flyer.mode !== 'mounted' && !flyer.executing && !flyer.climbing) {
       const inWay = gunners.touching(flyer.pos, 0.35, flyer.pos[1] - flyer.hip, flyer.height);
-      if (inWay && flyer.mode === 'flying') { flyer.knock('Flew into a gunner'); sound.play('slam'); }
+      if (inWay && flyer.mode === 'flying') flyer.ram('Flew into a gunner', inWay.push);
       else if (inWay) { flyer.pos[0] += inWay.push[0]; flyer.pos[2] += inWay.push[1]; }
       const hull = mechs.touching(flyer.pos, 0.35, flyer.pos[1] - flyer.hip, flyer.height);
-      if (hull && flyer.mode === 'flying') { flyer.knock('Flew into a mech'); sound.play('slam'); }
+      if (hull && flyer.mode === 'flying') flyer.ram('Flew into a mech', hull.push);
       else if (hull) { flyer.pos[0] += hull.push[0]; flyer.pos[2] += hull.push[1]; }
       const tank = spiders.touching(flyer.pos, 0.35, flyer.pos[1] - flyer.hip, flyer.height);
-      if (tank && flyer.mode === 'flying') { flyer.knock('Flew into a spider tank'); sound.play('slam'); }
+      if (tank && flyer.mode === 'flying') flyer.ram('Flew into a spider tank', tank.push);
       else if (tank) { flyer.pos[0] += tank.push[0]; flyer.pos[2] += tank.push[1]; }
     }
+    // (What she flew into in that step: heard as her body against it, and felt if it hurt.)
+    for (const bump of flyer.bumps) {
+      heardHits.push(bump.speed);
+      if (bump.cost > 0) { hurtFlash = Math.max(hurtFlash, Math.min(1, 0.35 + bump.cost * 1.5)); sound.play('hurt'); }
+    }
+    flyer.bumps.length = 0;
     acc -= STEP;
   }
   draw(held, dt, inputTime, pace);

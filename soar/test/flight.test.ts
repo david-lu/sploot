@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { Flyer, LANDING_TIME, NOCLIP_FAST, NOCLIP_SLOW, NOCLIP_SPEED, RECOVER_TIME, landingFor } from '../src/flight';
+import { Flyer, LANDING_TIME, NOCLIP_FAST, NOCLIP_SLOW, NOCLIP_SPEED, RECOVER_TIME, landingFor, impactCost, SCRAPE_SPEED, KNOCKOUT_SPEED } from '../src/flight';
 import { HERO_HEIGHT } from '../src/figureSize';
 import { RAG_POINTS, Ragdoll, ragdollReady, type RagName } from '../src/ragdoll';
 import { sampleUpdraft, streamAt, type Vec3, type World } from '../src/world';
@@ -841,6 +841,60 @@ describe('crashing', () => {
     expect(f.mode).toBe('crashed');
     expect(f.message).toMatch(/rock/);
     expect(len(f.crashVel)).toBeGreaterThan(30);
+  });
+
+  it('grazing a wall she slides along it, unhurt and still flying', () => {
+    // (Going along the face at 50 m/s, 2 m/s of it into the wall.)
+    const f = flying(wall, [0, 1000, 99], [50, -3, 2]);
+    run(f, 1, keys(), (g) => g.mode !== 'flying');
+    expect(f.mode).toBe('flying');
+    expect(f.health).toBe(1);
+    expect(f.pos[2]).toBeLessThan(100);
+    expect(f.vel[0]).toBeGreaterThan(40);
+  });
+
+  it('flying into a wall at an angle costs health by how hard she hit it, and she flies on', () => {
+    // (40 m/s, 20 degrees into the face: about 13.7 m/s into it.)
+    const into = 40 * Math.sin(0.35);
+    const f = flying(wall, [0, 1000, 96], [40 * Math.cos(0.35), -3, into]);
+    run(f, 0.5, keys(), (g) => g.mode !== 'flying' || g.health < 1);
+    run(f, 0.5, keys(), (g) => g.mode !== 'flying');
+    expect(f.mode).toBe('flying');
+    expect(f.health).toBeLessThan(1 - impactCost(into) + 0.05);
+    expect(f.health).toBeGreaterThan(1 - impactCost(into) - 0.05);
+    expect(f.hurt).toBeLessThan(1);
+    expect(f.vel[2]).toBeLessThan(0);
+    expect(f.pos[2]).toBeLessThan(100);
+    expect(f.bumps.length).toBeGreaterThan(0);
+    expect(f.bumps.every((b) => !b.down)).toBe(true);
+  });
+
+  it('a hit that takes the last of her health knocks her out, however gentle', () => {
+    const f = flying(wall, [0, 1000, 96], [40 * Math.cos(0.35), -3, 40 * Math.sin(0.35)]);
+    f.health = 0.1;
+    run(f, 1, keys(), (g) => g.mode === 'crashed');
+    expect(f.mode).toBe('crashed');
+    expect(f.health).toBe(0);
+    expect(f.message).toMatch(/rock/);
+  });
+
+  it('the cost grows with the speed into the surface, and only a hard hit knocks her out by itself', () => {
+    expect(impactCost(SCRAPE_SPEED)).toBe(0);
+    expect(impactCost(SCRAPE_SPEED + 6)).toBeGreaterThan(0);
+    expect(impactCost(KNOCKOUT_SPEED - 1)).toBeLessThan(1);
+    expect(impactCost(KNOCKOUT_SPEED - 1)).toBeGreaterThan(impactCost(SCRAPE_SPEED + 6));
+  });
+
+  it('flying into a gunner or a mech is judged by speed too', () => {
+    const slow = flying({ ...world, updrafts: [], blocks: [] }, [0, 1000, 0], [0, -1, 12]);
+    slow.ram('Flew into a gunner', [0, -0.2]);
+    expect(slow.mode).toBe('flying');
+    expect(slow.health).toBeCloseTo(1 - impactCost(12), 3);
+    expect(slow.vel[2]).toBeLessThan(0);
+    const fast = flying({ ...world, updrafts: [], blocks: [] }, [0, 1000, 0], [0, -1, 45]);
+    fast.ram('Flew into a mech', [0, -0.2]);
+    expect(fast.mode).toBe('crashed');
+    expect(fast.message).toBe('Flew into a mech');
   });
 
   /** A body for her, as the character would build: a few points about her hips. */

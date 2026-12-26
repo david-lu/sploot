@@ -193,11 +193,13 @@ describe('free climbing', () => {
   });
 
   it('allows a deliberate slow flying catch and keeps other wall impacts', () => {
-    for (const [speed, brake, catchWall] of [[22, true, true], [29, true, true], [22, false, false], [45, true, false]] as const) {
+    // (Unbraked at 22 m/s she bounces off, hurt; at 45 she's knocked out.)
+    for (const [speed, brake, catchWall, after] of [[22, true, true, 'air'], [29, true, true, 'air'], [22, false, false, 'flying'], [45, true, false, 'crashed']] as const) {
       const f = flying(face(), [0, 6, -1.35], [0, -1, speed]);
       run(f, 0.3, keys({ brake }), g => g.mode !== 'flying');
       expect(!!f.wall).toBe(catchWall);
-      expect(f.mode).toBe(catchWall ? 'air' : 'crashed');
+      expect(f.mode).toBe(after);
+      if (after === 'flying') { expect(f.health).toBeLessThan(0.7); expect(f.vel[2]).toBeLessThan(0); }
       if (catchWall) {
         const y = f.pos[1];
         run(f, 0.75, keys({ forward: true, brake: true }));

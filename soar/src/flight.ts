@@ -103,6 +103,23 @@ export const WALL_CATCH_SPEED = 30;
 const MIN_ROOF_NORMAL_Y = 0.9;
 /** What a bolt costs her (of a health of 1: the sixth knocks her down), how long (s) she has to be left alone before it starts coming back, and how long (s) it takes to come all the way back. */
 export const HIT_COST = 0.17, HEAL_AFTER = 2.5, HEAL_TIME = 4;
+/**
+ * Flying into something is judged by how fast she was going into it: the speed (m/s) along its face's normal, not
+ * her airspeed. Under SCRAPE_SPEED it's a graze that costs nothing. Above it, it costs health in proportion, up to
+ * IMPACT_COST just short of KNOCKOUT_SPEED. From KNOCKOUT_SPEED on, or once it takes the last of her health, she's
+ * knocked out of the sky. Short of that she bounces off with BOUNCE of the speed she hit at, loses some of her speed
+ * along the surface (up to SCRAPE_DRAG of it) and keeps flying.
+ */
+export const SCRAPE_SPEED = 4, KNOCKOUT_SPEED = 28, IMPACT_COST = 0.6;
+const BOUNCE = 0.3, SCRAPE_DRAG = 0.25;
+/** How far (m) she's set off a surface she's glanced off, so the next sweep starts clear of it. */
+const CONTACT_SKIN = 0.02;
+
+/** What flying into something at `closing` m/s (into its face) costs her, of a health of 1. */
+export function impactCost(closing: number): number {
+  if (closing <= SCRAPE_SPEED) return 0;
+  return IMPACT_COST * Math.min(1, (closing - SCRAPE_SPEED) / (KNOCKOUT_SPEED - SCRAPE_SPEED));
+}
 /** Fractions of a full bar. Climbing costs per vertical metre, combat per
  * move and other movement rates per second. */
 export const STAMINA = { ...MOVEMENT_STAMINA, climbPerMetre: 0.12, wallPerMetre: 0.055, wallLeap: 0.16,
@@ -310,6 +327,16 @@ const len = (v: Vec3) => Math.hypot(v[0], v[1], v[2]);
 const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const norm = (v: Vec3): Vec3 => { const l = len(v) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
 const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+/** The outward normal of the face of a block nearest a point: the way out of it the shortest way. */
+function nearestFace(b: Block, at: Vec3): Vec3 {
+  let best = Infinity, n: Vec3 = [0, 1, 0];
+  for (let c = 0; c < 3; c++) for (const s of [-1, 1]) {
+    const d = s < 0 ? at[c] - b.min[c] : b.max[c] - at[c];
+    if (d < best) { best = d; n = [0, 0, 0]; n[c] = s; }
+  }
+  return n;
+}
 /** v turned about a unit axis by an angle. */
 const spun = (v: Vec3, k: Vec3, a: number): Vec3 => {
   const c = Math.cos(a), s = Math.sin(a), kv = dot(k, v) * (1 - c), x = cross(k, v);
@@ -384,6 +411,8 @@ export class Flyer {
   /** The way the last thing that hurt her was going (a unit vector, world), and how hard it was (0-1): what she flinches from. */
   hitDir: Vec3 = [0, 0, 1];
   hitPower = 0;
+  /** Each time she's flown into something since main last took them: how fast she was going into it (m/s), what it cost her, and whether it knocked her out. */
+  readonly bumps: { speed: number; cost: number; down: boolean }[] = [];
   /** The bend the streams are carrying her round (m/s², toward its inside): what she leans into. */
   bend: Vec3 = [0, 0, 0];
   lean = 0;
@@ -2359,11 +2388,13 @@ export class Flyer {
     const impact = surface && !landingOnSkin ? surface : null;
     // Box worlds use a feet-based sweep. Stop at the same point of
     // contact as the mesh sweep, even if the full step overshoots a hold.
-    let fraction = impact?.fraction ?? 1;
+    let fraction = impact?.fraction ?? 1, sideNormal: Vec3 | null = null;
     if (side) {
       const base = ([x, y, z]: Vec3): Vec3 => [x, y - FLIGHT_RADIUS, z];
       const box = { fraction: 1, normal: [0, 0, 0] as Vec3 };
-      if (crossesBlock(this.world, base(this.prevPos), base(p), FLIGHT_RADIUS, 2 * FLIGHT_RADIUS, box)) fraction = box.fraction;
+      if (crossesBlock(this.world, base(this.prevPos), base(p), FLIGHT_RADIUS, 2 * FLIGHT_RADIUS, box)) {
+        fraction = box.fraction; sideNormal = box.normal;
+      }
     }
     if (fraction < 1) for (let i = 0; i < 3; i++) p[i] = this.prevPos[i] + (p[i] - this.prevPos[i]) * fraction;
 
@@ -2372,9 +2403,10 @@ export class Flyer {
     const wall = impact && (impact.moving || impact.normal[1] < MIN_ROOF_NORMAL_Y || v[1] >= 0);
     if ((wall || side) && controls?.brake && !impact?.moving && Math.hypot(...v) <= WALL_CATCH_SPEED
         && this.tryWall(Math.atan2(v[0], v[2]), controls)) return;
-    if (wall) return this.crash(impact.moving ? 'Flew into the sky whale' : 'Flew into a wall', impact);
+    if (wall) return this.bump(impact.normal, impact.moving ? 'Flew into the sky whale' : 'Flew into a wall', impact);
     if (side) {
-      return this.crash(hit.kind === 'platform' ? 'Flew into the side of a platform' : hit.kind === 'tower' ? 'Flew into the tower' : 'Flew into a rock');
+      return this.bump(sideNormal ?? nearestFace(hit, this.prevPos),
+        hit.kind === 'platform' ? 'Flew into the side of a platform' : hit.kind === 'tower' ? 'Flew into the tower' : 'Flew into a rock');
     }
 
     if (this.catchWalrus(FLIGHT_CONTACT)) return;
@@ -2396,7 +2428,7 @@ export class Flyer {
     if (v[1] >= 0) return;
     const floor = fixedBelow(this.world, p[0], this.prevPos[1], p[2]);
     const gap = p[1] - floor - FLIGHT_CONTACT;
-    if (gap > 0 && (surface || hit)) return this.crash('Clipped a roof edge', surface);
+    if (gap > 0 && (surface || hit)) return this.bump(surface?.normal ?? [0, 1, 0], 'Clipped a roof edge', surface);
 
     // Check the projected foothold before folding, then check again at actual contact (t = 0).
     const t = Math.max(0, gap / -v[1]);
@@ -2511,8 +2543,43 @@ export class Flyer {
     this.crash(this.mode === 'ground' ? why?.[0] ?? 'Shot' : why?.[1] ?? 'Shot down');
     return true;
   }
-  /** Flown into something that isn't part of the world (a gunner): down she goes. */
+  /** Knocked out of the sky, however she's flying. */
   knock(why: string) { if (this.mode === 'flying') this.crash(why); }
+
+  /**
+   * Flown into something that isn't part of the world (a gunner, a mech), `away` (m, across the ground) the way
+   * and distance that takes her clear of it: judged as any other impact, by how fast she was going into it.
+   */
+  ram(why: string, away: readonly [number, number]) {
+    if (this.mode !== 'flying') return;
+    const l = Math.hypot(away[0], away[1]);
+    const n: Vec3 = l > 1e-6 ? [away[0] / l, 0, away[1] / l] : norm([-this.vel[0], 0, -this.vel[2]]);
+    this.pos[0] += away[0]; this.pos[2] += away[1];
+    this.bump(n, why);
+  }
+
+  /**
+   * Flying into a surface whose face points along `n`: the speed into it decides (impactCost, KNOCKOUT_SPEED).
+   * A hard enough hit, or one that takes the last of her health, knocks her out (crash); anything less she
+   * bounces off and flies on, a little slower along it.
+   */
+  private bump(n: Vec3, why: string, surface: Flyer['crashSurface'] = null) {
+    const v = this.vel, closing = -dot(v, n), cost = impactCost(closing);
+    if (cost > 0) {
+      this.health = Math.max(0, this.health - cost);
+      this.hurt = 0;
+      this.hitDir = [...n];
+      this.hitPower = Math.min(1, cost / 0.4);
+    }
+    const down = closing >= KNOCKOUT_SPEED || (cost > 0 && this.health <= 1e-6);
+    if (closing > 0) this.bumps.push({ speed: closing, cost, down });
+    if (down) return this.crash(why, surface);
+    if (closing > 0) {
+      const keep = 1 - SCRAPE_DRAG * Math.min(1, closing / KNOCKOUT_SPEED);
+      for (let i = 0; i < 3; i++) v[i] = (v[i] + n[i] * closing) * keep + n[i] * closing * BOUNCE;
+    }
+    for (let i = 0; i < 3; i++) this.pos[i] += n[i] * CONTACT_SKIN;
+  }
 
   private crashLanding(floor: number, height: number, speed = 0) {
     this.pos[1] = floor + height;
