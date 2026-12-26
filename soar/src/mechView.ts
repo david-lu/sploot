@@ -60,6 +60,13 @@ const WALK_EASE = 8;
  * one side, rebounds WRECK_BOUNCE of the way back up and settles. Its arms swing with it.
  */
 const WRECK_HOLD = 0.14, WRECK_FALL = 0.5, WRECK_LEAN = 0.2, WRECK_BOUNCE = 0.07;
+/**
+ * An arm blown off staggers it: the blow is all there at once, BLOW_PEAK seconds in, and dies away; the shoulder
+ * it took is thrown back and its knees give a little. The arm that's lost falls slack and bounces at the bottom.
+ */
+const BLOW_PEAK = 0.1;
+/** A launcher blown off goes out (m/s) and up, turning over (rad/s); each time it hits the roof it keeps BOUNCE of its fall. */
+const SCRAP_OUT = 2.6, SCRAP_UP = 4.2, SCRAP_SPIN = 7, SCRAP_BOUNCE = 0.3;
 /** How much brighter than its texture it's painted: the model is black, and has to read against a roof. */
 const MECH_PAINT = 2.6;
 const X = new THREE.Vector3(1, 0, 0), Y = new THREE.Vector3(0, 1, 0), Z = new THREE.Vector3(0, 0, 1), [Q1, Q2] = Array.from({ length: 2 }, () => new THREE.Quaternion());
@@ -77,7 +84,9 @@ interface Leg {
   thigh: THREE.Object3D; link: THREE.Object3D; shin: THREE.Object3D; foot: THREE.Object3D; side: number; plant: number; from: number; step: number | null;
   held: Footing | null; gap: Footing; left: number; timed: boolean; at: Footing | null;
 }
-interface Arm { upper: THREE.Mesh; gun: THREE.Object3D; rest: number; charred: boolean }
+interface Arm { upper: THREE.Mesh; gun: THREE.Object3D; rest: number; charred: boolean; scrap: Scrap | null }
+/** A launcher blown off: thrown clear, tumbling, and come to rest on the roof (or gone over its edge). */
+interface Scrap { piece: THREE.Object3D; v: THREE.Vector3; spin: THREE.Vector3; landed: boolean }
 interface Rig {
   root: THREE.Object3D; pelvis: THREE.Object3D; hull: THREE.Object3D; legs: [Leg, Leg]; arms: [Arm, Arm]; visor: THREE.Mesh;
   /** How much it's walking (0..1), and how fast that's changing. */
@@ -140,7 +149,7 @@ export class MechsView {
       thigh.rotation.order = 'ZXY';
       return { thigh, link: get('link' + name), shin: get('shin' + name), foot: get('foot' + name), side, plant: m.yaw, from: m.yaw, step: null, held: null, gap: { x: 0, z: 0, yaw: 0 }, left: 0, timed: false, at: null };
     };
-    const arm = (name: string): Arm => { const gun = get('gun' + name); return { upper: get('arm' + name) as THREE.Mesh, gun, rest: gun.position.z, charred: false }; };
+    const arm = (name: string): Arm => { const gun = get('gun' + name); return { upper: get('arm' + name) as THREE.Mesh, gun, rest: gun.position.z, charred: false, scrap: null }; };
     const visor = get('visor') as THREE.Mesh;
     visor.material = new THREE.MeshBasicMaterial({ color: AMBER });
     const arms: [Arm, Arm] = [arm('L'), arm('R')];
@@ -177,12 +186,12 @@ export class MechsView {
     // (They've been taken away since: so is what was built of them.)
     if (this.cleared !== this.mechs.cleared) {
       this.cleared = this.mechs.cleared;
-      for (const [m, rig] of this.rigs) if (!this.mechs.mechs.includes(m)) { this.group.remove(rig.root); this.rigs.delete(m); }
+      for (const [m, rig] of this.rigs) if (!this.mechs.mechs.includes(m)) { this.group.remove(rig.root); for (const arm of rig.arms) this.drop(arm); this.rigs.delete(m); }
     }
     for (const m of this.mechs.mechs) {
       let rig = this.rigs.get(m);
       const near = m.placed && Math.hypot(m.pos[0] - eye.x, m.pos[1] - eye.y, m.pos[2] - eye.z) < REACH;
-      if (!near) { if (rig) rig.root.visible = false; continue; }
+      if (!near) { if (rig) { rig.root.visible = false; for (const arm of rig.arms) if (arm.scrap) arm.scrap.piece.visible = false; } continue; }
       if (!rig) this.rigs.set(m, rig = this.build(m));
       this.draw(m, rig, dt);
     }
@@ -251,6 +260,64 @@ export class MechsView {
     return clamp(rig.spin * TURN_AHEAD, -TURN_SLACK, TURN_SLACK);
   }
 
+  /** Its launcher, shot out: a copy of it taken off where it was, thrown out to its side and up, turning over. */
+  private blowOff(m: Mech, arm: Arm, side: number) {
+    this.drop(arm);
+    arm.gun.updateWorldMatrix(true, false);
+    const piece = arm.gun.clone(true);
+    this.group.updateWorldMatrix(true, false);
+    piece.matrix.copy(this.group.matrixWorld).invert().multiply(arm.gun.matrixWorld);
+    piece.matrix.decompose(piece.position, piece.quaternion, piece.scale);
+    piece.visible = true;
+    piece.traverse(o => { if (o instanceof THREE.Mesh) o.material = this.burnt!; });
+    this.group.add(piece);
+    const out = new THREE.Vector3(Math.cos(m.yaw), 0, -Math.sin(m.yaw)).multiplyScalar(side * SCRAP_OUT);
+    const odd = Math.sin(m.pos[0] * 3.1 + m.pos[2] * 7.7 + side);
+    arm.scrap = { piece, landed: false, v: out.setY(SCRAP_UP).add(new THREE.Vector3(Math.sin(m.yaw), 0, Math.cos(m.yaw)).multiplyScalar(0.8 * odd)),
+      spin: new THREE.Vector3(SCRAP_SPIN * (0.6 + 0.3 * odd), 0.3 * SCRAP_SPIN * odd, -side * 0.5 * SCRAP_SPIN) };
+  }
+
+  private drop(arm: Arm) {
+    if (!arm.scrap) return;
+    this.group.remove(arm.scrap.piece);
+    arm.scrap = null;
+  }
+
+  /**
+   * A launcher shot off, falling: onto the roof, where it bounces and comes to lie along its length, or past the
+   * roof's edge and away.
+   */
+  private tumble(m: Mech, arm: Arm, dt: number) {
+    const scrap = arm.scrap!, { piece, v, spin } = scrap;
+    piece.visible = true;
+    if (dt <= 0 || (scrap.landed && v.lengthSq() < 1e-4)) return;
+    v.y -= 9.8 * dt;
+    piece.position.addScaledVector(v, dt);
+    const turn = spin.length() * dt;
+    if (turn > 1e-6) piece.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(spin.clone().normalize(), turn));
+    const { min, max } = m.block, p = piece.position;
+    const over = p.x > min[0] && p.x < max[0] && p.z > min[2] && p.z < max[2];
+    if (!over) { if (p.y < max[1] - 40) this.drop(arm); return; }
+    const low = new THREE.Box3().setFromObject(piece, true).min.y;
+    if (low < max[1]) {
+      p.y += max[1] - low;
+      if (v.y < 0) v.y *= -SCRAP_BOUNCE;
+      v.x *= 0.55; v.z *= 0.55; spin.multiplyScalar(0.5);
+      if (Math.abs(v.y) < 0.6) v.y = 0;
+      scrap.landed = true;
+    }
+    if (scrap.landed) {
+      // (Down, it settles along its length: its barrel level, still pointing whichever way it was.)
+      const barrel = new THREE.Vector3(0, 0, 1).applyQuaternion(piece.quaternion);
+      const flat = barrel.clone().setY(0);
+      const level = new THREE.Quaternion().setFromUnitVectors(barrel, flat.lengthSq() > 1e-4 ? flat.normalize() : new THREE.Vector3(1, 0, 0));
+      piece.quaternion.premultiply(new THREE.Quaternion().slerp(level, 1 - Math.exp(-8 * dt)));
+      spin.multiplyScalar(Math.exp(-6 * dt));
+      v.x *= Math.exp(-5 * dt); v.z *= Math.exp(-5 * dt);
+      if (v.y === 0 && Math.hypot(v.x, v.z) < 0.05 && spin.length() < 0.05) { v.set(0, 0, 0); spin.set(0, 0, 0); }
+    }
+  }
+
   private draw(m: Mech, rig: Rig, dt: number) {
     const f = this.frame!, { parts } = m;
     rig.root.visible = true;
@@ -269,7 +336,12 @@ export class MechsView {
     else rig.slump += (0 - rig.slump) * (1 - Math.exp(-3 * dt));
     const leans = Math.sin(m.pos[0] * 12.9898 + m.pos[2] * 78.233) > 0 ? 1 : -1;
     this.shuffle(m, rig, dt);
-    const reel = m.stagger > 0 ? Math.sin(Math.PI * (1 - m.stagger / STAGGER)) : 0;
+    // (Staggered: how hard the blow is still felt, which shoulder took it, and the shudder after.)
+    const blown = m.stagger > 0 ? STAGGER - m.stagger : Infinity;
+    const reel = blown / BLOW_PEAK * Math.exp(1 - blown / BLOW_PEAK) || 0;
+    const shudder = blown < STAGGER ? Math.exp(-5 * blown) * Math.sin(31 * blown) : 0;
+    const last = PARTS.reduce((a, b) => parts[b].struck < parts[a].struck ? b : a);
+    const struck = last === 'armL' ? 1 : last === 'armR' ? -1 : 0;
     const phase = (m.walked / STRIDE) % 1, turn = 2 * Math.PI * phase;
     const stomp = m.stomp === null ? 0 : smoothstep(m.stomp, 0, STOMP.windup * 0.8) * (1 - smoothstep(m.stomp, STOMP.windup - 0.07, STOMP.windup));
     const breath = Math.sin(this.clock * 1.3) * (1 - rig.slump), still = 1 - rig.moving;
@@ -278,7 +350,7 @@ export class MechsView {
     // The hips: RISE over where they were modelled to stand, down a little to walk or to bring a foot up, a bob
     // with each footfall, and right down as a wreck, on legs folded as they were made.
     const bob = BOB * Math.abs(Math.sin(turn)) * rig.moving;
-    const sink = lerp(CROUCH * Math.max(rig.moving, 2 * stomp) + 0.05 * air, SLUMP * 0.75 + RISE, rig.slump) + bob - 0.012 * breath;
+    const sink = lerp(CROUCH * Math.max(rig.moving, 2 * stomp) + 0.05 * air + 0.14 * reel, SLUMP * 0.75 + RISE, rig.slump) + bob - 0.012 * breath;
     const hip = f.hip + RISE - sink, tilt = TILT * (1 - rig.slump);
     rig.root.position.set(m.pos[0], m.pos[1], m.pos[2]);
     rig.root.rotation.set(0, m.yaw, 0);
@@ -314,21 +386,27 @@ export class MechsView {
     });
     rig.hull.position.set(0, f.waist + RISE - sink - 0.25 * rig.slump, 0.3 * rig.slump + 0.06 * rig.moving);
     rig.hull.rotation.set(
-      0.12 * reel + 0.34 * rig.slump - 0.28 * jolt - 0.1 * stomp + 0.04 * rig.moving + 0.012 * breath + 0.02 * air,
-      m.aim - m.yaw,
-      0.1 * reel * Math.sin(this.clock * 31) + (0.1 + WRECK_LEAN * leans) * rig.slump - 0.03 * Math.sin(turn) * rig.moving + (lifted ? -lifted.side * 0.02 * air : 0));
+      -0.1 * reel + 0.34 * rig.slump - 0.28 * jolt - 0.1 * stomp + 0.04 * rig.moving + 0.012 * breath + 0.02 * air,
+      m.aim - m.yaw + 0.2 * struck * reel,
+      0.05 * shudder - 0.06 * struck * reel + (0.1 + WRECK_LEAN * leans) * rig.slump - 0.03 * Math.sin(turn) * rig.moving + (lifted ? -lifted.side * 0.02 * air : 0));
     // Its arms: tipped to what it's aiming at, kicked back as each missile leaves, hanging off a wreck.
     const live = 1 - rig.slump;
     rig.arms.forEach((arm, i) => {
       const name = ARMS[i], alive = parts[name].hp > 0, since = m.launchers[name].since;
       const kick = smoothstep(since, 0, 0.03) * (1 - smoothstep(since, 0.03, 0.28));
       const sway = Math.sin(turn + i * Math.PI) * rig.moving;
-      arm.upper.rotation.set(0.05 * sway - 0.3 * reel + 0.03 * breath - 0.1 * stomp + (alive ? 0 : 0.35) - 0.45 * jolt + 0.5 * settle, 0,
+      // (Lost: it falls slack, and bounces at the bottom.)
+      const slack = alive ? 0 : 0.35 * (1 - Math.exp(-6 * parts[name].struck) * Math.cos(13 * parts[name].struck));
+      arm.upper.rotation.set(0.05 * sway - 0.3 * reel + 0.03 * breath - 0.1 * stomp + slack - 0.45 * jolt + 0.5 * settle, 0,
         (i ? -1 : 1) * (0.14 * reel + 0.02 * breath + 0.25 * jolt));
       arm.gun.visible = alive;
       arm.gun.rotation.x = -m.pitch * live + 0.55 * rig.slump - 0.05 * kick;
       arm.gun.position.z = arm.rest - 0.16 * kick;
-      if (arm.charred !== !alive) { arm.charred = !alive; arm.upper.material = alive ? this.body! : this.burnt!; }
+      if (arm.charred !== !alive) {
+        arm.charred = !alive; arm.upper.material = alive ? this.body! : this.burnt!;
+        if (alive) this.drop(arm); else this.blowOff(m, arm, i ? -1 : 1);
+      }
+      if (arm.scrap) this.tumble(m, arm, dt);
     });
     // The lamp in its head: amber on watch, red once it's after her, and burning hot when there's nothing left in front of it.
     const open = !armoured(m), lamp = rig.visor.material as THREE.MeshBasicMaterial;

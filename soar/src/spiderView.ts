@@ -205,7 +205,10 @@ export class SpidersView {
     const air = TRIPODS.map(t => Math.max(...t.map(i => s.feet[i].step === null ? 0 : Math.sin(Math.PI * Math.max(0, s.feet[i].step!)))));
     const stab = s.stab === null ? 0 : smoothstep(s.stab, 0, STAB.windup * 0.7) * (1 - smoothstep(s.stab, STAB.windup - 0.08, STAB.windup + 0.02));
     const struck = s.stab === null ? 0 : smoothstep(s.stab, STAB.windup - 0.06, STAB.windup + 0.03) * (1 - smoothstep(s.stab, STAB.windup + 0.1, STAB.windup + 0.45));
-    const reel = s.stagger > 0 ? Math.sin(Math.PI * (1 - s.stagger / STAGGER)) : 0;
+    // (Staggered: the blow's all there at once and dies away, with a shudder after.)
+    const blown = s.stagger > 0 ? STAGGER - s.stagger : Infinity;
+    const reel = blown / 0.1 * Math.exp(1 - blown / 0.1) || 0;
+    const shudder = blown < STAGGER ? Math.exp(-5 * blown) * Math.sin(31 * blown) : 0;
     const kick = smoothstep(s.cannon.since, 0, 0.03) * (1 - smoothstep(s.cannon.since, 0.03, 0.5));
     const ct = Math.cos(s.turret), st = Math.sin(s.turret), breath = Math.sin(this.clock * 1.3) * live;
     // Two of the first tripod's feet are on the left. With it in the air the hull is carried over the other, to the
@@ -214,7 +217,7 @@ export class SpidersView {
     const gait = air[0] - air[1];
     spring(rig.lift, clamp(0.3 * high, -0.12, 0.2) - 0.035 * (air[0] + air[1]) + 0.012 * breath + 0.1 * stab - 0.1 * struck, dt);
     spring(rig.pitch, clamp(-0.35 * fore / zz, -0.14, 0.14) - 0.2 * stab + 0.14 * struck - 0.05 * kick * ct + 0.1 * reel, dt);
-    spring(rig.roll, clamp(0.35 * side / xx, -0.12, 0.12) - 0.024 * gait + 0.05 * kick * st + 0.09 * reel * Math.sin(this.clock * 31), dt);
+    spring(rig.roll, clamp(0.35 * side / xx, -0.12, 0.12) - 0.024 * gait + 0.05 * kick * st + 0.09 * shudder, dt);
     spring(rig.yaw, 0.014 * gait, dt);
     spring(rig.sway, -0.05 * gait - 0.1 * kick * st, dt);
     spring(rig.surge, -0.12 * kick * ct - 0.22 * stab + 0.3 * struck, dt);
@@ -264,10 +267,12 @@ export class SpidersView {
       }
       this.reach(leg, V1, V2, dt);
     });
-    // The turret to what it's laid on, the gun raised to it and thrown back as it fires. Knocked out, the gun hangs.
-    const armed = parts.turret.hp > 0;
+    // The turret to what it's laid on, the gun raised to it and thrown back as it fires. Knocked out, the gun falls
+    // slack, bounces at the bottom and hangs.
+    const armed = parts.turret.hp > 0, out = parts.turret.struck;
+    const slack = armed ? 0 : 1 - Math.exp(-6 * out) * Math.cos(13 * out);
     rig.turret.rotation.y = s.turret;
-    rig.gun.rotation.x = armed ? -s.pitch * live + 0.2 * rig.slump : 0.24;
+    rig.gun.rotation.x = lerp(-s.pitch * live + 0.2 * rig.slump, 0.24, slack);
     rig.gun.position.z = rig.gunRest - 0.34 * kick;
     if (rig.charred !== !armed) {
       rig.charred = !armed;
