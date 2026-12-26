@@ -15,6 +15,14 @@ export const OPTIMIZATIONS = {
     tip: 'Read the three moss projections from a table. Written as a switch, Apple GPUs shaded every wall three or four times slower, with moss or without.',
     shader: true,
   },
+  lightFieldFrozen: {
+    label: 'Bounce light: fixed boxes kept',
+    tip: 'When rooftop props stream in, rebuild the bounce-light tree from stored boxes for the buildings, which never move, instead of transforming all of them again.',
+  },
+  lightFieldThrottle: {
+    label: 'Bounce light: rebuild 4× a second',
+    tip: 'Rebuild the bounce-light tree at most every quarter second as props stream in and out. In flight it was rebuilt every eighth frame, about 5 ms each time.',
+  },
 } satisfies Record<string, { label: string; tip: string; off?: boolean; shader?: boolean }>;
 
 export type Optimization = keyof typeof OPTIMIZATIONS;

@@ -52,13 +52,17 @@ export function compileModels(models: readonly Model[]) {
 
 // The second level uses one instance per leaf. Store the inverse transform
 // as a full matrix so non-uniform scale preserves distances along the ray.
-export function placeModels(parts: readonly Part[]) {
+// Boxes and inverses of models in `frozen` never change, so they're worked
+// out once and copied after that.
+const frozenCache = new WeakMap<Part, { boxes: Float32Array; transforms: Float32Array; n: number }>();
+export function placeModels(parts: readonly Part[], frozen?: (model: Model) => boolean) {
   const count = parts.reduce((n, { model }) => n + model.transforms.length, 0);
   const boxes = new Float32Array(6 * count);
   const transforms = new Float32Array(20 * count);
   const box = new T.Box3(), inverse = new T.Matrix4();
   let n = 0;
-  for (const { bounds, root, model } of parts) {
+  const place = (part: Part, boxes: Float32Array, transforms: Float32Array, n: number) => {
+    const { bounds, root, model } = part;
     for (const m of model.transforms) {
       if (!m.determinant()) continue;
       box.copy(bounds).applyMatrix4(m);
@@ -68,6 +72,21 @@ export function placeModels(parts: readonly Part[]) {
       transforms[20 * n + 16] = root;
       n++;
     }
+    return n;
+  };
+  for (const part of parts) {
+    if (frozen?.(part.model)) {
+      let cached = frozenCache.get(part);
+      if (!cached) {
+        const size = part.model.transforms.length;
+        const own = { boxes: new Float32Array(6 * size), transforms: new Float32Array(20 * size), n: 0 };
+        own.n = place(part, own.boxes, own.transforms, 0);
+        frozenCache.set(part, (cached = own));
+      }
+      boxes.set(cached.boxes.subarray(0, 6 * cached.n), 6 * n);
+      transforms.set(cached.transforms.subarray(0, 20 * cached.n), 20 * n);
+      n += cached.n;
+    } else n = place(part, boxes, transforms, n);
   }
   if (!n) return null;
   const { nodes, order } = hierarchy(boxes.subarray(0, n * 6), 1);

@@ -1,6 +1,7 @@
 import * as T from 'three';
 import { bind, buffer, upload } from './device';
 import { compileModels, placeModels, type Model } from './instances';
+import { optimized } from '../src/optimizations';
 
 // Six vec4s per probe. Keep the grid and record stride in sync with field.wgsl.
 const probeCount = 12 * 8 * 12;
@@ -25,6 +26,8 @@ export class LightField {
   private pipeline!: GPUComputePipeline;
   private tick = 0;
   private dirty = false;
+  private placed = -Infinity;
+  private readonly moving = new Set<Model>();
   private instanceCount = 0;
   private triangleCount = 0;
   enabled = true;
@@ -65,6 +68,8 @@ export class LightField {
 
   setScene(models: Model[], streams: readonly T.InstancedMesh[] = []) {
     this.streaming = streams.map(mesh => ({ mesh, transforms: [] }));
+    this.moving.clear();
+    for (const stream of this.streaming) this.moving.add(stream);
     const scene = compileModels([...models, ...this.streaming]);
     this.models = scene.parts;
     this.triangleCount = scene.triangles.length / 3;
@@ -91,6 +96,12 @@ export class LightField {
 
   updateInstances() {
     if (!this.dirty || !this.geometry.length) return;
+    // Props streaming in and out change the tree several times a second in
+    // flight, and the bounce light builds up over frames anyway. Rebuild at
+    // most every quarter second (Debug → Optimizations).
+    const now = performance.now();
+    if (optimized('lightFieldThrottle') && now - this.placed < 250) return;
+    this.placed = now;
     this.dirty = false;
     for (const { mesh, transforms } of this.streaming) {
       transforms.length = mesh.count;
@@ -100,7 +111,7 @@ export class LightField {
         m.premultiply(mesh.matrixWorld);
       }
     }
-    const top = placeModels(this.models);
+    const top = placeModels(this.models, optimized('lightFieldFrozen') ? (model) => !this.moving.has(model) : undefined);
     this.instanceCount = top ? top.instances.length / 20 : 0;
     if (!top) return;
     this.device.queue.writeBuffer(this.geometry[3], 0, top.nodes);
