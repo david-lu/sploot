@@ -15,8 +15,10 @@ The game needs it to walk on its own legs over floors and walls, turn its turret
     them (the front left) is cut once and the file hangs the same three meshes on all six hips;
   - turns the barrel on a lathe from the sculpt's own radii: ten sides, a ring wherever the radius changes;
   - unwraps the pieces onto one sheet and paints it: the sculpt's colour (near black, with a white line down
-    every edge) gives only how light each part is, and the sheet is painted afresh in brush strokes laid in
-    space. What a cut closed over is painted from a flat swatch along the top of the sheet;
+    every edge) gives only how light each part is, and the sheet is painted afresh in a dark gunmetal, in brush
+    strokes laid in space that stop at the edge of each armour plate, with the plates' standing edges caught
+    lighter and their creases darker. What a cut closed over is painted from a flat swatch along the top of
+    the sheet;
   - turns a clean ball for each joint of the leg, and adds the lamp on its turret, a drum in the gun's trunnion
     and a point at the gun's mouth.
 
@@ -34,7 +36,7 @@ through a ball's middle, so a ball stays whole or its halves turn about the one 
 Every length below is in the sculpt's own units as it imports (it is 1.9 across), read off it. SCALE makes
 them metres. FEET in src/spider.ts are where this stands its feet, and its hips, lengths and boxes are from here.
 """
-import bpy, bmesh, sys, math, time
+import bpy, bmesh, sys, math, os, time
 import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
@@ -72,6 +74,8 @@ ROOF = (0.155, 0.75)                # a leg is under a plane this far over its h
 # How many triangles each piece is thinned to, and how nearly in one plane (degrees) two faces are to be one panel.
 TRIANGLES = {'hull': 1500, 'turret': 900, 'mantlet': 70, 'femur': 110, 'tibia': 260, 'foot': 80}
 PLANE = 4
+# Faces this near one plane (degrees) are one plate of armour, to be painted as one.
+PLATE = 12
 # A vertex this far off the sculpt (its units) is a spike the thinning left, not surface.
 SPIKE = 0.012
 # Two faces that meet at more than this many degrees meet in a crisp edge.
@@ -315,12 +319,29 @@ lows['barrel'] = bpy.data.objects.new('barrel', mesh); bpy.context.scene.collect
 BORE = len(profile) - 2             # rows from here on are the bore: painted, not baked
 log('barrel', len(profile), 'rings of', SIDES, 'axis', axis.round(3), 'mouth', round(float(mouth), 3), 'radius', radius.min().round(3), radius.max().round(3))
 
-# --- One sheet for all of it. Each face remembers its piece, and whether a cut made it (so it's painted, not baked).
+# --- One sheet for all of it. Each face remembers its piece, whether a cut made it (so it's painted, not baked),
+# and which plate it's part of: the faces that run on from it with no more than PLATE degrees between them.
 surface = BVHTree.FromPolygons(P.tolist(), tris.tolist())
 PIECES = list(lows)
+plates = 0
 for name, o in lows.items():
     mesh = o.data
     part = mesh.attributes.new('part', 'INT', 'FACE'); inner = mesh.attributes.new('inner', 'INT', 'FACE')
+    plate = mesh.attributes.new('plate', 'INT', 'FACE')
+    bm = bmesh.new(); bm.from_mesh(mesh); bm.faces.ensure_lookup_table()
+    mine = {}
+    for f in bm.faces:
+        if f.index in mine: continue
+        stack = [f]; mine[f.index] = plates
+        while stack:
+            g = stack.pop()
+            for e in g.edges:
+                if len(e.link_faces) != 2 or e.calc_face_angle(math.pi) > math.radians(PLATE): continue
+                for h in e.link_faces:
+                    if h.index not in mine: mine[h.index] = plates; stack.append(h)
+        plates += 1
+    bm.free()
+    for i, k in mine.items(): plate.data[i].value = k
     for f in mesh.polygons:
         part.data[f.index].value = PIECES.index(name)
         # (Inside the sculpt, where nothing of its surface is near: the face closes a cut.)
@@ -336,7 +357,7 @@ bpy.ops.object.mode_set(mode='EDIT'); bpy.ops.mesh.select_all(action='SELECT')
 bpy.ops.uv.smart_project(angle_limit=1.15, island_margin=0.004, area_weight=0.0)
 bpy.ops.object.mode_set(mode='OBJECT')
 for l in low.data.uv_layers.active.data: l.uv.y *= 1 - STRIP
-log('unwrapped', len(low.data.polygons), 'faces')
+log('unwrapped', len(low.data.polygons), 'faces in', plates, 'plates')
 
 # The sculpt's vertices into the same frame, to bake from.
 hc = np.empty(len(high.data.vertices) * 3, dtype=np.float32); high.data.vertices.foreach_get('co', hc)
@@ -362,41 +383,33 @@ sc.render.bake.use_pass_direct = False; sc.render.bake.use_pass_indirect = False
 bpy.ops.object.select_all(action='DESELECT'); high.select_set(True); low.select_set(True); bpy.context.view_layer.objects.active = low
 bpy.ops.object.bake(type='DIFFUSE')
 log('baked')
-# And how shut in each part of it is: under the hull, between the plates, down in the joints.
-SHUT_IN = 0.3                        # how far off (sculpt units) something still shuts a place in
-nook = bpy.data.images.new('nook', TEXTURE, TEXTURE, alpha=False, float_buffer=True); nook.colorspace_settings.name = 'Non-Color'
-if sc.world is None: sc.world = bpy.data.worlds.new('world')
-sc.world.light_settings.distance = SHUT_IN
-tex.image = nook; sc.cycles.samples = 24
-bpy.ops.object.bake(type='AO')
-openness = np.empty(TEXTURE * TEXTURE * 4, dtype=np.float32); nook.pixels.foreach_get(openness)
-openness = openness.reshape(TEXTURE, TEXTURE, 4)[..., 0]
-tex.image = img; sc.cycles.samples = 1; bpy.data.images.remove(nook)
-log('shaded')
 bpy.data.objects.remove(high); bpy.data.objects.remove(work)
 
 # --- Paint. The sculpt's own colour is all but black, with a thin white line drawn down every edge of every
 # panel and a mottle of small highlights: drawn in the game that's a tank outlined in creases. What's kept of it
 # is only how light or dark each part is. The lines and the mottle are taken out, and the sheet is painted
-# afresh, the way a painter would block the thing in: light where it's open and faces up, dark where it's shut
-# in, laid on in strokes that run along each face. Every point of the surface belongs to the stroke nearest it
+# afresh, the way a painter would block the thing in: light where it's open, dark where it's shut in, laid on
+# in strokes that run along each face and stop at the edge of its plate. Every point of the surface belongs to the stroke nearest it
 # IN SPACE (not on the sheet, which is cut into hundreds of islands a stroke would stop dead at), a stroke is
 # one tone, and the tones are a few related ones from a blue-black to a warm grey.
 W = TEXTURE
-def capture(what, socket, scale, add, named=None):
+def capture(what, socket, scale, add, named=None, setup=None, samples=1):
     """Something about the surface under every texel of the sheet, baked as a colour: `socket` of `what`, times `scale`, plus `add`."""
     im = bpy.data.images.new(what + socket, W, W, alpha=False, float_buffer=True); im.colorspace_settings.name = 'Non-Color'
     m = bpy.data.materials.new(what + socket); m.use_nodes = True; t = m.node_tree
     for n in list(t.nodes): t.nodes.remove(n)
     src_n, fit, glow, end, into = t.nodes.new(what), t.nodes.new('ShaderNodeVectorMath'), t.nodes.new('ShaderNodeEmission'), t.nodes.new('ShaderNodeOutputMaterial'), t.nodes.new('ShaderNodeTexImage')
     if named: src_n.attribute_name = named
+    if setup: setup(src_n, t)
     fit.operation = 'MULTIPLY_ADD'; fit.inputs[1].default_value = (scale,) * 3; fit.inputs[2].default_value = (add,) * 3
     t.links.new(src_n.outputs[socket], fit.inputs[0]); t.links.new(fit.outputs['Vector'], glow.inputs['Color']); t.links.new(glow.outputs[0], end.inputs['Surface'])
     into.image = im; t.nodes.active = into
     low.data.materials.clear(); low.data.materials.append(m)
     sc.render.bake.use_selected_to_active = False; sc.render.bake.margin = 0
     activate(low)
+    sc.cycles.samples = samples
     bpy.ops.object.bake(type='EMIT')
+    sc.cycles.samples = 1
     buf = np.empty(W * W * 4, dtype=np.float32); im.pixels.foreach_get(buf)
     bpy.data.images.remove(im); bpy.data.materials.remove(m)
     return buf.reshape(W, W, 4)[..., :3]
@@ -405,6 +418,25 @@ REACH = 0.3                          # the model fits well inside 1 / REACH eith
 where = capture('ShaderNodeTexCoord', 'Object', REACH, 0.5)
 facing = capture('ShaderNodeTexCoord', 'Normal', 0.5, 0.5)
 piece = capture('ShaderNodeAttribute', 'Fac', 0.1, 0.05, 'part')
+plate = capture('ShaderNodeAttribute', 'Fac', 1, 0.25, 'plate')
+# How near an edge between two plates a place is: the low model's own normal there, rounded off over EDGE as a
+# bevelled edge would be, against its flat normal.
+EDGE = 0.012
+def rounded(node, tree):
+    node.inputs['Radius'].default_value = EDGE; node.samples = 16
+bevelled = capture('ShaderNodeBevel', 'Normal', 0.5, 0.5, setup=rounded, samples=16)
+flat_n = capture('ShaderNodeNewGeometry', 'True Normal', 0.5, 0.5)
+# How shut in each part of it is: under the hull, between the plates, down in the joints. And within a few
+# centimetres, what's left in shadow is the inside of a crease. Both from the pieces as built, whose faces are
+# flat: the sculpt's own surface is rough with a fine noise that would shut every place in a little, unevenly.
+SHUT_IN, SEAM = 0.3, 0.03            # how far off (sculpt units) something still shuts a place in
+def shut_in(within):
+    def setup(node, tree):
+        node.inputs['Distance'].default_value = within; node.samples = 16; node.only_local = True
+    return setup
+openness = capture('ShaderNodeAmbientOcclusion', 'AO', 1, 0, setup=shut_in(SHUT_IN), samples=32)[..., 0]
+creased = capture('ShaderNodeAmbientOcclusion', 'AO', 1, 0, setup=shut_in(SEAM), samples=32)[..., 0]
+log('shaded')
 low.data.materials.clear(); low.data.materials.append(mat)
 covered = where.max(-1) > 1e-4
 at = ((where[covered] - 0.5) / REACH).astype(np.float32)
@@ -413,6 +445,11 @@ px = np.array(img.pixels[:], dtype=np.float32).reshape(W, W, 4)
 light = px[..., :3] @ np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
 baked = light > 0.002
 piece = np.floor(piece[covered][:, 0] * 10 + 1e-3).astype(np.int64)
+plate = np.floor(plate[covered][:, 0]).astype(np.int64)
+def unit(v): return v / np.maximum(1e-6, np.linalg.norm(v, axis=1))[:, None]
+edge = np.clip((1 - (unit(bevelled[covered] * 2 - 1) * unit(flat_n[covered] * 2 - 1)).sum(1)) / 0.08, 0, 1)
+creased = creased[covered]
+log('plates painted', len(np.unique(plate)), '| texels on an edge', int((edge > 0.5).sum()), '| in a seam', int((creased < 0.6).sum()))
 log('texels of each piece', {name: int((piece == i).sum()) for i, name in enumerate(PIECES)})
 
 def spread(a, r, pick):
@@ -473,14 +510,16 @@ def laid(which, count, what):
     """Each dab's own share of something: the mean of it over the dab."""
     return np.bincount(which, weights=what, minlength=count) / np.maximum(1, np.bincount(which, minlength=count))
 
-# What's to be painted: mostly how open a place is, then which way it faces (the top of a thing is lighter than
-# its underside), then what the sculpt had there.
+DARKER = 2.0
+# What's to be painted: mostly how open a place is, then what the sculpt had there, and a little which way it
+# faces (the top of a thing is lighter than its underside; not much, as the game lights it too).
 shade = openness[covered]
 dim, bright = np.percentile(shade, [3, 97])
 shade = np.clip((shade - dim) / (bright - dim), 0, 1)
-seen = 0.52 * shade + 0.28 * (0.5 + 0.5 * face[:, 2]) + 0.20 * value
+seen = 0.55 * shade + 0.14 * (0.5 + 0.5 * face[:, 2]) + 0.31 * value
 dim, bright = np.percentile(seen, [2, 98])
-seen = np.clip((seen - dim) / (bright - dim), 0, 1)
+# (Weighted to the dark end, as it's painted: the built pieces are mostly open, and a tank's plate is dark.)
+seen = np.clip((seen - dim) / (bright - dim), 0, 1) ** DARKER
 # A brush drags along a face: level round the sides of a thing, fore and aft over its top and its belly, and
 # never quite straight.
 round_it = np.stack([face[:, 1], -face[:, 0], np.zeros(len(face), dtype=np.float32)], 1)
@@ -491,9 +530,17 @@ along -= (along * face).sum(1)[:, None] * face
 along /= np.maximum(1e-6, np.linalg.norm(along, axis=1))[:, None]
 # Broad strokes block the tone in, smaller ones break it up, and the smallest find the edges.
 STROKES = ((0.10, 2.0, 5, 0.40, 0.035), (0.042, 2.6, 9, 0.42, 0.045), (0.018, 2.2, 13, 0.18, 0.030))
+# How much a stroke's tone wanders off what it's painting, how much one plate's tone differs from the next, how
+# much lighter a standing edge is painted and how much darker a seam.
+STROKE_VARY, PLATE_VARY, EDGE_LIGHT, SEAM_DARK = 0.85, 0.045, 0.45, 0.22
 tone = np.zeros(len(at), dtype=np.float64); nudge = np.zeros(len(at), dtype=np.float64); under = []
+PLATES = int(plate.max()) + 1
 for size, long, seed, share, vary in STROKES:
     which, count, cell = dabs(at, along, size, long, seed)
+    # (A stroke stops at the edge of its plate: past it, it's another stroke.)
+    names, which = np.unique(which * PLATES + plate, return_inverse=True)
+    count = len(names); cell = cell[names // PLATES] + (names % PLATES)[:, None] * np.array([1013, 2029, 3049])
+    vary *= STROKE_VARY
     tone += share * laid(which, count, seen)[which] + vary * (chance(cell, seed + 40)[which] * 2 - 1)
     nudge += share * (chance(cell, seed + 80)[which] * 2 - 1)
     under.append((which, count))
@@ -505,10 +552,21 @@ tone += 0.05 * (cloud(hairs, 0.006, 31) - 0.5)
 # claws darker.
 MAKE = {'turret': 0.05, 'mantlet': -0.07, 'barrel': -0.07, 'femur': -0.02, 'foot': -0.10}
 tone += np.array([MAKE.get(name, 0.0) for name in PIECES])[piece]
+# Each plate a little lighter or darker than the next, as plates of armour are: what makes it read as built of
+# them, and not cast in one lump.
+tone += PLATE_VARY * (chance(np.stack([plate, plate * 7 + 3, plate * 13 + 5], 1), 97) * 2 - 1)
+# A plate's edge catches the light where it stands out (a painter's lighter touch along it, broken where the
+# brush skipped), and its seams and the insides of its creases are dark.
+which, count = under[-1]
+caught = laid(which, count, chance(np.floor(at / 0.03).astype(np.int64), 61))[which]
+outside = np.clip((creased - 0.55) / 0.3, 0, 1)
+tone += EDGE_LIGHT * edge * outside * np.clip((caught - 0.25) / 0.3, 0, 1) * (0.4 + 0.6 * (0.5 + 0.5 * face[:, 2]))
+tone -= SEAM_DARK * np.clip((0.8 - creased) / 0.5, 0, 1)
 tone = np.clip(tone, 0, 1)
-# Its paints, from shadow to light: a blue-black, a slate, a steel, a warm grey. (As the game is to show them:
+# Its paints, from shadow to light: a near black, a gunmetal, a steel, a warm grey. Near neutral, so it stands
+# off the cool lavender of a wall in shade that it's so often seen on. (As the game is to show them:
 # spiderView.ts lays this on as it is.)
-PALETTE = np.array([[0.085, 0.095, 0.165], [0.200, 0.235, 0.330], [0.385, 0.420, 0.480], [0.680, 0.650, 0.575]])
+PALETTE = np.array([[0.040, 0.042, 0.051], [0.098, 0.103, 0.115], [0.185, 0.188, 0.194], [0.330, 0.318, 0.290]])
 STOPS = np.array([0.0, 0.32, 0.66, 1.0])
 def paint(t): return np.stack([np.interp(t, STOPS, PALETTE[:, k]) for k in range(3)], -1)
 colour = paint(tone)
@@ -535,6 +593,9 @@ banded = (laid(which, count, banded)[which] > 0.5) & barrel
 colour[banded] = OCHRE * (0.5 + 0.75 * tone[banded, None])
 log('band', int(banded.sum()), 'texels of the barrel\'s', int(barrel.sum()))
 
+# (SPIDER_DEBUG=path.npz keeps the maps this was painted from, to look at.)
+if os.environ.get('SPIDER_DEBUG'):
+    np.savez_compressed(os.environ['SPIDER_DEBUG'], covered=covered, creased=creased, edge=edge, plate=plate, tone=tone, seen=seen, openness=openness[covered], value=value)
 # Onto a sheet half the size (dabs need no more), every texel off the model given the colour of what's nearest
 # it there, so no seam darkens where the sheet is seen small.
 full = np.zeros((W, W, 3)); full[covered] = np.clip(colour, 0, 1)
