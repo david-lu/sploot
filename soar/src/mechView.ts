@@ -16,7 +16,7 @@
  *
  * Its arms are its launchers: they tip up to what the hull has turned to, and kick as each missile leaves.
  * Parts can be seen to go: an arm's launcher comes off and what's left of the arm is charred, the lamp in its
- * head burns hot once both are gone, and the wreck slumps where it stood. Over each working part a small bar
+ * head burns hot once both are gone, and the wreck goes down where it stood (see WRECK_HOLD). Over each working part a small bar
  * shows what it has left (MechHealth).
  */
 import * as THREE from 'three';
@@ -54,6 +54,12 @@ const TURN_SLACK = 0.36, TURN_STEP = 0.85, TURN_LIFT = 0.42, TURN_AHEAD = 0.85, 
 const FOOT_DOWN = 0.004, FOOT_CATCH = 8, FOOT_LOST = 1.5;
 /** How quickly it goes from standing to walking and back (rad/s: critically damped). */
 const WALK_EASE = 8;
+/**
+ * Wrecked, it's thrown back by the blow to its head and the lamp sputters out, and after WRECK_HOLD seconds its
+ * knees give: it drops under its own weight, onto the roof WRECK_FALL seconds later, leaning WRECK_LEAN (rad) to
+ * one side, rebounds WRECK_BOUNCE of the way back up and settles. Its arms swing with it.
+ */
+const WRECK_HOLD = 0.14, WRECK_FALL = 0.5, WRECK_LEAN = 0.2, WRECK_BOUNCE = 0.07;
 /** How much brighter than its texture it's painted: the model is black, and has to read against a roof. */
 const MECH_PAINT = 2.6;
 const X = new THREE.Vector3(1, 0, 0), Y = new THREE.Vector3(0, 1, 0), Z = new THREE.Vector3(0, 0, 1), [Q1, Q2] = Array.from({ length: 2 }, () => new THREE.Quaternion());
@@ -255,7 +261,13 @@ export class MechsView {
       rig.pace += (WALK_EASE * WALK_EASE * ((m.moving ? 1 : 0) - rig.moving) - 2 * WALK_EASE * rig.pace) * h;
       rig.moving = clamp(rig.moving + rig.pace * h, 0, 1);
     }
-    rig.slump += ((m.down ? 1 : 0) - rig.slump) * (1 - Math.exp(-3 * dt));
+    // (Wrecked: how far down it's gone, the blow and the landing. Got up again, it eases back.)
+    const t = m.down ? m.wrecked : Infinity, landed = t - WRECK_HOLD - WRECK_FALL;
+    const jolt = t < 0.3 ? Math.sin(Math.PI * t / 0.3) : 0, fall = clamp((t - WRECK_HOLD) / WRECK_FALL, 0, 1) ** 2;
+    const settle = landed > 0 && landed < 1.5 ? Math.exp(-6 * landed) * Math.sin(16 * landed) : 0;
+    if (m.down) rig.slump = fall - WRECK_BOUNCE * settle;
+    else rig.slump += (0 - rig.slump) * (1 - Math.exp(-3 * dt));
+    const leans = Math.sin(m.pos[0] * 12.9898 + m.pos[2] * 78.233) > 0 ? 1 : -1;
     this.shuffle(m, rig, dt);
     const reel = m.stagger > 0 ? Math.sin(Math.PI * (1 - m.stagger / STAGGER)) : 0;
     const phase = (m.walked / STRIDE) % 1, turn = 2 * Math.PI * phase;
@@ -302,16 +314,17 @@ export class MechsView {
     });
     rig.hull.position.set(0, f.waist + RISE - sink - 0.25 * rig.slump, 0.3 * rig.slump + 0.06 * rig.moving);
     rig.hull.rotation.set(
-      0.12 * reel + 0.34 * rig.slump - 0.1 * stomp + 0.04 * rig.moving + 0.012 * breath + 0.02 * air,
+      0.12 * reel + 0.34 * rig.slump - 0.28 * jolt - 0.1 * stomp + 0.04 * rig.moving + 0.012 * breath + 0.02 * air,
       m.aim - m.yaw,
-      0.1 * reel * Math.sin(this.clock * 31) + 0.1 * rig.slump - 0.03 * Math.sin(turn) * rig.moving + (lifted ? -lifted.side * 0.02 * air : 0));
+      0.1 * reel * Math.sin(this.clock * 31) + (0.1 + WRECK_LEAN * leans) * rig.slump - 0.03 * Math.sin(turn) * rig.moving + (lifted ? -lifted.side * 0.02 * air : 0));
     // Its arms: tipped to what it's aiming at, kicked back as each missile leaves, hanging off a wreck.
     const live = 1 - rig.slump;
     rig.arms.forEach((arm, i) => {
       const name = ARMS[i], alive = parts[name].hp > 0, since = m.launchers[name].since;
       const kick = smoothstep(since, 0, 0.03) * (1 - smoothstep(since, 0.03, 0.28));
       const sway = Math.sin(turn + i * Math.PI) * rig.moving;
-      arm.upper.rotation.set(0.05 * sway - 0.3 * reel + 0.03 * breath - 0.1 * stomp + (alive ? 0 : 0.35), 0, (i ? -1 : 1) * (0.14 * reel + 0.02 * breath));
+      arm.upper.rotation.set(0.05 * sway - 0.3 * reel + 0.03 * breath - 0.1 * stomp + (alive ? 0 : 0.35) - 0.45 * jolt + 0.5 * settle, 0,
+        (i ? -1 : 1) * (0.14 * reel + 0.02 * breath + 0.25 * jolt));
       arm.gun.visible = alive;
       arm.gun.rotation.x = -m.pitch * live + 0.55 * rig.slump - 0.05 * kick;
       arm.gun.position.z = arm.rest - 0.16 * kick;
@@ -319,7 +332,11 @@ export class MechsView {
     });
     // The lamp in its head: amber on watch, red once it's after her, and burning hot when there's nothing left in front of it.
     const open = !armoured(m), lamp = rig.visor.material as THREE.MeshBasicMaterial;
-    if (m.down) lamp.color.setScalar(0.02);
+    // (Out, wrecked: flickering as it goes.)
+    if (m.down) {
+      const flicker = (1 - smoothstep(t, 0, 0.7)) * (Math.sin(this.clock * 53) > 0.2 ? 1 : 0.15);
+      lamp.color.setScalar(0.02).lerp(HOT, flicker);
+    }
     else {
       const pulse = 0.75 + 0.25 * Math.sin(this.clock * (open ? 9 : 2.2));
       if (open) lamp.color.copy(HOT).multiplyScalar(pulse * lerp(1.5, 0.8, parts.head.hp / PART_HP.head));

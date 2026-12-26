@@ -9,8 +9,8 @@
  *
  * Its hull rides on them. It isn't fixed to where spider.ts has its hips: it hangs between its feet on a spring
  * (lifted a little where they're high, tipped toward the higher ones, shifted over the three that are down), it
- * rocks back when the cannon fires, and it sinks onto its belly as a wreck. The feet stay where they are while
- * it does: the legs are solved after the hull has moved.
+ * rocks back when the cannon fires, and it goes down onto its belly as a wreck (see WRECK_HOLD). The feet stay
+ * where they are while it does: the legs are solved after the hull has moved.
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -30,6 +30,12 @@ const SPLAY = LEG_SWING_MAX, TIP = 1.9;
 const SPRING = 11, DAMP = 0.62;
 /** How far the hull sinks as a wreck: onto its belly. */
 const SLUMP = 0.86;
+/**
+ * Wrecked, it jumps with the blow, and after WRECK_HOLD seconds drops onto its belly under its own weight, down
+ * WRECK_FALL seconds later, and rebounds WRECK_BOUNCE of the way. Falling (off a wall), it goes limp: its legs hang
+ * out and swing, and it wobbles as it goes. Where it comes down it lands with a thud and folds up.
+ */
+const WRECK_HOLD = 0.1, WRECK_FALL = 0.38, WRECK_BOUNCE = 0.08;
 const AMBER = new THREE.Color(0.9, 0.42, 0.05), RED = new THREE.Color(1.4, 0.06, 0.04);
 const [V1, V2, V3] = Array.from({ length: 3 }, () => new THREE.Vector3()), M1 = new THREE.Matrix4();
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -40,6 +46,8 @@ interface Sprung { at: number; vel: number }
 interface Rig {
   root: THREE.Group; hull: THREE.Object3D; turret: THREE.Mesh; gun: THREE.Mesh; lamp: THREE.Mesh; legs: Leg[];
   gunRest: number; slump: number; charred: boolean;
+  /** How limp it hangs as it falls (0..1), and how long since a wreck last came down (s). */
+  limp: number; landed: number;
   lift: Sprung; pitch: Sprung; roll: Sprung; yaw: Sprung; sway: Sprung; surge: Sprung;
 }
 /** A leg's own measure, read off the model: its two long pieces and its claw, each a length and the way it lies at rest. */
@@ -104,7 +112,7 @@ export class SpidersView {
       const hip = get('hip' + name);
       return { hip, femur: get('femur' + name), tibia: get('tibia' + name), foot: get('foot' + name), rest: 2 * Math.atan2(hip.quaternion.y, hip.quaternion.w), tip: 0 };
     });
-    return { root, hull, turret: get('turret') as THREE.Mesh, gun, lamp, legs, gunRest: gun.position.z, slump: 0, charred: false,
+    return { root, hull, turret: get('turret') as THREE.Mesh, gun, lamp, legs, gunRest: gun.position.z, slump: 0, charred: false, limp: 0, landed: Infinity,
       lift: sprung(), pitch: sprung(), roll: sprung(), yaw: sprung(), sway: sprung(), surge: sprung() };
   }
 
@@ -172,8 +180,17 @@ export class SpidersView {
   private draw(s: Spider, rig: Rig, dt: number) {
     const { parts } = s, left = leftOf(s);
     rig.root.visible = true;
-    rig.slump += ((s.down ? 1 : 0) - rig.slump) * (1 - Math.exp(-3.5 * dt));
-    const live = 1 - rig.slump;
+    // (Wrecked: the blow, how far down it's gone and the rebound. Got up again, it eases back.)
+    const t = s.down ? s.wrecked : Infinity, down = t - WRECK_HOLD - WRECK_FALL;
+    const jolt = t < 0.25 ? Math.sin(Math.PI * t / 0.25) : 0;
+    const bounce = (since: number) => since > 0 && since < 1.5 ? Math.exp(-7 * since) * Math.sin(18 * since) : 0;
+    if (s.down) rig.slump = clamp((t - WRECK_HOLD) / WRECK_FALL, 0, 1) ** 2 - WRECK_BOUNCE * bounce(down);
+    else rig.slump += (0 - rig.slump) * (1 - Math.exp(-3.5 * dt));
+    const falling = !!s.fall && s.down;
+    if (rig.limp > 0.5 && !falling) rig.landed = 0; else rig.landed += dt;
+    rig.limp += ((falling ? 1 : 0) - rig.limp) * (1 - Math.exp(-(falling ? 5 : 12) * dt));
+    const thud = 0.16 * bounce(rig.landed), limp = rig.limp;
+    const live = 1 - Math.min(1, rig.slump);
     // Its feet as its hips see them: across, over the floor it stands on, and ahead.
     const feet = s.feet.map(f => {
       const x = f.at[0] - s.centre[0], y = f.at[1] - s.centre[1], z = f.at[2] - s.centre[2];
@@ -209,12 +226,14 @@ export class SpidersView {
       0, 0, 0, 1);
     rig.root.matrix.copy(M1);
     rig.root.matrixWorldNeedsUpdate = true;
-    const sink = SLUMP * smoothstep(rig.slump, 0, 1);
+    const sink = SLUMP * rig.slump;
     // (Turned about its hips, not about the ground under it: the hull's own middle is on the ground.)
-    const pitch = rig.pitch.at * live + 0.07 * rig.slump, roll = rig.roll.at * live + 0.09 * rig.slump;
+    const wobble = (k: number, rate: number) => limp * k * Math.sin(s.wrecked * rate);
+    const pitch = rig.pitch.at * live + 0.07 * rig.slump - 0.12 * jolt + wobble(0.22, 2.3) + 0.05 * thud;
+    const roll = rig.roll.at * live + 0.09 * rig.slump + wobble(0.3, 1.7);
     rig.hull.rotation.set(pitch, rig.yaw.at * live, roll);
     V1.set(0, -RIDE, 0).applyEuler(rig.hull.rotation);
-    rig.hull.position.set(V1.x + rig.sway.at * live, V1.y + rig.lift.at * live - sink, V1.z + rig.surge.at * live);
+    rig.hull.position.set(V1.x + rig.sway.at * live, V1.y + rig.lift.at * live - sink + 0.12 * jolt - thud, V1.z + rig.surge.at * live);
     rig.root.updateMatrixWorld(true);
     // Its legs, to where its feet are. A wreck's are drawn in under it.
     rig.legs.forEach((leg, i) => {
@@ -236,6 +255,12 @@ export class SpidersView {
         const out = 0.62 + 0.1 * Math.sin(i * 2.4), k = smoothstep(rig.slump, 0, 1);
         V1.lerp(V3.set(leg.hip.position.x + Math.sin(leg.rest) * out, SLUMP - 0.02, leg.hip.position.z + Math.cos(leg.rest) * out), k);
         V2.lerp(V3.set(0, 1, 0), k).normalize();
+      }
+      if (limp > 0.001) {
+        // (Limp: out from its hip at about its height, swinging loose.)
+        const out = 1.45 + 0.15 * Math.sin(this.clock * 5.3 + i * 1.9), hang = leg.hip.position.y + 0.1 + 0.3 * Math.sin(this.clock * 6.1 + i * 2.7);
+        V1.lerp(V3.set(leg.hip.position.x + Math.sin(leg.rest) * out, hang, leg.hip.position.z + Math.cos(leg.rest) * out), limp);
+        V2.lerp(V3.set(Math.sin(leg.rest), 1.2, Math.cos(leg.rest)).normalize(), limp).normalize();
       }
       this.reach(leg, V1, V2, dt);
     });
