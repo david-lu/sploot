@@ -33,6 +33,13 @@ on Medium:**
 | World pass | 68 ms | 2.5 ms |
 | Cloud repaint | 20.5 ms | 14 ms |
 
+On High, at held views at 1080p:
+
+| | Off | On |
+|---|---|---|
+| World pass | 76–77 ms | 10 ms |
+| Cloud repaint, repainting every frame, `cloudIndexOrder` and `cloudNoiseCache` only | 8–12 ms | 6 ms |
+
 The same flight path, drawn with every switch on and with every switch off,
 shows the same frame-to-frame changes at every 16 px tile. So no switch adds
 a pop or a flicker in motion.
