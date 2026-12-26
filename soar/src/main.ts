@@ -2395,6 +2395,7 @@ function showPace(now: number, took: number) {
   }
   rate.since = now; rate.frames = 0; rate.worst = 0;
 }
+let lookFrom: ((camera: THREE.PerspectiveCamera) => void) | undefined;
 function frame(now: number) {
   if (portrait?.matches) {
     last = undefined;
@@ -2723,6 +2724,8 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   glare.update(camera, skySun, dt || 1 / 60);
   followShadows();
   const shaking = shakeOn(dt);
+  // (soar.lookFrom, set in the console, places the camera itself each frame: for close looks at what she can't stand by.)
+  lookFrom?.(camera);
   // Cull against this frame's view, including any camera shake.
   camera.updateMatrixWorld();
   if (flyer.walrus?.leftBehind(flyer, walrusInView)) flyer.walrus = null;
@@ -2857,7 +2860,7 @@ export function play() {
 }
 
 // For poking at in the console.
-Object.assign(window, { soar: { optimizations: optimizationControls, gpuFailure, picture, flyer, world, camera, cam, fey, view, gunners, mechs, spiders, spidersView, gunnerBodies, mechsView, effects, renderer, where, goTo, showNav, get noclip() { return flyer.noclip; }, set noclip(on: boolean) { setNoclip(on); }, get timeScale() { return timeScale.value; }, set timeScale(v: number) { timeScale.value = v; } } });
+Object.assign(window, { soar: { optimizations: optimizationControls, gpuFailure, picture, flyer, world, camera, cam, fey, view, gunners, mechs, spiders, spidersView, gunnerBodies, mechsView, effects, renderer, where, goTo, showNav, get noclip() { return flyer.noclip; }, set noclip(on: boolean) { setNoclip(on); }, get lookFrom() { return lookFrom; }, set lookFrom(f: ((camera: THREE.PerspectiveCamera) => void) | undefined) { lookFrom = f; }, get timeScale() { return timeScale.value; }, set timeScale(v: number) { timeScale.value = v; } } });
 
 // --- The animation's state, as monet shows its pose blend, for watching the mechanics.
 const animEl = $('anim');
