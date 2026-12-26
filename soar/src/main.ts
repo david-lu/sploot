@@ -1456,7 +1456,7 @@ let mouseLook: HTMLInputElement;
   const movement = panel.debugSection('Movement');
   panel.toggle(movement, { label: 'Noclip', tip: 'Move through the world without gravity or collisions. Switch off to resume here.', value: flyer.noclip, set: setNoclip });
   panel.toggle(movement, { label: 'Physics objects', tip: 'Show the collision shapes currently loaded near Fey.', value: !!physicsDebug?.visible, set: showPhysics });
-  panel.toggle(movement, { label: 'Robot navigation', tip: 'Show where the robots can walk near Fey (green), the leaps they can make (orange) and the routes they are following (magenta).', value: !!navDebug?.visible, set: showNav });
+  panel.toggle(movement, { label: 'Robot navigation', tip: 'Show where the robots can walk near Fey (green), the leaps they can make (orange) and the routes they are following (magenta). Spider tanks: their walks along a face (blue), crossings between faces (yellow) and routes (red).', value: !!navDebug?.visible, set: showNav });
   panel.toggle(movement, { label: 'Landing marker', tip: 'While braking, show where Fey will touch down if you keep holding the brake.', value: showLanding, set: (on) => { showLanding = on; markLanding(); } });
   panel.toggle(movement, { label: SKY_KNOBS.arrows, tip: 'Trace updrafts with wireframes that fade with distance. Blue rings show width, cyan pulses follow the flow and the centreline shows wind speed.', value: options.arrows, set: (v) => { options.arrows = v; applyOptions(); } });
 
@@ -2712,7 +2712,7 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   updateHud(dt, inputTime);
   markLanding();
   if (physicsDebug?.visible) physicsDebug.update(solid.rapier, flyer.pos);
-  if (navDebug?.visible) navDebug.update(gunners, flyer.pos, dt);
+  if (navDebug?.visible) navDebug.update(gunners, flyer.pos, dt, spiders);
   // (Who's after her: the detection ring round the middle of the picture. Not while she's down, or the HUD's off.)
   threat.update(gunners, camera, viewport, dt / Math.max(timeScale.value, 1e-3), flyer.mode !== 'crashed');
   sound.update({ mode: flyer.mode, speed: Math.hypot(...flyer.vel), altitude: flyer.altitude, brake: flyer.airBrake }, options.ambientSound, options.rain);

@@ -1,13 +1,21 @@
 import * as THREE from 'three';
 import { CELL, leapAt } from './nav';
 import type { Gunners } from './npcs';
+import type { Spiders } from './spider';
 import type { Vec3 } from './world';
 
-/** Where the soldiers can walk near the player, the hops between those places, and the routes in use. */
+/**
+ * Where the soldiers can walk near the player, the hops between those places, and the routes in use. And the spider
+ * tanks' maps of their buildings' faces: walks along a face, crossings over a fold, and their routes.
+ */
 export class NavDebug extends THREE.Group {
   private readonly cells = this.lines(new THREE.Color(0.02, 1.1, 0.5), 'Walkable cells');
   private readonly leaps = this.lines(new THREE.Color(1.6, 0.6, 0.02), 'Leaps');
   private readonly routes = this.lines(new THREE.Color(1.6, 0.05, 1.2), 'Routes');
+  private readonly faces = this.lines(new THREE.Color(0.1, 0.7, 1.6), 'Spider tank walks');
+  private readonly folds = this.lines(new THREE.Color(1.6, 1.4, 0.1), 'Spider tank crossings');
+  private readonly climbs = this.lines(new THREE.Color(1.6, 0.05, 0.1), 'Spider tank routes');
+  private mapped = 0;
   private seen = -1;
   private at: Vec3 = [Infinity, 0, 0];
   private elapsed = 0;
@@ -48,7 +56,13 @@ export class NavDebug extends THREE.Group {
     lines.geometry.setDrawRange(0, points.length / 3);
   }
 
-  update(npcs: Gunners, at: Vec3, dt: number) {
+  update(npcs: Gunners, at: Vec3, dt: number, spiders?: Spiders) {
+    if (spiders) {
+      // (Their maps change only when one is made, but routes every step.)
+      const lines = spiders.mapLines(at, this.reach * 2);
+      this.fill(this.climbs, lines.routes);
+      if ((this.mapped -= dt) <= 0) { this.mapped = 0.5; this.fill(this.faces, lines.links); this.fill(this.folds, lines.folds); }
+    }
     const nav = npcs.nav;
     if (!nav) return;
     const points: number[] = [];

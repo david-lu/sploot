@@ -424,6 +424,21 @@ describe('the spider tank as an enemy', () => {
     expect(s.moving).toBe(false);
   });
 
+  it('goes round the corner of its building by its map to where its gun bears on her down below', () => {
+    // She's on the ground well out past the far side. From the wall it's on the building is in the way, and from
+    // the roof or the far wall she's too far below what its gun can be lowered to: the sides near the far end.
+    const { g, s, tick, spiders } = posted(town(), [-20, 50, 0], [-1, 0, 0], [0, 1, 0]), her = afoot(100, 1.6, 0);
+    s.hostile = true; s.detection = 1; s.lastSeen = { pos: [...her.pos], age: 0 };
+    let routed = false;
+    for (let k = 0; k < 40 && !g.launched; k++) { tick(her, 1); routed ||= s.route?.kind === 'hunt'; }
+    expect(routed).toBe(true);
+    expect(s.crossed).toBeGreaterThanOrEqual(1);
+    expect(Math.abs(s.up[2])).toBeCloseTo(1, 6);
+    expect(s.centre[0]).toBeGreaterThan(5);
+    expect(g.launched).toBeGreaterThan(0);
+    expect([...spiders.maps.values()][0].live!.size).toBeGreaterThan(100);
+  });
+
   it('climbs to where its gun will bear when she is straight out from the wall it is on', () => {
     const { g, s, tick } = posted(town(), [0, 50, 20], [0, 0, 1], [1, 0, 0]), her = hover(0, 66, 80);
     tick(her, 14);
