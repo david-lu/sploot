@@ -274,16 +274,22 @@ fn nearby(metres: f32) -> f32 {
   return 1.-smoothstep(f.transition.x, max(f.transition.y, f.transition.x+.01), metres);
 }
 // Paint changes with distance. Up close the whole surface carries soft,
-// blended strokes and the colour boundaries stay clean. Farther away the
-// marks gather at colour boundaries and the bank fades into the sky.
+// blended strokes. Farther away the bank softens and fades into the sky.
 fn farPaint(metres: f32) -> f32 {
   return smoothstep(200.,1100.,metres);
+}
+// The marks at colour boundaries and silhouettes break up each lobe's
+// round shading and outline. A puff is a few hundred metres across, so
+// the deck below is mostly 300 to 700 m away. Bring the marks in by then.
+// Only a cloud you could almost touch keeps clean boundaries.
+fn boundaryPaint(metres: f32) -> f32 {
+  return smoothstep(40.,400.,metres);
 }
 // Brush strokes leave the silhouette at every distance. A nearby cloud
 // keeps them, with a lighter touch and on fewer stretches of the rim.
 const NEAR_EDGES = .45;
 fn edgePaint(metres: f32) -> f32 {
-  return mix(NEAR_EDGES,1.,farPaint(metres));
+  return mix(NEAR_EDGES,1.,boundaryPaint(metres));
 }
 // A distant bank is small on the page, so the same brush covers more of
 // it. Lengthen the strokes that leave its silhouette to match.
@@ -862,7 +868,7 @@ fn strokePressure(v: PuffVertex, n: vec3f, dist: f32, foot: f32, deck: f32, sun:
   }
   drag = mix(drag,bandDrag,custom)+bouncePressure;
   drag += 4.*f.material.x*sheenDabs*sheen*(1.-sheen);
-  drag *= farPaint(dist);
+  drag *= boundaryPaint(dist);
   let pressure = clamp(drag*1.65*f.pigment.x,-1.,1.);
   return mix(neutral,vec4f((128.+127.*pressure)/255.,pigment,moisture,breadth),quality);
 }
@@ -891,7 +897,7 @@ fn cachedMarks(p: vec3f, dist: f32, signal: vec4f, softness: f32) -> vec4f {
   let broad = textureSampleLevel(detail,repeatLinear,p/(265.*f.pigment.y),0);
   let band = (signal.x*255.-128.)/127.;
   let drag = (broad.r-.5)*signal.z*4.+drops*stain*signal.w+band;
-  let pressure = clamp(drag*1.65*f.pigment.x*farPaint(dist),-1.,1.);
+  let pressure = clamp(drag*1.65*f.pigment.x*boundaryPaint(dist),-1.,1.);
   return vec4f((128.+127.*pressure)/255.,pigment,moisture,breadth);
 }
 

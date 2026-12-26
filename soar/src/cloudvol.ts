@@ -1388,15 +1388,21 @@ const NEAR_DETAIL_GLSL = /* glsl */ `
     return 1.0 - smoothstep(nearDetailRange.x, nearDetailRange.y, metres);
   }
   // Paint changes with distance. Up close the whole surface carries soft,
-  // blended strokes and the colour boundaries stay clean. Farther away the
-  // marks gather at colour boundaries and the bank fades into the sky.
+  // blended strokes. Farther away the bank softens and fades into the sky.
   float farPaint(float metres) {
     return smoothstep(200.0, 1100.0, metres);
+  }
+  // The marks at colour boundaries and silhouettes break up each lobe's
+  // round shading and outline. A puff is a few hundred metres across, so
+  // the deck below is mostly 300 to 700 m away. Bring the marks in by then.
+  // Only a cloud you could almost touch keeps clean boundaries.
+  float boundaryPaint(float metres) {
+    return smoothstep(40.0, 400.0, metres);
   }
   // Brush strokes leave the silhouette at every distance. A nearby cloud
   // keeps them, with a lighter touch and on fewer stretches of the rim.
   float edgePaint(float metres) {
-    return mix(${NEAR_EDGES}, 1.0, farPaint(metres));
+    return mix(${NEAR_EDGES}, 1.0, boundaryPaint(metres));
   }
   // A distant bank is small on the page, so the same brush covers more of
   // it. Lengthen the strokes that leave its silhouette to match.
@@ -2150,8 +2156,8 @@ const BALL_FRAG = /* glsl */ `
     }
     drag = mix(drag, pressure, custom) + bouncePressure;
     drag += 4.0 * brushwork * sheenDabs * sheen * (1.0 - sheen);
-    // Keep the boundary marks for distant banks.
-    drag *= farPaint(fragD);
+    // Keep the boundary marks off a cloud you could almost touch.
+    drag *= boundaryPaint(fragD);
     // Byte 128 is neutral. Only the later colour-boundary test admits drag.
     outDrag = vec4((128.0 + 127.0 * clamp(drag * (1.65 * textureStrength), -1.0, 1.0)) / 255.0,
                    pigmentLoad, moisture, breadth);
@@ -3200,7 +3206,7 @@ const COMPOSITE_GLSL = /* glsl */ `
     float footprint = 2.0 * ccProjInv[1][1] * metres / cloudSize.y;
     float minimum = 6.5 * (1.0 - smoothstep(2200.0, 3600.0, metres));
     float radius = min(0.045 * cloudSize.y, max(minimum, 6.0 * textureScale / max(footprint, 0.001))) * colourReach(data);
-    float opacity = colourStrokeOpacity * smoothstep(2.0, 7.0, radius) * farPaint(metres);
+    float opacity = colourStrokeOpacity * smoothstep(2.0, 7.0, radius) * boundaryPaint(metres);
     if (opacity <= 0.0) return colour;
 
     // Measure the original tones. A dab from the fold wash must never

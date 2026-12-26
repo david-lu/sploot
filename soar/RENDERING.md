@@ -474,17 +474,22 @@ well as triangle counts before replacing the game asset.
    Direct sun keeps both the lobe and its crease. This is one rule for
    every surface. Do not add a separate case for the underside.
 
-   Paint changes with distance. Within 200 m the boundary marks are off,
-   and by 1,100 m they reach full strength. The surface of a nearby puff
-   carries two crossing coats of soft strokes from the wash volume instead.
+   Paint changes with distance. Within 40 m the boundary marks are off,
+   and by 400 m they reach full strength. A puff is a few hundred metres
+   across, so the deck seen from above is mostly 300 to 700 m away.
+   Without marks there, the smooth shading between light and shade makes
+   every lobe read as a balloon. The surface of a nearby puff also
+   carries two crossing coats of soft strokes from the wash volume. They
+   fade between 200 and 1,100 m.
    Each stroke shifts hue, saturation, warmth and value together by a few
    percent and multiplies the paint, so a shadow stays below the light
    beside it. A stroke can dull the paint more than it can enrich it.
    Filter the strokes by the pixel footprint so they fade as the bank
    recedes.
 
-   The silhouette wash runs at every distance. Within 200 m it has 45% of
-   its strength and frays fewer stretches of the rim. A distant silhouette
+   The silhouette wash runs at every distance. Within 40 m it has 45% of
+   its strength and frays fewer stretches of the rim. It reaches full
+   strength with the boundary marks, by 400 m. A distant silhouette
    takes a longer stroke, because the same brush covers more of a bank
    that is small on the page. The softest stretch of a rim reaches twice
    the bleed width up close and eight times at a distance. The crispest

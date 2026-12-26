@@ -654,7 +654,7 @@ fn brushColour(uv: vec2f, colour: vec3f, base: Paint, depths: texture_2d<f32>) -
   let footprint = metres/f.eye.w;
   let minimum = 6.5*(1.-smoothstep(2200.,3600.,metres));
   let radius = min(.045*f.screen.y,max(minimum,6.*f.pigment.y/max(footprint,.001)))*colourReach(base.data);
-  var opacity = f.colourStroke.y*smoothstep(2.,7.,radius)*farPaint(metres);
+  var opacity = f.colourStroke.y*smoothstep(2.,7.,radius)*boundaryPaint(metres);
   if opacity<=0. || strength<=0. { return colour; }
   var axis = vec2f(cos(.47),sin(.47));
   var gradient = vec2f(0);
