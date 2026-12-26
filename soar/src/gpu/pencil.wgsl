@@ -89,15 +89,24 @@ fn lineUV(t: vec2f) -> vec2f {
   return out;
 }
 
+fn scenePoint(p: vec2f, depth: f32) -> vec3f {
+  let q = (p-.5*f.screen.xy)*vec2f(1,-1)/f.eye.w;
+  return f.eye.xyz+(f.world*vec4f(q,-1,0)).xyz*depth;
+}
 // A sloping face can lie closer than its own ridge. Compare the actual
-// depth texel to both adjacent planes before rejecting the stroke.
-fn clearAt(v: Pencil, xy: vec2f, first: vec3f) -> f32 {
+// depth texel to both adjacent planes before rejecting the stroke. So can
+// a surface that runs into the edge from outside, as the ground does at the
+// foot of a wall: continue it from the next texel out, away from the spine.
+fn clearAt(v: Pencil, xy: vec2f, out: vec2f, first: vec3f) -> f32 {
   let p = floor(xy)+.5;
   let depth = sceneDepth(p);
   if depth>=1./v.clip.w-.0005 { return 1.; }
-  let q = (p-.5*f.screen.xy)*vec2f(1,-1)/f.eye.w;
-  let delta = f.eye.xyz+(f.world*vec4f(q,-1,0)).xyz*depth-v.p;
-  let gap = min(abs(dot(first,delta)),abs(dot(v.second,delta)));
+  let point = scenePoint(p,depth);
+  let delta = point-v.p;
+  let next = floor(p+out)+.5;
+  let run = point-scenePoint(next,sceneDepth(next));
+  let reach = length(cross(delta,run))/max(length(run),1e-6);
+  let gap = min(min(abs(dot(first,delta)),abs(dot(v.second,delta))),reach);
   let pixel = depth/f.eye.w;
   return 1.-smoothstep(.45*pixel+.0005,.85*pixel+.001,gap);
 }
@@ -111,8 +120,8 @@ fn spineVisibility(v: Pencil) -> f32 {
     if visible<.01 { return 0.; }
   }
   let first = reflect(-v.second,v.normal);
-  let clear = min(clearAt(v,spine-.5*v.side,first),clearAt(v,spine+.5*v.side,first));
-  return visible*min(clear,clearAt(v,v.clip.xy,first));
+  let clear = min(clearAt(v,spine-.5*v.side,-v.side,first),clearAt(v,spine+.5*v.side,v.side,first));
+  return visible*min(clear,clearAt(v,v.clip.xy,select(-v.side,v.side,v.screen.x>0.),first));
 }
 fn seen(v: Pencil, d: f32) -> f32 {
   let visible = spineVisibility(v);

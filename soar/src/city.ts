@@ -1132,18 +1132,26 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
           flat varying vec3 vSurface;
         #endif
         varying vec2 vSide;
+        vec3 scenePoint(vec2 uv, float depth) {
+          vec3 ray = (uProjInv * vec4(uv * 2.0 - 1.0, 0.0, 1.0)).xyz;
+          return isOrthographic ? vec3(ray.xy, -depth) : ray * (-depth / ray.z);
+        }
         // Closer plaster may be one of the edge's own sloping faces.
         // Compare with the actual planes, allowing for the resolved MSAA
-        // sample's offset within the texel.
-        float clearAt(vec2 px, vec3 first, vec3 second) {
+        // sample's offset within the texel. So can a surface that runs into
+        // the edge from outside, as the ground does at the foot of a wall:
+        // continue it from the next texel out, away from the spine.
+        float clearAt(vec2 px, vec2 away, vec3 first, vec3 second) {
           vec2 uv = (floor(px) + 0.5) / uRes;
           float depth = sceneViewDepth(uv);
           if (depth >= vViewPosition.z - 0.0005) return 1.0;
-          vec3 ray = (uProjInv * vec4(uv * 2.0 - 1.0, 0.0, 1.0)).xyz;
-          vec3 point = isOrthographic ? vec3(ray.xy, -depth) : ray * (-depth / ray.z);
+          vec3 point = scenePoint(uv, depth);
           float pixel = 2.0 * uProjInv[1][1] * (isOrthographic ? 1.0 : depth) / uRes.y;
           vec3 delta = point + vViewPosition;
-          float gap = min(abs(dot(first, delta)), abs(dot(second, delta)));
+          vec2 next = (floor(floor(px) + 0.5 + away) + 0.5) / uRes;
+          vec3 run = point - scenePoint(next, sceneViewDepth(next));
+          float reach = length(cross(delta, run)) / max(length(run), 1e-6);
+          float gap = min(min(abs(dot(first, delta)), abs(dot(second, delta))), reach);
           return 1.0 - smoothstep(0.45 * pixel + 0.0005, 0.85 * pixel + 0.001, gap);
         }
         float seen() {
@@ -1173,9 +1181,9 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
           // actual stroke pixel. A narrow lip can cover only one side.
           vec3 first = reflect(-vEdgeFace.xyz, normalize(vNormal));
           vec2 halfPixel = 0.5 * vSide;
-          float spineClear = min(clearAt(spine - halfPixel, first, vEdgeFace.xyz),
-                                 clearAt(spine + halfPixel, first, vEdgeFace.xyz));
-          return ink * min(spineClear, clearAt(gl_FragCoord.xy, first, vEdgeFace.xyz));
+          float spineClear = min(clearAt(spine - halfPixel, -vSide, first, vEdgeFace.xyz),
+                                 clearAt(spine + halfPixel, vSide, first, vEdgeFace.xyz));
+          return ink * min(spineClear, clearAt(gl_FragCoord.xy, s.x > 0.0 ? vSide : -vSide, first, vEdgeFace.xyz));
         }
         varying float vFade;
         flat varying float vSeed;
