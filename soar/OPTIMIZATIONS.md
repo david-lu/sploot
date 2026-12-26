@@ -1,0 +1,92 @@
+# Optimizations in Soar
+
+Each optimization below can be switched off on its own, so a slowdown or a
+visual change can be traced to one of them. The off position runs the code
+as it was before the optimization.
+
+Switching them:
+
+- **Panel:** Debug → Optimizations, one toggle each. The choice persists in
+  `localStorage['soar.optimizations']`.
+- **URL:** `?opt=cloudNoiseCache:0,mossTable:1` overrides the saved choice
+  for that page load.
+- **Console:** `soar.optimizations.set('cloudNoiseCache', false)`. `list()`
+  returns every switch and its state.
+
+The registry is in [src/optimizations.ts](src/optimizations.ts). A switch
+marked `shader: true` there becomes a WGSL override constant, so changing it
+builds new pipelines.
+
+## Switches
+
+The figures below were measured on an Apple M5 Pro. The machine was shared
+with other work, and its speed varied by 2 to 4 times between page loads. So
+every comparison here alternates the switch inside one page, and each one
+includes a pixel diff taken at a frozen time.
+
+**With every switch on, compared to every switch off, flying at 1920×1080
+on Medium:**
+
+| | Off | On |
+|---|---|---|
+| GPU frame, p50 | 92 ms | 23 ms |
+| World pass | 68 ms | 2.5 ms |
+| Cloud repaint | 20.5 ms | 14 ms |
+
+The same flight path, drawn with every switch on and with every switch off,
+shows the same frame-to-frame changes at every 16 px tile. So no switch adds
+a pop or a flicker in motion.
+
+| Switch | What it does | Gain | Picture |
+|---|---|---|---|
+| `mossTable` | Reads the three moss projections from a constant table. The WGSL `switch` that returned a matrix made the whole wall shader 3 to 4 times slower on Apple GPUs, whether a wall had moss or not. | World pass 35–49% faster at every view tested. Spawn went from 17 to 8.6 ms at 960×540. | Identical |
+| `shaderClasses` | Compiles mesh shading once per material class (wall, figure, plant, plain), so each pipeline keeps only its own branch. Whales, and materials that fall in more than one class, keep the general shader. The class pipelines compile in the background, and the general pipeline draws until each is ready. | World pass 12–33% faster at 1080p, on top of `mossTable`. Before the moss fix it was 23–49%. | Identical. Below 1% of pixels differ, none by more than 12 of 255 levels. |
+| `lightFieldFrozen` | Bounce-light tree: keeps the boxes and inverse transforms of buildings, which never move, and recomputes only the streamed props. | With the throttle below: flight CPU p95 21 → 18 ms, worst frame 32 → 24 ms. | Identical |
+| `lightFieldThrottle` | Rebuilds the bounce-light tree at most 4 times a second while props stream in. Before, it rebuilt up to 29 times in 240 frames, at about 12 ms each. | Counted in the row above. | Bounce light from props that just streamed in can arrive up to 250 ms later. No difference was seen in motion. |
+| `directReads` | When animated meshes are repacked, copies plain attributes straight from their arrays instead of calling an accessor per value. | Geometry repack median 1.9 → 1.7 ms a frame under load. | Identical |
+| `cloudIndexOrder` | Draws each cloud puff mesh's triangles in vertex-cache order ([engine/vertexCache.ts](engine/vertexCache.ts)). They are the same triangles with the same winding. The cache simulation goes from 0.8–0.9 to about 0.63 shaded vertices per triangle. | Cloud repaint 7–11% faster | Identical (0.001% of pixels) |
+| `cloudNoiseCache` | Keeps the two noise samples that shape each listed puff in slots, the way WebGL's `PuffNoise` already did. WebGPU used to sample the noise volume for every tap of every vertex, which is up to 14 taps on a curved puff, on every repaint. New slots are filled by a small compute pass, about 0.1 ms. | Cloud repaint 21–31% faster at a held view. Flight GPU p50 10–12% lower. | Identical |
+
+Two changes are always on, because they only change when work happens:
+
+- Class pipelines compile with `createRenderPipelineAsync`.
+- Each cloud pipeline variant is built the first time it is drawn, not at
+  startup.
+
+## Candidates not done yet
+
+The estimates are for 1080p flight on Medium, where the GPU sets the frame
+rate. The cloud repaint takes about 11–14 ms, the cloud composite about
+5.5 ms and everything else about 5 ms. CPU is about 5 ms a frame on an
+unloaded machine.
+
+| Candidate | Estimate | Risk |
+|---|---|---|
+| **Skip cloud compositing in tiles with no cloud.** Build a small max-filtered cloud mask, then return early from `compose` where no cloud lies within the brush reach. The composite shader is about 55% of the 5.5 ms pass, and its edge painting alone is 2–3.5 ms. | 1–2 ms | Low if the mask is conservative. Check the pixel diff. |
+| **One lighting value per puff for the two coarsest meshes**, puffs 2.5–25 px across. They hold about half of all cloud vertices, and per-vertex lighting is about 40% of the cloud repaint. | 2–3 ms | Changes the look of distant clouds, so it needs an art review. |
+| **Reuse the cloud repaint for small camera moves**, by reprojecting it. | Up to the whole repaint | High. Clouds could swim or lag behind the city. |
+| **Cloud repaint at 2× instead of 4× MSAA while moving** | 2–4 ms | Visible: rims go rougher. Better offered as a quality setting. |
+| **Cache the shadow cascade traversal**, and skip the soldier cascades when no soldier is near. The cascade 0 collect is 2.2 ms a call, and the soldier cascades are 0.2–0.5 ms each every frame. | 1–2 ms CPU under load | Low |
+| **Cache each draw's pipeline key** in `SceneDraw.draw`, which builds strings per item every frame. | 0.5–1 ms CPU | Low |
+| **Repack only the changed range** of the city's instance streams. There are 22 repacks a frame, 1.3 ms. | ~1 ms CPU | Low |
+| **Skin the cape on the GPU** instead of repacking its vertices every frame. | ~1.2 ms CPU | Medium |
+| **Stage texture uploads before they are needed.** `copyExternalImageToTexture` runs mid-flight. | Removes hitches | It may also be a source of pop-in, which needs checking. |
+| **Make `placeBalls` incremental**, re-sorting banks only when the camera moves far. It is about 10% of active CPU time. | ~0.5 ms CPU | Low |
+
+Tried, with no gain:
+
+- discarding cloud fragments with zero coverage;
+- skipping lighting on cloud vertices that face away from the camera;
+- in the wall shader: loop unrolling, passing structs by value, explicit
+  sampling and shelter reads.
+
+## How to measure
+
+- Compare inside one page, switching back and forth. Absolute times on a
+  shared machine are not comparable across page loads.
+- Use GPU timestamp queries per pass. Apple overlaps passes, so count each
+  pass's end time past the previous end.
+- Take each pixel diff at a frozen time (`soar.timeScale = 0`), and compare
+  it with two runs of the same setting.
+- For pop-in, fly a scripted path. Compare the worst 16 px tile change frame
+  to frame, with the switch on and with it off.
