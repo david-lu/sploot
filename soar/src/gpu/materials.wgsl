@@ -47,18 +47,36 @@ fn stipple(scale: f32, along: vec2f, dx: vec2f, dy: vec2f) -> vec2f {
        + weight.y*dabSample(cell+vec2f(1,0),uv,dx*scale,dy*scale)
        + weight.z*dabSample(cell+vec2f(0,1),uv,dx*scale,dy*scale);
 }
-fn roofPaint(v: Surface) -> vec4f {
-  let face = abs(cross(dpdx(v.p),dpdy(v.p)));
-  var u = vec3f(1,1,-1);
-  var w = vec3f(.57,-.22,1);
-  if face.y<max(face.x,face.z) {
-    u = select(vec3f(1.25,0,0),vec3f(0,0,1.25),face.x>face.z);
-    w = vec3f(0,1.25,0);
+fn dabMarks(along: vec2f, dx: vec2f, dy: vec2f, far: f32) -> vec2f {
+  var marks = vec2f(0);
+  if far<1. { marks = stipple(.38,along,dx,dy); }
+  if far>0. { marks = mix(marks,stipple(.043,along,dx,dy),far); }
+  return marks;
+}
+// The bed's coordinates on walls facing x, on roofs and on walls facing z
+// (MOSS_U and MOSS_V in moss.ts): p*mossAxes(i) is the position in the bed.
+fn mossAxes(i: i32) -> mat2x3f {
+  switch i {
+    case 0: { return mat2x3f(0,0,1.25,0,1.25,0); }
+    case 1: { return mat2x3f(1,1,-1,.57,-.22,1); }
+    default: { return mat2x3f(1.25,0,0,0,1.25,0); }
   }
-  let along = vec2f(dot(v.p,u),dot(v.p,w));
-  let dx = dpdx(along);
-  let dy = dpdy(along);
-  let foot = sqrt(.5*(dot(dx,dx)+dot(dy,dy)));
+}
+fn roofPaint(v: Surface) -> vec4f {
+  // Blend the projections as moss.ts does, so a 45-degree face doesn't
+  // flicker between them with the noise in its derivatives.
+  let sx = dpdx(v.p);
+  let sy = dpdy(v.p);
+  var face = abs(cross(sx,sy));
+  face = pow(face/max(max(face.x,face.y),max(face.z,1e-30)),vec3f(8));
+  var mossWeight = face*step(vec3f(.02),face);
+  mossWeight /= mossWeight.x+mossWeight.y+mossWeight.z;
+  var foot = 0.;
+  for (var i = 0; i < 3; i++) {
+    let dx = sx*mossAxes(i);
+    let dy = sy*mossAxes(i);
+    foot += mossWeight[i]*sqrt(.5*(dot(dx,dx)+dot(dy,dy)));
+  }
   let patchUV = washCoords(v.p,v.projection.xy,v.volume.y);
   let px = dpdx(patchUV);
   let py = dpdy(patchUV);
@@ -80,8 +98,13 @@ fn roofPaint(v: Surface) -> vec4f {
   let paint = f.material.x*(1.-smoothstep(.22,.62,foot));
   if paint>0. && cover>0. {
     var marks = vec2f(0);
-    if far<1. { marks = stipple(.38,along,dx,dy); }
-    if far>0. { marks = mix(marks,stipple(.043,along,dx,dy),far); }
+    for (var i = 0; i < 3; i++) {
+      if mossWeight[i]>0. {
+        let axes = mossAxes(i);
+        marks += mossWeight[i]*dabMarks(v.p*axes,sx*axes,sy*axes,far);
+      }
+    }
+    marks /= length(mossWeight);
     let edge = 1.-smoothstep(.055,.23,abs(value-.06));
     let rim = 4.*cover*(1.-cover);
     dab = paint*marks.x*mix(.26,1.,max(rim,edge))*(1.+.6*far);

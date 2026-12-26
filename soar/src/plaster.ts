@@ -332,12 +332,15 @@ const CONCRETE_PAINT = /* glsl */ `
             if (relief > 0.) {
               // Fine nap at the scale of the dabs, independent of the wash.
               const float napScale = 0.68;
-              vec3 q = vec3(along * napScale, 0.5);
-              vec3 du = vec3(dx * napScale, 0.), dv = vec3(dy * napScale, 0.);
               vec3 stepU = vec3(0.6 / ${WASH_SIZE}.0, 0., 0.), stepV = stepU.yxz;
-              float u = textureGrad(washField, q - stepU, du, dv).r - textureGrad(washField, q + stepU, du, dv).r;
-              float v = textureGrad(washField, q - stepV, du, dv).r - textureGrad(washField, q + stepV, du, dv).r;
-              mossTilt = relief * 0.065 * (u * mossU + v * mossV);
+              for (int i = 0; i < 3; i++) if (mossWeight[i] > 0.) {
+                vec3 q = vec3(mossAlong(i, p) * napScale, 0.5);
+                vec3 du = vec3(mossAlong(i, pX) * napScale, 0.), dv = vec3(mossAlong(i, pY) * napScale, 0.);
+                float u = textureGrad(washField, q - stepU, du, dv).r - textureGrad(washField, q + stepU, du, dv).r;
+                float v = textureGrad(washField, q - stepV, du, dv).r - textureGrad(washField, q + stepV, du, dv).r;
+                mossTilt += mossWeight[i] * (u * MOSS_U[i] + v * MOSS_V[i]);
+              }
+              mossTilt *= relief * 0.065;
             }
           #endif
           diffuseColor.rgb = mix(diffuseColor.rgb, moss, cover);

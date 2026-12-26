@@ -38,6 +38,15 @@ export const MOSS_PALETTE = /* glsl */ `
 export const MOSS_DABS = /* glsl */ `
   uniform sampler2D mossDabs;
 
+  // The bed's coordinates on walls facing x, on roofs and on walls facing z.
+  // On the sides, use the horizontal run and height in world metres.
+  // Match the roof's area per dab (1.25 squared is about 1.57).
+  const vec3 MOSS_U[3] = vec3[3](vec3(0., 0., 1.25), vec3(1., 1., -1.), vec3(1.25, 0., 0.));
+  const vec3 MOSS_V[3] = vec3[3](vec3(0., 1.25, 0.), vec3(0.57, -0.22, 1.), vec3(0., 1.25, 0.));
+  vec2 mossAlong(int i, vec3 p) {
+    return vec2(dot(p, MOSS_U[i]), dot(p, MOSS_V[i]));
+  }
+
   // Pick an offset and brush direction at each fixed point in the bed.
   // Rotate the gradients as well so the dabs stay sharp at grazing angles.
   vec2 dabSample(vec2 cell, vec2 uv, vec2 dx, vec2 dy) {
@@ -66,6 +75,14 @@ export const MOSS_DABS = /* glsl */ `
     return weights.x * dabSample(corner, uv, dx, dy)
          + weights.y * dabSample(cell + vec2(1., 0.), uv, dx, dy)
          + weights.z * dabSample(cell + vec2(0., 1.), uv, dx, dy);
+  }
+
+  // Cross-fade two fixed scales so the paint stays anchored in flight.
+  vec2 dabMarks(vec2 along, vec2 dx, vec2 dy, float farPaint) {
+    vec2 marks = vec2(0.);
+    if (farPaint < 1.) marks = stipple(0.38, along, dx, dy);
+    if (farPaint > 0.) marks = mix(marks, stipple(0.043, along, dx, dy), farPaint);
+    return marks;
   }
 `;
 
@@ -138,22 +155,26 @@ export function mossDabs() {
 export const MOSS_COORDS = /* glsl */ `
 // Take derivatives before skipping the unplanted parts of the city.
 vec3 p = vConcrete.xyz;
-vec3 mossU = vec3(1., 1., -1.), mossV = vec3(0.57, -0.22, 1.);
-// On the sides, use the horizontal run and height in world metres.
-// Match the roof's area per dab (1.25 squared is about 1.57).
+vec3 pX = dFdx(p), pY = dFdy(p);
 #ifdef CITY_EDGE
   vec3 face = abs(normal * mat3(viewMatrix));
 #else
-  vec3 face = abs(cross(dFdx(p), dFdy(p)));
+  vec3 face = abs(cross(pX, pY));
 #endif
-if (face.y < max(face.x, face.z)) {
-  mossU = face.x > face.z ? vec3(0., 0., 1.25) : vec3(1.25, 0., 0.);
-  mossV = vec3(0., 1.25, 0.);
-}
-vec2 along = vec2(dot(p, mossU), dot(p, mossV));
-vec2 dx = dFdx(along), dy = dFdy(along);
+// Weight the wall and roof projections by how squarely the surface faces
+// each way. Choosing one would flicker on a face near the tie, such as a
+// 45-degree batter or chamfer, where noise in the derivatives decides
+// every 2x2 block of pixels. Skip a projection too faint to see.
+face /= max(max(face.x, face.y), max(face.z, 1e-30));
+vec3 mossWeight = pow(face, vec3(8.));
+mossWeight *= step(0.02, mossWeight);
+mossWeight /= mossWeight.x + mossWeight.y + mossWeight.z;
 // Width of a pixel on this surface, including zoom and foreshortening.
-float footprint = sqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
+float footprint = 0.;
+for (int i = 0; i < 3; i++) {
+  vec2 dx = mossAlong(i, pX), dy = mossAlong(i, pY);
+  footprint += mossWeight[i] * sqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
+}
 // The roof gives even small gardens a few changes of colour. World
 // position breaks up long stretches and varies repeated building models.
 vec3 patchUV = washCoords(p, vFacade, vShelter.y);
@@ -185,10 +206,11 @@ float value = cushionValue(drift.r, roof.r);
 float dab = 0.;
 float paint = brushwork * (1. - smoothstep(0.22, 0.62, footprint));
 if (paint > 0.) {
-  // Cross-fade two fixed scales so the paint stays anchored in flight.
+  // Unit-length weights keep the dabs as strong where projections overlap.
   vec2 marks = vec2(0.);
-  if (farPaint < 1.) marks = stipple(0.38, along, dx, dy);
-  if (farPaint > 0.) marks = mix(marks, stipple(0.043, along, dx, dy), farPaint);
+  for (int i = 0; i < 3; i++) if (mossWeight[i] > 0.)
+    marks += mossWeight[i] * dabMarks(mossAlong(i, p), mossAlong(i, pX), mossAlong(i, pY), farPaint);
+  marks /= length(mossWeight);
   // Follow the transition between greens and the edge of the moss.
   // Leave the interiors of broad light and dark shapes nearly untouched.
   float transition = 1. - smoothstep(0.055, 0.23, abs(value - 0.06));
