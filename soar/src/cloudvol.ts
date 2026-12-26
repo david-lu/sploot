@@ -485,7 +485,7 @@ export class CloudsEffect extends Effect {
   private ballRT: THREE.WebGLRenderTarget | null = null;
   private readonly ballScene = new THREE.Scene();
   private readonly ballMat: THREE.RawShaderMaterial;
-  private readonly noise: PuffNoise;
+  readonly noise: PuffNoise;
   private readonly ballDepth: THREE.RawShaderMaterial;
   private readonly ballFixMat: THREE.RawShaderMaterial;
   private readonly ballLods: { geo: THREE.InstancedBufferGeometry; ids: THREE.InstancedBufferAttribute; mesh: THREE.Mesh }[] = [];

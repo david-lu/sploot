@@ -3,7 +3,8 @@ import { uploadPrefix } from './uploads';
 
 // Each puff owns a 16-texel-wide rectangle. Successive groups of 16
 // vertices occupy successive rows. Cache misses use the original samplers.
-const WIDTH = 2048, COLUMNS = WIDTH / 16;
+export const NOISE_WIDTH = 2048;
+const WIDTH = NOISE_WIDTH, COLUMNS = WIDTH / 16;
 // Leave headroom over a moving 720p view and cap the RG32F atlas at
 // 2048 x 2048 (32 MiB). Larger views can always sample the volume directly.
 const CAPACITY = [57344, 24576, 3584, 512, 128, 1024, 384, 128];
@@ -41,6 +42,8 @@ export class PuffNoise {
   private readonly dirty: THREE.InstancedBufferAttribute;
   private readonly levels: NoiseSlots[];
   private renderer?: THREE.WebGLRenderer;
+  /** Rows in the atlas, each NOISE_WIDTH pairs wide. */
+  readonly height: number;
 
   constructor(lods: { geo: THREE.InstancedBufferGeometry }[], balls: THREE.DataTexture, ballCount: number,
     perRow: number, detail: THREE.Data3DTexture, private invalidate: () => void) {
@@ -52,6 +55,7 @@ export class PuffNoise {
       capacity += count;
       return slots;
     });
+    this.height = Math.max(1, height);
     this.target = new THREE.WebGLRenderTarget(WIDTH, Math.max(1, height), {
       format: THREE.RGFormat, type: THREE.FloatType, depthBuffer: false,
       minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
@@ -134,11 +138,22 @@ export class PuffNoise {
     }
   }
 
+  /**
+   * Give the puffs now listed their slots and each puff's `iNoise` offset. Returns how many new slots need filling:
+   * `tiles` holds each one's column, row, row count and ball, four floats apiece.
+   */
+  collect() {
+    let count = 0;
+    for (const level of this.levels) count = level.collect(this.dirty, count);
+    return count;
+  }
+
+  get tiles() { return this.dirty.array as Float32Array; }
+
   // Called with autoClear off. The next cloud draw binds its own target.
   update(renderer: THREE.WebGLRenderer, camera: THREE.Camera) {
     if (!this.texture.value) return;
-    let count = 0;
-    for (const level of this.levels) count = level.collect(this.dirty, count);
+    const count = this.collect();
     if (!count) return;
     this.mesh.geometry.instanceCount = count;
     uploadPrefix(this.dirty, count * 4);

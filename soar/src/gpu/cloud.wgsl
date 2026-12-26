@@ -304,11 +304,21 @@ const SOFT_REACH = 2.;
 fn brushReach(metres: f32) -> f32 {
   return SOFT_REACH*(1.+FAR_BRUSH*farPaint(metres));
 }
-fn surface(b: Ball, dir: vec3f, scale: vec3f, r: f32) -> vec3f {
+// The two noise samples at a puff direction depend only on the ball. The
+// listed puffs keep them in slots (puffNoise.ts), filled by fillPuffNoise.
+@group(1) @binding(2) var<storage, read> cachedNoise: array<vec2f>;
+override noiseCache: bool = false;
+var<private> noiseSlot: f32 = -1.;
+fn puffNoise(point: vec3f, r: f32, seed: f32, index: u32) -> vec2f {
+  if noiseCache && noiseSlot>=0. { return cachedNoise[u32(noiseSlot)+index%16u+index/16u*2048u]; }
+  let uv = point/(r*1.5+30.)+seed*7.3;
+  let fine = point/(r*.45+14.)+seed*3.1;
+  return vec2f(textureSampleLevel(detail,repeatLinear,uv,0).r,textureSampleLevel(detail,repeatLinear,fine,0).r);
+}
+fn surface(b: Ball, dir: vec3f, scale: vec3f, r: f32, index: u32) -> vec3f {
   let offset = dir*b.radii.xyz;
   let point = b.centre.xyz+offset;
-  let uv = point/(r*1.5+30.)+b.centre.w*7.3;
-  let fine = point/(r*.45+14.)+b.centre.w*3.1;
+  let noise = puffNoise(point,r,b.centre.w,index);
   // Match the silhouette filter in BALL_VERT, before the mesh blend.
   let eye = (f.eye.xyz-b.centre.xyz)/b.radii.xyz-dir*scale.x;
   let invRange = inverseSqrt(max(dot(eye,eye),1e-6));
@@ -318,8 +328,7 @@ fn surface(b: Ball, dir: vec3f, scale: vec3f, r: f32) -> vec3f {
   let rim = 1.-smoothstep(.04*band,band,.5*radius*view*view);
   let roundness = rim*(1.-b.radii.w*(1.-smoothstep(90.,240.,radius)));
   let gain = mix(vec2f(1),vec2f(f.puffMin.w,f.puffMax.w),roundness);
-  let roll = gain.x*scale.y*(textureSampleLevel(detail,repeatLinear,uv,0).r-.55)
-           + gain.y*scale.z*(textureSampleLevel(detail,repeatLinear,fine,0).r-.55);
+  let roll = gain.x*scale.y*(noise.x-.55) + gain.y*scale.z*(noise.y-.55);
   return b.centre.xyz + offset * (scale.x+roll);
 }
 // Subdivide after displacement, using the same samples and weights as WebGL.
@@ -332,7 +341,7 @@ fn curvedPuff(b: Ball, first: vec4f, last: vec4f, scale: vec3f, r: f32) -> PuffP
     if tap==0u { break; }
     let dir = puffDirections[tap/256u].xyz;
     let weight = f32(tap%256u)/128.;
-    let p = surface(b,dir,scale,r);
+    let p = surface(b,dir,scale,r,tap/256u);
     point.p += p*weight;
     point.n += normalize(dir/b.radii.xyz)*weight;
     point.facing += dot(dir,normalize((f.eye.xyz-p)/b.radii.xyz))*weight;
@@ -340,7 +349,9 @@ fn curvedPuff(b: Ball, first: vec4f, last: vec4f, scale: vec3f, r: f32) -> PuffP
   return point;
 }
 @vertex fn cloudVertex(@location(0) dir: vec3f, @location(1) a: vec4f, @location(2) e: vec4f,
-                       @location(3) coarseA: vec4f, @location(4) coarseB: vec4f, @location(5) id: u32) -> PuffVertex {
+                       @location(3) coarseA: vec4f, @location(4) coarseB: vec4f, @location(5) id: u32,
+                       @location(6) slot: f32, @builtin(vertex_index) vertex: u32) -> PuffVertex {
+  noiseSlot = slot;
   let b = balls[id];
   let r = max(max(b.radii.x,b.radii.y), b.radii.z);
   let dist = distance(b.centre.xyz,f.eye.xyz);
@@ -366,13 +377,14 @@ fn curvedPuff(b: Ball, first: vec4f, last: vec4f, scale: vec3f, r: f32) -> PuffP
       facing = mix(coarse.facing,facing,t);
     }
   } else {
-    p = surface(b,dir,scale,r);
+    p = surface(b,dir,scale,r,vertex);
     n = normalize(dir/b.radii.xyz);
     facing = dot(dir,normalize((f.eye.xyz-p)/b.radii.xyz));
   }
   if a.w>0 && lod*quality<1.65*a.w {
-    let pa = surface(b,a.xyz,scale,r);
-    let pb = surface(b,e.xyz,scale,r);
+    let parents = u32(e.w);
+    let pa = surface(b,a.xyz,scale,r,parents/1024u);
+    let pb = surface(b,e.xyz,scale,r,parents%1024u);
     let na = normalize(a.xyz/b.radii.xyz);
     let nb = normalize(e.xyz/b.radii.xyz);
     let fa = dot(a.xyz,normalize((f.eye.xyz-pa)/b.radii.xyz));

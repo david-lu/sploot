@@ -31,6 +31,10 @@ export const OPTIMIZATIONS = {
     label: 'Cloud triangles in cache order',
     tip: 'Draw each cloud puff mesh\'s triangles in an order that reuses recently lit vertices, so the per-vertex cloud lighting runs fewer times. The same triangles, so the same picture.',
   },
+  cloudNoiseCache: {
+    label: 'Cloud displacement cache',
+    tip: 'Keep the two noise samples that shape each listed cloud puff in slots, as WebGL does, instead of sampling the noise volume for every tap of every vertex each repaint.',
+  },
 } satisfies Record<string, { label: string; tip: string; off?: boolean; shader?: boolean }>;
 
 export type Optimization = keyof typeof OPTIMIZATIONS;

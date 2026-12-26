@@ -1,15 +1,48 @@
+import type * as THREE from 'three';
 import type { FrameTextures } from './frameTextures';
 import type { CloudsEffect } from '../cloudvol';
 import { Textures, volume } from './textures';
 import { bind, buffer, upload } from '../../engine/device';
 import { cacheOrder } from '../../engine/vertexCache';
 import { optimized } from '../optimizations';
+import { NOISE_WIDTH } from '../puffNoise';
+
+const FILL_ROW = 32768;
+// Fill the puff noise slots that puffNoise.ts handed out this frame, with
+// the same two samples cloud.wgsl's puffNoise takes from the volume.
+const FILL_NOISE = /* wgsl */ `
+struct Ball { centre: vec4f, radii: vec4f, form: vec4f, extent: vec4f }
+@group(0) @binding(0) var<storage, read> balls: array<Ball>;
+@group(0) @binding(1) var<storage, read> directions: array<vec4f>;
+@group(0) @binding(2) var detail: texture_3d<f32>;
+@group(0) @binding(3) var repeatLinear: sampler;
+@group(0) @binding(4) var<storage, read> tiles: array<vec4f>;
+@group(0) @binding(5) var<storage, read_write> noise: array<vec2f>;
+@group(0) @binding(6) var<uniform> count: vec4u;
+@compute @workgroup_size(64) fn fillPuffNoise(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lane: u32) {
+  let i = group.x+group.y*${FILL_ROW}u;
+  if i>=count.x { return; }
+  let tile = tiles[i];
+  let b = balls[u32(tile.w)];
+  let r = max(max(b.radii.x,b.radii.y),b.radii.z);
+  let start = u32(tile.y)*${NOISE_WIDTH}u+u32(tile.x);
+  for (var k = lane; k < u32(tile.z)*16u; k += 64u) {
+    let offset = directions[k].xyz*b.radii.xyz;
+    let point = b.centre.xyz+offset;
+    let uv = point/(r*1.5+30.)+b.centre.w*7.3;
+    let fine = point/(r*.45+14.)+b.centre.w*3.1;
+    noise[start+k%16u+k/16u*${NOISE_WIDTH}u] = vec2f(textureSampleLevel(detail,repeatLinear,uv,0).r,textureSampleLevel(detail,repeatLinear,fine,0).r);
+  }
+}`;
 
 interface Lod {
   vertices: GPUBuffer[];
   indices: GPUBuffer;
   /** The same triangles in vertex cache order. */
   ordered: GPUBuffer;
+  /** Each listed puff's first noise slot, or -1 to sample the volume. */
+  slots: GPUBuffer;
+  slotVersion: number;
   ids: GPUBuffer;
   version: number;
 }
@@ -19,7 +52,13 @@ export class Clouds {
   private readonly layers: GPUBindGroupLayout;
   private readonly textures: Textures;
   private readonly contents: GPUBindGroupLayout;
-  private readonly cloud: GPURenderPipeline[];
+  /** By fast lighting, then by whether the puff noise comes from its slots. */
+  private readonly cloud: GPURenderPipeline[][];
+  private readonly noise: GPUBuffer;
+  private readonly tiles: GPUBuffer;
+  private readonly tileCount: GPUBuffer;
+  private readonly fillNoise: GPUComputePipeline;
+  private fillGroup?: GPUBindGroup;
   private readonly resolve: GPURenderPipeline;
   private readonly sky: GPURenderPipeline[][];
   private readonly airPipeline: GPUComputePipeline;
@@ -105,6 +144,7 @@ export class Clouds {
       entries: [
         { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
         { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
         ...[...paper, image(8, '3d')].map((entry) => ({ ...entry, visibility: fragment | GPUShaderStage.VERTEX })),
       ],
     });
@@ -120,14 +160,14 @@ export class Clouds {
       depthCompare: 'greater-equal',
       depthWriteEnabled: true,
     };
-    this.cloud = [0, 1].map((fastLighting) =>
+    this.cloud = [0, 1].map((fastLighting) => [0, 1].map((noiseCache) =>
       device.createRenderPipeline({
         label: 'Cloud banks',
         layout,
         vertex: {
           module,
           entryPoint: 'cloudVertex',
-          constants: { fastLighting },
+          constants: { fastLighting, noiseCache },
           buffers: [
             { arrayStride: 12, attributes: [{ shaderLocation: 0, format: 'float32x3', offset: 0 }] },
             { arrayStride: 16, attributes: [{ shaderLocation: 1, format: 'float32x4', offset: 0 }] },
@@ -135,6 +175,7 @@ export class Clouds {
             { arrayStride: 16, attributes: [{ shaderLocation: 3, format: 'float32x4', offset: 0 }] },
             { arrayStride: 16, attributes: [{ shaderLocation: 4, format: 'float32x4', offset: 0 }] },
             { arrayStride: 4, stepMode: 'instance', attributes: [{ shaderLocation: 5, format: 'uint32', offset: 0 }] },
+            { arrayStride: 4, stepMode: 'instance', attributes: [{ shaderLocation: 6, format: 'float32', offset: 0 }] },
           ],
         },
         fragment: { module, entryPoint: 'cloudColour', constants: { fastLighting }, targets },
@@ -142,7 +183,16 @@ export class Clouds {
         multisample: { count: 4, alphaToCoverageEnabled: true },
         depthStencil,
       })
-    );
+    ));
+    const noise = clouds.noise;
+    this.noise = buffer(device, 'Puff noise slots', NOISE_WIDTH * noise.height * 8, GPUBufferUsage.STORAGE);
+    this.tiles = buffer(device, 'Puff noise to fill', noise.tiles.byteLength, GPUBufferUsage.STORAGE);
+    this.tileCount = buffer(device, 'Puff noise count', 16, GPUBufferUsage.UNIFORM);
+    this.fillNoise = device.createComputePipeline({
+      label: 'Puff noise',
+      layout: 'auto',
+      compute: { module: device.createShaderModule({ label: 'Puff noise', code: FILL_NOISE }), entryPoint: 'fillPuffNoise' },
+    });
     const raw = device.createBindGroupLayout({ entries: [image(0), image(1), image(2), image(3), image(7, '3d')] });
     this.resolve = device.createRenderPipeline({
       label: 'Cloud pigment, coverage and layer depths',
@@ -272,6 +322,7 @@ export class Clouds {
       entries: [
         { binding: 0, resource: { buffer: data } },
         { binding: 1, resource: { buffer: this.directions } },
+        { binding: 2, resource: { buffer: this.noise } },
         { binding: 5, resource: this.brush },
         { binding: 6, resource: this.grain },
         { binding: 7, resource: this.dabs },
@@ -289,6 +340,8 @@ export class Clouds {
       sea.createView()
     );
     this.field = { data, puffs, sea, balls, world };
+    this.fillGroup = bind(this.device, this.fillNoise.getBindGroupLayout(0), { buffer: data }, { buffer: this.directions },
+      this.detail.createView(), this.samplers[1], { buffer: this.tiles }, { buffer: this.noise }, { buffer: this.tileCount });
     this.version = field.puffs.version;
     return world;
   }
@@ -311,6 +364,9 @@ export class Clouds {
     focal: number,
     detailScale: number
   ) {
+    const visible = this.clouds.visiblePuffs(focal, detailScale);
+    const cached = optimized('cloudNoiseCache');
+    if (cached) this.fillSlots(encoder);
     const pass = encoder.beginRenderPass({
       label: 'Cloud pigment and coverage',
       colorAttachments: target.attachments,
@@ -318,8 +374,7 @@ export class Clouds {
     });
     pass.setBindGroup(0, frame);
     pass.setBindGroup(2, lighting);
-    const visible = this.clouds.visiblePuffs(focal, detailScale);
-    pass.setPipeline(this.cloud[+target.fast]);
+    pass.setPipeline(this.cloud[+target.fast][+cached]);
     pass.setBindGroup(1, this.field!.balls);
     const ordered = optimized('cloudIndexOrder');
     for (let i = visible.length - 1; i >= 0; i--) {
@@ -334,7 +389,15 @@ export class Clouds {
         ordered: upload(this.device, cacheOrder(index.array as Uint16Array | Uint32Array), GPUBufferUsage.INDEX, 'Cloud indices'),
         ids: buffer(this.device, 'Visible puffs', ids.array.byteLength, GPUBufferUsage.VERTEX),
         version: -1,
+        slots: buffer(this.device, 'Puff noise offsets', ids.array.byteLength, GPUBufferUsage.VERTEX),
+        slotVersion: -1,
       });
+      const slots = geo.getAttribute('iNoise') as THREE.BufferAttribute;
+      if (cached && lod.slotVersion !== slots.version) {
+        const array = slots.array as Float32Array;
+        this.device.queue.writeBuffer(lod.slots, 0, array.buffer as ArrayBuffer, array.byteOffset, geo.instanceCount * 4);
+        lod.slotVersion = slots.version;
+      }
       if (lod.version !== ids.version) {
         this.device.queue.writeBuffer(
           lod.ids,
@@ -352,6 +415,7 @@ export class Clouds {
         pass.setVertexBuffer(4, lod.vertices[2]);
       }
       pass.setVertexBuffer(5, lod.ids);
+      pass.setVertexBuffer(6, lod.slots);
       pass.setIndexBuffer(ordered ? lod.ordered : lod.indices, index.array instanceof Uint32Array ? 'uint32' : 'uint16');
       pass.drawIndexed(index.count, geo.instanceCount);
     }
@@ -364,6 +428,21 @@ export class Clouds {
     resolve.setBindGroup(2, lighting);
     resolve.draw(3);
     resolve.end();
+  }
+
+  /** Sample the noise for the puffs that took a new slot this frame. */
+  private fillSlots(encoder: GPUCommandEncoder) {
+    const noise = this.clouds.noise;
+    const count = noise.collect();
+    if (!count || !this.fillGroup) return;
+    const tiles = noise.tiles;
+    this.device.queue.writeBuffer(this.tiles, 0, tiles.buffer as ArrayBuffer, tiles.byteOffset, count * 16);
+    this.device.queue.writeBuffer(this.tileCount, 0, new Uint32Array([count, 0, 0, 0]));
+    const pass = encoder.beginComputePass({ label: 'Puff noise' });
+    pass.setPipeline(this.fillNoise);
+    pass.setBindGroup(0, this.fillGroup);
+    pass.dispatchWorkgroups(Math.min(count, FILL_ROW), Math.ceil(count / FILL_ROW));
+    pass.end();
   }
 
   compose(pass: GPURenderPassEncoder, target: ReturnType<Clouds['targets']>, effectAA: boolean) {
