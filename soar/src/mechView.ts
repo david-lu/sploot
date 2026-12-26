@@ -45,18 +45,37 @@ const TILT = 0.48;
  * off is brought back under it.
  */
 const TURN_SLACK = 0.36, TURN_STEP = 0.85, TURN_LIFT = 0.42, TURN_AHEAD = 0.85, TURN_REST = 0.7, TURN_SQUARE = 0.1;
+/**
+ * A foot on the roof stays where it is (FOOT_DOWN: lifted less than this, m), whatever the gait would have it do,
+ * so setting off or stopping never slides one. What's left between it and where the gait wants it is made up as
+ * it swings through, or (lifted with no step to time it) at FOOT_CATCH a second. One held more than FOOT_LOST (m)
+ * from where it belongs, as when the mech is put down somewhere new, is let go.
+ */
+const FOOT_DOWN = 0.004, FOOT_CATCH = 8, FOOT_LOST = 1.5;
+/** How quickly it goes from standing to walking and back (rad/s: critically damped). */
+const WALK_EASE = 8;
 /** How much brighter than its texture it's painted: the model is black, and has to read against a roof. */
 const MECH_PAINT = 2.6;
 const X = new THREE.Vector3(1, 0, 0), Y = new THREE.Vector3(0, 1, 0), Z = new THREE.Vector3(0, 0, 1), [Q1, Q2] = Array.from({ length: 2 }, () => new THREE.Quaternion());
 const AMBER = new THREE.Color(0.9, 0.42, 0.05), RED = new THREE.Color(1.4, 0.06, 0.04), HOT = new THREE.Color(1.6, 0.5, 0.08);
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
-/** A leg: its pieces, the heading its foot was last set down at, and how far through a step round it is (null: planted). */
-interface Leg { thigh: THREE.Object3D; link: THREE.Object3D; shin: THREE.Object3D; foot: THREE.Object3D; side: number; plant: number; from: number; step: number | null }
+/** Where a foot is on the roof (x, z) and which way it's turned (rad about y). */
+interface Footing { x: number; z: number; yaw: number }
+/**
+ * A leg: its pieces, the heading its foot was last set down at, and how far through a step round it is (null:
+ * planted). Where its foot is held while it's down (null: in the air), and how far that was off where the gait
+ * wanted it when it was lifted, which the swing makes up.
+ */
+interface Leg {
+  thigh: THREE.Object3D; link: THREE.Object3D; shin: THREE.Object3D; foot: THREE.Object3D; side: number; plant: number; from: number; step: number | null;
+  held: Footing | null; gap: Footing; left: number; timed: boolean; at: Footing | null;
+}
 interface Arm { upper: THREE.Mesh; gun: THREE.Object3D; rest: number; charred: boolean }
 interface Rig {
   root: THREE.Object3D; pelvis: THREE.Object3D; hull: THREE.Object3D; legs: [Leg, Leg]; arms: [Arm, Arm]; visor: THREE.Mesh;
-  moving: number; slump: number; yaw: number; spin: number; /** How long (s) since it last turned. */ rested: number; pop: Record<PartName, THREE.Object3D>;
+  /** How much it's walking (0..1), and how fast that's changing. */
+  moving: number; pace: number; slump: number; yaw: number; spin: number; /** How long (s) since it last turned. */ rested: number; pop: Record<PartName, THREE.Object3D>;
 }
 /**
  * The model's own measure, read off its joints: where the hips and waist stand, the two lengths of a leg and the
@@ -113,7 +132,7 @@ export class MechsView {
     const leg = (name: string, side: number): Leg => {
       const thigh = get('thigh' + name);
       thigh.rotation.order = 'ZXY';
-      return { thigh, link: get('link' + name), shin: get('shin' + name), foot: get('foot' + name), side, plant: m.yaw, from: m.yaw, step: null };
+      return { thigh, link: get('link' + name), shin: get('shin' + name), foot: get('foot' + name), side, plant: m.yaw, from: m.yaw, step: null, held: null, gap: { x: 0, z: 0, yaw: 0 }, left: 0, timed: false, at: null };
     };
     const arm = (name: string): Arm => { const gun = get('gun' + name); return { upper: get('arm' + name) as THREE.Mesh, gun, rest: gun.position.z, charred: false }; };
     const visor = get('visor') as THREE.Mesh;
@@ -121,7 +140,7 @@ export class MechsView {
     const arms: [Arm, Arm] = [arm('L'), arm('R')];
     this.group.add(root);
     return { root, pelvis: get('pelvis'), hull: get('hull'), legs: [leg('L', 1), leg('R', -1)], arms, visor,
-      moving: 0, slump: 0, yaw: m.yaw, spin: 0, rested: 9, pop: { armL: arms[0].gun, armR: arms[1].gun, head: visor } };
+      moving: 0, pace: 0, slump: 0, yaw: m.yaw, spin: 0, rested: 9, pop: { armL: arms[0].gun, armR: arms[1].gun, head: visor } };
   }
 
   /**
@@ -167,7 +186,15 @@ export class MechsView {
   private shuffle(m: Mech, rig: Rig, dt: number) {
     if (dt > 0) { rig.spin += (clamp(wrap(m.yaw - rig.yaw) / dt, -2, 2) - rig.spin) * (1 - Math.exp(-6 * dt)); rig.yaw = m.yaw; }
     // (Walking, the stride puts them where they go. A wreck's stay where they were. If it was set down afresh, so are they.)
-    if (rig.moving > 0.5 || rig.legs.some(leg => Math.abs(wrap(leg.plant - m.yaw)) > 1.2)) { for (const leg of rig.legs) { leg.plant = m.yaw; leg.step = null; } return; }
+    // (A step round already under way as it sets off is finished, not dropped: the walk takes it over as it fades.)
+    const afresh = rig.legs.some(leg => Math.abs(wrap(leg.plant - m.yaw)) > 1.2);
+    if (rig.moving > 0.5 || afresh) {
+      for (const leg of rig.legs) {
+        if (!afresh && leg.step !== null && (leg.step += dt / TURN_STEP) < 1) continue;
+        leg.plant = m.yaw; leg.step = null;
+      }
+      return;
+    }
     if (m.down) return;
     const turning = Math.abs(rig.spin) > 0.05;
     rig.rested = turning ? 0 : rig.rested + dt;
@@ -186,15 +213,48 @@ export class MechsView {
     if ((turning ? behind > TURN_SLACK && Math.max(da, db) > TURN_SLACK : rig.rested > TURN_REST && behind > TURN_SQUARE) && m.stomp === null) { worst.step = 0; worst.from = worst.plant; }
   }
 
+  /**
+   * Where a foot is: held where it was set down while it's on the roof, and while it's in the air carried to where
+   * the gait wants it, the gap it was lifted with made up by the time it lands (`swing`, 0..1 through it: null,
+   * with nothing to time it by). A wreck's legs fold as they're drawn.
+   */
+  private footing(leg: Leg, want: Footing, lift: number, swing: number | null, folding: boolean, dt: number): Footing {
+    const at = leg.at ??= { ...want }, gap = leg.gap;
+    if (folding || Math.hypot(at.x - want.x, at.z - want.z) > FOOT_LOST) {
+      leg.held = null; gap.x = gap.z = gap.yaw = 0;
+      return Object.assign(at, want);
+    }
+    if (lift < FOOT_DOWN) return Object.assign(at, leg.held ??= { ...at });
+    // (Lifted part way through a swing, as when it sets off with that foot behind, the gap's made up over what's
+    // left of it. With next to nothing left, or nothing to time it by, it's made up at FOOT_CATCH.)
+    const rest = (t: number | null) => t === null ? 0 : 1 - smoothstep(t, 0, 0.85);
+    if (leg.held) {
+      gap.x = leg.held.x - want.x; gap.z = leg.held.z - want.z; gap.yaw = wrap(leg.held.yaw - want.yaw); leg.held = null;
+      leg.timed = rest(swing) > 0.05; leg.left = leg.timed ? rest(swing) : 1;
+    }
+    // (Each frame the gap shrinks by the share of what's left of the swing that this frame took.)
+    const left = leg.timed && swing !== null ? rest(swing) : leg.left * Math.exp(-FOOT_CATCH * dt);
+    const k = leg.left > 1e-4 ? clamp(left / leg.left, 0, 1) : 0;
+    leg.left = left;
+    gap.x *= k; gap.z *= k; gap.yaw *= k;
+    return Object.assign(at, { x: want.x + gap.x, z: want.z + gap.z, yaw: want.yaw + gap.yaw });
+  }
+
   /** How far ahead of where it faces a foot is set down as it turns (rad). */
   private lead(rig: Rig) {
     return clamp(rig.spin * TURN_AHEAD, -TURN_SLACK, TURN_SLACK);
   }
 
   private draw(m: Mech, rig: Rig, dt: number) {
-    const f = this.frame!, ease = 1 - Math.exp(-8 * dt), { parts } = m;
+    const f = this.frame!, { parts } = m;
     rig.root.visible = true;
-    rig.moving += ((m.moving ? 1 : 0) - rig.moving) * ease;
+    // (How much it's walking, eased in and out from rest: a foot part way through its swing as it sets off is
+    // lifted by this, and a sudden start would jerk it up.)
+    for (let left = Math.min(dt, 0.1); left > 1e-6; left -= 1 / 120) {
+      const h = Math.min(left, 1 / 120);
+      rig.pace += (WALK_EASE * WALK_EASE * ((m.moving ? 1 : 0) - rig.moving) - 2 * WALK_EASE * rig.pace) * h;
+      rig.moving = clamp(rig.moving + rig.pace * h, 0, 1);
+    }
     rig.slump += ((m.down ? 1 : 0) - rig.slump) * (1 - Math.exp(-3 * dt));
     this.shuffle(m, rig, dt);
     const reel = m.stagger > 0 ? Math.sin(Math.PI * (1 - m.stagger / STAGGER)) : 0;
@@ -229,8 +289,15 @@ export class MechsView {
       }
       off *= still;
       const s = Math.sin(off), c = Math.cos(off), x = leg.side * f.out;
+      // Where the gait wants the foot (across and ahead in the mech's frame), and so where that is on the roof.
+      let across = x * c + ahead * s, along = -x * s + ahead * c;
+      const sy = Math.sin(m.yaw), cy = Math.cos(m.yaw);
+      const want = { x: m.pos[0] + across * cy + along * sy, z: m.pos[2] - across * sy + along * cy, yaw: m.yaw + off };
+      const foot = this.footing(leg, want, lift, leg.step ?? (swing > 0 && walk > 0.01 ? swing : null), rig.slump > 0.001, dt);
+      const dx = foot.x - m.pos[0], dz = foot.z - m.pos[2];
+      across = dx * cy - dz * sy; along = dx * sy + dz * cy; off = wrap(foot.yaw - m.yaw);
       // (The pelvis is tipped forward a little; take that back out of the legs so the feet stay under it.)
-      this.pose(leg, -x * s + ahead * c, hip - f.ankle - lift, x * c + ahead * s - x, off, toe, tilt);
+      this.pose(leg, along, hip - f.ankle - lift, across - x, off, toe, tilt);
       leg.thigh.rotation.x -= rig.pelvis.rotation.x;
     });
     rig.hull.position.set(0, f.waist + RISE - sink - 0.25 * rig.slump, 0.3 * rig.slump + 0.06 * rig.moving);

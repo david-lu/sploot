@@ -282,6 +282,10 @@ export class Mechs {
       this.decide(m, dt);
       this.walk(m, nav, dt);
       if (fair) { this.fire(m, target, dt); this.tread(m, target, dt); }
+      // However its feet have come round (walking or turning to face her turns them faster than the hull comes back
+      // to them), the hull is carried round with them, never more than TWIST off: held there all along, it never
+      // has to jump back.
+      m.aim = m.yaw + Math.max(-TWIST, Math.min(TWIST, wrap(m.aim - m.yaw)));
     }
     if (near && nav) {
       nav.work(2);
@@ -416,7 +420,6 @@ export class Mechs {
       // Standing, its feet come round under the hull. Either way the hull only turns so far off them.
       // (With somewhere to walk to, walking turns them.)
       if (!m.goal && m.stomp === null && off(m.yaw, bearing) > 0.25) m.yaw = turn(m.yaw, bearing, TURN * dt);
-      m.aim = m.yaw + Math.max(-TWIST, Math.min(TWIST, wrap(m.aim - m.yaw)));
       // (Its arms hang lower than its eye: raised to her from where they are.)
       const rise = m.at[1] - (m.pos[1] + MUZZLE[1]);
       m.pitch += (Math.max(PITCH[0], Math.min(PITCH[1], Math.atan2(rise, Math.max(2, flat)))) - m.pitch) * Math.min(1, dt * 6);
