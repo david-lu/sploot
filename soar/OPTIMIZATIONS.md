@@ -76,7 +76,7 @@ unloaded machine.
 | **Cloud repaint at 2× instead of 4× MSAA while moving** | 2–4 ms | Visible: rims go rougher. Better offered as a quality setting. |
 | **Cache the city shadow cascade traversal.** The cascade 0 collect is 2.2 ms a call, though it reruns only when the shadow needs an update. `soldierCasters` already does this for the soldier cascades. | ~1 ms CPU under load | Low |
 | **Cache each draw's pipeline key** in `SceneDraw.draw`, which builds strings per item every frame. | 0.5–1 ms CPU | Low |
-| **Repack only the changed range** of the city's instance streams. There are 22 repacks a frame, 1.3 ms. | ~1 ms CPU | Low |
+| **Repack only the changed range** of the city's instance streams. There were 22 repacks a frame, 1.3 ms under load, but only 0.6 ms on a quiet machine. | ≤0.5 ms CPU | Low |
 | **Skin the cape on the GPU** instead of repacking its vertices every frame. | ~1.2 ms CPU | Medium |
 | **Stage texture uploads before they are needed.** `copyExternalImageToTexture` runs mid-flight. | Removes hitches | It may also be a source of pop-in, which needs checking. |
 | **Make `placeBalls` incremental**, re-sorting banks only when the camera moves far. It is about 10% of active CPU time. | ~0.5 ms CPU | Low |
@@ -85,6 +85,8 @@ Tried, with no gain:
 
 - discarding cloud fragments with zero coverage;
 - skipping lighting on cloud vertices that face away from the camera;
+- repacking only the fades of a storey stream when nothing else changed.
+  Repacks stayed at about 0.6 ms a frame either way;
 - in the wall shader: loop unrolling, passing structs by value, explicit
   sampling and shelter reads.
 
