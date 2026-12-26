@@ -133,7 +133,7 @@ const COVER = 6, COVER_FAR = 20;
  * (m, m/s, m). It doesn't look again from near the last few places it looked from, and of all the looking it does
  * in one go, so many lines are drawn.
  */
-const LOOK_HOLD = 2.5, LOOK_WORTH = 3, LOOK_KEEP = 4, LOOK_RAYS = 600;
+const LOOK_HOLD = 2.5, LOOK_WORTH = 3, LOOK_KEEP = 4, LOOK_RAYS = 400;
 const LOOK_NEAR = 8, LOOK_SPREAD = 6, LOOK_FAR = 70;
 function lookMarks(her: Vec3, age: number): Vec3[] {
   const r = Math.min(LOOK_FAR, LOOK_NEAR + LOOK_SPREAD * age), marks: Vec3[] = [[...her], [her[0], her[1] + r / 2, her[2]]];
