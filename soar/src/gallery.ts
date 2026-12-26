@@ -12,6 +12,7 @@
  * The platforms are built for it, not ruins: flat decks on columns, with two walls for cover on each. A ruin's
  * top is broken unevenly and its crew camps on it, so what can see what from where is a matter of luck there.
  */
+import { keepRuins } from './ruins';
 import type { MechSpot } from './mech';
 import type { Kind, Post } from './npcs';
 import type { SpiderSpot } from './spider';
@@ -143,9 +144,14 @@ export function slabMesh({ centre: [cx, cy, cz], size: [w, h, d], yaw, pitch = 0
 }
 
 /** The city's sky and far skyline, with the gallery where its middle was. */
-export function galleryWorld(at: readonly Station[] = stations()): World {
-  const city = makeWorld();
+export function galleryWorld(at: readonly Station[] = stations(), ruins: boolean | 'lineup' = false): World {
+  const city = makeWorld(7, { ruins });
   const far = (x: number, z: number) => Math.hypot(x, z) > SKYLINE;
+  if (city.ruins) {
+    const kept = keepRuins(city.ruins, b => far(b.x, b.z));
+    const updrafts = city.updrafts.filter(u => far(u.points[0].pos[0], u.points[0].pos[2]));
+    return { ...city, ruins: kept.plan, blocks: [hub(), ...at.map(s => s.roof), ...kept.blocks], updrafts, clouds: cloudsOver(7, city.size, updrafts), spawn: START };
+  }
   const blocks: Block[] = [
     hub(), ...at.map(s => s.roof),
     ...city.blocks.filter(b => b.kind === 'rock' && far((b.min[0] + b.max[0]) / 2, (b.min[2] + b.max[2]) / 2)),

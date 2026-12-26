@@ -6,10 +6,10 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import { SOLDIER_LAYER } from './actorShadows';
 import { charcoalMaterial, ROOFTOP_PAINT } from './charcoal';
 import type { Gunners } from './npcs';
-import { capacity, type PropKind } from './outpost';
+import { capacity, SIZE, type PropKind } from './outpost';
 import { OUTPOST_MODELS, outpostMesh } from './outpostMesh';
 import { QUALITY_PRESETS, type Quality } from './quality';
-import { CRATE_LOOT, LOOT_TIME, Rooftops, type Prop, type Roof } from './rooftops';
+import { CRATE_LOOT, LOOT_TIME, Rooftops, siteAt, type Prop, type Roof } from './rooftops';
 import { uploadPrefix } from './uploads';
 
 export const ROOF_REACH = QUALITY_PRESETS.Ultra.longProps;
@@ -85,8 +85,9 @@ export class RoofProps {
           { kind: 'outpost', paint: finish, edges });
         paints.set(key, paint);
       }
-      const copies = capacity(kind);
-      const mesh = new THREE.InstancedMesh(geometry, paint, npcs.rooftops.size * copies);
+      // (A camp's share on each crew's roof, and every one of the ruins' own.)
+      const copies = capacity(kind), decor = kind in SIZE ? this.sites.decorCount(kind as PropKind) : 0;
+      const mesh = new THREE.InstancedMesh(geometry, paint, Math.max(1, npcs.rooftops.size * copies + decor));
       mesh.name = name;
       mesh.renderOrder = 1; // Write the charcoal stencil after opaque walls.
       mesh.receiveShadow = true;
@@ -144,7 +145,7 @@ export class RoofProps {
       batch.dirty = true;
     }
     if (replaced || batch.fade.getX(i) !== Math.fround(amount)) {
-      batch.fade.setXYZW(i, amount, ...site.crew[0].roofStart);
+      batch.fade.setXYZW(i, amount, ...siteAt(site));
       batch.fadeDirty = true;
     }
   }

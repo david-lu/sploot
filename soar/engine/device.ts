@@ -13,7 +13,11 @@ export class GpuRenderer {
     if (!adapter) throw new Error('WebGPU requires a compatible browser on localhost or HTTPS.');
     const context = canvas.getContext('webgpu');
     if (!context) throw new Error('WebGPU canvas unavailable.');
-    const device = await adapter.requestDevice();
+    // (The whole city goes in at once: its triangles in one storage buffer for the diffuse rays (field.ts), a layer
+    // for each of its buildings in the skyline's facades (skyline.ts). Ask for as much as the adapter allows, not the
+    // defaults, 128 MB and 256 layers.)
+    const { maxStorageBufferBindingSize, maxBufferSize, maxTextureArrayLayers } = adapter.limits;
+    const device = await adapter.requestDevice({ requiredLimits: { maxStorageBufferBindingSize, maxBufferSize, maxTextureArrayLayers } });
     const format = navigator.gpu.getPreferredCanvasFormat();
     try {
       context.configure({ device, format, alphaMode: 'opaque' });

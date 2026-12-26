@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Map maker · Soar</title>
+  <link rel="stylesheet" href="./maker.css" />
+</head>
+<body>
+  <canvas id="view" aria-label="The map"></canvas>
+  <aside id="panel">
+    <h1>Map maker</h1>
+
+    <section>
+      <h2>Layout</h2>
+      <p class="hint">A district laid out on purpose: an avenue rising to a landmark, street walls, setbacks, and damage along a path. It replaces the blocks and destruction.</p>
+      <label class="row" for="plan-seed">District <output id="plan-seed-value">3</output></label>
+      <input id="plan-seed" type="range" min="1" max="200" step="1" value="3" />
+      <label class="row">Size
+        <select id="plan-size">
+          <option value="small">Small: 3 blocks down the avenue</option>
+          <option value="district">District: 4 blocks, 2 rows</option>
+          <option value="large">Large: 6 blocks, 2 rows</option>
+        </select>
+      </label>
+      <div class="row">
+        <button id="plan" type="button" title="Lay out this district (replaces the blocks and destruction)">Lay out</button>
+        <button id="undo" type="button" class="inactive" title="Back to the map before the last layout">Undo layout</button>
+      </div>
+    </section>
+
+    <section>
+      <h2>Generator</h2>
+      <label class="row" for="seed">Seed <output id="seed-value">7</output></label>
+      <div class="row">
+        <input id="seed" type="range" min="1" max="999" step="1" value="7" />
+        <button id="random" type="button" title="A seed at random">Random</button>
+      </div>
+    </section>
+
+    <section>
+      <h2>Show</h2>
+      <label><input id="show-blocks" type="checkbox" checked /> Blocks <i class="key blocks"></i></label>
+      <label><input id="show-cuts" type="checkbox" checked /> Destruction <i class="key cuts"></i></label>
+      <label><input id="show-building" type="checkbox" checked /> Buildings</label>
+      <label><input id="show-landing" type="checkbox" /> Landing blocks <i class="key landing"></i></label>
+    </section>
+
+    <section>
+      <h2>Add</h2>
+      <div class="row">
+        <button id="add-block" type="button" title="A new block. With a block selected: a narrower one stood on top of it">Block</button>
+        <button id="add-cut" type="button" title="A polygon that takes a chunk out of the buildings where it is">Destruction</button>
+      </div>
+    </section>
+
+    <section id="selected" class="inactive">
+      <h2 id="selected-title">Nothing selected</h2>
+      <div class="grid">
+        <label>X <input id="f-x" type="number" step="2" /></label>
+        <label>Z <input id="f-z" type="number" step="2" /></label>
+        <label>Width <input id="f-w" type="number" step="2" min="6" /></label>
+        <label>Depth <input id="f-d" type="number" step="2" min="6" /></label>
+        <label>Bottom <input id="f-y0" type="number" step="2" /></label>
+        <label>Top <input id="f-y1" type="number" step="2" /></label>
+      </div>
+      <label id="block-style" class="row">Style
+        <select id="f-style">
+          <option value="">Seed's choice</option>
+          <option value="brutalist">Brutalist</option>
+          <option value="scifi">Sci-fi</option>
+        </select>
+      </label>
+      <div class="row">
+        <button id="duplicate" type="button">Duplicate</button>
+        <button id="delete" type="button">Delete</button>
+      </div>
+      <div id="points" class="row inactive">
+        <button id="add-point" type="button" title="A new corner, after the selected one (or on the longest side)">Add point</button>
+        <button id="remove-point" type="button" title="Take the selected corner out">Remove point</button>
+      </div>
+      <p class="hint">A block is as wide at its top as at its foot: for a tower that narrows, select a block and add another on it. Drag to move. Shift-drag to raise or lower the top. Drag a destruction polygon's corners to reshape it.</p>
+    </section>
+
+    <section>
+      <h2>Generator options</h2>
+      <label class="row" for="damage">Random damage <output id="damage-value">30%</output></label>
+      <input id="damage" type="range" min="0" max="1" step="0.05" value="0.3" />
+      <label><input id="kit-towers" type="checkbox" checked /> Kit towers</label>
+      <label><input id="bridges" type="checkbox" /> Bridges</label>
+      <label class="row">Style
+        <select id="style">
+          <option value="mixed">Mixed</option>
+          <option value="brutalist">Brutalist</option>
+          <option value="scifi">Sci-fi</option>
+        </select>
+      </label>
+    </section>
+
+    <section>
+      <h2>Map</h2>
+      <textarea id="json" rows="4" spellcheck="false" aria-label="The map as JSON"></textarea>
+      <div class="row">
+        <button id="copy" type="button">Copy</button>
+        <button id="load" type="button" title="Load the map in the box above">Load</button>
+        <button id="reset" type="button">Reset</button>
+      </div>
+    </section>
+
+    <p id="status" role="status">Loading…</p>
+    <a href="%BASE_URL%">Back to Soar</a>
+  </aside>
+  <script type="module" src="./main.ts"></script>
+</body>
+</html>

@@ -8,8 +8,12 @@ import type { Block, Solid, Vec3 } from './world';
 export type { PropKind } from './outpost';
 export interface Prop { kind: PropKind; foot: Vec3; yaw: number; scale: number }
 export interface Roof {
+  /** A camp's roof; for a ruin's own equipment (decor), the box its pieces stand in. */
   block: Block;
   crew: readonly Gunner[];
+  /** A ruin roof's equipment (ruins.ts roofPlant): where the roof is. Its props are placed already, it has no crew,
+   * and it's taken part in by distance alone. */
+  decor?: Vec3;
   starts?: Vec3[];
   props: Prop[];
   release: (() => void)[];
@@ -41,6 +45,9 @@ function support(b: Block, solid: Solid | undefined, [x, y, z]: Vec3, w: number,
   }
   return top;
 }
+
+/** Where a site is: its crew's start, or a ruin roof's middle. */
+export const siteAt = (roof: Roof): Vec3 => roof.decor ?? roof.crew[0].roofStart;
 
 function layout(roof: Roof, solid?: Solid) {
   const { block, crew, props } = roof;
@@ -198,6 +205,9 @@ function colliders(roof: Roof, solid: Solid) {
   }
 }
 
+/** How near a ruin roof's equipment is solid. */
+const DECOR_SOLID = 300;
+
 export const LOOT_TIME = 1.2;
 export const CRATE_LOOT = { item: 'metalScraps', quantity: 1 } as const;
 
@@ -210,12 +220,48 @@ export class Rooftops {
     // (Crews posted by name keep a bare roof, and a post with nobody on it, such as a roof a mech holds alone,
     // has no camp to furnish.)
     if (npcs.camps) for (const [block, crew] of npcs.rooftops) if (crew.length) this.roofs.push({ block, crew, props: [], release: [], active: false, distance: Infinity, entered: 0 });
+    // The ruins' own roof equipment, but not on a roof a camp has (its own is laid out round the crew).
+    const camped = this.roofs.map(r => r.block);
+    for (const site of npcs.world.ruins?.roofSites ?? []) {
+      const [x, y, z] = site.centre;
+      if (camped.some(b => x > b.min[0] && x < b.max[0] && z > b.min[2] && z < b.max[2] && Math.abs(y - b.max[1]) < 4)) continue;
+      const props = site.props.map(p => ({ ...p, scale: 1 }));
+      const block: Block = { kind: 'tower', min: [x, y - 1, z], max: [x, y, z] };
+      for (const { kind, foot } of props) {
+        const r = Math.hypot(SIZE[kind][0], SIZE[kind][2]) / 2;
+        block.min = [Math.min(block.min[0], foot[0] - r), block.min[1], Math.min(block.min[2], foot[2] - r)];
+        block.max = [Math.max(block.max[0], foot[0] + r), Math.max(block.max[1], foot[1] + SIZE[kind][1]), Math.max(block.max[2], foot[2] + r)];
+      }
+      this.roofs.push({ block, crew: [], decor: site.centre, props, release: [], active: false, distance: Infinity, entered: 0 });
+    }
+  }
+
+  /** How many of each piece there are among the ruins' roofs, at most all drawn at once. */
+  decorCount(kind: PropKind) {
+    let n = 0;
+    for (const r of this.roofs) if (r.decor) for (const p of r.props) if (p.kind === kind) n++;
+    return n;
   }
 
   update(x: number, y: number, z: number, reach: number, clock = 0): boolean {
     let changed = false;
     const solid = this.npcs.world.solid;
     for (const roof of this.roofs) {
+      if (roof.decor) {
+        // (Drawn out to the reach; solid only near enough to be run into, the colliders being far more of them.)
+        const distance = roof.distance = Math.hypot(x - roof.decor[0], y - roof.decor[1], z - roof.decor[2]);
+        const active = distance < reach, held = distance < DECOR_SOLID;
+        if (active !== roof.active) {
+          changed = true;
+          roof.active = active;
+          if (active) roof.entered = clock;
+        }
+        if (held === roof.release.length > 0 || !solid) continue;
+        for (const release of roof.release) release();
+        roof.release.length = 0;
+        if (held) colliders(roof, solid);
+        continue;
+      }
       const { crew, starts } = roof;
       const [a, b, c] = crew[0].roofStart;
       let distance = Math.hypot(x - a, y - b, z - c);

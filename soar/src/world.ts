@@ -6,6 +6,7 @@
  */
 
 import type RAPIER from '@dimforge/rapier3d-compat';
+import { layoutLineup, layoutRuins, type RuinPlan } from './ruins';
 
 export type Vec3 = [number, number, number];
 
@@ -67,6 +68,11 @@ export interface World {
    * floorBelow and hitBlock ask it, and the blocks are only where things are (which roofs the gunners keep to).
    */
   solid?: Solid;
+  /**
+   * The generated ruins (ruins.ts): the sections city.ts draws and the physics hits. Their floors are among the
+   * blocks. Without them, the city fits the baked pack of buildings to the blocks instead.
+   */
+  ruins?: RuinPlan;
   /** A moving surface, sampled at the physics clock or ahead for landing. */
   movingFloor?: { minHeight: number; sample(x: number, z: number, ahead?: number): Footing | null };
 }
@@ -152,7 +158,9 @@ export function random(seed: number) {
   };
 }
 
-export function makeWorld(seed = 7): World {
+/** With `ruins`, the city is generated ruins (ruins.ts) in place of the mesas fitted with the baked pack. The
+ * updrafts and clouds are the same either way. */
+export function makeWorld(seed = 7, { ruins = false as boolean | 'lineup' } = {}): World {
   const rnd = random(seed);
   const range = (a: number, b: number) => a + (b - a) * rnd();
   const size = WORLD_SIZE;
@@ -227,7 +235,14 @@ export function makeWorld(seed = 7): World {
 
   const updrafts = specs.map(makeUpdraft);
   const clouds = cloudsOver(seed, size, updrafts);
-  return { size, blocks, clouds, updrafts, spawn: { pos: [0, towerH, 0], yaw: 0 }, bottom: BOTTOM };
+  const spawn = { pos: [0, towerH, 0] as Vec3, yaw: 0 };
+  if (ruins) {
+    // (The mesas above were still laid out, so the updrafts drawn after them are where they always were.)
+    const layout = ruins === 'lineup' ? layoutLineup : layoutRuins;
+    const city = layout(seed, { half, cloud: BOTTOM - 60, floor: BOTTOM - 200, launch: { size: 14, top: towerH } });
+    return { size, blocks: city.blocks, clouds, updrafts, spawn, bottom: BOTTOM, ruins: city.plan };
+  }
+  return { size, blocks, clouds, updrafts, spawn, bottom: BOTTOM };
 }
 
 /** Parameters used only to lay out the seeded paths. Flight and drawing use the points alone. */

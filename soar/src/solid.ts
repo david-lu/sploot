@@ -12,7 +12,12 @@ import { COLLISION } from './collisionGroups';
 import { NORMAL_EPS, WALKABLE_Y, type Block, type RoofShape, type Solid, type SurfaceHit, type Vec3 } from './world';
 
 /** A storey's walls: where it is and how far it reaches (m), and its triangles (world space) when they're wanted. */
-export interface SolidPiece { roof?: Block; centre: Vec3; reach: number; mesh: () => { vertices: Float32Array; indices: Uint32Array } }
+export interface SolidPiece {
+  roof?: Block;
+  /** Every block whose top is one of this piece's floors, when there's more than one (a broken top's bays). */
+  roofs?: Block[];
+  centre: Vec3; reach: number; mesh: () => { vertices: Float32Array; indices: Uint32Array };
+}
 
 /** How near her (m, to its nearest side) a storey is put in the engine, and how far before it's taken out. */
 export const REACH = 320, LET_GO = 420;
@@ -25,6 +30,8 @@ export class CitySolid implements Solid {
   readonly rapier: RAPIER.World;
   private pieces: SolidPiece[];
   private roofPieces = new Map<Block, number>();
+  /** The pieces holding a staffed roof. */
+  private staffed = new Set<number>();
   private held = new Map<number, RAPIER.Collider>();
   private inactive = new Map<number, RAPIER.Collider>();
   private upcoming = -1;
@@ -53,7 +60,9 @@ export class CitySolid implements Solid {
 
   constructor(pieces: SolidPiece[], occupied?: ReadonlyMap<Block, unknown>, private readonly preload = REACH) {
     pieces.forEach((p, i) => {
-      if (p.roof && occupied?.has(p.roof)) this.roofPieces.set(p.roof, i);
+      for (const roof of p.roofs ?? (p.roof ? [p.roof] : [])) {
+        if (occupied?.has(roof)) { this.roofPieces.set(roof, i); this.staffed.add(i); }
+      }
     });
     this.pieces = pieces;
     this.rapier = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
@@ -87,7 +96,7 @@ export class CitySolid implements Solid {
       const x = p.centre[0] - at[0], y = p.centre[1] - at[1], z = p.centre[2] - at[2];
       const d = Math.sqrt(x * x + y * y + z * z) - p.reach;
       const has = this.held.get(i);
-      const occupied = p.roof && this.roofPieces.has(p.roof);
+      const occupied = this.staffed.has(i);
       if (has) {
         if (d > (occupied ? this.preload + 100 : LET_GO)) {
           has.setEnabled(false);

@@ -4,6 +4,10 @@ import { uploadPrefix } from './uploads';
 
 // One colour and falloff for the moss and the foot of each stem. The
 // two soft lobes meet the leaf at p = 0 and fade out inside the quad.
+/** How big the rooftop plants grow, as a share of the size the roof they're on would give them (wildflowers to
+ * the shin, not the waist). */
+export const PLANT_SIZE = 0.5;
+
 export const ROOT_LIGHT = /* glsl */ `
   vec3 rootLight(vec2 p, vec3 sun, float strength, float amount) {
     vec2 pull = p + 0.26 * sun.xz;
@@ -45,7 +49,7 @@ export function gardenShade(capacity: number, reach: THREE.Uniform<number>) {
         vec3 place = (modelMatrix * vec4(root.xyz, 1.)).xyz;
         vec2 size = vec2(length(modelMatrix[0].xyz), length(modelMatrix[2].xyz));
         float fade = 1. - smoothstep(16., gardenReach, distance(place, cameraPosition));
-        float radius = root.w * clamp(sqrt(size.x * size.y) / 20., 0.6, 2.4) * fade;
+        float radius = root.w * clamp(sqrt(size.x * size.y) / 20., 0.6, 2.4) * ${PLANT_SIZE.toFixed(3)} * fade;
         vec2 sun = vec2(dot(shadowSun, modelMatrix[0].xyz), dot(shadowSun, modelMatrix[2].xyz)) / size;
         vLight = vec3(sun, fade);
         vMark = position.xz;

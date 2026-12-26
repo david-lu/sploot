@@ -80,13 +80,16 @@ let debug = debugEnabled(query);
 document.documentElement.classList.toggle('debug', debug);
 // (The rogues' gallery: the same game on a platform with a different kind of enemy on each side. See gallery.ts.)
 const gallery = query.has('gallery') ? stations() : null, cast = gallery && galleryCast(gallery);
-const world = gallery ? galleryWorld(gallery) : makeWorld();
+// (The city's generated ruins (ruins.ts); ?ruins=0 for the mesas fitted with the baked pack of buildings, as before,
+// and ?ruins=lineup for every family of the kit in a row by the launch tower.)
+const ruins = query.get('ruins') === 'lineup' ? 'lineup' as const : query.get('ruins') !== '0';
+const world = gallery ? galleryWorld(gallery, ruins) : makeWorld(7, { ruins });
 let skyReady: ReturnType<typeof initialClouds> | undefined = initialClouds(world.clouds);
 // Fetch the large models while the worker builds the volume and the GPU starts.
 // These match the URLs and CORS mode used by the model loaders in prepare().
 const assetBase = import.meta.env.BASE_URL;
 for (const href of [feyUrl, animationsUrl, leapUrl, airUrl, assetBase + 'animations/moves.glb',
-  assetBase + 'city/buildings.glb', assetBase + 'city/rooftops.glb', assetBase + 'characters/gunner.glb',
+  ...(world.ruins ? [] : [assetBase + 'city/buildings.glb']), assetBase + 'city/rooftops.glb', assetBase + 'characters/gunner.glb',
   assetBase + 'characters/gunner-far.glb', assetBase + 'characters/mech.glb', assetBase + 'characters/spider.glb', assetBase + 'characters/walrus-lods.bin']) {
   document.head.append(Object.assign(document.createElement('link'), {
     rel: 'preload', as: 'fetch', crossOrigin: 'anonymous', href,
@@ -383,7 +386,7 @@ function setUpCity() {
 }
 
 // Look out over the city from the flowered corner of the launch tower. Angles in radians.
-const TOWER_VIEW = { x: 9.36, z: 8.16, yaw: 1.045, pitch: 0.29 };
+const TOWER_VIEW = { x: 17, z: 4, yaw: 1.3, pitch: 0.29 };
 
 /** The floor on top of a block, a metre grid of it, as the collision has it. */
 function floorOn(block: Block) {

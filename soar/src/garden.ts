@@ -5,7 +5,7 @@ import { brushTexture, leafStrokes, STROKE_ROWS } from './brushstroke';
 import { surfaceShadows } from './shadowColour';
 import { random } from './world';
 import { PART, plantGeometry, type Plant } from './gardenPlants';
-import { gardenShade, ROOT_LIGHT } from './gardenShade';
+import { gardenShade, PLANT_SIZE, ROOT_LIGHT } from './gardenShade';
 import { GARDEN_FROM, MOSS_PALETTE } from './moss';
 import { washField } from './plaster';
 
@@ -178,7 +178,7 @@ export class RoofGarden extends THREE.Group {
     // Loose drifts share a species, colour and height. A thinner wash
     // produces shorter, more widely separated plants around the margins.
     const size = new THREE.Vector3().setFromMatrixScale(matrix);
-    const metres = THREE.MathUtils.clamp(Math.sqrt(size.x * size.z) / 20, 0.6, 2.4);
+    const metres = THREE.MathUtils.clamp(Math.sqrt(size.x * size.z) / 20, 0.6, 2.4) * PLANT_SIZE;
     for (const batch of this.batches) {
       const { plants, shape, patches, radius, count, spreadM } = batch;
       let used = 0;
@@ -341,7 +341,7 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
         vec3 place = (modelMatrix * vec4(root.xyz, 1.0)).xyz;
         vec3 size = vec3(length(modelMatrix[0].xyz), length(modelMatrix[1].xyz), length(modelMatrix[2].xyz));
         float fade = 1.0 - smoothstep(16.0, gardenReach, distance(place, cameraPosition));
-        float scale = clamp(sqrt(size.x * size.z) / 20.0, 0.6, 2.4) * fade;
+        float scale = clamp(sqrt(size.x * size.z) / 20.0, 0.6, 2.4) * ${PLANT_SIZE.toFixed(3)} * fade;
         float c = cos(bloom.x), s = sin(bloom.x);
         mat2 turn = mat2(c, s, -s, c);
         float spread = bloom.z * (0.42 + 0.58 * root.w);

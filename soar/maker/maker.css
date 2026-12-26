@@ -1,0 +1,35 @@
+:root { color-scheme: dark; --ink: #e9edf2; --dim: #9aa6b4; --line: #2c343f; --panel: #171b21ee; --blocks: #39d0ff; --cuts: #ff5a4d; --landing: #7dea7d; --pick: #ffd84a; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #a9c4dd; font: 13px/1.4 system-ui, sans-serif; color: var(--ink); }
+#view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+#panel { position: fixed; top: 12px; left: 12px; bottom: 12px; width: 264px; padding: 14px; overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; backdrop-filter: blur(6px); }
+h1 { margin: 0 0 10px; font-size: 16px; }
+h2 { margin: 0 0 6px; font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--dim); }
+section { padding: 10px 0; border-top: 1px solid var(--line); }
+section.inactive { opacity: 0.45; }
+section.inactive :is(input, button) { pointer-events: none; }
+.row.inactive { opacity: 0.45; }
+.row.inactive button { pointer-events: none; }
+#points { margin-top: 6px; }
+label { display: flex; align-items: center; gap: 6px; margin: 4px 0; }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.row > input[type='range'] { flex: 1; }
+.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; margin-bottom: 8px; }
+.grid label { justify-content: space-between; color: var(--dim); }
+input[type='number'] { width: 72px; }
+input[type='number'], select, textarea, button { font: inherit; color: var(--ink); background: #0f1216; border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; }
+input[type='range'] { width: 100%; accent-color: var(--blocks); }
+button { cursor: pointer; padding: 5px 10px; }
+button:hover { border-color: var(--dim); }
+textarea { width: 100%; resize: vertical; font: 11px/1.3 ui-monospace, monospace; margin-bottom: 6px; }
+output { color: var(--dim); font-variant-numeric: tabular-nums; }
+.key { display: inline-block; width: 12px; height: 12px; margin-left: auto; border: 2px solid; border-radius: 2px; }
+.key.blocks { border-color: var(--blocks); }
+.key.cuts { border-color: var(--cuts); }
+.key.landing { border-color: var(--landing); }
+.hint, #status { margin: 8px 0 0; color: var(--dim); }
+#status { padding-top: 10px; border-top: 1px solid var(--line); min-height: 3.2em; }
+a { color: var(--blocks); display: inline-block; margin-top: 8px; }
+
+button.inactive { opacity: 0.45; pointer-events: none; }
+label.inactive { opacity: 0.45; pointer-events: none; }

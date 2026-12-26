@@ -36,12 +36,24 @@ import type { Model } from '../engine/instances';
 import type { SolidPiece } from './solid';
 import type { SkylineSource } from './skyline';
 import { random, type Block, type World } from './world';
+import { buildRuinKit, loadKitTextures, loadKitTowers } from './ruinMeshes';
+import type { RuinPlan } from './ruins';
 
 // Hysteresis at the draw distance keeps storeys from flickering in and out.
 const SLACK = 0.08;
 const STOREY_INSET = 0.985;
 const PARTS = ['building', 'rebar'];
 const WHITE = new THREE.Color(1, 1, 1), M = new THREE.Matrix4();
+
+/** A building model as loaded: its number, size and bounds, its parts by version, and how far up it (0-1) its outer
+ * walls still stand most of the way round (where the next can sit). */
+interface Made { id: number; size: THREE.Vector3; box: THREE.Box3; seat: number; parts: Partial<Record<string, THREE.Mesh>> }
+
+/** Only the kit's sections that the plan uses: each kind costs a shelter volume and its draws. */
+const usedKinds = (plan: RuinPlan) => { const used = new Set(plan.sections.map(s => s.kind)); return plan.kinds.filter((_, i) => used.has(i)); };
+
+/** The generated ruins' concrete: the pack's middle shade, and a little paler and cooler on the later, sleeker towers. */
+const RUIN_TINT = { brutalist: new THREE.Color(0.93, 0.93, 0.93), scifi: new THREE.Color(0.97, 0.99, 1.04) };
 
 interface Batch {
   meshes: THREE.InstancedMesh[];
@@ -56,6 +68,11 @@ interface Kind { size: THREE.Vector3; shelter: Shelter; seat: number; lods: Batc
 interface Storey {
   kind: number; matrix: THREE.Matrix4; centre: THREE.Vector3; reach: number; tint: THREE.Color; box: THREE.Box3;
   roof?: Block;
+  /** Every block whose top is one of this section's floors (a broken top has one for each bay). */
+  roofs?: Block[];
+  /** The ruin it's part of, and whether it's in that tower's own column (not a bridge or a ring). */
+  building?: number;
+  column?: boolean;
   /** Bottom of the next section and half its footprint, in this section's shelter coordinates. */
   slabAbove?: THREE.Vector2;
   garden?: { matrix: THREE.Matrix4; bounds: THREE.Box3; moss: Shelter['garden'] };
@@ -183,9 +200,18 @@ export class City {
     }
   }
 
-  /** Fit the building models to the world footprints. The same geometry supplies the collision meshes. */
+  /** The generated ruins, when the world has them (see ruins.ts), in place of the pack fitted to its boxes. */
+  private ruins?: RuinPlan;
+
+  /** Fit the building models to the world footprints. The same geometry supplies the collision meshes. With
+   * generated ruins, their kit is modelled here (ruinMeshes.ts) in place of the pack at `url`, and placed as planned. */
   async load(url: string, world: World) {
-    const { scene } = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync(url);
+    this.ruins = world.ruins;
+    // (The kit's own towers, if any stand in this city, before their kinds are meshed.)
+    if (world.ruins && usedKinds(world.ruins).some((k) => k.role === 'model')) await loadKitTowers(url.replace(/[^/]+$/, '') + 'towers/towers.bin');
+    const scene = world.ruins
+      ? buildRuinKit(usedKinds(world.ruins), await loadKitTextures(url.replace(/[^/]+$/, '') + 'kit/'))
+      : (await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync(url)).scene;
 
     // Collect only the parts we draw, so older bakes with window panes also leave the openings clear.
     const found = new Map<number, Partial<Record<string, THREE.Mesh>>>();
@@ -235,7 +261,7 @@ export class City {
     // (The file's positions are packed small, each mesh unpacked by its node's own matrix: kept, and put on every
     // instance of it.)
     scene.updateMatrixWorld(true);
-    const made: { id: number; size: THREE.Vector3; box: THREE.Box3; /** How far up it (0-1) its outer walls still stand most of the way round: where the next can sit. */ seat: number; parts: Partial<Record<string, THREE.Mesh>> }[] = [];
+    const made: Made[] = [];
     for (const [id, parts] of found) {
       // (What she can hit and stand on is the near version's walls: what she sees when she's close enough to touch.)
       const body = parts.building0, walls = parts.building0;
@@ -264,11 +290,12 @@ export class City {
     if (!made.length) throw new Error('No building meshes in ' + url);
     const shelters = made.map(k => buildingShelter(k.parts.building0!, this.cityShadow?.uniforms));
 
+    if (world.ruins) this.placeRuins(world.ruins, made, shelters);
     // The storeys: for each box, buildings one on another from the cloud up to its top.
     const rnd = random(11), cloud = world.bottom === undefined ? 0 : world.bottom - 60;
     const counts = made.map(() => 0);
     const q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
-    for (const b of world.blocks) {
+    if (!world.ruins) for (const b of world.blocks) {
       if (b.kind === 'platform') continue;
       const w = b.max[0] - b.min[0], d = b.max[2] - b.min[2], y0 = Math.max(b.min[1], cloud), tall = b.max[1] - y0;
       if (tall <= 0) continue;
@@ -340,6 +367,7 @@ export class City {
       });
     }
 
+    if (world.ruins) this.storeys.forEach(st => counts[st.kind]++);
     if (!this.storeys.length) throw new Error('No buildings fit the world');
     const staticBatches: CityShadowBatch[] = [];
     made.forEach((k, i) => {
@@ -397,6 +425,44 @@ export class City {
     });
     this.cityShadow?.setCasters(staticBatches);
     this.ready = true;
+  }
+
+  /** The generated ruins' sections, each a storey of its kind placed as the plan has it. */
+  private placeRuins(plan: RuinPlan, made: Made[], shelters: Shelter[]) {
+    const byId = new Map(made.map((k, i) => [k.id, i]));
+    const q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), size = new THREE.Vector3();
+    plan.sections.forEach((sec) => {
+      const spec = plan.kinds[sec.kind], kind = byId.get(spec.id);
+      if (kind === undefined) return;
+      const k = made[kind];
+      q.setFromAxisAngle(up, (sec.turn * Math.PI) / 2);
+      const matrix = new THREE.Matrix4().compose(new THREE.Vector3(...sec.pos), q, new THREE.Vector3(...sec.scale));
+      const box = k.box.clone().applyMatrix4(matrix).expandByScalar(0.1);
+      const fw = spec.size[0] * sec.scale[0], fd = spec.size[2] * sec.scale[2];
+      const building = plan.buildings[sec.building];
+      const storey: Storey = {
+        kind, matrix, box, centre: box.getCenter(new THREE.Vector3()), reach: box.getSize(size).length() / 2,
+        washScale: new THREE.Vector3(1 / fw, 1 / Math.sqrt(fw * fd), 1 / fd),
+        tint: RUIN_TINT[spec.role === 'ring' ? 'scifi' : spec.style].clone(), lod: -1, casting: false,
+        building: sec.building, column: sec.column && !!building,
+      };
+      if (sec.roofs?.length) {
+        storey.roof = sec.roofs[0];
+        storey.roofs = sec.roofs;
+        const shelter = shelters[kind];
+        const roof = matrix.clone().multiply(shelter.toUV.clone().invert());
+        const bounds = new THREE.Box3(new THREE.Vector3(0, GARDEN_FROM, 0), new THREE.Vector3(1, 1, 1)).applyMatrix4(roof).expandByScalar(3);
+        storey.garden = { matrix: roof, bounds, moss: shelter.garden };
+      }
+      const next = sec.above !== undefined ? plan.sections[sec.above] : undefined;
+      if (next) {
+        // The next section's foot in this one's shelter (its own top), and half its footprint as a share of this one's.
+        const nextSpec = plan.kinds[next.kind];
+        const share = Math.min(nextSpec.size[0] * next.scale[0] / fw, nextSpec.size[2] * next.scale[2] / fd, 1);
+        storey.slabAbove = new THREE.Vector2((spec.size[1] - k.box.min.y) / k.size.y, 0.5 * share);
+      }
+      this.storeys.push(storey);
+    });
   }
 
   /** Inspect only window reveals, walls and slabs. Skip the post chain
@@ -520,6 +586,15 @@ export class City {
   /** Reuse whole stacks in the distance, including the fit and turn of each ruin. */
   skylineSource(): SkylineSource {
     const towers: Storey[][] = [];
+    if (this.ruins) {
+      // Each tower's column, whole: those standing up out of the banks and tall enough to be seen over them.
+      const columns = new Map<number, Storey[]>();
+      for (const s of this.storeys) if (s.column && s.building !== undefined) {
+        const b = this.ruins.buildings[s.building];
+        if (b.base <= 0 && b.top >= 150) (columns.get(s.building) ?? columns.set(s.building, []).get(s.building)!).push(s);
+      }
+      return { towers: [...columns.values()], profiles: this.kinds, tone: this.tone };
+    }
     let stack: Storey[] = [];
     for (const s of this.storeys) {
       stack.push(s);
@@ -534,7 +609,7 @@ export class City {
   /** Every storey's walls, for the physics: where it is and how far it reaches, and its triangles when asked for. */
   solids(): SolidPiece[] {
     return this.storeys.map((s) => ({
-      centre: [s.centre.x, s.centre.y, s.centre.z], reach: s.reach, roof: s.roof,
+      centre: [s.centre.x, s.centre.y, s.centre.z], reach: s.reach, roof: s.roof, roofs: s.roofs,
       mesh: () => {
         const w = this.walls[s.kind], m = M.multiplyMatrices(s.matrix, w.unpack).clone(), v = new THREE.Vector3();
         const vertices = new Float32Array(w.at.count * 3);

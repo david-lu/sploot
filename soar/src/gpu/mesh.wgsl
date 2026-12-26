@@ -132,7 +132,8 @@ fn dissolvePixel(centre: vec3f) -> vec2f {
       let bloom = v.m1;
       let place = (draw.model*vec4f(root.xyz,1)).xyz;
       let reach = 1.-smoothstep(16.,f.quality.x,distance(place,f.eye.xyz));
-      let scale = clamp(sqrt(draw.params.x*draw.params.z)/20.,.6,2.4)*reach;
+      // (.5: PLANT_SIZE in gardenShade.ts, wildflowers to the shin.)
+      let scale = clamp(sqrt(draw.params.x*draw.params.z)/20.,.6,2.4)*.5*reach;
       let angle = bloom.x;
       let turn = mat2x2f(cos(angle),sin(angle),-sin(angle),cos(angle));
       let wave = dot(place.xz,vec2f(1.1,.64))-f.screen.w*2.4;
