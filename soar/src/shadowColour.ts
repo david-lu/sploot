@@ -200,16 +200,19 @@ export const SHADOW_COLOUR_GLSL = /* glsl */ `
     float matchCloud = cloudShadowColour.a * shade;
     local = mix(local, shadeHue(local, cloudInk, keepHue), matchCloud * localShadowOpacity);
     #ifdef CITY_SHELTER
-      // Open walls see the bright sky and cloud deck even on the unlit
-      // side. Return part of the missing diffuse light before the local
-      // paint fades to sky. Rooms see much less of that broad source.
-      float wall = 1.0 - smoothstep(0.65, 0.98, normalY);
+      // Open surfaces see the bright sky and cloud deck even where the sun
+      // is blocked. Return part of the missing diffuse light before the
+      // local paint fades to sky. Rooms see much less of that broad source.
+      // Anything that sees half the sky or more gets the full return: an
+      // open floor under a cast shadow as much as a wall or a ramp. Faces
+      // that turn downward see less of it, and a soffit none.
+      float open = clamp(1.0 + normalY, 0.0, 1.0);
       // The probe gives irradiance, daylight is divided by pi. Ease
       // the return to zero below roughly one third sky contribution.
       float available = clamp(dot(sky, Y) / max(daylight, 1e-6), 0.0, 1.0);
       float away = directionalBuildings * view.bearing;
       float bounceGain = mix(1.0, buildingAwayBounce, away);
-      float amount = min(1.0, buildingBounce * bounceGain) * wall * available * paintOn * paintDay;
+      float amount = min(1.0, buildingBounce * bounceGain) * open * available * paintOn * paintDay;
       float oppositeValue = dot(paintAnti, Y);
       vec3 opposite = oppositeValue > 1e-6 ? paintAnti / oppositeValue : vec3(1.0);
       vec3 reflected = mix(opposite, cloudInk, cloudShadowColour.a);

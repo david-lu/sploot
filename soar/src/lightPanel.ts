@@ -98,7 +98,7 @@ export function lightPanel(panel: Panel, options: Look & { cloudPalette: string 
   slider('sunIntensity', 'Direct sunlight on the city, characters and haze. Exposure and the painted sky stay fixed.', 200);
   const distant = slider('distantSunlight', `Extra sunlight on distant buildings. Rises from zero at ${SHADOW_FROM} m to the full amount where the skyline starts to fade. At 100% the direct sunlight doubles.`, 400);
   const specular = slider('buildingSpecular', 'Strength of sunlight reflected by buildings. Fly past a sunlit wall in Last embers to see the highlight move.', 200);
-  slider('buildingBounce', 'Light reflected onto shaded building faces from the opposite sky and cloud banks. Recesses receive less and upward-facing roofs stay unchanged.');
+  slider('buildingBounce', 'Light reflected onto shaded concrete from the opposite sky and cloud banks: walls, ramps and floors under a cast shadow alike. Recesses and downward faces receive less, and sunlit roofs stay unchanged.');
   const brush = panel.toggle(section, {
     label: LIGHT_KNOBS.shadowBrush, value: options.shadowBrush,
     tip: 'Soften the edges of building and character shadows with overlapping watercolour dabs. Turn off for smooth edges and keep your settings.',

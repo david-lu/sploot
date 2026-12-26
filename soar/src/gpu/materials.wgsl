@@ -266,11 +266,14 @@ fn paintShadow(lit: vec3f, strength: f32, blocked: f32, ray: vec3f, d: f32, norm
   let matchCloud = f.cloudInk.a*shade;
   local = mix(local,shadeHue(local,ink,keep),matchCloud*f.local.z);
   if wall {
-    let vertical = 1.-smoothstep(.65,.98,normalY);
+    // Anything that sees half the sky or more sees the bright opposite
+    // bank: an open floor under a cast shadow as much as a wall or a ramp.
+    // Faces that turn downward see less of it, and a soffit none.
+    let open = saturate(1.+normalY);
     let available = saturate(dot(f.fill.rgb,luma)/max(daylight,1e-6));
     let away = f.shift.w*bearing;
     let gain = mix(1.,f.awayShade.w,away);
-    let reflected = min(1.,f.surface.x*gain)*vertical*available*f.atmosphere.x;
+    let reflected = min(1.,f.surface.x*gain)*open*available*f.atmosphere.x;
     let value = dot(f.anti.rgb,luma);
     let opposite = select(vec3f(1),f.anti.rgb/max(value,1e-6),value>1e-6);
     let hue = mix(vec3f(1),mix(opposite,ink,f.cloudInk.a),.48);

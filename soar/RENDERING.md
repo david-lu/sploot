@@ -227,8 +227,11 @@ well as triangle counts before replacing the game asset.
    paint keeps under these hues. Concrete takes the shade's hue. Moss and plants
    are lit by it like coloured light, so they stay green and cooler at the same value.
    **Facade bounce** mixes the opposite sky with this hue on shaded building
-   faces. Open walls recover up to 34% of the light lost to shade, limited
-   by the available skylight. Full shelter reduces the return to 24% of
+   faces. Every open face that sees half the sky or more recovers up to 34%
+   of the light lost to shade, limited by the available skylight. This covers
+   walls, ramps and floors under a cast shadow alike, so a ramp turned away
+   from the sun matches the floor shadow beside it. Faces turned downward
+   receive less, and a soffit none. Full shelter reduces the return to 24% of
    that amount. Apply it before the wall wash, distance tint and glints.
    The material combines character and building coverage before applying the shadow
    strength. A single watercolour wash breaks up the transition, leaving solid shade

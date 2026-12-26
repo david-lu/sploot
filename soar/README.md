@@ -791,10 +791,12 @@ Select a preset to adopt the new lighting and mist.
     Try **Last embers** or **Golden hour** and fly past a sunlit wall. Narrow glints travel across
     the facade while roofs catch a softer sheen. Reflections follow the visible sun all the way
     to the horizon and fade out as it sets. Set the slider to zero to see the diffuse light alone.
-  - **Facade bounce** returns skylight to shaded walls. The colour follows the opposite
+  - **Facade bounce** returns skylight to shaded concrete: walls, ramps and floors under
+    a cast shadow alike, so they share one value. The colour follows the opposite
     sky and the cloud shade palette. Window reveals and rooms receive less light than
-    exposed ledges. Golden hour uses 67% and Clear day uses 68%. At 0% the original
-    local shadow remains. The control leaves sky brightness and upward-facing roofs alone.
+    exposed ledges, and faces turned downward less still. Golden hour uses 67% and Clear
+    day uses 68%. At 0% the original local shadow remains. The control leaves sky
+    brightness and sunlit roofs alone.
   - **Local shadow depth** adds contrast to near shadows from 0 to 100% (56% in Clear day).
     At zero, natural shading remains. **Shadow fade start** sets how far local colour holds
     before blending toward the sky. It starts at 1,500 m in Clear day and stays at least 20 m below the end distance.
