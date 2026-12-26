@@ -199,7 +199,7 @@ fn inkAt(v: Pencil, surface: Surface, d: f32) -> Ink {
   var ground = vec3f(1);
   if f.material.y>0. {
     let q = washPosition(v.paper);
-    let uv = plasterUV(v.paper);
+    let uv = plasterUV(v.paper,abs(v.normal.y)>.7);
     let pigment = textureSampleLevel(washField,repeatLinear,q,0.).rg-.5;
     let pools = textureSampleLevel(plaster,repeatLinear,uv*.48+.12*pigment,1.).rgb-.5;
     ground = washGround(pigment+.35*pools.rg,pools,paintCover(recess,v.normal));

@@ -267,8 +267,16 @@ const CONCRETE_PAINT = /* glsl */ `
     vec2 pigment = texture(washField, q).rg - 0.5;
     pigment += 0.36 * (texture(washField, q * 2.37).rg - 0.5);
 
-    // A few broken edges keep the washes distinct without outlining them.
-    vec2 uv = vec2(vWash.x - vWash.z, vWash.y + dot(vWash.xz, vec2(0.09, 0.15)));
+    // How level the face is: walls take the coat by their run and height, floors and roofs by x and z.
+    #ifdef CITY_EDGE
+      // The two sides of an inside pencil corner can be a wall and a floor.
+      float up = abs(dot(viewMatrix[1].xyz, normal));
+    #else
+      float up = vConcrete.w;
+    #endif
+    // A few broken edges keep the washes distinct without outlining them. (A roof by x and z: the wall's
+    // projection barely moves along one of its diagonals and drags the pools into streaks.)
+    vec2 uv = up > 0.7 ? vWash.xz + vWash.y * vec2(0.31, 0.73) : vec2(vWash.x - vWash.z, vWash.y + dot(vWash.xz, vec2(0.09, 0.15)));
     vec3 pools = texture(plaster, uv * 0.48 + 0.12 * pigment).rgb - 0.5;
     polish = 0.16 + 0.84 * smoothstep(-0.14, 0.16, pools.r);
     pigment += 0.35 * pools.rg;
@@ -303,12 +311,6 @@ const CONCRETE_PAINT = /* glsl */ `
       vec3 p = vConcrete.xyz;
       vec3 wall = texture(plaster, vec2(p.x - p.z, p.y) / 17.0 + 0.23 * pigment).rgb;
       vec3 roof = texture(plaster, (p.xz + p.y * vec2(0.31, 0.73)) / 9.0 + 0.23 * pigment).rgb;
-      #ifdef CITY_EDGE
-        // The two sides of an inside pencil corner can be a wall and a floor.
-        float up = abs(dot(viewMatrix[1].xyz, normal));
-      #else
-        float up = vConcrete.w;
-      #endif
       vec3 coat = mix(wall, roof, smoothstep(0.45, 0.85, up)) - 0.5;
       vec3 tint = 0.52 * coat.r + vec3(0.62, -0.08, -0.68) * coat.g;
       float worn = smoothstep(0.20, 0.29, coat.b + 0.28 * pigment.x);

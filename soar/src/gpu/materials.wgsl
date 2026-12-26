@@ -121,8 +121,11 @@ fn roofPaint(v: Surface) -> vec4f {
 fn washPosition(paper: vec3f) -> vec3f {
   return (paper+paper.yzx*vec3f(.14,-.27,.33))/32.;
 }
-fn plasterUV(paper: vec3f) -> vec2f {
-  return vec2f(paper.x-paper.z,paper.y+dot(paper.xz,vec2f(.09,.15)));
+// The plaster's pools, projected on the face's own plane: a wall by its run and height, a floor or roof (level:
+// its normal more than .7 up, as ruinMeshes.ts lays its UVs) by x and z. The wall's projection on a roof barely
+// moves along one diagonal and drags the pools into streaks.
+fn plasterUV(paper: vec3f, level: bool) -> vec2f {
+  return select(vec2f(paper.x-paper.z,paper.y+dot(paper.xz,vec2f(.09,.15))),paper.xz+paper.y*vec2f(.31,.73),level);
 }
 fn washGround(pigment: vec2f, pools: vec3f, recess: f32) -> vec3f {
   let pale = smoothstep(.066,.137,pigment.x);
@@ -148,7 +151,7 @@ fn concrete(v: Surface, base: vec3f, d: f32, recess: f32) -> vec4f {
   let q = washPosition(v.paper);
   var pigment = textureSample(washField,repeatLinear,q).rg-.5;
   pigment += .36*(textureSample(washField,repeatLinear,q*2.37).rg-.5);
-  let uv = plasterUV(v.paper);
+  let uv = plasterUV(v.paper,v.projection.z>.7);
   let pools = textureSample(plaster,repeatLinear,uv*.48+.12*pigment).rgb-.5;
   let polish = .16+.84*smoothstep(-.14,.16,pools.r);
   pigment += .35*pools.rg;
