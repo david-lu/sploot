@@ -71,6 +71,12 @@ export interface NavProbe {
   fits(x: number, floor: number, z: number): boolean;
   /** Nothing in the way of the body moving between two places for its feet, in the air. */
   clear(from: Vec3, to: Vec3): boolean;
+  /**
+   * Nothing on the line its middle would take between the same two places: a quick look before `clear`. Something
+   * on that line is in the way of the whole body too, so an arc is given up on the first such line it meets
+   * without sweeping the body along any of it. (Optional: without it every arc is swept.)
+   */
+  line?(from: Vec3, to: Vec3): boolean;
 }
 
 /**
@@ -128,8 +134,8 @@ export class NavGrid {
   private tiles = new Map<number, Tile>();
   private wanted = new Map<number, [number, number, number]>();
   private clock = 0;
-  /** Arcs swept with the body so far: the costly part of a search. */
-  sweeps = 0;
+  /** Stretches of arcs swept with the body so far (the costly part of a search), and looked along first. */
+  sweeps = 0; lines = 0;
   /** Goes up whenever a tile is built or thrown away, and whenever one is thrown away. */
   revision = 0; dropped = 0;
   /** Tiles kept before the least recently used are dropped. */
@@ -501,28 +507,29 @@ export class NavGrid {
       }
       if (!time) continue;
       const leap: Leap = { from, to, up: Math.sqrt(2 * GRAVITY * (apex - from[1])), time, cell, ease };
-      const n = Math.max(4, Math.ceil(time * 7));
-      let prev = from, ok = true;
-      for (let k = 1; k <= n && ok; k++) {
-        const p = k === n ? to : leapAt(leap, time * k / n);
-        this.sweeps++;
-        ok = this.probe.clear(prev, p);
-        prev = p;
-      }
+      const n = Math.max(4, Math.ceil(time * 7)), points: Vec3[] = [from];
+      for (let k = 1; k <= n; k++) points.push(k === n ? to : leapAt(leap, time * k / n));
+      // The whole arc by its middle first (a ray a stretch): only an arc clear all the way along that is swept with the body.
+      let ok = true;
+      if (this.probe.line) for (let k = 1; k <= n && ok; k++) { this.lines++; ok = this.probe.line(points[k - 1], points[k]); }
+      for (let k = 1; k <= n && ok; k++) { this.sweeps++; ok = this.probe.clear(points[k - 1], points[k]); }
       if (ok) return leap;
     }
     return null;
   }
 
-  /** Start looking for a way from one place to another. Null if there's no cell to start from or aim for. */
-  search(from: Vec3, to: Vec3, reach = 2, limit = 6000): Search | null | undefined {
+  /**
+   * Start looking for a way from one place to another. Null if there's no cell to start from or aim for. `leaping`
+   * false: on foot only, which is far quicker to look for (the leaps out of a cell are what's costly to find).
+   */
+  search(from: Vec3, to: Vec3, reach = 2, limit = 6000, leaping = true): Search | null | undefined {
     const a = this.agent;
     let start = this.at(from[0], from[1], from[2], a.step, a.step);
     if (start === NONE) start = this.nearest(from[0], from[1], from[2], 1.5);
     const goal = this.nearest(to[0], to[1], to[2], reach, Math.max(a.step, 1.2));
     if (start === UNKNOWN || goal === UNKNOWN) return undefined;
     if (start === NONE || goal === NONE) return null;
-    return new Search(this, start, goal, from, to, limit);
+    return new Search(this, start, goal, from, to, limit, leaping);
   }
 
   /** Cells and cached leaps near a point, for drawing. */
@@ -556,7 +563,7 @@ export class Search {
   private p: Vec3 = [0, 0, 0];
   private readonly goalPos: Vec3;
 
-  constructor(private nav: NavGrid, start: number, private goal: number, private from: Vec3, private to: Vec3, private limit: number) {
+  constructor(private nav: NavGrid, start: number, private goal: number, private from: Vec3, private to: Vec3, private limit: number, private leaping = true) {
     const a = nav.agent, g = nav.pos(goal);
     this.goalPos = g;
     // Stay near the line between the two, with room to go round a building's worth of obstacle.
@@ -650,7 +657,7 @@ export class Search {
           this.relax(o, n, null, Math.hypot(p[0] - n.x, p[1] - n.y, p[2] - n.z) / a.speed);
         }
       }
-      if (!blocked) continue;
+      if (!blocked || !this.leaping) continue;
       const leaps = nav.leaps(n.id);
       count -= 8 * (nav.sweeps - swept);
       if (!leaps) { this.pending = true; continue; }
@@ -749,6 +756,10 @@ export function solidProbe(solid: Solid, agent: NavAgent = SOLDIER): NavProbe {
     clear(from, to) {
       const y = lift + tucked / 2;
       return !solid.sweep([from[0], from[1] + y, from[2]], [to[0], to[1] + y, to[2]], slim, tucked);
+    },
+    line(from, to) {
+      const y = lift + tucked / 2;
+      return !solid.blocked([from[0], from[1] + y, from[2]], [to[0], to[1] + y, to[2]]);
     },
   };
 }

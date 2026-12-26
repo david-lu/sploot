@@ -236,6 +236,8 @@ export const PILOT_SEARCH = 8;
 export const HOVER = 1.2, LAND_WITHIN = 32, LAND_OFF = 10, SORTIE = 40, CLIMB = 8, JET_HOP = 3, JET_HOME = 25;
 /** Path search cells looked at each step, across every soldier, and rows of a navigation tile sampled. */
 const SEARCH_CELLS = 250, NAV_ROWS = 4;
+/** Cells a search on patrol looks at, at most: on foot, about its own roof. */
+const PATROL_CELLS = 1500;
 /** Beyond this (m) from her a crew walks the old straight lines: there's no one to see the difference. */
 const NAV_RANGE = 300;
 
@@ -880,7 +882,9 @@ export class Gunners {
     const meanwhile = p && !p.direct && p.dropped === nav.dropped ? p : 'wait';
     if (g.plan && Math.hypot(goal[0] - g.plan.goal[0], goal[1] - g.plan.goal[1]) < 1 && Math.abs(g.plan.goal[2] - y) < 1.5) return meanwhile;
     if (this.clock - g.planned < 0.3) return meanwhile;
-    const search = nav.search(g.pos, to);
+    // (On patrol it only walks its roof: no leaps to look for, and no looking far.)
+    const calm = g.mind === 'patrol';
+    const search = nav.search(g.pos, to, undefined, calm ? PATROL_CELLS : undefined, !calm);
     if (search === null && g.lastSeen?.hunt && g.lastSeen.scanYaw === undefined) this.noWay(g, g.lastSeen);
     else if (search === null && far) this.arrive(g);
     if (!search) return far ? 'wait' : null;
