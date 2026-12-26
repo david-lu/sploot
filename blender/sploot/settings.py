@@ -26,9 +26,9 @@ def _redraw(self, context):
                 area.tag_redraw()
 
 
-STYLES = [(k, _title(k), 'The viewer\'s "%s" look' % k) for k in brushes.preset_names()]
+STYLES = [(k, _title(k), "The web viewer's %s look" % _title(k)) for k in brushes.preset_names()]
 EFFECTS = [('STYLE', 'From style', "The colour effects that come with the style")] + [
-    (k, _title(k), 'The "%s" colour effects' % k) for k in fx.preset_names()]
+    (k, _title(k), "The %s colour effects" % _title(k)) for k in fx.preset_names()]
 
 
 class SplootSettings(bpy.types.PropertyGroup):
