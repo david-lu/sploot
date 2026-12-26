@@ -453,6 +453,20 @@ describe('the spider tank as an enemy', () => {
     expect(s.lastSeen!.age).toBe(0);
   });
 
+  it('told of her too far off for its gun, goes round its building to the side nearest her, by its map', () => {
+    // On the far wall from her, with word of her (from those who can see her) but no sight of her itself.
+    const { s, tick } = posted(town(), [-20, 30, 0], [-1, 0, 0], [0, 1, 0]);
+    let routed = false;
+    for (let k = 0; k < 40 * 120 && s.centre[0] < 15; k++) {
+      s.lastSeen = { pos: [400, 40, 0], age: 0 };
+      tick(nowhere);
+      routed ||= s.route?.kind === 'hunt';
+    }
+    expect(routed).toBe(true);
+    expect(s.hostile).toBe(false);
+    expect(s.centre[0]).toBeGreaterThan(15);
+  });
+
   it('fallen off its wall to the ground, finds its way back up to its post by its map', () => {
     const ground: Block = { kind: 'rock', min: [-100, -5, -100], max: [100, 0, 100] };
     const { s, tick, spiders } = posted(town(ground), [-20, 50, 0], [-1, 0, 0], [0, 1, 0]);

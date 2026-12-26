@@ -133,7 +133,7 @@ const COVER = 6, COVER_FAR = 20;
  * (m, m/s, m). It doesn't look again from near the last few places it looked from, and of all the looking it does
  * in one go, so many lines are drawn.
  */
-const LOOK_HOLD = 2.5, LOOK_WORTH = 3, LOOK_KEEP = 4, LOOK_RAYS = 900;
+const LOOK_HOLD = 2.5, LOOK_WORTH = 3, LOOK_KEEP = 4, LOOK_RAYS = 600;
 const LOOK_NEAR = 8, LOOK_SPREAD = 6, LOOK_FAR = 70;
 function lookMarks(her: Vec3, age: number): Vec3[] {
   const r = Math.min(LOOK_FAR, LOOK_NEAR + LOOK_SPREAD * age), marks: Vec3[] = [[...her], [her[0], her[1] + r / 2, her[2]]];
@@ -595,6 +595,7 @@ export class Spiders {
     const closed = s.blocked;
     s.blocked = false;
     if (s.lastSeen) {
+      if (s.route?.kind === 'round') s.route = null;
       const to = sub(s.lastSeen.pos, s.centre), d = len(to), flat = along(to, s.up), armed = s.parts.turret.hp > 0;
       // Badly hurt: out of her sight for a while, before it comes on again. (With nowhere to hide it fights on.)
       if (s.cover > 0) {
@@ -633,7 +634,8 @@ export class Spiders {
       // By its map: to the nearest place it would have a shot at her from (or with its gun gone, the nearest to her).
       // Thought out again when she's somewhere else, or it was held up on the way.
       // (On foot too near for its gun, it comes on for its forelegs rather than backing off.)
-      // If there's nowhere it would have a shot at her from, it makes for where it would see her from (see `planLook`).
+      // If there's nowhere it would have a shot at her from, it makes for where it would see her from (see `planLook`);
+      // and if it would see her from anywhere (she's too far off for its gun), for wherever is nearest her.
       // There, and she isn't, it waits a moment and goes to look for her: from one place and then another.
       const r = s.route, close = s.sees && target.mode === 'ground' && d < CANNON.safe + 3;
       const on = r && (r.kind === 'hunt' || r.kind === 'look') ? r : null;
@@ -642,7 +644,7 @@ export class Spiders {
         if (on && !close && on.kind === 'hunt' && len(sub(on.goal, s.lastSeen.pos)) > 6 && armed && this.shotFrom(on, s.lastSeen.pos)) on.goal = [...s.lastSeen.pos];
         if (!on || len(sub(on.goal, s.lastSeen.pos)) > (close ? 2 : 6)) {
           s.replan = this.clock + 0.5;
-          if (!this.planHunt(s, s.lastSeen.pos, close ? 'close' : 'hunt') && !this.planLook(s, s.lastSeen.pos, s.lastSeen.age)) {
+          if (!this.planHunt(s, s.lastSeen.pos, close ? 'close' : 'hunt') && !this.planLook(s, s.lastSeen.pos, s.lastSeen.age) && !this.planHunt(s, s.lastSeen.pos, 'near')) {
             if (on) s.route = null;
             s.replan = this.clock + 2;
           }
@@ -836,14 +838,15 @@ export class Spiders {
    * After her: the nearest place on its map, by how long it takes to get there, that it would have a shot at her
    * from. Its gun has to bear on her from there, she has to be in its range and not too near, and it has to be
    * able to see her from there. Of two such places, the one nearer her (down to STANDOFF) is the better, by as long
-   * as it would take to walk the difference. With its gun gone, the nearest place to her, for its forelegs.
+   * as it would take to walk the difference. With its gun gone, the nearest place to her, for its forelegs; and the
+   * same `near`, when there is nowhere it would have a shot at her from or any more of a view of her.
    */
-  private planHunt(s: Spider, her: Vec3, how: 'hunt' | 'shift' | 'close' = 'hunt'): boolean {
+  private planHunt(s: Spider, her: Vec3, how: 'hunt' | 'shift' | 'close' | 'near' = 'hunt'): boolean {
     const nav = this.mapOf(s);
     if (!nav) return false;
     const start = this.placeOn(s, nav);
     if (start < 0) return false;
-    const armed = s.parts.turret.hp > 0 && how !== 'close', foot = sub(s.centre, mul(s.up, RIDE));
+    const armed = s.parts.turret.hp > 0 && how !== 'close' && how !== 'near', foot = sub(s.centre, mul(s.up, RIDE));
     let best = -1, score = Infinity, looks = 0;
     const search = nav.explore(start, how === 'shift' ? SHIFT_FAR : HUNT_FAR, this.clock, (id, cost) => {
       // (Anything further off can only be worse.)
@@ -861,7 +864,8 @@ export class Spiders {
         if (++looks > LOOKS) return true;
         if (blocked(this.crew.world, eye, her)) return;
       } else {
-        k = cost + 1.5 * len(sub(her, p)) / RUN;
+        // (Getting nearer counts for more when it's only to be nearer: a whole side of its building nearer her is worth the walk.)
+        k = cost + (how === 'near' ? 4 : 1.5) * len(sub(her, p)) / RUN;
         if (k >= score || this.claimed(s, p)) return;
       }
       best = id; score = k;
@@ -891,8 +895,8 @@ export class Spiders {
     const start = this.placeOn(s, nav);
     if (start < 0) return false;
     const world = this.crew.world, foot = sub(s.centre, mul(s.up, RIDE)), eye = this.eye(s);
-    // (Only the marks it can't see from here count.)
-    const marks = lookMarks(her, age).filter(m => len(sub(m, eye)) > GUNNER_RANGE || blocked(world, eye, m));
+    // (Only the marks it can't see from here count; and none too far off to see from anywhere it might go.)
+    const marks = lookMarks(her, age).filter(m => len(sub(m, eye)) < GUNNER_RANGE - 20 && blocked(world, eye, m));
     if (!marks.length) return false;
     let rays = marks.length;
     const sees = (eye: Vec3, need: number) => {
