@@ -1,0 +1,68 @@
+/** Renderer optimizations, each with a switch under Debug → Optimizations so a
+ * suspected pop-in, flicker or change of look can be traced to one of them.
+ * Every switch keeps the picture the same when it's working as intended;
+ * turning one off restores the slower path it replaced.
+ *
+ * Overrides persist in localStorage. `?opt=name:0,other:1` in the address bar
+ * sets them for one page load without saving, for A/B links. */
+export const OPTIMIZATIONS = {
+  shaderClasses: {
+    label: 'Material shaders by class',
+    tip: 'Compile walls, figures, plants and plain meshes as separate shaders. One shader for every material holds enough registers for the largest of them, which slows the walls the most.',
+  },
+} satisfies Record<string, { label: string; tip: string; off?: boolean }>;
+
+export type Optimization = keyof typeof OPTIMIZATIONS;
+export const OPTIMIZATION_KEYS = Object.keys(OPTIMIZATIONS) as Optimization[];
+
+const KEY = 'soar.optimizations';
+const state = Object.fromEntries(OPTIMIZATION_KEYS.map((k) => [k, !(OPTIMIZATIONS[k] as { off?: boolean }).off])) as Record<Optimization, boolean>;
+const listeners = new Set<(key: Optimization) => void>();
+
+function read() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(KEY) ?? '{}');
+    for (const k of OPTIMIZATION_KEYS) if (typeof saved[k] === 'boolean') state[k] = saved[k];
+  } catch {
+    // Storage can be disabled in embedded browsers.
+  }
+  const query = typeof location === 'undefined' ? null : new URLSearchParams(location.search).get('opt');
+  for (const pair of query?.split(',') ?? []) {
+    const [k, v] = pair.split(':');
+    if (OPTIMIZATION_KEYS.includes(k as Optimization)) state[k as Optimization] = v !== '0';
+  }
+}
+if (typeof localStorage !== 'undefined') read();
+
+export function optimized(key: Optimization) {
+  return state[key];
+}
+
+export function setOptimized(key: Optimization, on: boolean, save = true) {
+  if (state[key] === on) return;
+  state[key] = on;
+  if (save) {
+    try {
+      const defaults = !(OPTIMIZATIONS[key] as { off?: boolean }).off;
+      const saved = JSON.parse(localStorage.getItem(KEY) ?? '{}');
+      if (on === defaults) delete saved[key];
+      else saved[key] = on;
+      localStorage.setItem(KEY, JSON.stringify(saved));
+    } catch {
+      // Keep the change for this page.
+    }
+  }
+  for (const fn of listeners) fn(key);
+}
+
+export function onOptimization(fn: (key: Optimization) => void) {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}
+
+/** For the console and benchmarks: soar.optimizations.set('shaderClasses', false). */
+export const optimizationControls = {
+  get: optimized,
+  set: (key: Optimization, on: boolean) => setOptimized(key, on, false),
+  list: () => ({ ...state }),
+};

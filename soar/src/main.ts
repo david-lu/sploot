@@ -68,6 +68,7 @@ import { Spiders } from './spider';
 import { SpiderHealth, SpidersView, spiderPartLabel } from './spiderView';
 import { GpuRenderer, fallback, takeGpuFailure } from '../engine/device';
 import { GameRenderer } from '../engine/gameRenderer';
+import { OPTIMIZATIONS, OPTIMIZATION_KEYS, optimizationControls, optimized, setOptimized } from './optimizations';
 import { EDGE_LAYER, SEE_THROUGH_LAYER, Picture, createRenderer } from './takram';
 import { ActionSounds } from './actionSounds';
 import { AMBIENT_SOUNDS, Sound, validAmbientSound } from './sound';
@@ -1470,6 +1471,14 @@ let mouseLook: HTMLInputElement;
     set: v => { inspectWalls.gray = v; applyOptions(); },
   });
 
+  // Every switch here keeps the picture the same. Turn one off to check
+  // whether a pop-in, flicker or change of look comes from it.
+  const optimizations = panel.debugSection('Optimizations');
+  for (const key of OPTIMIZATION_KEYS) {
+    const { label, tip } = OPTIMIZATIONS[key];
+    panel.toggle(optimizations, { label, tip, value: optimized(key), set: (on) => { setOptimized(key, on); applyOptions(); } });
+  }
+
   cloudGeneratorPanel(panel, world, mapClouds);
   const picture = panel.section('Picture');
   panel.toggle(picture, { label: SKY_KNOBS.paintedWalls, tip: 'Paint broad washes on the walls, worn plaster up close and brush strokes on distant façades.', value: options.paintedWalls, set: (v) => { options.paintedWalls = v; applyOptions(); } });
@@ -2846,7 +2855,7 @@ export function play() {
 }
 
 // For poking at in the console.
-Object.assign(window, { soar: { gpuFailure, picture, flyer, world, camera, cam, fey, view, gunners, mechs, spiders, spidersView, gunnerBodies, mechsView, effects, renderer, where, goTo, showNav, get noclip() { return flyer.noclip; }, set noclip(on: boolean) { setNoclip(on); }, get timeScale() { return timeScale.value; }, set timeScale(v: number) { timeScale.value = v; } } });
+Object.assign(window, { soar: { optimizations: optimizationControls, gpuFailure, picture, flyer, world, camera, cam, fey, view, gunners, mechs, spiders, spidersView, gunnerBodies, mechsView, effects, renderer, where, goTo, showNav, get noclip() { return flyer.noclip; }, set noclip(on: boolean) { setNoclip(on); }, get timeScale() { return timeScale.value; }, set timeScale(v: number) { timeScale.value = v; } } });
 
 // --- The animation's state, as monet shows its pose blend, for watching the mechanics.
 const animEl = $('anim');

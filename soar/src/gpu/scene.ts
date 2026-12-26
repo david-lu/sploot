@@ -13,6 +13,7 @@ import { OUTPOST_FINISHES } from '../outpostFinish';
 import { brushTexture } from '../brushstroke';
 import { leafBrush } from '../garden';
 import { plasterTexture, stippleTexture, washField } from '../plaster';
+import { onOptimization, optimized } from '../optimizations';
 
 const uniformStride = 256;
 type WorldPass = 'buildingDepth' | 'meshColour' | 'effectColour' | 'particleColour' | 'boltColour' | 'sightColour' | 'pencilDepth' | 'pencilColour';
@@ -33,6 +34,17 @@ interface Item {
   kind: Kind;
   distance: number;
   offset?: number;
+}
+// The shading override in mesh.wgsl. 0 compiles every material path.
+const enum Shading { Any, Wall, Figure, Plant, Plain }
+// Read every frame, like the draw parameters, so a material registered as
+// a wall or a figure after its first frame is never drawn with the wrong class.
+function shadingOf(material: Material, kind: Kind): Shading {
+  const wall = wallSurfaces.has(material), figure = charcoalSurfaces.get(material) !== undefined;
+  const plant = kind === Kind.Plant;
+  const animal = !!material.defines && 'CHARCOAL_WHALE' in material.defines;
+  return animal || +wall + +figure + +plant > 1 ? Shading.Any
+    : wall ? Shading.Wall : figure ? Shading.Figure : plant ? Shading.Plant : Shading.Plain;
 }
 const scratch = new THREE.Matrix4();
 const centre = new THREE.Vector3();
@@ -134,6 +146,7 @@ export class SceneDraw {
     this.pipeline('back', 'buildingDepth');
     this.pipeline('none', 'buildingDepth');
     this.warmWorld();
+    onOptimization((key) => { if (key === 'shaderClasses') this.warmWorld(); });
   }
 
   private warmWorld() {
@@ -142,6 +155,13 @@ export class SceneDraw {
     this.pipeline('none', 'sightColour');
     this.pipeline('back', 'meshColour');
     this.pipeline('none', 'meshColour');
+    // Each class compiles on its own. Build them now, not when a figure or
+    // plant first comes into view.
+    if (optimized('shaderClasses')) {
+      for (const shading of [Shading.Wall, Shading.Figure, Shading.Plant, Shading.Plain]) {
+        for (const cull of ['back', 'none', 'front'] as const) this.pipeline(cull, 'meshColour', false, false, shading);
+      }
+    }
     for (const pass of ['effectColour', 'particleColour'] as const) {
       this.pipeline('none', pass);
       this.pipeline('none', pass, true);
@@ -212,7 +232,7 @@ export class SceneDraw {
     return pipeline;
   }
 
-  private pipeline(cullMode: GPUCullMode, entryPoint: WorldPass, additive = false, lines = false) {
+  private pipeline(cullMode: GPUCullMode, entryPoint: WorldPass, additive = false, lines = false, shading = Shading.Any) {
     const depthOnly = entryPoint === 'buildingDepth' || entryPoint === 'pencilDepth';
     const pencil = entryPoint === 'pencilColour' || entryPoint === 'pencilDepth';
     const bolt = entryPoint === 'boltColour', sight = entryPoint === 'sightColour';
@@ -228,6 +248,7 @@ export class SceneDraw {
       (cachedSun ? ' sun' : '') +
       (single ? ' 1x' : '') +
       (lines ? ' lines' : '') +
+      (shading ? ' class' + shading : '') +
       (additive ? '+' : '');
     let pipeline = this.pipelines.get(key);
     if (!pipeline) {
@@ -246,7 +267,7 @@ export class SceneDraw {
           module,
           entryPoint: bolt && single ? 'boltSingle' : entryPoint,
           constants: shaded
-            ? { translucent: +transparent, fastLighting: +this.fast, cachedSun: +cachedSun }
+            ? { translucent: +transparent, fastLighting: +this.fast, cachedSun: +cachedSun, shading }
             : undefined,
           targets: [{ format: 'rgba16float', blend, writeMask: depthOnly ? 0 : GPUColorWrite.ALL }],
         },
@@ -576,8 +597,9 @@ export class SceneDraw {
             : kind === Kind.Particle
               ? 'particleColour'
               : 'effectColour';
+        const shading = entry === 'meshColour' && optimized('shaderClasses') ? shadingOf(material, kind) : Shading.Any;
         pipeline = this.pipeline(cull, entry, transparent && material.blending === THREE.AdditiveBlending,
-          mesh instanceof THREE.LineSegments);
+          mesh instanceof THREE.LineSegments, shading);
       } else {
         // Three reverses the default side when generating directional
         // shadows. The static city and actor cameras render depth directly.

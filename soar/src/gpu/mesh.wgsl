@@ -420,6 +420,22 @@ fn meshSunlight(pixel: vec2f, p: vec3f, d: f32) -> f32 {
 }
 
 override translucent: bool = false;
+// One shader for every material needs registers for the largest path, and
+// on tiled GPUs that slows every wall pixel. scene.ts sorts each draw into a
+// class and compiles one pipeline per class, leaving out the paths it never
+// takes. 0 keeps them all (Debug → Optimizations → Material shaders by class).
+override shading: u32 = 0u;
+const wallShade = 1u;
+const figureShade = 2u;
+const plantShade = 3u;
+const plainShade = 4u;
+// Painted concrete: wallSurfaces in city.ts.
+fn wallDraw() -> bool { if shading != 0u { return shading == wallShade; } return draw.uv1.w > 0.; }
+// Charcoal: charcoalSurfaces in charcoal.ts.
+fn figureDraw() -> bool { if shading != 0u { return shading == figureShade; } return draw.charcoal.x > 0.; }
+fn plantDraw() -> bool { if shading != 0u { return shading == plantShade; } return i32(draw.flags.x) == 2; }
+// The whale and the walrus are always drawn with every path.
+fn animalDraw() -> bool { return shading == 0u && draw.features.x == 2.; }
 fn reliefOffset(v: Surface, relief: vec2f) -> vec3f {
   let uvx = dpdx(v.uv);
   let uvy = dpdy(v.uv);
@@ -433,7 +449,7 @@ fn reliefOffset(v: Surface, relief: vec2f) -> vec3f {
 fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
   let kind = i32(draw.flags.x);
   var base = v.colour;
-  if draw.features.x==2. {
+  if animalDraw() {
     base = vec4f(base.rgb*whalePaint(v),base.a);
   } else {
     base *= textureSample(albedo,filtering,v.uv);
@@ -453,7 +469,7 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
   // The paint's keepHue (shadeResponse.ts). Unlisted paint keeps none.
   var keep = 0.;
   var surfaceNormal = v.normal;
-  if draw.uv1.w > 0 && fastLighting && f.wallAO.w==0. {
+  if wallDraw() && fastLighting && f.wallAO.w==0. {
     let n = normalize(select(-v.normal,v.normal,front));
     let ray = normalize(v.p-f.eye.xyz);
     let recess = skyCover(v.volume,n);
@@ -485,7 +501,7 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
     return vec4f(colour,select(1.,base.a,translucent));
   }
   var stroke = 0.;
-  if draw.uv1.w > 0 {
+  if wallDraw() {
     stroke = wallStroke(v);
     joint = wallJoint(v,d);
     if draw.fx.x > 0 {
@@ -511,11 +527,11 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
     }
     base = vec4f(max(vec3f(0),mix(vec3f(dot(paint,luma)),paint,f.wall.y)),base.a);
   }
-  if draw.charcoal.w==3. && draw.params.w>0. {
+  if figureDraw() && draw.charcoal.w==3. && draw.params.w>0. {
     let relief = textureSample(plaster,filtering,v.uv).xyz*2.-1.;
     surfaceNormal = v.normal*relief.z+reliefOffset(v,relief.xy)*draw.params.w;
   }
-  if kind==2 {
+  if plantDraw() {
     base = plantPaint(v);
     keep = keepHuePlants;
   }
@@ -532,16 +548,16 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
       // Leaves, cloth and limbs are narrower than a brushed rim. They
       // take the plain shadow and leave the wash to the walls.
       var direct = 1.;
-      if draw.uv1.w>0. { direct = paintedCast(v.p,plane,draw.features.y>0.,footprint); }
+      if wallDraw() { direct = paintedCast(v.p,plane,draw.features.y>0.,footprint); }
       else { direct = castLight(v.p,plane,false,draw.features.y>0.); }
       visibility = mix(visibility,direct,detail);
     }
     let occluded = (1.-visibility)*smoothstep(0.,.10,dot(normal,f.sun.xyz));
-    if draw.charcoal.x>0. {
+    if figureDraw() {
       colour = charcoal(v,normal,-ray,base.rgb,occluded);
-    } else if draw.uv1.w>0. || kind==2 {
+    } else if wallDraw() || plantDraw() {
       colour = paintedSurface(v,normal,plane,base.rgb,d,ray,occluded,recess,joint,polish,bare,stroke,keep);
-    } else {
+    } else if shading == 0u || shading == plainShade {
       let direct = f.beam.rgb*saturate(dot(normal,f.sun.xyz))*(1.-occluded);
       colour = base.rgb*((irradiance(normal)+direct)*invPi + .65*indirectAt(v.p,normal));
       if f.transport.x>0. && kind==0 && draw.params.z==0. && draw.params.x<.35 && d<f.transport.w {
@@ -556,7 +572,7 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
       if detail>0. { cloud = mix(cloud,cover,detail); }
       let exposed = smoothstep(0.,.1,dot(normal,f.sun.xyz))*visibility;
       let shadow = paintShadow(colour,(1.-cloud)*f.shadowStyle.w,(1.-cloud)*exposed,ray,d,normal.y,0.,0.,false,keep);
-      if draw.charcoal.x>0. {
+      if figureDraw() {
         let bounce = min(colour,f.fill.rgb*.015);
         colour = shadow+.75*max(bounce-shadow,vec3f(0));
       } else { colour = shadow; }
