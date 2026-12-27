@@ -47,6 +47,32 @@ function checkClosed(g: BufferGeometry, from: number, to: number) {
 }
 
 describe('sci-fi brutalist blocks', () => {
+  it('closes the service runs, seats them in the wall and simplifies them with distance', () => {
+    const k = kind(map);
+    k.size = [48, 164, 40];
+    const wall: KitBlock = { face: 'fins', x: 0, z: 0, w: 48, d: 40, y0: 0, y1: 164, corner: 3 };
+    k.blocks = [wall];
+    let runs = 0;
+    for (let seed = 1; seed <= 8; seed++) {
+      k.seed = seed;
+      detailBlock(wall, seed, 0, () => {}, run => {
+        expect(run.high - run.low).toBeGreaterThan(5 * run.depth);
+        expect(Math.abs(run.port[1]) + run.depth).toBeCloseTo(wall.d / 2);
+        runs++;
+      });
+      let last = Infinity;
+      for (const lod of [0, 1, 2]) {
+        const g = kindGeometry(k, lod).building, count = g.getAttribute('position').count;
+        checkClosed(g, 0, count);
+        expect(count).toBeLessThan(last);
+        expect(g.boundingBox!.max.z).toBeLessThanOrEqual(20);
+        expect(g.boundingBox!.min.z).toBeGreaterThanOrEqual(-20);
+        last = count;
+      }
+    }
+    expect(runs).toBeGreaterThan(3);
+  });
+
   it('fills the requested envelope, from small podiums to broad towers', () => {
     for (let seed = 1; seed <= 300; seed++) {
       const w = 6 + (seed * 37) % 90, d = 6 + (seed * 53) % 50, h = 6 + seed * 1.4;

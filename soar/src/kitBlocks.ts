@@ -3,7 +3,7 @@
  * Only these large masses contribute landing sites. The smaller parts that
  * dress them are generated at mesh time by blockDetail.ts. */
 export interface Foot { x: number; z: number; w: number; d: number; round?: boolean }
-type Face = 'plinth' | 'fins' | 'plates' | 'riser' | 'drum' | 'stilts' | 'bridge' | 'head' | 'plant' | 'slope' | 'mantle' | 'spine' | 'transfer';
+type Face = 'plinth' | 'fins' | 'plates' | 'riser' | 'drum' | 'stilts' | 'bridge' | 'head' | 'plant' | 'slope' | 'mantle' | 'spine' | 'transfer' | 'ascent';
 export interface KitBlock extends Foot {
   face: Face;
   y0: number;

@@ -5,19 +5,21 @@
  * sections in ruinKinds, as can bridges and the launch tower.
  *
  * `RuinCity.add` is the generator: a seed and a few boxes placed together (the massing) make one ruined building
- * or a group of them. `layoutRuins` lays the city out in clusters of boxes: lone towers, bridged pairs, canyons of
+ * or a group of them.
+ * `layoutRuins` places a circular capital around the launch spire. Beyond it lie clusters of lone towers, bridged pairs, canyons of
  * parallel slabs, podiums with towers on them, piles of blocks, buildings fused into one another, groves of slender
  * towers to fight among, and towers split by a collapse into two halves. Every place she can stand in the open
  * becomes a block (a column from the tower's foot up to that floor), so the gunners, the clouds and everything
  * else that reads `world.blocks` keep working; where one floor is overlapped by a tower standing on it, only the
  * parts left open are kept.
  *
- * Metres, y up. A kind's own space has the middle of its foot at the origin; a section places it with a quarter
- * turn about y and a scale per axis.
+ * Metres, y up. A kind's own space has the middle of its foot at the origin; a section places it with a rotation
+ * about y and a scale per axis.
  */
 import type { Block, Vec3 } from './world';
 import { SIZE, type PropKind } from './outpost';
 import { planDistrict } from './cityPlan';
+import { CITY_RADIUS, citadelShaft, cityRings, westAscent, type Lot } from './capital';
 import { designKit, footprint, rng, type KitBlock } from './kitBlocks';
 import { supportOf } from './blockDetail';
 export { rng };
@@ -495,7 +497,7 @@ export interface KindSpec {
    * side with others (see column), where they'd run into the next one's.
    */
   flush?: boolean;
-  /** A tower built of blocks (role 'block', see kitBlocks.ts): its blocks, about the middle of its foot. */
+  /** The solid masses of a generated building or a section of the launch spire. */
   blocks?: KitBlock[];
   /** A cut one: the one it was cut from. */
   uncut?: number;
@@ -1160,7 +1162,8 @@ export interface RuinSection {
   pos: Vec3;
   /** Of the kind's own size, per axis of the kind's own space. */
   scale: Vec3;
-  /** Quarter turns about y (as THREE turns a positive angle: +x towards -z). */
+  /** Quarter turns about y (+x towards -z). Circular streets add a
+   * fractional turn after cutting and fitting the local decks. */
   turn: number;
   building: number;
   /** The blocks whose tops are this section's floors. */
@@ -1735,7 +1738,7 @@ export class RuinCity {
    * The launch tower (see LAUNCH), `S` its size, standing at the origin with its roof at `top`: its parts, each a kind
    * of its own, stacked; whole, never cut. Gives back its blocks: first the head's roof, where she starts.
    */
-  launchTower(S: number, top: number): Block[] {
+  launchTower(S: number, top: number, citadel = false): Block[] {
     const { cloud, floor } = this.options, L = LAUNCH;
     const building = this.buildings.length;
     this.buildings.push({ style: 'scifi', x: 0, z: 0, base: floor, top });
@@ -1758,21 +1761,58 @@ export class RuinCity {
       }
       this.sections.push(sec);
     };
-    const base = Math.round((cloud + 40) / FLOOR) * FLOOR, terrace = Math.round((cloud + (top - cloud) * L.podium) / FLOOR) * FLOOR;
-    const headAt = top - launchHead(), shaftAt = terrace + L.skirt.h, n = Math.max(1, Math.round((headAt - shaftAt) / L.segment)), seg = (headAt - shaftAt) / n;
-    const fw = L.foot * S, sw = L.shaft * S, hw = L.head.w * S;
+    const base = Math.round((cloud + 40) / FLOOR) * FLOOR, terrace = Math.round((cloud + (top - cloud) * (citadel ? 0.19 : L.podium)) / FLOOR) * FLOOR;
+    const headAt = top - launchHead(), fw = (citadel ? 19 : L.foot) * S;
     place(kindOf('foot', [fw, base - floor, fw], []), floor);
     // (The terrace: the podium's roof round the skirt.)
     const ring = (outer: number, inner: number, y: number): Deck[] => {
       const o = outer / 2, i = inner / 2;
       return [{ min: [i, -o * 0.6], max: [o, o * 0.6], y }, { min: [-o, -o * 0.6], max: [-i, o * 0.6], y }, { min: [-o * 0.6, i], max: [o * 0.6, o], y }, { min: [-o * 0.6, -o], max: [o * 0.6, -i], y }];
     };
-    place(kindOf('podium', [fw, terrace - base, fw], ring(fw, L.skirt.w * S, terrace - base)), base);
-    for (let i = 0; i < n; i++) place(kindOf('shaft', [sw, seg, sw], []), shaftAt + i * seg);
-    const R = launchHead(), D = L.dais;
-    // (Its roof's equipment round the dais, the camps' own.)
-    place(kindOf('head', [hw, R, hw], [...octagonDecks(hw, R), ...octagonDecks(D.w * S, R + D.h, D.h), ...octagonDecks(L.pad.w * S, R + D.h + L.pad.h, L.pad.h)],
-      roofPlant(hw, hw, R, 5, { corner: CHAMFER * hw, poly: outline('chamfer', hw, hw), clear: D.w * S + 2 * D.rake + 2 })), headAt);
+    if (citadel) {
+      const height = terrace - base, rise = headAt - terrace, unit = S * 0.76;
+      const path = westAscent(S, base, terrace, headAt, top);
+      const podium = kindOf('podium', [23 * S, height, fw], [...ring(fw, 16.8 * S, height), ...path.podium.decks]);
+      const square = { x: 0, z: 0, w: fw, d: fw, corner: fw * CHAMFER };
+      this.kinds[podium].blocks = [
+        { ...square, face: 'plinth', y0: 0, y1: height * 0.65 },
+        { ...square, face: 'fins', y0: height * 0.65, y1: height * 0.92 },
+        { ...square, face: 'head', y0: height * 0.92, y1: height },
+        ...path.podium.blocks,
+      ];
+      place(podium, base);
+      const { core, wing } = citadelShaft(unit, rise);
+      const shaft = kindOf('shaft', [15.6 * S, rise, 6.2 * unit], path.shaft.decks);
+      this.kinds[shaft].blocks = [...core, ...path.shaft.blocks];
+      place(shaft, terrace);
+      // All three arms share a mesh. Each stands on the podium, beside
+      // the central column. Only the column carries the launch pad.
+      const crowns = wing.filter(b => b.face === 'riser').map(b => ({
+        min: [-b.w * 0.29, b.z - b.d * 0.29] as P, max: [b.w * 0.29, b.z + b.d * 0.29] as P, y: b.y1,
+      }));
+      const arm = kindOf('shaft', [3.8 * unit, rise, 16.4 * unit], crowns);
+      this.kinds[arm].blocks = wing;
+      for (const [i, scale] of [0.86, 0.77, 0.68].entries()) {
+        const angle = Math.PI / 2 + i * Math.PI * 2 / 3;
+        const roofs = crowns.map(dk => {
+          const b: Block = { kind: 'tower', min: [dk.min[0], floor, dk.min[1]], max: [dk.max[0], terrace + scale * dk.y, dk.max[1]] };
+          turnDeck(b, angle, 0);
+          return b;
+        });
+        made.push(...roofs);
+        this.sections.push({ kind: arm, pos: [0, terrace, 0], scale: [1, scale, 1], turn: angle * 2 / Math.PI, building, column: true, roofs });
+      }
+      const head = kindOf('head', [1.28 * S, launchHead(), 0.4 * S], path.head.decks);
+      this.kinds[head].blocks = path.head.blocks;
+      place(head, headAt);
+    } else {
+      const sw = L.shaft * S, shaftAt = terrace + L.skirt.h, n = Math.max(1, Math.round((headAt - shaftAt) / L.segment)), seg = (headAt - shaftAt) / n;
+      place(kindOf('podium', [fw, terrace - base, fw], ring(fw, L.skirt.w * S, terrace - base)), base);
+      for (let i = 0; i < n; i++) place(kindOf('shaft', [sw, seg, sw], []), shaftAt + i * seg);
+      const R = launchHead(), D = L.dais, hw = L.head.w * S;
+      place(kindOf('head', [hw, R, hw], [...octagonDecks(hw, R), ...octagonDecks(D.w * S, R + D.h, D.h), ...octagonDecks(L.pad.w * S, R + D.h + L.pad.h, L.pad.h)],
+        roofPlant(hw, hw, R, 5, { corner: CHAMFER * hw, poly: outline('chamfer', hw, hw), clear: D.w * S + 2 * D.rake + 2 })), headAt);
+    }
     // (The head's roof first, the middle of it: where she starts.)
     const first = made.findIndex(b => b.max[1] === top && b.min[0] < 0 && b.max[0] > 0 && b.min[2] < 0 && b.max[2] > 0);
     if (first > 0) made.unshift(...made.splice(first, 1));
@@ -2051,7 +2091,9 @@ export class RuinCity {
         if (!podium && height >= 30) {
           const top = damage() < (options.ruined ?? 0.11), side = damage() < (options.breaches ?? 0.13);
           if (top || side) {
-            const level = top ? m.y1 : m.y0 + height * (0.44 + damage() * 0.32);
+            // Bias wall damage toward the exposed part above the cloud.
+            const low = Math.max(m.y0, Math.min(0, m.y1 - 50));
+            const level = top ? m.y1 : low + (m.y1 - low) * (0.44 + damage() * 0.32);
             const cut = topBite(m.rect, level, Math.min(55, height * 0.32), damage);
             cut.offset = [(damage() - 0.5) * depth * 0.45, (damage() - 0.5) * depth * 0.45];
             bites.push(...supportedBite(cut, k.blocks!, sections[at], m.y1));
@@ -2502,14 +2544,62 @@ export interface RuinLayoutOptions extends RuinCityOptions {
 const box = (x: number, z: number, w: number, d: number, y0: number, y1: number): RuinBox => ({ min: [x - w / 2, y0, z - d / 2], max: [x + w / 2, y1, z + d / 2] });
 const rectOf = (b: RuinBox): Rect => ({ x0: b.min[0], z0: b.min[2], x1: b.max[0], z1: b.max[2] });
 
+/** Finish the whole lot before turning it. This keeps cuts, bridges
+ * and their anchors in the same space. The physics uses the turned
+ * triangles. The simpler roof rectangles must stay inside those decks. */
+function placeLot(city: RuinCity, lot: Lot) {
+  const first = city.sections.length, start = city.buildings.length;
+  const floors = city.add(lot.seed, lot.boxes, {
+    form: 'kit', style: lot.style, bridges: lot.bridges, spans: 0,
+    breaches: lot.damage, ruined: lot.damage * 0.7,
+  });
+  const c = Math.cos(lot.angle), s = Math.sin(lot.angle);
+  const turn = (x: number, z: number): P => [c * x + s * (z + lot.radius), c * (z + lot.radius) - s * x];
+  for (const b of city.buildings.slice(start)) [b.x, b.z] = turn(b.x, b.z);
+  for (const section of city.sections.slice(first)) {
+    [section.pos[0], section.pos[2]] = turn(section.pos[0], section.pos[2]);
+    section.turn += lot.angle * 2 / Math.PI;
+  }
+  for (const b of floors) turnDeck(b, lot.angle, lot.radius);
+  if (lot.link) {
+    const { angle, height, width } = lot.link;
+    const mid = lot.angle - angle / 2, reach = lot.radius * Math.cos(angle / 2);
+    const length = 2 * lot.radius * Math.sin(angle / 2);
+    const kind = city.kinds.findIndex(k => k.role === 'bridge' && k.style === 'brutalist');
+    city.sections.push({
+      kind, building: start, column: false, turn: mid * 2 / Math.PI,
+      pos: [reach * Math.sin(mid), height - 12, reach * Math.cos(mid)],
+      scale: [length / BRIDGE.length, 12 / BRIDGE.height, width / BRIDGE.width],
+    });
+  }
+}
+
+/** Project the bounds back onto the deck's own axes and shrink until
+ * even the corners of a long, narrow walkway fit inside. */
+function turnDeck(b: Block, angle: number, radius: number) {
+  const c = Math.cos(angle), s = Math.sin(angle);
+  const a = (b.min[0] + b.max[0]) / 2, t = radius + (b.min[2] + b.max[2]) / 2;
+  const x = c * a + s * t, z = c * t - s * a;
+  const w = (b.max[0] - b.min[0]) / 2, d = (b.max[2] - b.min[2]) / 2;
+  const u = Math.abs(c), v = Math.abs(s), dx = u * w + v * d, dz = v * w + u * d;
+  const fit = Math.min(w / (u * dx + v * dz), d / (v * dx + u * dz));
+  b.min[0] = x - dx * fit; b.min[2] = z - dz * fit;
+  b.max[0] = x + dx * fit; b.max[2] = z + dz * fit;
+}
+
 export function layoutRuins(seed: number, o: RuinLayoutOptions): { plan: RuinPlan; blocks: Block[] } {
   const rnd = rng(seed * 977 + 13);
   const range = (a: number, b: number) => a + (b - a) * rnd();
   const city = new RuinCity({ ...o, paletteSeed: seed });
   const F = o.floor;
 
-  // The launch tower: the spire she starts on (see LAUNCH).
-  city.launchTower(o.launch.size, o.launch.top);
+  // The optional avenue studies and the old modular lineup keep their
+  // own centres. In play, leave a clear circuit outside the last wall.
+  const limit = Math.min(CITY_RADIUS, o.half * 0.6);
+  const radius = o.districts || o.kit === 0 || o.clusters === 0 || limit < 48 * o.launch.size ? 0 : limit;
+  city.launchTower(o.launch.size, o.launch.top, radius > 0);
+  if (radius) for (const lot of cityRings(seed, radius, o)) placeLot(city, lot);
+  const inside = (x: number, z: number, reach: number) => radius > 0 && Math.hypot(x, z) < radius + 160 + reach;
   const placed: { x: number; z: number; r: number }[] = [];
 
   // The districts: one off each side of the launch tower, its landmark's end 400 m out, its avenue running on away.
@@ -2681,7 +2771,10 @@ export function layoutRuins(seed: number, o: RuinLayoutOptions): { plan: RuinPla
     // (Open air between the clusters: enough to fly through at speed, not so much the city thins out.)
     if (placed.some(p => Math.hypot(p.x - cx, p.z - cz) < p.r + r + 110)) continue;
     placed.push({ x: cx, z: cz, r });
-    city.add(seed * 1000 + n + 1, d.boxes, { ...(d.bridges !== undefined ? { bridges: d.bridges } : {}), ...(d.cuts ? { cuts: d.cuts } : {}), ...(o.kit !== undefined ? { kit: o.kit } : {}) });
+    // Consume the same scatter slots, including their seeds, so the
+    // countryside beyond the new city keeps its existing landmarks.
+    if (inside(cx, cz, r)) { n++; continue; }
+    city.add(seed * 1000 + n + 1, d.boxes, { ...(radius ? { breaches: 0.18, ruined: 0.15 } : {}), ...(d.bridges !== undefined ? { bridges: d.bridges } : {}), ...(d.cuts ? { cuts: d.cuts } : {}), ...(o.kit !== undefined ? { kit: o.kit } : {}) });
     n++;
   }
   // Stumps near the cloud tops between the clusters: somewhere low to land.
@@ -2692,6 +2785,7 @@ export function layoutRuins(seed: number, o: RuinLayoutOptions): { plan: RuinPla
     const r = reach([b], cx, cz);
     if (Math.hypot(cx, cz) < 380 + r || placed.some(q => Math.hypot(q.x - cx, q.z - cz) < q.r + r + 90)) continue;
     placed.push({ x: cx, z: cz, r });
+    if (inside(cx, cz, r)) { n++; continue; }
     city.add(seed * 5000 + n + 1, [b], o.kit !== undefined ? { kit: o.kit } : {});
     n++;
   }

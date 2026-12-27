@@ -5,6 +5,14 @@ type Tint = [number, number, number];
 /** Every part, from a service rail to an entire concrete pier, is a convex
  * solid. Lower and upper rings have corresponding vertices and planar sides. */
 export type Pour = (lower: Point[], y0: number, y1: number, tint: Tint, upper?: Point[]) => void;
+export interface ServicePipe {
+  port: Point;
+  normal: Point;
+  low: number;
+  high: number;
+  depth: number;
+  radius: number;
+}
 
 // A few values of the same cast concrete. Reserve the darkest mix
 // for the backs of the deep slots between piers.
@@ -14,7 +22,7 @@ const slate: Tint = [0.46, 0.47, 0.485], well: Tint = [0.19, 0.20, 0.21], charco
 /** Full plate on top, recessed body below. Set the depth from the shorter
  * dimension so narrow annexes and shallow bridges still have a solid core. */
 function setback(b: KitBlock) {
-  if (b.face === 'spine') return 0;
+  if (b.face === 'spine' || b.face === 'ascent') return 0;
   const width = Math.min(b.w, b.d);
   return Math.min((b.y1 - b.y0) * 0.36, width * (b.face === 'stilts' ? 0.24 : b.face === 'plinth' ? 0.06 : 0.105));
 }
@@ -88,7 +96,7 @@ function vessel(b: KitBlock, lod: number, cast: Tint, pour: Pour) {
   }
 }
 
-export function detailBlock(b: KitBlock, seed: number, lod: number, pour: Pour) {
+export function detailBlock(b: KitBlock, seed: number, lod: number, pour: Pour, pipe?: (run: ServicePipe) => void) {
   const { face, y0, y1, w, d, x, z } = b, h = y1 - y0, width = Math.min(w, d);
   const r = rng(seed), near = lod === 0, mid = lod < 2;
   const edge = coreOf(b, 0), core = coreOf(b), depth = setback(b);
@@ -101,6 +109,13 @@ export function detailBlock(b: KitBlock, seed: number, lod: number, pour: Pour) 
   }
   if (face === 'spine') {
     pour(core, y0, y1, slate);
+    return;
+  }
+  if (face === 'ascent') {
+    // Flush joints across the climbing face. A pale band at the lip
+    // marks every rest without catching the player's hands or camera.
+    pour(edge, y0, y1 - 0.45, ash);
+    pour(edge, y1 - 0.45, y1, chalk);
     return;
   }
   if (b.pad) {
@@ -216,6 +231,8 @@ export function detailBlock(b: KitBlock, seed: number, lod: number, pour: Pour) 
   const levels = Math.min(6, Math.max(1, Math.round(height / (width * 1.6))));
   const band = Math.min(height / levels * 0.05, width * 0.04);
   const side = Math.floor(r() * 2);
+  const services = rng(seed ^ 0x2be91);
+  const utility = services() < 0.78, paired = services() < 0.54, hand = services() < 0.5 ? 1 : -1;
   // Each wall has a local coordinate system. U, V are fractions of its
   // length and height. N runs from the recessed core out to the block limit.
   for (let i = 0; i < core.length; i++) {
@@ -288,7 +305,11 @@ export function detailBlock(b: KitBlock, seed: number, lod: number, pour: Pour) 
       continue;
     }
 
-    if (face === 'plates' && !primary && L > width * 0.64) {
+    // Reserve a full-height service bay on one of the broad faces. The
+    // elbows return into the core, clear of the roof and the corner piers.
+    const bay = utility && (w >= d ? dx * hand > 0 : dz * hand > 0)
+      && height > depth * 7 && L > 5 * depth && depth > 0.52;
+    if (!bay && face === 'plates' && !primary && L > width * 0.64) {
       // An armoured run with a battered underside and framed vents near
       // the top, opposite the narrow vertical trenches.
       const n = Math.min(4, Math.max(1, Math.round(height / width)));
@@ -304,10 +325,10 @@ export function detailBlock(b: KitBlock, seed: number, lod: number, pour: Pour) 
       }
       continue;
     }
-    const slot = primary ? (ribs ? 0.34 : 0.26) : 0.13;
+    const slot = bay ? (paired ? 0.37 : 0.28) : primary ? (ribs ? 0.34 : 0.26) : 0.13;
     const a = 0.5 + bias - slot / 2, b = a + slot;
     const screen = face === 'riser' ? !primary : ribs && primary;
-    if (screen) {
+    if (!bay && screen) {
       // Deep full-height fins run past the floor joints in one piece.
       const n = Math.min(13, Math.max(4, Math.round(L / (width * 0.095))));
       for (let j = 0; j < n; j++) panel(0, 0.991, (j + 0.04) / n, (j + 0.65) / n, 1, j % 4 ? ash : bone);
@@ -322,7 +343,7 @@ export function detailBlock(b: KitBlock, seed: number, lod: number, pour: Pour) 
       const n = primary ? levels : Math.ceil(levels * 0.5);
       for (let j = 0; j < n; j++) {
         const y = j / n, top = (j + 1) / n - joint;
-        const ext = left === 0 ? 0.84 : 0.95;
+        const ext = bay ? 0.64 : left === 0 ? 0.84 : 0.95;
         panel(y, top, left, right, ext, (j + i) % 4 === 1 ? bone : cast);
         if (near) {
           // A narrow seam between the formwork panels.
@@ -333,9 +354,23 @@ export function detailBlock(b: KitBlock, seed: number, lod: number, pour: Pour) 
       // Spines kick out at the foot, then die back into the mass.
       if (mid) {
         const u = left === 0 ? a - 0.056 : b;
-        panel(0.015, 0.78, u, u + 0.056, 1, chalk, 0.76);
-        panel(0.78, 0.85, u, u + 0.056, 1, chalk, 0.76, 0.78);
+        const rim = bay ? 0.78 : 1, back = bay ? 0.55 : 0.76;
+        panel(0.015, 0.78, u, u + 0.056, rim, chalk, back);
+        panel(0.78, 0.85, u, u + 0.056, rim, chalk, back, back + 0.02);
       }
+    }
+    if (bay) {
+      if (!mid) continue;
+      const radius = depth * (paired ? 0.21 : 0.25);
+      // Cast port housings at either end. Collars on the long runs
+      // sit on brackets that tie straight back into the recessed wall.
+      for (const y of [0.1, 0.9]) panel(y - 0.06, y + 0.06, a, b, 0.19, ash);
+      for (const y of [0.34, 0.66]) panel(y - joint, y + joint, a, b, 0.7, slate);
+      for (const offset of paired ? [-1, 1] : [0]) pipe?.({
+        port: point((a + b) / 2 + offset * radius * 1.56 / L, 0), normal: [-dz / L, dx / L],
+        low: low + height * 0.1, high: low + height * 0.9, depth, radius,
+      });
+      continue;
     }
     // Exposed service trench. Vents and paired trunk lines stay grouped in
     // one narrow recess so most of the concrete is a quiet, unbroken plane.

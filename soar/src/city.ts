@@ -448,7 +448,8 @@ export class City {
         kind, matrix, box, centre: box.getCenter(new THREE.Vector3()), reach: box.getSize(size).length() / 2,
         washScale: new THREE.Vector3(1 / fw, 1 / Math.sqrt(fw * fd), 1 / fd),
         tint: RUIN_TINT[spec.role === 'ring' ? 'scifi' : spec.style].clone(), lod: -1, casting: false,
-        building: sec.building, column: sec.column && !!building,
+        // The launch complex should be visible only at the centre of the map.
+        building: sec.building, column: sec.column && !!building && spec.role !== 'launch',
       };
       if (sec.roofs?.length) {
         storey.roof = sec.roofs[0];

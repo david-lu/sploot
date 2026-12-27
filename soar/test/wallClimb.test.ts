@@ -4,6 +4,8 @@ import { canAim } from '../src/bow';
 import { Flyer, STAMINA } from '../src/flight';
 import { WALL_LEAP } from '../src/wallClimb';
 import { CitySolid } from '../src/solid';
+import { RuinCity } from '../src/ruins';
+import { kindGeometry } from '../src/ruinMeshes';
 import type { World } from '../src/world';
 import { useCharacter } from './character';
 import { DT, empty, flying, keys, run, wrap } from './helpers';
@@ -27,6 +29,40 @@ function grab(w = face()) {
 }
 
 describe('free climbing', () => {
+  it('can ascend the entire west buttress on the tower meshes without flying or exhausting a bar', async () => {
+    await CitySolid.ready;
+    const city = new RuinCity({ cloud: -150, floor: -290 });
+    city.launchTower(28, 1280, true);
+    const solid = new CitySolid(city.sections.map(s => {
+      const mesh = kindGeometry(city.kinds[s.kind], 0).building;
+      mesh.scale(...s.scale).rotateY(s.turn * Math.PI / 2).translate(...s.pos);
+      mesh.computeBoundingSphere();
+      const vertices = mesh.getAttribute('position').array as Float32Array;
+      const indices = Uint32Array.from(mesh.getIndex()!.array);
+      return { centre: mesh.boundingSphere!.center.toArray(), reach: mesh.boundingSphere!.radius, mesh: () => ({ vertices, indices }) };
+    }));
+    onTestFinished(() => solid.rapier.free());
+    const yaw = Math.PI / 2;
+    const f = new Flyer({ ...empty, solid, blocks: city.blocks, spawn: { pos: [-314, 12, 0], yaw } });
+    f.hip = fey.hipHeight;
+    f.respawn();
+    const forward = keys({ forward: true, cameraYaw: yaw }), rest = keys({ cameraYaw: yaw });
+    let stopped = 0, stamina = 1;
+    // Walk until the next wall, recover on the flat and jump once. There
+    // are no forced landings, stamina resets or position changes en route.
+    for (let frame = 0; frame < 1200 / DT; frame++) {
+      if (frame % 120 === 0) solid.focus(f.pos, true);
+      const x = f.pos[0], ready = stopped > 24;
+      f.step(ready ? f.stamina >= 0.89 ? { ...forward, jump: true } : rest : forward, DT);
+      stopped = f.mode === 'ground' && Math.abs(f.pos[0] - x) < 0.00005 ? stopped + 1 : 0;
+      stamina = Math.min(stamina, f.stamina);
+      if (f.mode === 'flying' || f.mode === 'crashed' || (f.mode === 'ground' && f.pos[1] > 1280)) break;
+    }
+    expect(f.mode).toBe('ground');
+    expect(f.pos[1] - f.hip).toBeCloseTo(1280);
+    expect(stamina).toBeGreaterThan(0.3);
+  }, 30000);
+
   it('requires a jump at the face, even after sprinting into it or falling alongside it', () => {
     const f = new Flyer(face());
     run(f, 1.5, keys({ forward: true, shift: true }));

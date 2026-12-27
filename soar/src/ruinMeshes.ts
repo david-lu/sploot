@@ -16,7 +16,7 @@ import {
   outline, podsOf, saucerRadius, wingOf, type Cut as Chunk, type KindSpec, type Plane, type Rect,
 } from './ruins';
 import { cutPour, cutterFaces } from './blockCuts';
-import { detailBlock } from './blockDetail';
+import { detailBlock, type ServicePipe } from './blockDetail';
 import { rng } from './kitBlocks';
 import { RuinDebris } from './ruinDebris';
 
@@ -1707,6 +1707,63 @@ function ring(g: Geo, steel: Geo, k: KindSpec, lod: number) {
   }
 }
 
+/** Sweep a closed pipe from one wall port to the other. The elbows,
+ * coupling bands and collars all share rings, with no open joints. */
+function servicePipe(g: Geo, run: ServicePipe, lod: number, cuts: Chunk[], paint: (tint: V3) => void) {
+  const { port: [x, z], normal: [nx, nz], low, high, depth, radius: r } = run;
+  // Drop a damaged run as a unit, including the buried ends. A break
+  // between the ports must never leave a pipe suspended across the cut.
+  const margin = 1.25 * r;
+  const x1 = x + nx * depth, z1 = z + nz * depth;
+  if (cuts.some(c => c.y1 > low - margin && c.y0 < high + margin &&
+    c.x1 > Math.min(x, x1) - margin && c.x0 < Math.max(x, x1) + margin &&
+    c.z1 > Math.min(z, z1) - margin && c.z0 < Math.max(z, z1) + margin)) return;
+
+  const pale: V3 = [1.12, 1.1, 1.05], dark: V3 = [0.29, 0.3, 0.31], cast: V3 = [0.86, 0.85, 0.82];
+  const sides = lod === 0 ? 8 : 6, steps = lod === 0 ? 4 : 2;
+  let prev: V3[] | undefined;
+  const ring = (out: number, y: number, tilt: number, radius: number, tint: V3) => {
+    const section: V3[] = [];
+    for (let i = 0; i < sides; i++) {
+      const a = i * 2 * Math.PI / sides, u = radius * Math.cos(a), v = radius * Math.sin(a);
+      const n = out - v * Math.sin(tilt);
+      section.push([x + nx * n + nz * u, y + v * Math.cos(tilt), z + nz * n - nx * u]);
+    }
+    if (!prev) g.face(section, [-nx, 0, -nz]);
+    else for (let i = 0; i < sides; i++) {
+      const j = (i + 1) % sides;
+      g.face([prev[i], prev[j], section[j], section[i]]);
+    }
+    prev = section;
+    paint(tint);
+    return section;
+  };
+  const stand = depth - margin, bend = 1.69 * r, start = stand - bend;
+  const turn = Math.PI / 2;
+  ring(-r * 0.42, low, 0, r, dark);
+  ring(start, low, 0, r, dark);
+  for (let i = 1; i <= steps; i++) {
+    const t = turn * i / steps;
+    ring(start + bend * Math.sin(t), low + bend * (1 - Math.cos(t)), t, r, i === 1 ? cast : pale);
+  }
+  if (lod === 0) for (const t of [0.3, 0.7]) {
+    const y = low + (high - low) * t;
+    ring(stand, y - 0.74 * r, turn, r, cast);
+    ring(stand, y - 0.38 * r, turn, r, dark);
+    ring(stand, y - 0.27 * r, turn, margin, pale);
+    ring(stand, y + 0.27 * r, turn, margin, pale);
+    ring(stand, y + 0.38 * r, turn, r, cast);
+    ring(stand, y + 0.74 * r, turn, r, dark);
+  }
+  ring(stand, high - bend, turn, r, cast);
+  for (let i = 1; i <= steps; i++) {
+    const t = turn * i / steps;
+    ring(start + bend * Math.cos(t), high - bend * (1 - Math.sin(t)), turn + t, r, i === steps ? cast : pale);
+  }
+  g.face(ring(-r * 0.42, high, Math.PI, r, dark), [-nx, 0, -nz]);
+  paint(dark);
+}
+
 /** Clip the structural parts and the architectural relief together. All
  * pieces use the same coordinate system and cutters, at every detail level. */
 function blockGeometry(k: KindSpec, lod: number, debris: boolean) {
@@ -1787,7 +1844,8 @@ function blockGeometry(k: KindSpec, lod: number, debris: boolean) {
       paint(broken ? fracture : tint);
     }
   };
-  k.blocks!.forEach((b, i) => detailBlock(b, k.seed + i * 7919, lod, pour));
+  const pipe = (run: ServicePipe) => servicePipe(g, run, lod, cuts, paint);
+  k.blocks!.forEach((b, i) => detailBlock(b, k.seed + i * 7919, lod, pour, pipe));
   const structure = g.p.length / 3;
   const solid = damage?.finish(() => g.p.length / 3);
   const geometry = g.geometry();
@@ -1834,7 +1892,10 @@ export function kindGeometry(k: KindSpec, lod: number, debris = true) {
     case 'span': span(g, bars, k, lod); if (k.cuts) solidCut(g, bars, k, lod); break;
     case 'buttress': case 'corbel': buttress(g, bars, k, lod); break;
     case 'taper': taper(g, bars, k, lod); break;
-    case 'launch': launch(g, k, lod); break;
+    case 'launch':
+      if (k.blocks) return { building: blockGeometry(k, lod, false), rebar: null };
+      launch(g, k, lod);
+      break;
     case 'block': return { building: blockGeometry(k, lod, debris), rebar: null };
   }
   // One material: what was steel (the backs of recesses, struts, the insides of breaks) is concrete like the

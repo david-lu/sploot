@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { BOTTOM, makeWorld } from '../src/world';
+import { avenues, CITY_RADIUS, cityRings } from '../src/capital';
 import { RuinCity, inCut, inCut3, keepRuins, layoutLineup, layoutRuins, ruinKinds, subtractRects, type RuinBox } from '../src/ruins';
 import { kindGeometry } from '../src/ruinMeshes';
 
@@ -64,6 +65,59 @@ describe('ruined city layout', () => {
   const { plan, blocks } = layoutRuins(7, CITY);
   // (The same city with none built of blocks: every family's whole repertoire, as before the kit's blocks.)
   const families = layoutRuins(7, { ...CITY, kit: 0 }).plan;
+
+  it('fits the rings between open avenues and keeps the centre at least twice as tall across seeds', () => {
+    const options = { ...CITY, launch: { size: 28, top: 1280 } };
+    for (const seed of [1, 2, 7, 10, 501, 8128]) {
+      const lots = cityRings(seed, CITY_RADIUS, options), roads = avenues(seed);
+      expect(lots.every(l => l.radius < CITY_RADIUS)).toBe(true);
+      expect(new Set(lots.map(l => Math.round(l.radius / 220))).size).toBe(5);
+      expect(new Set(lots.map(l => Math.max(...l.boxes.map(b => b.max[1])))).size).toBeGreaterThan(30);
+      let clearance = Infinity;
+      for (const lot of lots) for (const b of lot.boxes) {
+        expect(b.max[1]).toBeGreaterThan(b.min[1]);
+        expect(b.max[1] - options.floor).toBeLessThanOrEqual((options.launch.top - options.floor) / 2);
+        for (const road of roads) {
+          const a = lot.angle - road;
+          if (Math.cos(a) < 0) continue;
+          for (const x of [b.min[0], b.max[0]]) for (const z of [b.min[2], b.max[2]]) {
+            const distance = x * Math.cos(a) + (lot.radius + z) * Math.sin(a);
+            clearance = Math.min(clearance, Math.abs(distance));
+          }
+        }
+      }
+      expect(clearance).toBeGreaterThan(55);
+    }
+  });
+
+  it('keeps the seeded scatter outside a clear circuit beyond the perimeter', () => {
+    const out = plan.buildings.filter(b => Math.hypot(b.x, b.z) > CITY_RADIUS);
+    expect(out.length).toBeGreaterThan(100);
+    expect(out.every(b => Math.hypot(b.x, b.z) >= CITY_RADIUS + 160)).toBe(true);
+    const distant = (b: { x: number; z: number }) => Math.hypot(b.x, b.z) > 2100;
+    const positions = (b: { x: number; z: number }) => [b.x, b.z];
+    expect(out.filter(distant).map(positions)).toEqual(families.buildings.filter(distant).map(positions));
+  });
+
+  it('keeps rotated landing rectangles inside their section and clear of the launch run', () => {
+    const gear = plan.roofSites!.flatMap(site => site.props).filter(p => p.foot[1] === CITY.launch.top);
+    expect(gear.every(p => Math.hypot(p.foot[0], p.foot[2]) > 6)).toBe(true);
+    let checked = 0;
+    for (const sec of plan.sections) {
+      if (Number.isInteger(sec.turn)) continue;
+      const a = sec.turn * Math.PI / 2, c = Math.cos(a), s = Math.sin(a);
+      const [w, , d] = plan.kinds[sec.kind].size;
+      for (const deck of sec.roofs ?? []) {
+        for (const x of [deck.min[0], deck.max[0]]) for (const z of [deck.min[2], deck.max[2]]) {
+          const u = x - sec.pos[0], v = z - sec.pos[2];
+          expect(Math.abs(c * u - s * v)).toBeLessThanOrEqual(w * sec.scale[0] / 2 + 1e-6);
+          expect(Math.abs(s * u + c * v)).toBeLessThanOrEqual(d * sec.scale[2] / 2 + 1e-6);
+        }
+        checked++;
+      }
+    }
+    expect(checked).toBeGreaterThan(150);
+  });
 
   it('is half brutalist, half sci-fi', () => {
     const brutal = plan.buildings.filter((b) => b.style === 'brutalist').length;
@@ -130,7 +184,14 @@ describe('ruined city layout', () => {
   });
 
   it('is what makeWorld gives with ruins on, and the old city stays the default', () => {
-    expect(makeWorld(7, { ruins: true }).ruins).toBeDefined();
+    const world = makeWorld(7, { ruins: true }), city = world.ruins!;
+    const wards = city.buildings.filter(b => Math.hypot(b.x, b.z) <= CITY_RADIUS).slice(1);
+    const damaged = new Set(city.sections.filter(s => city.kinds[s.kind].cuts && wards.includes(city.buildings[s.building])).map(s => s.building));
+    expect(damaged.size).toBeGreaterThan(wards.length * 0.4);
+    expect(world.spawn.pos[1]).toBeGreaterThanOrEqual(2 * Math.max(...wards.map(b => b.top)));
+    const arms = city.sections.filter(s => s.building === 0 && s.turn !== 0);
+    expect(new Set(arms.map(s => s.scale[1])).size).toBe(3);
+    expect(new Set(arms.map(s => s.kind)).size).toBe(1);
     expect(makeWorld(7).ruins).toBeUndefined();
   });
 });

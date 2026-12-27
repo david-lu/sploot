@@ -387,7 +387,9 @@ function setUpCity() {
 }
 
 // Look out over the city from the flowered corner of the launch tower. Angles in radians.
-const TOWER_VIEW = { x: 17, z: 4, yaw: 1.3, pitch: 0.29 };
+const TOWER_VIEW = ruins === true && !gallery
+  ? { x: 0, z: 4, yaw: 0, pitch: 0.71 }
+  : { x: 17, z: 4, yaw: 1.3, pitch: 0.29 };
 
 /** The floor on top of a block, a metre grid of it, as the collision has it. */
 function floorOn(block: Block) {

@@ -167,8 +167,9 @@ export function makeWorld(seed = 7, { ruins = false as boolean | 'lineup' } = {}
   const half = size / 2 - 300;
 
   const blocks: Block[] = [];
-  // The launch tower: 20 m square, 600 m tall, at the origin.
-  const towerH = 600;
+  // The capital's keep rises above its inner ring. The lineup and
+  // legacy mesas keep their original launch platform.
+  const towerH = ruins === true ? 1280 : 600;
   // (No ground: the tower and the rocks stand up out of the cloud that lies over the bottom of the world.)
   blocks.push({ kind: 'tower', min: [-10, BOTTOM - 200, -10], max: [10, towerH, 10] });
   // A ledge to run off, sticking out the +z side.
@@ -239,7 +240,7 @@ export function makeWorld(seed = 7, { ruins = false as boolean | 'lineup' } = {}
   if (ruins) {
     // (The mesas above were still laid out, so the updrafts drawn after them are where they always were.)
     const layout = ruins === 'lineup' ? layoutLineup : layoutRuins;
-    const city = layout(seed, { half, cloud: BOTTOM - 60, floor: BOTTOM - 200, launch: { size: 14, top: towerH } });
+    const city = layout(seed, { half, cloud: BOTTOM - 60, floor: BOTTOM - 200, launch: { size: ruins === true ? 28 : 14, top: towerH } });
     return { size, blocks: city.blocks, clouds, updrafts, spawn, bottom: BOTTOM, ruins: city.plan };
   }
   return { size, blocks, clouds, updrafts, spawn, bottom: BOTTOM };
