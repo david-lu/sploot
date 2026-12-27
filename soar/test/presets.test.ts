@@ -586,6 +586,21 @@ describe('painted presets', () => {
     for (const [name, look] of Object.entries(SKIES)) expect(look.cloudSpecularOn).toBe(name === 'Rain');
   });
 
+  it('gives an untouched revision 15 preset the stronger cloud shadows and keeps hand edits', () => {
+    const before = { ...structuredClone(SKIES['Apricot sky']), cloudShadowStrength: 0.3 };
+    const saved: Record<string, unknown> = { ...before, cloudRev: 15, cloudPalette: 'Apricot sky', ...presetViews('Apricot sky'), volume: 0.35 };
+    upgradeLighting(saved);
+    expect(saved.cloudShadowStrength).toBe(0.8);
+    expect(currentLook(saved as never)).toBe('Apricot sky');
+    expect(saved.volume).toBe(0.35);
+    for (const edit of [{ cloudShadowStrength: 0.45 }, { gradeSat: 0.16 }]) {
+      const custom: Record<string, unknown> = { ...before, ...edit, cloudRev: 15, cloudPalette: 'Apricot sky' };
+      upgradeLighting(custom);
+      expect(custom.cloudShadowStrength).toBe(edit.cloudShadowStrength ?? 0.3);
+    }
+    for (const look of Object.values(SKIES)) expect(look.cloudShadowStrength).toBe(0.8);
+  });
+
   it('restores colour and lighter shadows to untouched Rain saves while preserving custom paint and air', () => {
     const old = {
       ...SKIES.Rain, cloudRev: 13, cloudPalette: 'Rain', ...presetViews('Rain'), volume: 0.35,
@@ -602,7 +617,7 @@ describe('painted presets', () => {
     upgradeLighting(saved);
     expect(currentLook(saved)).toBe('Rain');
     expect(saved.gradeSat).toBeGreaterThan(old.gradeSat);
-    expect(saved.cloudShadowStrength).toBeLessThan(old.cloudShadowStrength);
+    expect(saved.cloudShadowStrength).toBe(SKIES.Rain.cloudShadowStrength);
     expect(saved.volume).toBe(old.volume);
     for (const edit of [{ gradeSat: 0.16 }, { specularity: 1.2 }, { upperAtmosphere: 0.4 },
       { awayHaze: { ...old.awayHaze, cloudHazeHeight: 320 } }]) {

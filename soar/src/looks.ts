@@ -602,8 +602,13 @@ const BANK_MIST = {
   cloudHazeNearStrength: 0.24, cloudHazeFarStrength: 0.73,
 };
 const BANK_SETTINGS = { ...BANK_MIST, windowFadeDistance: 440, edgeOpacity: 0.36 };
-export const SKIES: Record<string, Look> = Object.fromEntries(
+const skiesV15: Record<string, Look> = Object.fromEntries(
   Object.entries(skiesV14).map(([name, look]) => [name, { ...look, ...BANK_SETTINGS }]));
+// Revision 16. At 23 to 36% a roof under a dense cloud kept nearly all its
+// sun, so the clouds' shadows didn't read on the city.
+const CLOUD_SHADOWS = { cloudShadowStrength: 0.8 };
+export const SKIES: Record<string, Look> = Object.fromEntries(
+  Object.entries(skiesV15).map(([name, look]) => [name, { ...look, ...CLOUD_SHADOWS }]));
 export const CLEAR = SKIES['Clear day'];
 
 export function cloudLook(sunHeight: number, name = 'Clear day') {
@@ -636,7 +641,7 @@ export function setSunHeight(look: Pick<Look, 'sunHeight' | typeof ORIGINAL_KEYS
   look.sunHeight = height;
 }
 
-export const PALETTE_REV = 15;
+export const PALETTE_REV = 16;
 const rainV13 = {
   cloudShadowStrength: 0.38, buildingSat: 0.21, gradeContrast: 1.08, gradeSat: 0.22, gradeTintAmount: 0.68,
   cloudAOAmount: 0.64, cloudBounceAmount: 0.52, cloudSkylight: 0.19,
@@ -934,6 +939,15 @@ const previousLighting: Record<string, Partial<Look> | Partial<Look>[]> = {
 };
 
 export function upgradeLighting(saved: Record<string, unknown>) {
+  // Revision 16 changed only the cloud shadow strength. An unedited preset
+  // takes the new strength. Otherwise a revision 15 save is current as is.
+  if (saved.cloudRev === 15) {
+    const name = saved.cloudPalette;
+    if (typeof name === 'string' && Object.hasOwn(skiesV15, name) && matchesLook(saved as Look, skiesV15[name], true)) {
+      Object.assign(saved, CLOUD_SHADOWS);
+    }
+    saved.cloudRev = PALETTE_REV;
+  }
   // Earlier palettes still need the original width to recognise untouched presets.
   if (saved.edgeRev === 1 && saved.edgeWidth === 3 && typeof saved.cloudRev === 'number' && saved.cloudRev >= 4) {
     saved.edgeWidth = CLEAR.edgeWidth;

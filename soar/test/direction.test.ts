@@ -111,7 +111,7 @@ describe('direction controls', () => {
   });
 
   const apricotV14 = {
-    windowFadeDistance: 2130, edgeOpacity: 0.5, cloudHazeHeight: 320, cloudHazeFalloff: 0.54,
+    cloudShadowStrength: 0.3, windowFadeDistance: 2130, edgeOpacity: 0.5, cloudHazeHeight: 320, cloudHazeFalloff: 0.54,
     cloudHazeNear: 95, cloudHazeFar: 810, cloudHazeNearStrength: 0.05, cloudHazeFarStrength: 0.49,
   };
   it('adds bank mist to an untouched saved sky without changing quality or overwriting hand edits', () => {
