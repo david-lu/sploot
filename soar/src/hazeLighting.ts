@@ -33,7 +33,7 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
       float d = centre + reach * ((float(i) + 0.5) / (0.5 * float(hazeSamples)) - 1.0);
       vec2 fade = smoothstep(vec2(0.55, 0.80), vec2(0.86, 0.92), path.rate * d);
       float wide = (1.0 - fade.x) * (1.0 - fade.y);
-      if (wide < 1.0) shadow += (1.0 - wide) * bakedCoverAt(bakedEye + path.baked * d);
+      if (wide < 1.0) shadow += (1.0 - wide) * bakedCoverAt(bakedEye + path.baked * d, d);
       if (wide > 0.0) {
         vec3 q = eye + path.live * d;
         if (all(greaterThan(q, vec3(0.0))) && all(lessThan(q, vec3(1.0)))) {

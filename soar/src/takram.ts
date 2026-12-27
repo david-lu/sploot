@@ -1009,7 +1009,7 @@ export class Picture extends Lighting {
     const r = this.renderer;
     const sun = this.clouds.shadowLight;
     const shadowsOn = r.shadowMap.enabled && !!sun?.castShadow && sun.shadow.intensity > 0;
-    if (this.cityShadow.update(this.shadowDir, shadowsOn)) this.clouds.restart();
+    if (this.cityShadow.update(this.shadowDir, shadowsOn, this.camera.position)) this.clouds.restart();
     if (r.shadowMap.enabled) { r.shadowMap.autoUpdate = false; r.shadowMap.needsUpdate = this.shadowsStale; this.shadowsStale = !this.shadowsKept; }
     // Moving figures have their own depth pass, separate from the cached city.
     const pl = this.player, on = !!pl && pl.on;

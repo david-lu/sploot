@@ -2814,8 +2814,6 @@ export async function prepare(progress: (label: string, fraction: number) => voi
   }));
 
   progress('Preparing the city', done / total);
-  const size = renderer instanceof THREE.WebGLRenderer ? Math.min(shadowSize, renderer.capabilities.maxTextureSize) : shadowSize;
-  const savedShadow = sun.castShadow ? picture.cityShadow.preload(picture.shadowDir, size, backend) : undefined;
   await nextFrame();
   await landscapeReady();
   flyer.hip = fey.hipHeight;
@@ -2845,9 +2843,14 @@ export async function prepare(progress: (label: string, fraction: number) => voi
   syncPause();
   progress('Drawing the sky', ++done / total);
   const held = heldControls(keys, undefined, { walk: false, noclip: flyer.noclip });
-  // The first pass builds the shadow maps and seats the rooftop crews. The second
-  // uses those maps for the clouds and draws the crews with their final poses.
-  await savedShadow;
+  // The linked camera can be kilometres from spawn. Start the nearest
+  // tiles here, after synchronous shader preparation has finished.
+  if (sun.castShadow) {
+    const size = renderer instanceof THREE.WebGLRenderer ? Math.min(shadowSize, renderer.capabilities.maxTextureSize) : shadowSize;
+    await picture.cityShadow.preload(picture.shadowDir, size, backend, camera.position);
+  }
+  // The first pass builds live shadows and seats the rooftop crews. The
+  // second uses those maps and draws the crews with their final poses.
   await nextFrame();
   await landscapeReady();
   draw(held, 0, 0, 1);

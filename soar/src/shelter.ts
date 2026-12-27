@@ -212,7 +212,7 @@ const SHELTER_GLSL = /* glsl */ `
   float distantShelter(vec3 sun, vec3 viewPos, vec3 viewN) {
     if (cityBakedOn) {
       vec3 world = cameraPosition + (viewPos + viewN * cityBakedBias.y) * mat3(viewMatrix);
-      return bakedCover(world);
+      return bakedCover(world, length(viewPos));
     }
     // Standalone buildings without a city map can still shade their own openings.
     vec3 ray = wallNormal(sun) / vWallExtent;

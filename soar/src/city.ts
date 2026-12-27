@@ -409,7 +409,10 @@ export class City {
           });
           // Even a distant wall needs the full slabs and reveals as casters.
           // Simplifying those openings lets sunlight leak through whole floors.
-          if (lod === 0 && this.cityShadow) staticBatches.push({ mesh, storeys: casters, key: keys?.[i] });
+          if (lod === 0 && this.cityShadow) {
+            const key = keys && (p === 'building' ? keys[i] : shadowKey(mesh.geometry.getAttribute('position').array as Float32Array));
+            staticBatches.push({ mesh, storeys: casters, key });
+          }
           // A dissolving storey appears once in each of two different batches.
           const geometry = world.ruins ? indexedRuin(mesh.geometry) : mesh.geometry.clone();
           const inst = new THREE.InstancedMesh(geometry, plain(mesh, p === 'building', shelter), room);

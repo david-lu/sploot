@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { BRUSHWORK } from '../src/brushstroke';
 import { actorTile, positionSoldierCamera, soldierCamera } from '../src/actorShadows';
 import { CityShadowScene } from '../src/cityShadow';
-import { restoreCityDepth, saveCityDepth } from '../src/gpu/cityShadow';
+import { restoreCityDepth, readCityDepth, tileTop } from '../src/gpu/cityShadow';
 import { SATURATION } from '../src/city';
 import type { BuildingPaint } from '../src/plaster';
 import { SHADOW_UNIFORMS as shade } from '../src/shadowColour';
@@ -25,7 +25,8 @@ import ridge from '../src/gpu/horizon.wgsl?raw';
 import { Clouds } from '../src/gpu/clouds';
 import { SceneDraw } from '../src/gpu/scene';
 import frame from '../src/gpu/frame.wgsl?raw';
-import air from '../src/gpu/air.wgsl?raw';
+import airSource from '../src/gpu/air.wgsl?raw';
+import { SHADOW_FADE, SHADOW_END } from '../src/shadowTiles';
 import composite from '../src/gpu/composite.wgsl?raw';
 import cloud from '../src/gpu/cloud.wgsl?raw';
 import materials from '../src/gpu/materials.wgsl?raw';
@@ -201,6 +202,7 @@ export class GameRenderer extends Lighting {
       { binding: 3, visibility: fragment, texture: {} },
       { binding: 4, visibility: fragment, texture: { viewDimension: '3d' } },
     ]);
+    const air = `const cityFade = ${SHADOW_FADE.toFixed(1)}; const cityEnd = ${SHADOW_END.toFixed(1)};\n` + airSource;
     this.horizon = new Horizon(device, frame + medium + air + ridge, uniform, lighting);
     const city = shadowTexture(device, shadowSize, 3),
       actor = shadowTexture(device, actorTile, 4);
@@ -270,10 +272,10 @@ export class GameRenderer extends Lighting {
   }
 
   private shadowPasses(encoder: GPUCommandEncoder) {
-    let save: string | undefined;
+    let upload: GPUBuffer | undefined;
     const wide = this.cloudShadows.cityWide!,
       near = this.cloudShadows.cityNear!;
-    const baked = this.cityShadow.prepare(this.shadowDir, wide.castShadow && wide.shadow.intensity > 0);
+    const baked = this.cityShadow.prepare(this.shadowDir, wide.castShadow && wide.shadow.intensity > 0, this.camera.position, shadowSize);
     this.soldierMask = 0;
     if (!wide.castShadow) return;
     if (this.playerOn) {
@@ -285,7 +287,7 @@ export class GameRenderer extends Lighting {
     }
     if (this.soldiersOn) positionSoldierCamera(this.soldiers, this.focus, this.camera.position, this.shadowDir);
     // Two live city cascades, the player, three soldier cascades, then the
-    // fixed city projection that only changes when the sun moves.
+    // one page of the fixed city atlas when needed.
     for (let i = 0; i < this.matrices.length; i++) {
       let camera = this.actor;
       if (i < 2) {
@@ -296,7 +298,7 @@ export class GameRenderer extends Lighting {
         camera = light.shadow.camera;
       } else if (i === 6) {
         if (!baked) continue;
-        camera = baked;
+        camera = baked.camera;
       } else if (i === 2) {
         if (!this.playerOn) continue;
       } else {
@@ -309,15 +311,27 @@ export class GameRenderer extends Lighting {
       // invalidate for the close city cascade, but never for moving actors.
       if (i < 2 || i === 6) this.paintedField = undefined;
       this.matrices[i].multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-      if (i === 6) {
-        const startup = this.cityShadow.takeStartup(this.shadowDir);
-        if (startup?.data) {
-          restoreCityDepth(this.device, this.shadows[i], startup.data);
-          continue;
+      if (i === 6 && baked) {
+        const { tile, data, clear } = baked;
+        const pass = encoder.beginRenderPass({
+          label: data ? 'Restore city tile' : 'Bake city tile', colorAttachments: [],
+          depthStencilAttachment: {
+            view: this.shadows[i], depthLoadOp: clear ? 'clear' : 'load', depthClearValue: 1, depthStoreOp: 'store',
+          },
+        });
+        if (tile) {
+          pass.setScissorRect(tile.x, tileTop(tile), tile.size, tile.size);
+          if (data) upload = restoreCityDepth(this.device, pass, tile, data);
+          else {
+            this.sceneDraw.collect(this.cityShadow.scene, camera, i);
+            pass.setBindGroup(0, this.frameGroup);
+            this.sceneDraw.draw(pass, false, i);
+          }
         }
-        save = startup?.key;
+        pass.end();
+        continue;
       }
-      this.sceneDraw.collect(i === 6 ? this.cityShadow.scene : this.scene, camera, i);
+      this.sceneDraw.collect(this.scene, camera, i);
       if (i >= 3 && i < 6) {
         if (!this.sceneDraw.hasCasters()) continue;
         this.soldierMask |= 1 << (i - 3);
@@ -337,7 +351,7 @@ export class GameRenderer extends Lighting {
       pass.end();
     }
     this.shadowsStale = !this.shadowsKept;
-    return save;
+    return { upload, baked };
   }
 
   private readonly probe = new THREE.SphericalHarmonics3();
@@ -573,7 +587,7 @@ export class GameRenderer extends Lighting {
     sceneDraw.mask = !!this.buildings?.occlusion.wallMask.value;
     sceneDraw.begin();
     const encoder = device.createCommandEncoder({ label: 'Soar' });
-    const saveShadow = this.shadowPasses(encoder);
+    const shadows = this.shadowPasses(encoder);
     const { meshFocal, frame: cloudFrame } = this.writeFrame(size, dt, meshHeight, detailScale);
     const lighting = this.cloudDraw.prepare();
     this.transport.gather(encoder, lighting);
@@ -640,6 +654,8 @@ export class GameRenderer extends Lighting {
       this.quality.smaa
     );
     device.queue.submit([encoder.finish()]);
-    if (saveShadow) void saveCityDepth(device, this.shadows[6], saveShadow);
+    shadows?.upload?.destroy();
+    const baked = shadows?.baked;
+    if (baked?.save && baked.tile) void baked.save(readCityDepth(device, this.shadows[6], baked.tile));
   }
 }

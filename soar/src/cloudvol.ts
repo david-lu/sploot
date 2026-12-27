@@ -1917,10 +1917,10 @@ const BALL_FRAG = /* glsl */ `
     uniform mat4 shadowMatrix;
     float buildingCover(vec3 p, float dist) {
       float fade = smoothstep(0.55 * shadowFar, 0.86 * shadowFar, dist);
-      if (fade >= 1.0) return bakedCover(p);
+      if (fade >= 1.0) return bakedCover(p, dist);
       vec4 c = shadowMatrix * vec4(p, 1.0);
       vec3 sc = c.xyz / c.w;
-      if (any(lessThan(sc, vec3(0.0))) || any(greaterThan(sc, vec3(1.0)))) return bakedCover(p);
+      if (any(lessThan(sc, vec3(0.0))) || any(greaterThan(sc, vec3(1.0)))) return bakedCover(p, dist);
       float o = 1.5 / float(textureSize(tShadow, 0).x), lit = 0.0;
       // Average visibility before applying either colour. Only the shadow
     // cast onto the cloud widens, leaving the outer silhouette untouched.
@@ -1938,7 +1938,7 @@ const BALL_FRAG = /* glsl */ `
       float centre = texture(tShadow, vec3(sc.xy, sc.z + shadowBias));
       lit = mix(lit, (lit + 0.5 * crossLight + centre) * 0.25, smoothstep(0.0, 0.3, cloudShadowSoftness));
     }
-      return fade > 0.0 ? mix(1.0 - lit, bakedCover(p), fade) : 1.0 - lit;
+      return fade > 0.0 ? mix(1.0 - lit, bakedCover(p, dist), fade) : 1.0 - lit;
     }
   #endif
   // Shape the edge of the ivory cap independently of the lower bands.

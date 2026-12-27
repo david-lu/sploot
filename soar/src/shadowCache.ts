@@ -34,30 +34,40 @@ export async function readShadow(slot: string, key: string, bytes: number) {
 
 interface Snapshot { slot: string; key: string; bytes: Uint8Array<ArrayBuffer> }
 
-/** Transfers ownership of each snapshot. Keep only one batch in flight,
- * and stop saving on quota errors. */
-export async function saveShadows(records: Iterable<Snapshot>) {
-  let worker: Worker | undefined;
-  try {
-    for (const { slot, key, bytes } of records) {
+/** One worker per stream. Transfer ownership in order and stop on quota errors. */
+export class ShadowWriter {
+  private worker?: Worker;
+  private tail = Promise.resolve(true);
+
+  write({ slot, key, bytes }: Snapshot) {
+    return this.tail = this.tail.then(ok => {
+      if (!ok) return false;
       const url = address(slot);
-      if (typeof Worker === 'undefined') {
-        if (!await writeCompressed(url, key, bytes)) return false;
-        continue;
-      }
-      const writer = worker ??= new Worker(new URL('./shadowWorker.ts', import.meta.url), { type: 'module' });
-      const saved = await new Promise<boolean>(resolve => {
+      if (typeof Worker === 'undefined') return writeCompressed(url, key, bytes);
+      const writer = this.worker ??= new Worker(new URL('./shadowWorker.ts', import.meta.url), { type: 'module' });
+      return new Promise<boolean>(resolve => {
         writer.onmessage = e => resolve(e.data);
         writer.onerror = writer.onmessageerror = () => resolve(false);
         writer.postMessage({ url, key, bytes }, [bytes.buffer]);
       });
-      if (!saved) return false;
-    }
+    }).catch(() => false);
+  }
+
+  close() {
+    this.worker?.terminate();
+    this.worker = undefined;
+  }
+}
+
+export async function saveShadows(records: Iterable<Snapshot>) {
+  const writer = new ShadowWriter();
+  try {
+    for (const record of records) if (!await writer.write(record)) return false;
     return true;
   } catch {
     return false;
   } finally {
-    worker?.terminate();
+    writer.close();
   }
 }
 

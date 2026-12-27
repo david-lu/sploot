@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CityShadowScene } from '../src/cityShadow';
 import { readShadow, saveShadow, shadowKey } from '../src/shadowCache';
+import { ShadowTiles, type ShadowCaster } from '../src/shadowTiles';
 import { buildingShelter, cachedShelters } from '../src/shelter';
 
 describe('saved shadows', () => {
@@ -41,23 +42,27 @@ describe('saved shadows', () => {
       mesh, storeys: [{ box: new THREE.Box3().setFromObject(mesh).expandByScalar(padding), matrix }],
       key: shadowKey(mesh.geometry.attributes.position.array as Float32Array),
     }]);
+    const eye = new THREE.Vector3();
     const load = async (dir = sun, size = 2, backend = 'webgpu') => {
       await city.preload(dir, size, backend);
-      return city.takeStartup(dir)!;
+      return city.prepare(dir, true, eye, size)!;
     };
     setup();
     const first = await load();
     expect(first.data).toBeUndefined();
     const bytes = new Uint8Array(new Float32Array([0.8, 0.4, 1, 0]).buffer);
-    await saveShadow('city', first.key, bytes);
+    await first.save!(Promise.resolve(bytes));
     setup();
     expect((await load()).data).toEqual(bytes);
-    expect(city.takeStartup(sun)).toBeUndefined();
-    expect((await load(sun, 2, 'webgl')).key).not.toBe(first.key);
-    expect((await load(sun, 4)).key).not.toBe(first.key);
+    expect(city.prepare(sun, true, eye, 2)).toBeUndefined();
+    expect((await load(sun, 2, 'webgl')).tile!.key).not.toBe(first.tile!.key);
+    expect((await load(sun, 4)).tile!.key).not.toBe(first.tile!.key);
     expect((await load(sun.clone().negate())).data).toBeUndefined();
     await city.preload(sun, 2, 'webgpu');
-    expect(city.takeStartup(sun.clone().negate())).toBeUndefined();
+    const moved = city.prepare(sun.clone().negate(), true, eye, 2)!;
+    expect(moved.clear).toBe(true);
+    expect(moved.data).toBeUndefined();
+    expect(moved.tile!.key).toBeUndefined();
     setup(10);
     expect((await load()).data).toBeUndefined();
     matrix.makeTranslation(5, 0, -8);
@@ -67,6 +72,89 @@ describe('saved shadows', () => {
     mesh.geometry.attributes.position.setX(0, 3);
     setup();
     expect((await load()).data).toBeUndefined();
+  });
+
+  const alongZ = new THREE.Vector3(0, 0, 1);
+  const batch = new THREE.InstancedMesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial(), 4);
+  function block(x: number, y: number, z = 0): ShadowCaster {
+    const matrix = new THREE.Matrix4().makeTranslation(x, y, z);
+    const box = new THREE.Box3().setFromCenterAndSize(new THREE.Vector3(x, y, z), new THREE.Vector3(40, 40, 40));
+    return { mesh: batch, matrix, box, key: shadowKey(new Float32Array(matrix.elements)) };
+  }
+
+  it('streams only nearby tiles and keeps the full sun ray through a four-way seam', () => {
+    const eye = new THREE.Vector3(), blocker = block(0, 0, 9000);
+    const city = [block(-10000, -5000), block(10000, 5000), blocker, block(0, 0)];
+    const pages = new ShadowTiles(city, alongZ, 4096);
+    const seen = new Set<string>();
+    for (let i = 0; i < 4; i++) {
+      const tile = pages.next(eye)!;
+      expect(tile.size).toBe(512);
+      expect(tile.groups.get(batch)).toEqual([blocker.matrix, city[3].matrix]);
+      seen.add(tile.slot);
+    }
+    expect(seen.size).toBe(4);
+    expect(pages.next(eye)).toBeUndefined();
+    const far = new THREE.Vector3(10000, 5000, 0);
+    expect(pages.next(far)!.groups.get(batch)).toEqual([city[1].matrix]);
+    expect(pages.next(far)).toBeUndefined();
+    expect(pages.next(eye)).toBeUndefined();
+  });
+
+  it('invalidates only the edited tile and restores its neighbours regardless of batch order', async () => {
+    const city = [block(-10000, -5000), block(10000, 5000), block(-500, -500), block(500, 500)];
+    const eye = new THREE.Vector3(-500, -500, 0);
+    const pages = new ShadowTiles(city, alongZ, 128, 'webgpu');
+    await pages.preload(eye);
+    const near = pages.next(eye)!, neighbour = pages.next(eye)!;
+    const pixels = new Uint8Array(16 * 16 * 4).fill(42);
+    await pages.save(near, Promise.resolve(pixels.slice()));
+    await pages.save(neighbour, Promise.resolve(pixels.slice()));
+    const edited = new ShadowTiles([block(-490, -500), city[3], city[1], city[0]], alongZ, 128, 'webgpu');
+    await edited.preload(eye);
+    const miss = edited.next(eye)!, hit = edited.next(eye)!;
+    expect(miss.slot).toBe(near.slot);
+    expect(miss.key).not.toBe(near.key);
+    expect(miss.data).toBeUndefined();
+    expect(hit.slot).toBe(neighbour.slot);
+    expect(hit.data).toEqual(pixels);
+  });
+
+  it('defers cold tiles when both readbacks are busy and keeps rendering after a storage failure', async () => {
+    const city = [block(-10000, -5000), block(10000, 5000), block(0, 0)];
+    const pages = new ShadowTiles(city, alongZ, 128, 'webgl');
+    const eye = new THREE.Vector3();
+    await pages.preload(eye);
+    let finish!: (bytes: Uint8Array<ArrayBuffer>) => void;
+    const pixels = new Promise<Uint8Array<ArrayBuffer>>(resolve => { finish = resolve; });
+    const first = pages.save(pages.next(eye)!, pixels);
+    const second = pages.save(pages.next(eye)!, pixels);
+    expect(pages.next(eye)).toBeUndefined();
+    finish(new Uint8Array(16 * 16 * 4));
+    await Promise.all([first, second]);
+    expect(entries.size).toBe(2);
+    expect(pages.canSave).toBe(true);
+    await pages.save(pages.next(eye)!, Promise.reject(new Error('Readback failed')));
+    expect(pages.canSave).toBe(false);
+    await pages.preload(eye);
+    expect(pages.next(eye)).toBeDefined();
+    expect(pages.next(eye)).toBeUndefined();
+  });
+
+  it('ignores late storage responses after moving away or changing the projection', async () => {
+    const city = [block(-10000, -5000), block(10000, 5000)];
+    const pages = new ShadowTiles(city, alongZ, 128, 'webgl');
+    const west = new THREE.Vector3(-10000, -5000, 0), east = west.clone().negate();
+    const first = pages.preload(west);
+    await pages.preload(east);
+    await first;
+    expect(pages.next(east)!.groups.get(batch)).toEqual([city[1].matrix]);
+    expect(pages.next(east)).toBeUndefined();
+    const returning = pages.preload(west);
+    pages.dispose();
+    await returning;
+    expect(pages.next(west)).toBeUndefined();
+    expect(pages.canSave).toBe(false);
   });
 
   it('restores each building’s shelter and roof heights from its own part of a batch', async () => {

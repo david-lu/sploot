@@ -267,12 +267,17 @@ well as triangle counts before replacing the game asset.
    The brush should break up the falloff while leaving open
    surfaces and direct sunlight unchanged.
    At the side and depth limits of the wide shadow map, blend into the
-   [baked city shadows](src/cityShadow.ts). Bake every storey at full detail so
-   slabs and window openings cast across buildings, even outside the draw distance.
-   The first draw with shadows enabled builds the map. Rebuild it when the shadow
-   direction changes or the city replaces its casters. Flying, changing detail
-   and adjusting **Shadow reach** leave the bake intact. Moving objects keep their
-   live shadows. Blend coverage before applying shadow strength, reflections and
+   [baked city shadows](src/cityShadow.ts). Each [tile](src/shadowTiles.ts)
+   includes every full-detail storey along its sun rays, even outside the draw
+   distance. Neighbouring tiles share a projection and depth range so filtered
+   samples can cross their edges. Large maps use an 8 × 8 atlas. Fill at most
+   one tile per frame within 3.7 km of the camera in light space. Fade cast
+   shadows from 2.2 to 3.2 km in world space to keep the loading edge out of view.
+   The startup sun can reuse individual tiles from browser storage. A change of
+   projection invalidates the atlas. Otherwise only tiles touched by changed
+   geometry need a new bake. Flying, changing detail and adjusting **Shadow reach**
+   leave resident tiles intact. Moving objects keep their live shadows.
+   Blend coverage before applying shadow strength, reflections and
    **Distant sunlight**. Check the [covered floor](http://localhost:5181/test/interior-light.html)
    through the fade and watch the neighbour's shadow move as the sun turns.
    Check a window reveal with **Debug → Rendering → AO only**. Brush marks should
