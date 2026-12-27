@@ -84,7 +84,7 @@ struct Frame {
   layers: vec4f,     // separate lighting, outline scale, resolve knee, sky brush
   shadows: vec4f,    // AO sky share, wide shadow extent and bias, full ink
   nearShadow: vec4f,  // bias, normal bias, radius, wide normal bias
-  casters: vec4f,     // player, soldier cascade mask, static city, static bias
+  casters: vec4f,     // player, soldier cascade mask, ready city range (m), static bias
   skyline: vec4f,
   material: vec4f,   // brushwork, concrete, plant shadows, far
   cloudRay: vec4f,  // cloud cover light direction and maximum receiver distance

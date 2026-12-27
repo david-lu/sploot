@@ -271,12 +271,19 @@ well as triangle counts before replacing the game asset.
    includes every full-detail storey along its sun rays, even outside the draw
    distance. Neighbouring tiles share a projection and depth range so filtered
    samples can cross their edges. Large maps use an 8 × 8 atlas. Fill at most
-   one tile per frame within 3.7 km of the camera in light space. Fade cast
-   shadows from 2.2 to 3.2 km in world space to keep the loading edge out of view.
+   one tile per frame within 3.7 km of the camera in light space. Normally,
+   cast shadows fade from 2.2 to 3.2 km in world space. While tiles load,
+   end that fade before the closest missing edge, allowing room for filtering.
+   Expand the range gradually as neighbouring tiles finish. This keeps a jump
+   or a sun change from revealing a partially shadowed rectangle.
    The startup sun can reuse individual tiles from browser storage. A change of
    projection invalidates the atlas. Otherwise only tiles touched by changed
    geometry need a new bake. Flying, changing detail and adjusting **Shadow reach**
    leave resident tiles intact. Moving objects keep their live shadows.
+   On WebGL, save a copy of the rendered depth. Rendering again with a cropped
+   camera can move thin edges by a pixel. Run `npm run test:webgpu -- --shadow-tiles`
+   to compare the tiled atlas with a single full-city draw on both backends.
+   The check includes fresh tiles, cached tiles and a mix of the two.
    Blend coverage before applying shadow strength, reflections and
    **Distant sunlight**. Check the [covered floor](http://localhost:5181/test/interior-light.html)
    through the fade and watch the neighbour's shadow move as the sun turns.

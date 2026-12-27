@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CityShadowScene } from '../src/cityShadow';
 import { readShadow, saveShadow, shadowKey } from '../src/shadowCache';
-import { ShadowTiles, type ShadowCaster } from '../src/shadowTiles';
+import { SHADOW_END, ShadowTiles, type ShadowCaster } from '../src/shadowTiles';
 import { buildingShelter, cachedShelters } from '../src/shelter';
 
 describe('saved shadows', () => {
@@ -118,6 +118,48 @@ describe('saved shadows', () => {
     expect(miss.data).toBeUndefined();
     expect(hit.slot).toBe(neighbour.slot);
     expect(hit.data).toEqual(pixels);
+  });
+
+  it.each([2048, 4096])('never exposes an incomplete edge or junction while filling a %i atlas', size => {
+    // A solid slab spans every boundary. With 12 m of projection padding,
+    // each cell covers exactly 2048 m. Try all 112 edge midpoints and all
+    // 49 four-way junctions as the eye on the first frame.
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(16360, 16360, 10));
+    const box = new THREE.Box3().setFromObject(mesh);
+    const city = new CityShadowScene();
+    const eye = new THREE.Vector3();
+    const draw = () => {
+      city.prepare(alongZ, true, eye, size);
+      return city.uniforms.cityBakedRange.value;
+    };
+    for (let x = 1; x < 16; x++) for (let y = 1; y < 16; y++) {
+      if (x % 2 && y % 2) continue;
+      eye.set((x - 8) * 1024, (y - 8) * 1024, 0);
+      city.setCasters([{ mesh, storeys: [{ matrix: new THREE.Matrix4(), box }] }]);
+      const adjacent = x % 2 || y % 2 ? 2 : 4;
+      for (let i = 1; i < adjacent; i++) expect(draw()).toBe(0);
+      expect(draw()).toBeGreaterThan(0);
+      for (let i = 0; i < 32; i++) draw();
+      expect(draw()).toBe(SHADOW_END);
+      // A jump can't carry the old shadow range to an unvisited seam.
+      eye.x = eye.x < 0 ? 6144 : -6144;
+      expect(draw()).toBe(0);
+    }
+  });
+
+  it('tracks the nearest missing edge during small moves between queue refreshes', () => {
+    const plane = block(0, 0);
+    plane.box.expandByScalar(8160);
+    const pages = new ShadowTiles([plane], alongZ, 4096);
+    const eye = new THREE.Vector3(100, 1024, 0);
+    pages.next(eye);
+    const start = pages.coverage(eye);
+    expect(start).toBeGreaterThan(80);
+    expect(start).toBeLessThan(100);
+    eye.x -= 50;
+    expect(pages.coverage(eye)).toBeCloseTo(start - 50);
+    eye.x = 2;
+    expect(pages.coverage(eye)).toBe(0);
   });
 
   it('defers cold tiles when both readbacks are busy and keeps rendering after a storage failure', async () => {

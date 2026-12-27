@@ -3,7 +3,7 @@ import { readShadow, ShadowWriter, shadowKey } from './shadowCache';
 
 // The two live cascades take care of the foreground. Prefetch beyond
 // the last contribution to the haze, including at a fast glide.
-export const SHADOW_FADE = 2200, SHADOW_END = 3200;
+export const SHADOW_BLEND = 1000, SHADOW_END = 3200;
 const PREFETCH = SHADOW_END + 500;
 const READ_AHEAD = 3;
 const CACHE_WAIT_MS = 500;
@@ -40,6 +40,7 @@ export class ShadowTiles {
   private readonly width: number;
   private readonly height: number;
   private readonly columns: number;
+  private readonly guard: number;
   private queue: ShadowTile[] = [];
   private pending = 0;
   private readonly writer = new ShadowWriter();
@@ -80,6 +81,9 @@ export class ShadowTiles {
     const side = size / n;
     this.width = (max.x - min.x) / n;
     this.height = (max.y - min.y) / n;
+    // Leave room for a bilinear depth comparison, the wall normal
+    // offset and rounding at the edge of the nearest missing tile.
+    this.guard = Math.hypot(this.width, this.height) / side + 2;
     const ids: string[][] = Array.from({ length: n * n }, () => []);
     this.tiles = ids.map((_, i) => ({
       x: (i % n) * side, y: Math.floor(i / n) * side, size: side, groups: new Map(),
@@ -101,11 +105,33 @@ export class ShadowTiles {
         if (backend) ids[id].push(key ?? '');
       }
     }
-    const view = ['v2', backend, size, n, ...sun.toArray(), ...min.toArray(), ...max.toArray()].join('/');
+    const view = [backend === 'webgl' ? 'v3' : 'v2', backend, size, n, ...sun.toArray(), ...min.toArray(), ...max.toArray()].join('/');
     for (const [i, tile] of this.tiles.entries()) {
       if (!tile.groups.size) tile.state = 'resident'; // clear depth
       else if (backend && !ids[i].includes('')) tile.key = view + '/' + i + '/' + shadowKey(ids[i].sort().join('/'));
     }
+  }
+
+  private distance(tile: ShadowTile, p: THREE.Vector3) {
+    const x = this.camera.left + (tile.x / tile.size + 0.5) * this.width;
+    const y = this.camera.bottom + (tile.y / tile.size + 0.5) * this.height;
+    const dx = Math.max(0, Math.abs(p.x - x) - this.width / 2);
+    const dy = Math.max(0, Math.abs(p.y - y) - this.height / 2);
+    return Math.hypot(dx, dy);
+  }
+
+  /** The world-space sphere projects to a disk in the light camera.
+   * Never expose a partial disk, even during a teleport or a cache miss.
+   * Recheck from the actual eye between queue updates. */
+  coverage(eye: THREE.Vector3) {
+    if (!this.queue.length) return SHADOW_END;
+    const p = this.centre.copy(eye).applyMatrix4(this.camera.matrixWorldInverse);
+    let range = SHADOW_END;
+    for (const tile of this.queue) {
+      range = Math.min(range, this.distance(tile, p) - this.guard);
+      if (range <= 0) return 0;
+    }
+    return range;
   }
 
   /** Reprioritise on movement, not every frame. Previously drawn tiles
@@ -115,14 +141,10 @@ export class ShadowTiles {
     this.focus.copy(eye);
     const p = this.centre.copy(eye).applyMatrix4(this.camera.matrixWorldInverse);
     this.queue.length = 0;
-    for (const [i, tile] of this.tiles.entries()) {
+    for (const tile of this.tiles) {
       if (tile.state === 'resident') continue;
-      const x = this.camera.left + (i % this.columns + 0.5) * this.width;
-      const y = this.camera.bottom + (Math.floor(i / this.columns) + 0.5) * this.height;
-      const dx = Math.max(0, Math.abs(p.x - x) - this.width / 2);
-      const dy = Math.max(0, Math.abs(p.y - y) - this.height / 2);
-      tile.distance = Math.hypot(dx, dy);
-      if (this.columns === 1 || tile.distance < PREFETCH) this.queue.push(tile);
+      tile.distance = this.distance(tile, p);
+      if (this.columns === 1 || tile.distance < PREFETCH + this.guard) this.queue.push(tile);
       else if (tile.state === 'ready') { tile.data = undefined; tile.state = 'new'; }
     }
     this.queue.sort((a, b) => a.distance - b.distance);

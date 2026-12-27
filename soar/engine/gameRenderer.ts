@@ -26,7 +26,7 @@ import { Clouds } from '../src/gpu/clouds';
 import { SceneDraw } from '../src/gpu/scene';
 import frame from '../src/gpu/frame.wgsl?raw';
 import airSource from '../src/gpu/air.wgsl?raw';
-import { SHADOW_FADE, SHADOW_END } from '../src/shadowTiles';
+import { SHADOW_BLEND } from '../src/shadowTiles';
 import composite from '../src/gpu/composite.wgsl?raw';
 import cloud from '../src/gpu/cloud.wgsl?raw';
 import materials from '../src/gpu/materials.wgsl?raw';
@@ -202,7 +202,7 @@ export class GameRenderer extends Lighting {
       { binding: 3, visibility: fragment, texture: {} },
       { binding: 4, visibility: fragment, texture: { viewDimension: '3d' } },
     ]);
-    const air = `const cityFade = ${SHADOW_FADE.toFixed(1)}; const cityEnd = ${SHADOW_END.toFixed(1)};\n` + airSource;
+    const air = `const cityBlend = ${SHADOW_BLEND.toFixed(1)};\n` + airSource;
     this.horizon = new Horizon(device, frame + medium + air + ridge, uniform, lighting);
     const city = shadowTexture(device, shadowSize, 3),
       actor = shadowTexture(device, actorTile, 4);
@@ -524,7 +524,7 @@ export class GameRenderer extends Lighting {
     vec(closeShadow.bias, closeShadow.normalBias, closeShadow.radius, light.shadow.normalBias);
     const baked = this.cityShadow.uniforms;
     const castersAt = at;
-    vec(+this.playerOn, this.soldierMask, +baked.cityBakedOn.value, baked.cityBakedBias.value.x);
+    vec(+this.playerOn, this.soldierMask, baked.cityBakedOn.value ? baked.cityBakedRange.value : 0, baked.cityBakedBias.value.x);
     copy(u('skylineTone'), +!!clouds.skyline);
     vec(BRUSHWORK.value, +(paint?.paintConcrete.value ?? false), +(paint?.plantShadows.value ?? false), camera.far);
     copy(this.cloudShadows.u('csSun').value, this.cloudShadows.u('csFar').value);

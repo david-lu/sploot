@@ -80,10 +80,10 @@ fn depthCoord(p: vec3f, layer: u32) -> vec3f {
 fn bakedLight(p: vec3f) -> f32 {
   if f.casters.z<=0. { return 1.; }
   let metres = distance(f.eye.xyz,p);
-  if metres>=cityEnd { return 1.; }
+  if metres>=f.casters.z { return 1.; }
   let c = depthCoord(p,6);
   if any(abs(c-.5)>=vec3f(.5)) { return 1.; }
-  let fade = smoothstep(cityFade,cityEnd,metres);
+  let fade = smoothstep(f.casters.z-cityBlend,f.casters.z,metres);
   return mix(textureSampleCompareLevel(city,compare,c.xy,2,c.z-f.casters.w),1.,fade);
 }
 fn cityReach(c: vec3f, layer: u32, wall: bool) -> f32 {

@@ -1,13 +1,14 @@
 import { shadowSize } from './mobile';
 import * as THREE from 'three';
 import { shadowKey } from './shadowCache';
-import { SHADOW_END, SHADOW_FADE, ShadowTiles, type ShadowCaster, type ShadowTile } from './shadowTiles';
+import { SHADOW_BLEND, ShadowTiles, type ShadowCaster, type ShadowTile } from './shadowTiles';
 import { uploadPrefix } from './uploads';
 
 export function cityShadowUniforms() {
   return {
     tCityBaked: new THREE.Uniform<THREE.DepthTexture | null>(null),
     cityBakedOn: new THREE.Uniform(false),
+    cityBakedRange: new THREE.Uniform(0),
     cityBakedMatrix: new THREE.Uniform(new THREE.Matrix4()),
     cityBakedBias: new THREE.Uniform(new THREE.Vector2()),
   };
@@ -16,12 +17,13 @@ export function cityShadowUniforms() {
 export const CITY_SHADOW_GLSL = /* glsl */ `
   uniform highp sampler2DShadow tCityBaked;
   uniform bool cityBakedOn;
+  uniform float cityBakedRange;
   uniform mat4 cityBakedMatrix;
   uniform vec2 cityBakedBias;
 
   float bakedCoverAt(vec3 q, float metres) {
-    if (!cityBakedOn || metres >= ${SHADOW_END.toFixed(1)} || any(lessThan(q, vec3(0.0))) || any(greaterThan(q, vec3(1.0)))) return 0.0;
-    float fade = smoothstep(${SHADOW_FADE.toFixed(1)}, ${SHADOW_END.toFixed(1)}, metres);
+    if (!cityBakedOn || metres >= cityBakedRange || any(lessThan(q, vec3(0.0))) || any(greaterThan(q, vec3(1.0)))) return 0.0;
+    float fade = smoothstep(cityBakedRange - ${SHADOW_BLEND.toFixed(1)}, cityBakedRange, metres);
     return (1.0 - fade) * (1.0 - texture(tCityBaked, vec3(q.xy, q.z - cityBakedBias.x)));
   }
   float bakedCover(vec3 world, float metres) {
@@ -51,6 +53,7 @@ export class CityShadowScene {
     this.pages = undefined;
     this.clear = true;
     this.uniforms.cityBakedOn.value = false;
+    this.uniforms.cityBakedRange.value = 0;
   }
 
   /** Persist just the startup sun. Scrubbing the lighting panel neither
@@ -111,6 +114,10 @@ export class CityShadowScene {
       ? this.pages : this.project(sun, size);
     u.cityBakedOn.value = true;
     const clear = this.clear, tile = pages.next(eye);
+    // Retract immediately if a jump exposes missing pages. Reveal newly
+    // complete coverage gradually through the same soft distance fade.
+    const range = pages.coverage(eye);
+    u.cityBakedRange.value = pages.tiles.length === 1 ? range : Math.min(range, u.cityBakedRange.value + 160);
     if (!clear && !tile) return;
     this.clear = false;
     const data = tile?.data;
@@ -143,33 +150,39 @@ export class CityShadow extends CityShadowScene {
     renderer.domElement.addEventListener('webglcontextrestored', () => this.reset());
   }
 
-  /** A WebGL depth attachment cannot be read as pixels. On the initial
-   * opaque bake only, write the same depths to a temporary colour target. */
-  private capture(camera: THREE.OrthographicCamera, tile: ShadowTile) {
-    const r = this.renderer, size = tile.size, full = this.target.width;
-    const part = camera.clone();
-    part.setViewOffset(full, full, tile.x, full - size - tile.y, size, size);
-    const copy = new THREE.WebGLRenderTarget(size, size, {
-      depthTexture: new THREE.DepthTexture(size, size, THREE.UnsignedShortType),
+  /** Read the already rasterised depth. A second pass with a cropped
+   * camera rounds vertices differently, especially along thin silhouettes.
+   * Blit just the tile to a non-comparison depth texture for packing. */
+  private capture(tile: ShadowTile) {
+    const r = this.renderer, { x, y, size } = tile;
+    const source = new THREE.WebGLRenderTarget(size, size, {
+      format: THREE.RedFormat, depthTexture: new THREE.DepthTexture(size, size, THREE.UnsignedShortType),
     });
-    const depth = new THREE.MeshDepthMaterial({ side: THREE.BackSide, depthPacking: THREE.RGBADepthPacking });
-    const colour = r.getClearColor(new THREE.Color()), alpha = r.getClearAlpha();
-    const previous = this.scene.overrideMaterial;
+    const copy = new THREE.WebGLRenderTarget(size, size, { depthBuffer: false });
+    const material = new THREE.ShaderMaterial({
+      uniforms: { source: { value: source.depthTexture } }, depthTest: false, depthWrite: false,
+      vertexShader: 'void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }',
+      fragmentShader: `
+        #include <packing>
+        uniform highp sampler2D source;
+        void main() { gl_FragColor = packDepthToRGBA(texelFetch(source, ivec2(gl_FragCoord.xy), 0).r); }`,
+    });
+    const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
+    quad.frustumCulled = false;
     try {
-      this.scene.overrideMaterial = depth;
+      r.setRenderTarget(source);
+      const region = new THREE.Box2(new THREE.Vector2(x, y), new THREE.Vector2(x + size, y + size));
+      r.copyTextureToTexture(this.target.depthTexture!, source.depthTexture!, region);
       r.setRenderTarget(copy);
-      r.setClearColor(0xffffff, 1);
-      r.clear();
-      r.render(this.scene, part);
-      r.copyTextureToTexture(copy.depthTexture!, this.target.depthTexture!, null, new THREE.Vector2(tile.x, tile.y));
+      r.render(quad, new THREE.Camera());
       const pixels = new Uint8Array(size * size * 4);
       return r.readRenderTargetPixelsAsync(copy, 0, 0, size, size, pixels)
         .then(() => pixels)
         .finally(() => copy.dispose());
     } finally {
-      r.setClearColor(colour, alpha);
-      this.scene.overrideMaterial = previous;
-      depth.dispose();
+      source.dispose();
+      quad.geometry.dispose();
+      material.dispose();
     }
   }
 
@@ -197,8 +210,9 @@ export class CityShadow extends CityShadowScene {
 
   update(sun: THREE.Vector3, enabled: boolean, eye = new THREE.Vector3()) {
     const u = this.uniforms, r = this.renderer;
+    const range = u.cityBakedRange.value;
     const frame = this.prepare(sun, enabled, eye, this.target.width);
-    if (!frame) return false;
+    if (!frame) return range !== u.cityBakedRange.value;
     const { clear, tile, camera, data, save } = frame;
     const previous = r.getRenderTarget(), { autoClear, shadowMap } = r;
     const { autoUpdate, needsUpdate } = shadowMap;
@@ -210,14 +224,12 @@ export class CityShadow extends CityShadowScene {
         r.clearDepth();
       }
       if (tile) {
-        if (save) void save(this.capture(camera, tile));
-        else {
-          this.target.scissor.set(tile.x, tile.y, tile.size, tile.size);
-          this.target.scissorTest = true;
-          r.setRenderTarget(this.target);
-          if (data) this.restore(data, tile.size);
-          else r.render(this.scene, camera);
-        }
+        this.target.scissor.set(tile.x, tile.y, tile.size, tile.size);
+        this.target.scissorTest = true;
+        r.setRenderTarget(this.target);
+        if (data) this.restore(data, tile.size);
+        else r.render(this.scene, camera);
+        if (save) void save(this.capture(tile));
       }
     } finally {
       this.target.scissorTest = false;

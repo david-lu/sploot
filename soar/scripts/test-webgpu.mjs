@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 import { createServer } from 'vite';
+import { shadowTiles } from './shadow-tiles.mjs';
 
 const server = await createServer({
   cacheDir: 'node_modules/.vite-webgpu-check',
@@ -23,7 +24,7 @@ const width = 1920,
 
 async function open(path, hideGPU = false, viewport = { width: width + 300, height }) {
   const page = await browser.newPage({ baseURL, viewport });
-  page.setDefaultTimeout(60000);
+  page.setDefaultTimeout(process.argv.includes('--shadow-tiles') ? 180000 : 60000);
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (message) => {
     const { url } = message.location();
@@ -1021,7 +1022,16 @@ async function checks() {
 }
 
 try {
-  if (process.argv.includes('--throughput')) await throughput();
+  if (process.argv.includes('--shadow-tiles')) {
+    for (const backend of ['webgl', 'webgpu']) {
+      const page = await startCity('&renderer=' + backend, backend, false, 'Medium', 540, 320);
+      const results = await page.evaluate(shadowTiles);
+      console.table(results);
+      for (const result of results) assert.equal(result.different, 0, JSON.stringify(result));
+      await page.close();
+    }
+    assert.deepEqual(errors, []);
+  } else if (process.argv.includes('--throughput')) await throughput();
   else await checks();
 } finally {
   await browser.close();
