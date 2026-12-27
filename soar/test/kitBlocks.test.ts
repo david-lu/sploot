@@ -1,7 +1,7 @@
 import { type BufferGeometry, DoubleSide, Mesh, MeshBasicMaterial, Raycaster, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
-import { detailBlock } from '../src/blockDetail';
-import { designKit } from '../src/kitBlocks';
+import { detailBlock, supportOf } from '../src/blockDetail';
+import { designKit, type KitBlock } from '../src/kitBlocks';
 import { buildMap, parseMap, sampleMap, type RuinMap } from '../src/ruinMap';
 import { kindGeometry } from '../src/ruinMeshes';
 import { inCut3, type RuinPrism } from '../src/ruins';
@@ -87,6 +87,49 @@ describe('sci-fi brutalist blocks', () => {
     for (const attr of ['position', 'color']) expect(a.getAttribute(attr).array).toEqual(b.getAttribute(attr).array);
   });
 
+  it('places cut floors on the actual slope of an overhanging deck', () => {
+    const blocks = Array.from({ length: 48 }, (_, i) => designKit(i + 1, 50, 44, 175, 'scifi', false)).flat();
+    expect(blocks.some(b => b.round && b.face === 'drum')).toBe(true);
+    const deck = blocks.find(b => b.face === 'transfer' && b.pad!.w > b.w * 1.2)!;
+    const support = supportOf(deck);
+    let checked = 0;
+    detailBlock(deck, 1, 0, 0, (lower, y0, y1, _color, upper) => {
+      if (!upper || lower.length !== 8) return;
+      for (const t of [0.15, 0.5, 0.85]) {
+        const ring = support.at!(y0 + (y1 - y0) * t);
+        for (let i = 0; i < lower.length; i++) {
+          for (const axis of [0, 1]) {
+            expect(ring[i][axis]).toBeCloseTo((1 - t) * lower[i][axis] + t * upper[i][axis], 6);
+          }
+        }
+        checked++;
+      }
+    });
+    expect(checked).toBe(3);
+  });
+
+  it('seals the structure and rubble across sloping and round walls at every LOD', () => {
+    const parts: KitBlock[] = [
+      { face: 'drum', round: true, x: 0, z: 0, w: 36, d: 32, y0: 0, y1: 164, corner: 0 },
+      { face: 'transfer', x: -6, z: 0, w: 18, d: 18, y0: 0, y1: 164, corner: 1,
+        pad: { x: 1, z: 0, w: 42, d: 36 } },
+    ];
+    const k = kind(map);
+    k.size = [48, 164, 40];
+    k.cuts = [{ x0: -8, x1: 8, y0: 48, y1: 92, z0: -4, z1: 30 }];
+    for (const part of parts) {
+      k.blocks = [part];
+      for (const lod of [0, 1, 2]) {
+        const g = kindGeometry(k, lod).building;
+        const { structureVertices, solidVertices } = g.userData;
+        if (lod === 0) expect(solidVertices).toBeGreaterThan(structureVertices);
+        checkClosed(g, 0, structureVertices);
+        checkClosed(g, structureVertices, solidVertices);
+        checkClosed(g, solidVertices, g.getAttribute('position').count);
+      }
+    }
+  });
+
   it('cuts obliquely through a rotated block, including trims, ribs and the core at every LOD', () => {
     const m = { ...map, cuts: [cut] };
     expect(parseMap(JSON.stringify(m))).toEqual(m);
@@ -153,12 +196,19 @@ describe('sci-fi brutalist blocks', () => {
     const g = kindGeometry(k, 0).building;
     const { structureVertices, solidVertices } = g.userData;
     const p = g.getAttribute('position'), texture = g.getAttribute('rubble');
-    const floors = new Set<number>();
+    const floors = new Set<number>(), sagging = new Set<number>();
     for (let i = structureVertices; i < solidVertices; i++) {
       if (Math.abs(p.getX(i)) > 7 || p.getZ(i) < -3.8 || p.getZ(i) > -1.5) continue;
-      if (p.getY(i) % 4 === 0 && texture.getY(i) > 0.9) floors.add(p.getY(i));
+      const y = p.getY(i);
+      if (Math.abs(texture.getY(i) - 0.98) > 1 / 255) continue;
+      if (y % 4 === 0) floors.add(y);
+      // Both sides of a sound slab sit on the storey grid or 51cm
+      // below it. A buckled edge has to leave both of those planes.
+      const drop = Math.ceil(y / 4) * 4 - y;
+      if (drop > 0.1 && Math.abs(drop - 0.51) > 0.1) sagging.add(Math.ceil(y / 4));
     }
     expect(floors.size).toBeGreaterThanOrEqual(5);
+    expect(sagging.size).toBeGreaterThanOrEqual(2);
     g.setDrawRange(0, solidVertices);
     const mesh = new Mesh(g, new MeshBasicMaterial());
     const depths: number[] = [];

@@ -19,7 +19,7 @@ import type { Block, Vec3 } from './world';
 import { SIZE, type PropKind } from './outpost';
 import { planDistrict } from './cityPlan';
 import { designKit, footprint, rng, type KitBlock } from './kitBlocks';
-import { coreOf } from './blockDetail';
+import { supportOf } from './blockDetail';
 export { rng };
 
 export type Style = 'brutalist' | 'scifi';
@@ -873,7 +873,7 @@ export function shear(stage: 0 | 1, w: number, d: number, seed: number): Cut[] {
  * out a metre square at a time (the cuts' outlines are at any angle), then gathered into a few rectangles, each
  * well inside what's really there.
  */
-export function decksLeft(own: Deck[], solids: { poly: P[]; y0: number; y1: number }[], H: number, cuts: Cut[], foot = false): Deck[] {
+export function decksLeft(own: Deck[], solids: { poly: P[]; y0: number; y1: number; at?: (y: number) => P[] }[], H: number, cuts: Cut[], foot = false): Deck[] {
   // Intersect each volume with the actual roof before boxing the hole.
   // The bounding box of a leaning cut may sweep across the entire roof.
   const decks = own.flatMap(dk => {
@@ -896,7 +896,8 @@ export function decksLeft(own: Deck[], solids: { poly: P[]; y0: number; y1: numb
     const above = cuts.filter(c => c.y0 <= Y + 0.1 && c.y1 > Y + 0.1), below = cuts.filter(c => c.y0 < Y - 0.1 && c.y1 > Y - 0.1);
     for (const s of solids) {
       if ((Y > 0.05 ? s.y0 > Y - 0.5 : s.y0 > 0.05) || s.y1 < Y) continue;
-      const xs = s.poly.map(p => p[0]), zs = s.poly.map(p => p[1]);
+      const section = s.at?.(Y) ?? s.poly;
+      const xs = section.map(p => p[0]), zs = section.map(p => p[1]);
       const gx0 = Math.max(Math.floor(Math.min(...xs)), Math.floor(Math.min(...above.map(c => c.x0)))), gx1 = Math.min(Math.ceil(Math.max(...xs)), Math.ceil(Math.max(...above.map(c => c.x1))));
       const gz0 = Math.max(Math.floor(Math.min(...zs)), Math.floor(Math.min(...above.map(c => c.z0)))), gz1 = Math.min(Math.ceil(Math.max(...zs)), Math.ceil(Math.max(...above.map(c => c.z1))));
       const nx = gx1 - gx0, nz = gz1 - gz0;
@@ -907,7 +908,7 @@ export function decksLeft(own: Deck[], solids: { poly: P[]; y0: number; y1: numb
         const x = gx0 + i + 0.5, z = gz0 + j + 0.5;
         const pts: P[] = [[x, z], [x - 0.5, z - 0.5], [x + 0.5, z - 0.5], [x + 0.5, z + 0.5], [x - 0.5, z + 0.5]];
         // (Clear above it for her to stand in, under the leaning sides too; nothing gone from under its slab.)
-        const ok = within(s.poly, x, z, 0.9) && pts.every(([px, pz]) => above.some(c => inCut3(c, px, Y + 0.3, pz))) && above.some(c => inCut3(c, x, Y + 2.2, z))
+        const ok = within(section, x, z, 0.9) && pts.every(([px, pz]) => above.some(c => inCut3(c, px, Y + 0.3, pz))) && above.some(c => inCut3(c, x, Y + 2.2, z))
           && !pts.some(([px, pz]) => below.some(c => inCut3(c, px, Y - 0.6, pz, -0.4)));
         grid[i * nz + j] = ok ? 1 : 0;
       }
@@ -1558,7 +1559,7 @@ export class RuinCity {
       i = this.kinds.length;
       const id = Math.max(...this.kinds.map(q => q.id)) + 1;
       if (b.role === 'block') {
-        const solids = b.blocks!.filter(o => o.face !== 'plant').map(o => ({ poly: o.pad ? footprint(o.pad, o.corner) : coreOf(o), y0: o.y0, y1: o.y1 }));
+        const solids = b.blocks!.filter(o => o.face !== 'plant').map(supportOf);
         const roofHit = all.some(c => c.y1 >= b.size[1]);
         this.kinds.push({ ...b, id, cuts: all, uncut: body, roofed: roofHit,
           decks: decksLeft(b.decks, solids, b.size[1], all) });

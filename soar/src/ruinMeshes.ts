@@ -1794,6 +1794,10 @@ function blockGeometry(k: KindSpec, lod: number, debris: boolean) {
       for (let i = from; i < to; i++) {
         const weight = fade !== undefined && g.p[i * 3 + 1] <= fade ? 0.23 : Math.abs(amount);
         weights[i * 2 + (amount > 0 ? 0 : 1)] = Math.round(weight * 255);
+        // Let fissures show through the coarser wall aggregate.
+        if (amount > 0 && fade === undefined && Math.abs(g.n[i * 3 + 1]) < 0.75) {
+          weights[i * 2 + 1] = Math.round((1 - weight) * 210);
+        }
       }
     }
     geometry.setAttribute('rubble', new THREE.BufferAttribute(weights, 2, true));

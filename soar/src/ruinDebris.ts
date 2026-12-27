@@ -76,7 +76,10 @@ export class RuinDebris {
       let poly = points;
       for (const pl of planes) {
         if (pl.n[1] === -1) continue;
-        poly = clip3(poly, pl);
+        // The underside of a leaning wall can cover the toe of a
+        // pile even where the floor point itself is in the cut.
+        const rise = Math.min(0.18, (cut.y1 - y) * 0.25);
+        poly = clip3(poly, pl.n[1] > 0 ? { ...pl, d: pl.d - pl.n[1] * rise } : pl);
         if (poly.length < 3) break;
       }
       if (poly.length < 3) continue;
@@ -195,7 +198,7 @@ export class RuinDebris {
       if (!this.lod) row(y - 0.69, 'soffit');
       row(y - 0.51, 'lip', y);
       row(y, 'slab', y);
-      if (!this.lod) row(y + 0.18, 'gravel');
+      if (!this.lod && r() < 0.53) row(y + 0.18, 'gravel');
       row(y + 1.25 + 0.94 * r(), 'rubble');
     }
     if (!rows.length || (rows.length < limit && rows[0].y > lo + 2.5)) {
@@ -206,10 +209,47 @@ export class RuinDebris {
     return { rows, narrow };
   }
 
+  /** Hinge a split slab towards the crushed concrete below it. The
+   * underside, lip and loose topping move together. Keep both possible
+   * diagonals of every cell facing out, even on sharply tapered cuts. */
+  private buckle(wall: Wall, rows: Row[], grid: V[][]) {
+    const { out, seed } = wall;
+    const shape = rng(seed ^ 0x861df);
+    const centre = 0.23 + shape() * 0.54;
+    const sound = (a: V[], b: V[]) => {
+      for (let j = 1; j < b.length; j++) {
+        const cell = [a[j - 1], a[j], b[j], b[j - 1]];
+        for (let k = 0; k < 4; k++) {
+          const p = cell[k], u = delta(cell[(k + 1) % 4], p), v = delta(cell[(k + 3) % 4], p);
+          if (dot(cross(u, v), out) <= 0.0001) return false;
+        }
+      }
+      return true;
+    };
+    for (let i = 1; i < rows.length; i++) {
+      if (rows[i].kind !== 'slab') continue;
+      const a = i - (this.lod ? 1 : 2), b = i + (rows[i + 1].kind === 'gravel' ? 1 : 0);
+      const under = grid[a - 1];
+      if (under.length === 2 || grid[b + 1].length === 2) continue;
+      const r = rng(seed ^ Math.imul(rows[i].floor, 5791));
+      if (r() < 0.17) continue;
+      const pivot = centre + 0.72 * (r() - 0.5), strength = 0.68 + r() * 0.27;
+      const weights = under.map((_, j) => Math.max(0, 1 - Math.abs(j / (under.length - 1) - pivot) * 2.15) * strength);
+      const original = grid.slice(a, b + 1);
+      for (const step of [1, 0.55, 0.24]) {
+        const bent = original.map(row => row.map((p, j) => j === 0 || j === row.length - 1 ? p : mix(p, under[j], step * weights[j])));
+        const run = [under, ...bent, grid[b + 1]];
+        if (run.some((row, n) => n > 0 && !sound(run[n - 1], row))) continue;
+        grid.splice(a, bent.length, ...bent);
+        break;
+      }
+    }
+  }
+
   /** Sweep the break horizontally. The section narrows with the actual
    * clipped face, including the shear of an oblique cutter. The outer
-   * ring sits on the backing. All interior displacement runs horizontally
-   * so no slab can fold over its neighbours or lift the landing plane. */
+   * ring stays on the backing while the interior projects outwards
+   * and the broken floors sag into the rubble. */
   private infill(wall: Wall, budget: number) {
     const { poly, out, side, lo, hi, seed, area } = wall;
     const r = rng(seed), profile = this.profile(wall, budget, r);
@@ -236,26 +276,27 @@ export class RuinDebris {
     if (available < rows.length - 2) return 0;
     const cols = Math.min(Math.floor(available / (rows.length - 2)), Math.ceil(area / (hi - lo) / (this.lod ? 5.2 : 2.95)));
     const cost = (rows.length - 2) * (cols + 2) * 2 + 6;
-    const scale = Math.min(1, Math.sqrt(area) / 7);
+    const scale = Math.min(1.16, Math.sqrt(area) / 7);
     const grid = rows.map(({ kind, floor }, i) => {
       const { left, right, width } = spans[i];
       const points: V[] = [left];
       const lip = kind === 'lip' || kind === 'slab';
       const noise = lip ? rng(seed ^ Math.imul(floor, 7193)) : r;
       const ledge = 0.93 + noise() * 0.92;
-      const snap = noise() < 0.59 ? noise() : -1;
+      const snap = noise() < 0.84 ? noise() : -1;
       const extent = Math.min(scale, width / 2.3);
       for (let j = 1; kind !== 'rim' && j <= cols; j++) {
         const t = (j + (noise() - 0.5) * (lip ? 0.37 : 0.79)) / (cols + 1);
         const p = mix(left, right, t);
-        const torn = Math.abs(t - snap) < 0.15;
-        const depth = lip ? ledge * (torn ? 0.15 : 0.54 + 0.55 * noise()) + (kind === 'slab' ? 0.05 : 0)
-          : kind === 'soffit' ? 0.13 + r() * 0.35 : kind === 'gravel' ? 0.57 + 0.84 * r() : 0.21 + r() ** 1.4 * 1.18;
+        const torn = Math.abs(t - snap) < 0.22;
+        const depth = lip ? ledge * (torn ? 0.12 : 0.63 + 0.5 * noise()) + (kind === 'slab' ? 0.05 : 0)
+          : kind === 'soffit' ? 0.13 + r() * 0.35 : kind === 'gravel' ? 0.53 + 0.97 * r() : 0.22 + r() ** 1.15 * 1.47;
         points.push(this.heave(wall, p, extent * depth));
       }
       points.push(right);
       return points;
     });
+    if (!narrow) this.buckle(wall, rows, grid);
     const border = grid.map(row => row[0]).concat(grid.map(row => row[row.length - 1]).reverse());
     const back = along(centreOf(border), out, -0.052);
     if (!this.inside(back)) return 0;
@@ -270,20 +311,22 @@ export class RuinDebris {
       const a = grid[i - 1], b = grid[i], layer = rows[i].kind;
       const slab = layer === 'slab', shadow = layer === 'lip';
       const cast = mix(stone, chalk, 0.07 + 0.52 * r());
-      let stones = this.lod || narrow ? 0 : Math.max(1, Math.floor(cols / 5));
+      const exposed = layer === 'rubble' && chunks() < 0.38;
+      let stones = this.lod || narrow ? 0 : Math.max(1, Math.floor(cols / 4));
       const face = (v: V[]) => {
-        const tint = slab ? times(cast, 0.89 + r() * 0.25) : shadow ? times(slate, 0.31 + 0.34 * r())
+        const buried = slab && v.some(p => p[1] < rows[i].y - 0.72);
+        const tint = buried ? mix(slate, stone, 0.31) : slab ? times(cast, 0.89 + r() * 0.25) : shadow ? times(slate, 0.31 + 0.34 * r())
           : times(mix(slate, stone, 0.21 + 0.54 * r()), narrow ? 0.76 : 0.57);
         const crease = layer === 'soffit' || (this.lod && layer === 'rubble');
         const shade = times(tint, 0.19);
         this.face(v, out, tint, crease ? (_x, y) => y > a[0][1] + 0.01 ? shade : tint : undefined,
-          slab ? -0.98 : layer === 'gravel' ? 0.72 : 0.88);
+          buried ? 0.89 : slab ? -0.98 : exposed ? 0.58 : layer === 'gravel' ? 0.72 : 0.95);
       };
       // Alternate diagonals through the rubble to avoid long parallel
       // folds in the light. The end rows taper to a single edge.
       if (a.length === b.length) {
         for (let j = 1; j < b.length; j++) {
-          if (stones && (layer === 'rubble' || layer === 'soffit') && used + 12 <= budget && chunks() < 0.29) {
+          if (stones && (layer === 'rubble' || layer === 'soffit') && used + 12 <= budget && chunks() < 0.38) {
             this.spall(wall, [a[j - 1], a[j], b[j], b[j - 1]], chunks);
             stones--;
             used += 12;
@@ -330,14 +373,13 @@ export class RuinDebris {
       const col = Math.round(post * (upper.length - 1) / (posts + 1));
       const low = lower[col], high = upper[col];
       if (!this.roomForFrame(wall, low) || !this.roomForFrame(wall, high)) continue;
-      // Part of each upright is buried. Keep it plumb even if
-      // the slab above has been sheared back into the building.
-      const end = dot(low, out) < dot(high, out) ? low : high;
-      const p = along(end, out, -0.12);
-      const foot: V = [p[0], low[1] - 0.16, p[2]], head: V = [p[0], high[1] + 0.15, p[2]];
-      const width = 0.53 + r() * 0.24;
-      if (this.inside(foot, width) && this.inside(head, width) && Math.abs(dot(delta(low, high), side)) < 2.5) {
-        this.beam(foot, head, width, width, mix(slate, stone, 0.12 + r() * 0.39));
+      // A post can topple with the projecting edge of its slab.
+      // Embed the ends in the actual deformed lips of the two floors.
+      const width = 0.53 + r() * 0.29;
+      const foot = along(along(low, out, -0.06), down, 0.13);
+      const head = along(along(high, out, -0.08), up, 0.13);
+      if (this.inside(foot, width) && this.inside(head, width) && Math.abs(dot(delta(low, high), side)) < 3.2) {
+        this.beam(foot, head, width, width, mix(slate, stone, 0.21 + r() * 0.54));
         used += 12;
       }
     }
@@ -356,14 +398,14 @@ export class RuinDebris {
     const { p, radius: R, yaw, seed, patch } = site;
     const r = rng(seed ^ 7191), count = this.lod === 2 ? 3 : this.lod ? 7 : 10;
     const centre = along(p, down, Math.min(0.012, p[1]));
-    const peak = along(p, up, R * (0.31 + r() * 0.18));
+    const peak = along(p, up, R * (0.48 + r() * 0.29));
     const foot: V[] = [], ridge: V[] = [], surface: V[][] = [];
     const base = times(slate, 0.47);
     const soil = times(mix(slate, stone, 0.42 + r() * 0.4), 0.6);
     for (let i = 0; i < count; i++) {
       const a = yaw + (i + 0.31 * r()) * Math.PI * 2 / count;
       const dir: V = [Math.cos(a), 0, Math.sin(a)];
-      let reach = R * (1.53 + 0.87 * r());
+      let reach = R * (1.68 + 1.04 * r());
       // Use the supporting line of each landing disc. Clipping just
       // the endpoints of a triangle can leave its middle over the disc.
       for (const landing of this.landings) {
@@ -377,7 +419,7 @@ export class RuinDebris {
         q = along(centre, dir, reach);
       }
       foot.push(q);
-      ridge.push(along(mix(p, q, 0.49 + 0.25 * r()), up, R * (0.061 + 0.21 * r())));
+      ridge.push(along(mix(p, q, 0.49 + 0.25 * r()), up, R * (0.16 + 0.23 * r())));
     }
     const bankFace = (a: V, b: V, c: V) => {
       surface.push([a, b, c]);
@@ -425,7 +467,7 @@ export class RuinDebris {
         return [Math.cos(angle) * radius, Math.sin(angle) * radius];
       });
     const level = seat(p), floor = site.p[1] - Math.min(0.012, site.p[1]);
-    const slope = slab ? 0.19 + 0.44 * r() : sheet ? 0.42 + 0.78 * r() : 0.14 + 0.38 * r();
+    const slope = slab ? 0.23 + 0.82 * r() : sheet ? 0.42 + 0.78 * r() : 0.14 + 0.38 * r();
     const bank = (r() - 0.5) * (sheet ? 0.72 : 0.36);
     const point = (u: number, v: number, t: number): V => {
       const low = Math.max(floor, level + h * (u * slope + v * bank - (sheet ? 0.14 : 0.27)));
@@ -446,7 +488,7 @@ export class RuinDebris {
 
     const pigment = mix([0.12, 0.134, 0.15], stone, 0.11 + r() * 0.92);
     const core = times(pigment, 0.78), shadow = times(core, 0.23);
-    const coat = sheet ? mix(r() < 0.17 ? rust : slate, chalk, 0.2 + 0.59 * r()) : times(pigment, 0.9 + 0.28 * r());
+    const coat = sheet ? mix(r() < 0.22 ? rust : slate, chalk, 0.25 + 0.59 * r()) : times(pigment, 0.9 + 0.28 * r());
     if (grit) {
       // Split on the shorter diagonal of a chip so the two facets
       // take different light. The smaller chips have just one facet.
@@ -493,7 +535,7 @@ export class RuinDebris {
       for (let i = 0; i < 26; i++) {
         const j = Math.floor(r() * poly.length), a = poly[j], b = poly[(j + 1) % poly.length];
         const p = mix(mix(a, b, r()), centre, 0.2 + r() * 0.56);
-        let radius = Math.min(4.6, Math.sqrt(area) * 0.32, height * 0.28);
+        let radius = Math.min(6.3, Math.sqrt(area) * 0.36, height * 0.28);
         for (let q = 0; q < poly.length; q++) {
           const u = poly[q], v = poly[(q + 1) % poly.length];
           const dx = v[0] - u[0], dz = v[2] - u[2], l = Math.hypot(dx, dz);
@@ -531,13 +573,13 @@ export class RuinDebris {
     const { radius: R, seed, p, yaw } = site, seat = this.bank(site);
     if (this.lod === 2) return;
     const r = rng(seed ^ 0x1502);
-    const slab = R > 1 && r() < 0.48
-      ? this.fragment(site, seat, p, R * (0.48 + r() * 0.23), R * (0.27 + 0.18 * r()), R * (0.33 + 0.19 * r()), yaw, seed, 'slab')
+    const slab = R > 1 && r() < 0.72
+      ? this.fragment(site, seat, p, R * (0.53 + r() * 0.24), R * (0.31 + 0.15 * r()), R * (0.37 + 0.21 * r()), yaw, seed, 'slab')
       : undefined;
     if (!slab) this.fragment(site, seat, p, R * 0.52, R * 0.38, R * 0.42, yaw, seed, 'rock');
-    const scatter = (fine: boolean) => {
+    const scatter = (fine: boolean, extra = 0) => {
       const random = rng(seed ^ (fine ? 0x29881 : 0x49043));
-      const count = fine ? this.budget.chips : this.budget.rocks;
+      const count = fine ? this.budget.chips + extra : this.budget.rocks;
       for (let i = 0; i < count; i++) {
         // Break up the silhouette in clumps. Bigger blocks stop short,
         // small loose stones roll right down the toe of the bank.
@@ -545,7 +587,7 @@ export class RuinDebris {
         const flake = !fine && (i === 1 || i === 4);
         const dist = fine ? 0.67 + random() ** 1.34 * 1.28 : (slab ? 0.58 : 0.46) + random() * 0.57;
         const q = along(p, [Math.cos(angle), 0, Math.sin(angle)], dist * R);
-        const w = R * (fine ? 0.067 + random() * 0.206 : ((flake ? 0.43 : 0.28) + 0.25 * random()) * (1.32 - 0.53 * dist));
+        const w = R * (fine ? 0.081 + random() * 0.206 : ((flake ? 0.49 : 0.32) + 0.29 * random()) * (1.32 - 0.53 * dist));
         const d = w * (0.45 + 0.47 * random()), h = w * (0.29 + (flake ? 0.31 : 0.57) * random());
         const turn = random() * Math.PI * 2, key = Math.floor(random() * 0x100000000);
         const shape = fine ? (i % 2 ? 'chip' : 'grit') : flake ? 'flake' : 'rock';
@@ -560,8 +602,8 @@ export class RuinDebris {
       }
     };
     scatter(false);
-    return () => {
-      scatter(true);
+    return (extra: number) => {
+      scatter(true, extra);
       if (slab && R > 1.5 && r() > 0.22) this.reinforcement(slab);
     };
   }
@@ -572,9 +614,9 @@ export class RuinDebris {
     const { p, n, side, seed, radius } = edge;
     const r = rng(seed ^ 0x4ca713), bend = Math.min(1.84, radius * 1.8);
     for (let i = 0; i < 2; i++) {
-      const start = along(p, side, (i - 0.5) * Math.min(0.39, radius));
+      const start = along(p, side, (i - 0.5) * Math.min(0.47, radius));
       const size = 0.065 + r() * 0.063;
-      const root = along(start, n, -0.095);
+      const root = along(mix(p, start, 0.3), n, -0.15);
       const elbow = along(start, n, bend * (0.23 + r() * 0.49));
       const end = along(along(elbow, n, bend * 0.23), down, bend * (0.28 + r() * 0.6));
       end[0] += (r() - 0.5) * bend * 0.5;
@@ -587,6 +629,7 @@ export class RuinDebris {
   }
 
   finish(vertexCount: () => number) {
+    const start = vertexCount();
     const walls = this.walls.sort((a, b) => b.area - a.area);
     let left = this.budget.facets;
     for (const ceiling of this.ceilings.sort((a, b) => b.area - a.area).slice(0, 2)) {
@@ -594,10 +637,13 @@ export class RuinDebris {
     }
     // Share detail among the main sides of the opening. In a deep
     // recess the two side walls can each be larger than the back.
+    const rims = !this.lod && walls.length > 3 && walls[3].area > 20 ? 178 : 0;
     let mainArea = walls.slice(0, 3).reduce((sum, wall) => sum + wall.area, 0);
+    const narrow = walls.findIndex((wall, i) => i >= 3 && wall.area < 3.2 * (wall.hi - wall.lo));
+    if (narrow > 3 && rims) walls.splice(3, 0, ...walls.splice(narrow, 1));
     for (const [i, wall] of walls.entries()) {
       if (left < 18) break;
-      const share = i < 2 ? Math.floor(left * wall.area / mainArea) : left;
+      const share = i < 3 ? Math.floor((left - rims) * wall.area / mainArea) : left;
       left -= this.infill(wall, Math.min(left, share));
       mainArea -= wall.area;
     }
@@ -606,9 +652,15 @@ export class RuinDebris {
     const loose = sites.map(site => this.pile(site));
     const solid = vertexCount();
     if (this.lod === 0) {
-      for (const scatter of loose) scatter?.();
       const edges = this.breaks.sort((a, b) => b.radius - a.radius || b.seed - a.seed);
       for (const edge of edges.slice(0, this.budget.bars)) this.steel(edge);
+      // Reuse any unspent triangles for finer gravel. A chip costs
+      // at most 12 triangles, and the two bent rods cost at most 36.
+      for (const [i, scatter] of loose.entries()) {
+        const perSite = (3400 - (vertexCount() - start) / 3) / (loose.length - i);
+        const extra = Math.max(0, Math.floor((perSite - 36) / 12) - this.budget.chips);
+        scatter?.(Math.min(18, extra));
+      }
     }
     return solid;
   }
