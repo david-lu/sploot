@@ -508,6 +508,14 @@ function allTips(tip: BrushTip, p: Partial<BrushSettings>): Partial<BrushSetting
   return { ...p, tip: { ...tip, ...p.tip }, rules: p.rules?.map((r) => ({ ...r, tip: { ...tip, ...r.tip } })) };
 }
 
+// Keep each mark centred and turned along its projected splat. Change the
+// pencil's footprint with length and width, and leave direction alone.
+const pencilGrain = { sampleShape: 1, angleJitter: 0, detail: true, roughness: 0.72, dryness: 0.95 };
+const colouredPencil = {
+  ...pencilGrain, length: 1.25, sizeJitter: 0.22,
+  sampleOpacity: 0.12, opacity: 1.7, opacityGamma: 0.68, sampleColor: 0.42, colorJitter: 0.32,
+};
+
 /** Ready-made looks; merge over `defaultBrush`. */
 export const brushPresets: Record<string, Partial<BrushSettings>> = {
   mixed: {
@@ -550,6 +558,33 @@ export const brushPresets: Record<string, Partial<BrushSettings>> = {
     ...single,
     shape: 'watercolor',
     tip: { width: 1.1, colorJitter: 0.4, roughness: 0.6, softness: 0.2, wash: 0.5 },
+  },
+  ponyo: {
+    shape: 'pencil', pencilWidth: 4, minWidth: 2, maxWidth: 130, thinning: 0.4,
+    tip: {
+      ...colouredPencil, width: 0.74, sampleShapeParts: { length: { amount: 0.82 }, width: { amount: 0.38 } },
+    },
+    rules: [
+      // Filter before choosing a tip so faint, long splats never become dark outlines.
+      { brush: 'none', when: [{ on: 'opacity', op: '<', value: 0.12 }] },
+      { brush: 'pencil', when: [{ on: 'opacity', op: '<', value: 0.4 }], tip: {
+        ...pencilGrain, dryness: 0.54, sampleOpacity: 0.76,
+        opacity: 1.1, opacityGamma: 0.95, sampleColor: 0.67, colorJitter: 0.18,
+      } },
+      // Broad, lightly grained sky and water. Keep the full ellipse for coverage.
+      { brush: 'pencil', when: [{ on: 'color', hue: { min: 172, max: 245 }, brightness: { min: 0.57, max: 1 } }], tip: {
+        ...pencilGrain, roughness: 0.55, dryness: 0.35, sampleOpacity: 0.38,
+        opacity: 1.27, opacityGamma: 0.82, sampleColor: 0.75, colorJitter: 0.13,
+      } },
+      { brush: 'pencil', when: [{ on: 'rank', op: '>', value: 0.69 }], tip: {
+        ...colouredPencil, width: 0.7, sampleShapeParts: { length: { amount: 0.85 }, width: { amount: 0.22 } },
+      } },
+      { brush: 'scratch', when: [{ on: 'color', hue: { min: 53, max: 162 }, saturation: { min: 0.25, max: 1 } }], tip: {
+        ...pencilGrain, width: 0.92, length: 1.06, sizeJitter: 0.31, bend: 0.45,
+        sampleShapeParts: { length: { amount: 0.47 }, width: { amount: 0.28 }, straightness: { amount: 0.5 } },
+        sampleOpacity: 0.3, opacity: 1.64, opacityGamma: 0.81, sampleColor: 0.5, colorJitter: 0.36,
+      } },
+    ],
   },
   /** A pencil sketch: lines for long splats, crosshatching for round ones, scribbles in between. */
   pencil: allTips({ angleJitter: 6, opacityGamma: 0.6, colorJitter: 0 }, {

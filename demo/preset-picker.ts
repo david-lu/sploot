@@ -14,6 +14,7 @@ const INFO: Record<string, [string, string]> = {
   impressionist: ['Impressionist', 'Charcoal-grained splatter strokes, one brush throughout'],
   splatter: ['Splatter', 'Ink splats and spatter'],
   watercolor: ['Watercolour', 'Soft washes with pooled rims'],
+  ponyo: ['Ponyo', 'Layered colored pencil'],
   pencil: ['Pencil', 'Lines, crosshatching and scribbles'],
   dryBrush: ['Dry brush', 'Streaky dry brush with charcoal grain'],
   graphic: ['Graphic', 'Upright cut-out squares, with halftone'],

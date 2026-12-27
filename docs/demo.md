@@ -115,6 +115,8 @@ In **Shape details**, set **Length** and **Width** independently. At 100% each m
 
 **Pencil head** puts down a small round dab with a grainy graphite edge. Opacity and Shape start at 100%, so long splats stretch the dab along their own axis. Lower Shape to use the brush’s proportions, angle and bend. Lower Opacity to bring back the multiplier and curve in **Paint**.
 
+For **Pencil head**, **Scratch** and **Crosshatch**, turn on **Paint → Detail inside strokes** to adjust **Paper grain** and **Pencil streaks**. Grain breaks up the pigment in small flecks. Streaks run along the bend of each mark.
+
 <img src="brush-library.png" alt="Searchable brush library with tip and stroke previews" width="42%"> <img src="brush-settings.png" alt="Brush Settings with texture controls and a live preview" width="42%">
 
 - **+ Tip** imports PNG, JPEG or WebP images. A transparent cut-out uses its alpha channel. An opaque image uses dark ink on white. Use the tip selector under **Brush Tip Shape** to change just the tip and keep the other settings.
@@ -145,6 +147,7 @@ Choose a style in **Preset** or pass its key to `viewer.setBrush()`. Try `?prese
 | Impressionist | `impressionist` | Charcoal grain breaks up bright splatter strokes. |
 | Splatter | `splatter` | Scattered ink marks. |
 | Watercolour | `watercolor` | Soft washes with dark edges. |
+| Ponyo | `ponyo` | Coloured pencil strokes follow each splat’s projected direction. Splats below 12% opacity disappear and those from 12% to under 40% add soft shading. |
 | Pencil | `pencil` | Lines on long splats, crosshatching on round ones and scratches in between. |
 | Dry brush | `dryBrush` | Streaks broken up by charcoal grain. |
 | Graphic | `graphic` | Upright squares, dotted blobs and fine lines. |

@@ -44,6 +44,7 @@ try {
   // for the stock brush switching checks below.
   const builtIns = await page.evaluate(async () => Object.keys((await import('/src/index.ts')).brushPresets));
   assert.ok(builtIns.includes('mixed') && builtIns.includes('impressionist'));
+  assert.ok(builtIns.includes('ponyo'));
   for (const id of [...builtIns.filter(id => id !== 'impressionist'), 'impressionist']) {
     await page.evaluate(() => window.viewer.setEffects(null));
     await page.locator('.preset-button').click();
@@ -53,6 +54,19 @@ try {
       { type: 'hueSaturation', range: null, hue: 0, saturation: 0.3, lightness: 0.12 },
       { type: 'hueSaturation', range: { center: 240, width: 15, fade: 30 }, hue: 0, saturation: -0.12, lightness: 0.23 },
     ], id);
+    if (id === 'ponyo') {
+      const brush = await page.evaluate(() => window.viewer.brush);
+      assert.equal(brush.shape, 'pencil');
+      assert.ok(brush.tip.detail && brush.tip.roughness && brush.tip.dryness);
+      assert.ok(brush.rules.some(rule => rule.brush === 'scratch'));
+      assert.deepEqual(brush.rules[0], { brush: 'none', when: [{ on: 'opacity', op: '<', value: 0.12 }] });
+      assert.deepEqual(brush.rules[1].when, [{ on: 'opacity', op: '<', value: 0.4 }]);
+      for (const tip of [brush.tip, ...brush.rules.slice(1).map(rule => rule.tip)]) {
+        assert.equal(tip.sampleShapeParts?.angle?.amount ?? tip.sampleShape, 1);
+        assert.equal(tip.sampleShapeParts?.position?.amount ?? tip.sampleShape, 1);
+        assert.equal(tip.angleJitter, 0);
+      }
+    }
     if (id === 'mixed') {
       const brush = await page.evaluate(() => window.viewer.brush);
       assert.equal(brush.shape, 'oil');
@@ -350,7 +364,7 @@ try {
     return { count: compatible.length, main: old.tip, rule: old.rules[0].tip, custom: stored && resolvePreset('user:Custom').tip,
       disabled: [off.copies, off.urls.length] };
   });
-  assert.deepEqual(legacySettings, { count: 26, main: { detail: true, texture: 'lines', textureMode: 'and' },
+  assert.deepEqual(legacySettings, { count: 27, main: { detail: true, texture: 'lines', textureMode: 'and' },
     rule: { detail: false, texture: 'noise' }, custom: saved.tip, disabled: [1, 0] });
 
   // Exercise the descriptor path separately from the raw and compressed sample sections.

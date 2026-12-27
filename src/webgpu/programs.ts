@@ -12774,6 +12774,7 @@ var suLongBrush: sampler;
 var tuPencilBrush: texture_2d_array<f32>;
 @group(0) @binding(16)
 var suPencilBrush: sampler;
+var<private> uDryness: f32;
 @group(0) @binding(0)
 var<uniform> unnamed: Params;
 var<private> vSlot_1: i32;
@@ -12793,7 +12794,6 @@ var<private> vTexture_1: vec4<f32>;
 var<private> vTexGrad_1: vec4<f32>;
 var<private> vWhole_1: f32;
 var<private> uBristles: f32;
-var<private> uDryness: f32;
 var<private> uBristleDensity: f32;
 var<private> uImpasto: f32;
 var<private> vGain_1: f32;
@@ -12977,8 +12977,8 @@ fn texturedvf4_(col: ptr<function, vec4<f32>>) -> vec4<f32> {
     var d_1: f32;
     var mark: f32;
     var local_3: f32;
-    var phi_1371_: bool;
-    var phi_1524_: bool;
+    var phi_1464_: bool;
+    var phi_1617_: bool;
 
     let _e215 = vSlot_1;
     let _e218 = unnamed.puTextureA[_e215];
@@ -12990,12 +12990,12 @@ fn texturedvf4_(col: ptr<function, vec4<f32>>) -> vec4<f32> {
     kind_1 = i32((_e224 + 0.5f));
     let _e227 = kind_1;
     let _e228 = (_e227 == 0i);
-    phi_1371_ = _e228;
+    phi_1464_ = _e228;
     if !(_e228) {
         let _e231 = (*col)[3u];
-        phi_1371_ = (_e231 <= 0f);
+        phi_1464_ = (_e231 <= 0f);
     }
-    let _e234 = phi_1371_;
+    let _e234 = phi_1464_;
     if _e234 {
         let _e235 = (*col);
         return _e235;
@@ -13081,12 +13081,12 @@ fn texturedvf4_(col: ptr<function, vec4<f32>>) -> vec4<f32> {
     }
     let _e339 = pattern[1u];
     let _e340 = (_e339 != 0f);
-    phi_1524_ = _e340;
+    phi_1617_ = _e340;
     if !(_e340) {
         let _e343 = pattern[2u];
-        phi_1524_ = (_e343 != 0f);
+        phi_1617_ = (_e343 != 0f);
     }
-    let _e346 = phi_1524_;
+    let _e346 = phi_1617_;
     if _e346 {
         let _e347 = t;
         let _e350 = pattern[2u];
@@ -13393,68 +13393,125 @@ fn pencil() -> vec4<f32> {
     var param_18: u32;
     var rgb_1: vec3<f32>;
     var a_3: f32;
+    var p_2: vec2<f32>;
+    var seed: f32;
+    var tooth: f32;
+    var param_19: vec2<f32>;
+    var across_1: f32;
+    var param_20: vec2<f32>;
+    var track: f32;
+    var param_21: vec2<f32>;
+    var sharp: f32;
+    var pressure: f32;
 
-    let _e196 = vUV_1[0u];
-    u_1 = _e196;
-    let _e198 = vUV_1[1u];
-    let _e199 = vBend_1;
-    let _e200 = u_1;
-    let _e201 = u_1;
-    v_1 = (_e198 - (_e199 * ((_e200 * _e201) - 0.3333f)));
-    let _e206 = vSeed_1;
-    h_2 = u32((_e206 * 16777216f));
-    let _e209 = vStyle_1;
-    if (_e209 == 11i) {
-        let _e211 = vUV_1;
-        let _e212 = vSize_1;
-        q_2 = ((_e211 * _e212) * 0.5f);
-        let _e216 = q_2[1u];
-        let _e218 = q_2[0u];
-        let _e221 = vSize_1;
-        across = (vec2<f32>(_e216, -(_e218)) / (_e221 * 0.5f));
-        let _e224 = vColor_1;
-        lum = dot(_e224.xyz, vec3<f32>(0.299f, 0.587f, 0.114f));
-        let _e227 = vUV_1;
-        param_10 = _e227;
-        let _e229 = vLayer_1[0u];
-        param_11 = _e229;
-        let _e230 = h_2;
-        param_12 = _e230;
-        let _e231 = pencilInkvf2f1u1_((&param_10), (&param_11), (&param_12));
-        let _e232 = h_2;
-        let _e235 = across;
-        param_13 = _e235;
-        let _e237 = vLayer_1[1u];
-        param_14 = _e237;
-        param_15 = ((_e232 * 747796405u) + 2891336453u);
-        let _e238 = pencilInkvf2f1u1_((&param_13), (&param_14), (&param_15));
-        let _e239 = lum;
-        ink_1 = max(_e231, (_e238 * (1f - smoothstep(0.35f, 0.6f, _e239))));
+    let _e206 = vUV_1[0u];
+    u_1 = _e206;
+    let _e208 = vUV_1[1u];
+    let _e209 = vBend_1;
+    let _e210 = u_1;
+    let _e211 = u_1;
+    v_1 = (_e208 - (_e209 * ((_e210 * _e211) - 0.3333f)));
+    let _e216 = vSeed_1;
+    h_2 = u32((_e216 * 16777216f));
+    let _e219 = vStyle_1;
+    if (_e219 == 11i) {
+        let _e221 = vUV_1;
+        let _e222 = vSize_1;
+        q_2 = ((_e221 * _e222) * 0.5f);
+        let _e226 = q_2[1u];
+        let _e228 = q_2[0u];
+        let _e231 = vSize_1;
+        across = (vec2<f32>(_e226, -(_e228)) / (_e231 * 0.5f));
+        let _e234 = vColor_1;
+        lum = dot(_e234.xyz, vec3<f32>(0.299f, 0.587f, 0.114f));
+        let _e237 = vUV_1;
+        param_10 = _e237;
+        let _e239 = vLayer_1[0u];
+        param_11 = _e239;
+        let _e240 = h_2;
+        param_12 = _e240;
+        let _e241 = pencilInkvf2f1u1_((&param_10), (&param_11), (&param_12));
+        let _e242 = h_2;
+        let _e245 = across;
+        param_13 = _e245;
+        let _e247 = vLayer_1[1u];
+        param_14 = _e247;
+        param_15 = ((_e242 * 747796405u) + 2891336453u);
+        let _e248 = pencilInkvf2f1u1_((&param_13), (&param_14), (&param_15));
+        let _e249 = lum;
+        ink_1 = max(_e241, (_e248 * (1f - smoothstep(0.35f, 0.6f, _e249))));
     } else {
-        let _e244 = u_1;
-        let _e245 = v_1;
-        param_16 = vec2<f32>(_e244, _e245);
-        let _e248 = vLayer_1[0u];
-        param_17 = _e248;
-        let _e249 = h_2;
-        param_18 = _e249;
-        let _e250 = pencilInkvf2f1u1_((&param_16), (&param_17), (&param_18));
-        ink_1 = _e250;
+        let _e254 = u_1;
+        let _e255 = v_1;
+        param_16 = vec2<f32>(_e254, _e255);
+        let _e258 = vLayer_1[0u];
+        param_17 = _e258;
+        let _e259 = h_2;
+        param_18 = _e259;
+        let _e260 = pencilInkvf2f1u1_((&param_16), (&param_17), (&param_18));
+        ink_1 = _e260;
     }
-    let _e251 = vColor_1;
-    rgb_1 = _e251.xyz;
-    let _e254 = vColor_1[3u];
-    let _e255 = ink_1;
-    a_3 = (_e254 * _e255);
-    let _e257 = a_3;
-    if (_e257 < 0.003921569f) {
+    let _e261 = vColor_1;
+    rgb_1 = _e261.xyz;
+    let _e264 = vColor_1[3u];
+    let _e265 = ink_1;
+    a_3 = (_e264 * _e265);
+    let _e267 = a_3;
+    if (_e267 < 0.003921569f) {
         discard;
     }
-    let _e259 = rgb_1;
-    let _e260 = a_3;
-    let _e261 = (_e259 * _e260);
-    let _e262 = a_3;
-    return vec4<f32>(_e261.x, _e261.y, _e261.z, _e262);
+    let _e269 = uTexture;
+    if (_e269 != 0i) {
+        let _e271 = u_1;
+        let _e272 = v_1;
+        let _e274 = vSize_1;
+        p_2 = ((vec2<f32>(_e271, _e272) * _e274) * 0.5f);
+        let _e277 = vSeed_1;
+        seed = (_e277 * 157f);
+        let _e279 = p_2;
+        let _e281 = seed;
+        param_19 = ((_e279 * 0.9f) + vec2(_e281));
+        let _e284 = n2vf2_((&param_19));
+        tooth = (_e284 - 0.5f);
+        let _e287 = p_2[1u];
+        let _e288 = p_2;
+        let _e290 = seed;
+        param_20 = ((_e288 * 0.12f) + vec2(_e290));
+        let _e293 = n2vf2_((&param_20));
+        across_1 = (_e287 + (0.75f * (_e293 - 0.5f)));
+        let _e298 = p_2[0u];
+        let _e300 = across_1;
+        let _e303 = seed;
+        param_21 = (vec2<f32>((_e298 * 0.06f), (_e300 * 0.65f)) + vec2(_e303));
+        let _e306 = n2vf2_((&param_21));
+        track = (_e306 - 0.5f);
+        let _e308 = vBlur_1;
+        let _e312 = vSize_1[0u];
+        sharp = ((1f - smoothstep(0.3f, 2f, _e308)) * smoothstep(1f, 4f, _e312));
+        let _e315 = sharp;
+        let _e316 = uRoughness;
+        let _e317 = tooth;
+        let _e319 = uDryness;
+        let _e320 = track;
+        pressure = (_e315 * ((_e316 * _e317) + (_e319 * _e320)));
+        let _e324 = pressure;
+        let _e327 = a_3;
+        a_3 = (_e327 * clamp((1f + _e324), 0f, 1f));
+        let _e329 = rgb_1;
+        let _e330 = vTint_1;
+        let _e331 = sharp;
+        let _e332 = uDryness;
+        let _e334 = track;
+        rgb_1 = mix(_e329, _e330, vec3(((_e331 * _e332) * (_e334 + 0.5f))));
+        let _e339 = rgb_1;
+        let _e340 = pressure;
+        rgb_1 = clamp((_e339 * (1f - (0.42f * _e340))), vec3(0f), vec3(1f));
+    }
+    let _e347 = rgb_1;
+    let _e348 = a_3;
+    let _e349 = (_e347 * _e348);
+    let _e350 = a_3;
+    return vec4<f32>(_e349.x, _e349.y, _e349.z, _e350);
 }
 
 fn hashu1_(x_2: ptr<function, u32>) -> u32 {
@@ -13479,7 +13536,7 @@ fn clusterDistancevf2u1_(uv_3: ptr<function, vec2<f32>>, h_3: ptr<function, u32>
     var f_1: f32;
     var k: i32;
     var hk: u32;
-    var param_19: u32;
+    var param_22: u32;
     var r: f32;
     var local_10: f32;
     var c_2: vec2<f32>;
@@ -13491,8 +13548,8 @@ fn clusterDistancevf2u1_(uv_3: ptr<function, vec2<f32>>, h_3: ptr<function, u32>
         if (_e186 < 6i) {
             let _e188 = (*h_3);
             let _e189 = k;
-            param_19 = (_e188 + (bitcast<u32>(_e189) * 2654435769u));
-            let _e193 = hashu1_((&param_19));
+            param_22 = (_e188 + (bitcast<u32>(_e189) * 2654435769u));
+            let _e193 = hashu1_((&param_22));
             hk = _e193;
             let _e194 = k;
             if (_e194 == 0i) {
@@ -13532,12 +13589,12 @@ fn cutout() -> vec4<f32> {
     var uv_4: vec2<f32>;
     var a_4: f32;
     var f_2: f32;
-    var param_20: vec2<f32>;
-    var param_21: u32;
+    var param_23: vec2<f32>;
+    var param_24: u32;
     var r_1: f32;
     var grain: f32;
-    var param_22: vec2<f32>;
-    var param_23: vec2<f32>;
+    var param_25: vec2<f32>;
+    var param_26: vec2<f32>;
     var edge: f32;
     var alpha_1: f32;
 
@@ -13559,10 +13616,10 @@ fn cutout() -> vec4<f32> {
         let _e213 = cut;
         if (_e213 == 3i) {
             let _e215 = uv_4;
-            param_20 = _e215;
+            param_23 = _e215;
             let _e216 = h_4;
-            param_21 = _e216;
-            let _e217 = clusterDistancevf2u1_((&param_20), (&param_21));
+            param_24 = _e216;
+            let _e217 = clusterDistancevf2u1_((&param_23), (&param_24));
             f_2 = _e217;
         } else {
             let _e218 = uv_4;
@@ -13576,12 +13633,12 @@ fn cutout() -> vec4<f32> {
         r_1 = length(_e226);
         let _e228 = uv_4;
         let _e230 = vSeed_1;
-        param_22 = ((_e228 * 2.2f) + vec2((_e230 * 97f)));
-        let _e234 = n2vf2_((&param_22));
+        param_25 = ((_e228 * 2.2f) + vec2((_e230 * 97f)));
+        let _e234 = n2vf2_((&param_25));
         let _e235 = uv_4;
         let _e237 = vSeed_1;
-        param_23 = ((_e235 * 6f) + vec2((_e237 * 53f)));
-        let _e241 = n2vf2_((&param_23));
+        param_26 = ((_e235 * 6f) + vec2((_e237 * 53f)));
+        let _e241 = n2vf2_((&param_26));
         grain = ((_e234 + (0.5f * _e241)) - 0.75f);
         let _e245 = r_1;
         let _e248 = grain;
@@ -13610,33 +13667,33 @@ fn cutout() -> vec4<f32> {
 }
 
 fn watercolor() -> vec4<f32> {
-    var p_2: vec2<f32>;
-    var seed: f32;
+    var p_3: vec2<f32>;
+    var seed_1: f32;
     var d_2: f32;
     var px: f32;
     var blurUV: f32;
     var dir: vec2<f32>;
     var local_11: vec2<f32>;
     var edgeR: f32;
-    var param_24: vec2<f32>;
-    var param_25: vec2<f32>;
+    var param_27: vec2<f32>;
+    var param_28: vec2<f32>;
     var feather: f32;
     var inside: f32;
     var a_5: f32;
     var rim: f32;
     var bloom: f32;
-    var param_26: vec2<f32>;
+    var param_29: vec2<f32>;
     var gran: f32;
-    var param_27: vec2<f32>;
+    var param_30: vec2<f32>;
     var wash: f32;
     var a_6: f32;
     var rgb_2: vec3<f32>;
 
     let _e198 = vUV_1;
-    p_2 = _e198;
+    p_3 = _e198;
     let _e199 = vSeed_1;
-    seed = (_e199 * 157f);
-    let _e201 = p_2;
+    seed_1 = (_e199 * 157f);
+    let _e201 = p_3;
     d_2 = length(_e201);
     let _e204 = vSize_1[1u];
     px = (2f / max(_e204, 1f));
@@ -13652,7 +13709,7 @@ fn watercolor() -> vec4<f32> {
     }
     let _e219 = d_2;
     if (_e219 > 0.0001f) {
-        let _e221 = p_2;
+        let _e221 = p_3;
         let _e222 = d_2;
         local_11 = (_e221 / vec2(_e222));
     } else {
@@ -13662,14 +13719,14 @@ fn watercolor() -> vec4<f32> {
     dir = _e225;
     let _e226 = uRoughness;
     let _e228 = dir;
-    let _e230 = seed;
-    param_24 = ((_e228 * 1.6f) + vec2(_e230));
-    let _e233 = n2vf2_((&param_24));
+    let _e230 = seed_1;
+    param_27 = ((_e228 * 1.6f) + vec2(_e230));
+    let _e233 = n2vf2_((&param_27));
     let _e237 = uRoughness;
     let _e239 = dir;
-    let _e241 = seed;
-    param_25 = ((_e239 * 4.5f) + vec2((_e241 * 1.9f)));
-    let _e245 = n2vf2_((&param_25));
+    let _e241 = seed_1;
+    param_28 = ((_e239 * 4.5f) + vec2((_e241 * 1.9f)));
+    let _e245 = n2vf2_((&param_28));
     edgeR = ((1f + ((_e226 * 0.55f) * (_e233 - 0.5f))) + ((_e237 * 0.22f) * (_e245 - 0.5f)));
     let _e249 = px;
     let _e251 = uSoftness;
@@ -13709,15 +13766,15 @@ fn watercolor() -> vec4<f32> {
     let _e296 = inside;
     let _e298 = uRim;
     rim = ((smoothstep(((_e286 - _e287) - 0.15f), (_e290 - (_e291 * 0.4f)), _e294) * _e296) * _e298);
-    let _e300 = p_2;
-    let _e302 = seed;
-    param_26 = ((_e300 * 1.8f) + vec2((_e302 * 3f)));
-    let _e306 = n2vf2_((&param_26));
+    let _e300 = p_3;
+    let _e302 = seed_1;
+    param_29 = ((_e300 * 1.8f) + vec2((_e302 * 3f)));
+    let _e306 = n2vf2_((&param_29));
     bloom = _e306;
     let _e307 = gl_FragCoord_1;
-    let _e310 = seed;
-    param_27 = ((_e307.xy * 0.45f) + vec2(_e310));
-    let _e313 = n2vf2_((&param_27));
+    let _e310 = seed_1;
+    param_30 = ((_e307.xy * 0.45f) + vec2(_e310));
+    let _e313 = n2vf2_((&param_30));
     gran = _e313;
     let _e314 = uWash;
     let _e315 = bloom;
@@ -13751,7 +13808,7 @@ fn stampMaskvf2f1f1_(uv_5: ptr<function, vec2<f32>>, layer_2: ptr<function, f32>
     var st: vec2<f32>;
     var border: vec2<f32>;
     var mask: f32;
-    var param_28: vec2<f32>;
+    var param_31: vec2<f32>;
 
     let _e186 = (*layer_2);
     if (_e186 < 0f) {
@@ -13786,40 +13843,37 @@ fn stampMaskvf2f1f1_(uv_5: ptr<function, vec2<f32>>, layer_2: ptr<function, f32>
     mask = _e240.x;
     let _e242 = mask;
     let _e243 = (*uv_5);
-    param_28 = _e243;
-    let _e244 = outsideFadevf2_((&param_28));
+    param_31 = _e243;
+    let _e244 = outsideFadevf2_((&param_31));
     return (_e242 * _e244);
 }
 
 fn paint() -> vec4<f32> {
     var uv_6: vec2<f32>;
     var a_7: f32;
-    var param_29: vec2<f32>;
-    var param_30: f32;
-    var param_31: f32;
+    var param_32: vec2<f32>;
+    var param_33: f32;
+    var param_34: f32;
     var g: f32;
     var lenPx: f32;
     var widPx: f32;
-    var seed_1: f32;
+    var seed_2: f32;
     var u_2: f32;
     var v_2: f32;
     var t_1: f32;
     var prof: f32;
     var edgeN: f32;
-    var param_32: f32;
-    var param_33: f32;
+    var param_35: f32;
+    var param_36: f32;
     var hw: f32;
     var endN: f32;
-    var param_34: f32;
+    var param_37: f32;
     var endLimit: f32;
     var soft_2: f32;
     var dSide: f32;
     var dEnd: f32;
     var shape: f32;
     var local_12: f32;
-    var param_35: f32;
-    var param_36: f32;
-    var param_37: f32;
     var param_38: f32;
     var param_39: f32;
     var param_40: f32;
@@ -13827,7 +13881,10 @@ fn paint() -> vec4<f32> {
     var param_42: f32;
     var param_43: f32;
     var param_44: f32;
-    var sharp: f32;
+    var param_45: f32;
+    var param_46: f32;
+    var param_47: f32;
+    var sharp_1: f32;
     var bristleVis: f32;
     var dryVis: f32;
     var streak: f32;
@@ -13835,20 +13892,20 @@ fn paint() -> vec4<f32> {
     var shade: f32;
     var rgb_3: vec3<f32>;
     var nb: f32;
-    var across_1: f32;
+    var across_2: f32;
     var br: f32;
-    var param_45: f32;
-    var param_46: f32;
+    var param_48: f32;
+    var param_49: f32;
     var load: f32;
-    var param_47: f32;
+    var param_50: f32;
     var side: f32;
     var ridge: f32;
     var mixN: f32;
-    var param_48: f32;
+    var param_51: f32;
     var alpha_2: f32;
-    var phi_1773_: bool;
-    var phi_1835_: bool;
-    var phi_2056_: bool;
+    var phi_1866_: bool;
+    var phi_1928_: bool;
+    var phi_2147_: bool;
 
     let _e231 = vStyle_1;
     if (_e231 == 15i) {
@@ -13863,12 +13920,12 @@ fn paint() -> vec4<f32> {
         let _e248 = vSlot_1;
         let _e249 = vSlot_1;
         let _e250 = uv_6;
-        param_29 = _e250;
+        param_32 = _e250;
         let _e254 = unnamed.puHead[_e248][0u];
-        param_30 = _e254;
+        param_33 = _e254;
         let _e258 = unnamed.puHead[_e249][1u];
-        param_31 = _e258;
-        let _e259 = stampMaskvf2f1f1_((&param_29), (&param_30), (&param_31));
+        param_34 = _e258;
+        let _e259 = stampMaskvf2f1f1_((&param_32), (&param_33), (&param_34));
         a_7 = (_e247 * _e259);
         let _e261 = a_7;
         if (_e261 < 0.003921569f) {
@@ -13908,12 +13965,12 @@ fn paint() -> vec4<f32> {
     }
     let _e299 = vStyle_1;
     let _e300 = (_e299 == 5i);
-    phi_1773_ = _e300;
+    phi_1866_ = _e300;
     if !(_e300) {
         let _e302 = vStyle_1;
-        phi_1773_ = (_e302 >= 11i);
+        phi_1866_ = (_e302 >= 11i);
     }
-    let _e305 = phi_1773_;
+    let _e305 = phi_1866_;
     if _e305 {
         let _e306 = pencil();
         return _e306;
@@ -13928,7 +13985,7 @@ fn paint() -> vec4<f32> {
     let _e313 = vSize_1[1u];
     widPx = _e313;
     let _e314 = vSeed_1;
-    seed_1 = (_e314 * 157f);
+    seed_2 = (_e314 * 157f);
     let _e317 = vUV_1[0u];
     u_2 = _e317;
     let _e319 = vUV_1[1u];
@@ -13943,15 +14000,15 @@ fn paint() -> vec4<f32> {
     let _e334 = lenPx;
     let _e336 = vBlur_1;
     let _e339 = ((abs(_e330) * _e332) > ((_e334 + 1f) + (2f * _e336)));
-    phi_1835_ = _e339;
+    phi_1928_ = _e339;
     if !(_e339) {
         let _e341 = v_2;
         let _e344 = uRoughness;
         let _e347 = widPx;
         let _e349 = vBlur_1;
-        phi_1835_ = ((((abs(_e341) - 1f) - (0.45f * _e344)) * _e347) > (1f + (2f * _e349)));
+        phi_1928_ = ((((abs(_e341) - 1f) - (0.45f * _e344)) * _e347) > (1f + (2f * _e349)));
     }
-    let _e354 = phi_1835_;
+    let _e354 = phi_1928_;
     if _e354 {
         discard;
     }
@@ -13973,14 +14030,14 @@ fn paint() -> vec4<f32> {
     }
     let _e378 = u_2;
     let _e379 = lenPx;
-    let _e382 = seed_1;
-    param_32 = (((_e378 * _e379) * 0.07f) + _e382);
-    let _e384 = vnoisef1_((&param_32));
+    let _e382 = seed_2;
+    param_35 = (((_e378 * _e379) * 0.07f) + _e382);
+    let _e384 = vnoisef1_((&param_35));
     let _e386 = u_2;
     let _e387 = lenPx;
-    let _e390 = seed_1;
-    param_33 = (((_e386 * _e387) * 0.22f) + (_e390 * 1.7f));
-    let _e393 = vnoisef1_((&param_33));
+    let _e390 = seed_2;
+    param_36 = (((_e386 * _e387) * 0.22f) + (_e390 * 1.7f));
+    let _e393 = vnoisef1_((&param_36));
     edgeN = ((_e384 - 0.5f) + (0.5f * (_e393 - 0.5f)));
     let _e397 = prof;
     let _e398 = uRoughness;
@@ -13988,9 +14045,9 @@ fn paint() -> vec4<f32> {
     hw = max((_e397 * (1f + ((_e398 * _e399) * 0.6f))), 0f);
     let _e405 = v_2;
     let _e406 = widPx;
-    let _e409 = seed_1;
-    param_34 = (((_e405 * _e406) * 0.18f) + (_e409 * 2.3f));
-    let _e412 = vnoisef1_((&param_34));
+    let _e409 = seed_2;
+    param_37 = (((_e405 * _e406) * 0.18f) + (_e409 * 2.3f));
+    let _e412 = vnoisef1_((&param_37));
     endN = _e412;
     let _e413 = uRoughness;
     let _e415 = endN;
@@ -14015,10 +14072,10 @@ fn paint() -> vec4<f32> {
         let _e447 = soft_2;
         let _e450 = vBlur_1;
         let _e451 = soft_2;
-        param_35 = ((abs(_e438) * _e440) * 0.5f);
-        param_36 = (((_e443 * _e444) * 0.5f) - (_e447 * 0.5f));
-        param_37 = ((_e450 + (_e451 * 0.5f)) + 0.5f);
-        let _e455 = blurredBoxf1f1f1_((&param_35), (&param_36), (&param_37));
+        param_38 = ((abs(_e438) * _e440) * 0.5f);
+        param_39 = (((_e443 * _e444) * 0.5f) - (_e447 * 0.5f));
+        param_40 = ((_e450 + (_e451 * 0.5f)) + 0.5f);
+        let _e455 = blurredBoxf1f1f1_((&param_38), (&param_39), (&param_40));
         let _e456 = u_2;
         let _e458 = lenPx;
         let _e461 = endLimit;
@@ -14026,22 +14083,22 @@ fn paint() -> vec4<f32> {
         let _e465 = soft_2;
         let _e468 = vBlur_1;
         let _e469 = soft_2;
-        param_38 = ((abs(_e456) * _e458) * 0.5f);
-        param_39 = (((_e461 * _e462) * 0.5f) - (_e465 * 0.25f));
-        param_40 = ((_e468 + (_e469 * 0.25f)) + 0.5f);
-        let _e473 = blurredBoxf1f1f1_((&param_38), (&param_39), (&param_40));
+        param_41 = ((abs(_e456) * _e458) * 0.5f);
+        param_42 = (((_e461 * _e462) * 0.5f) - (_e465 * 0.25f));
+        param_43 = ((_e468 + (_e469 * 0.25f)) + 0.5f);
+        let _e473 = blurredBoxf1f1f1_((&param_41), (&param_42), (&param_43));
         local_12 = (_e455 * _e473);
     } else {
         let _e475 = dSide;
-        param_41 = _e475;
+        param_44 = _e475;
         let _e476 = soft_2;
-        param_42 = _e476;
-        let _e477 = coveragef1f1_((&param_41), (&param_42));
+        param_45 = _e476;
+        let _e477 = coveragef1f1_((&param_44), (&param_45));
         let _e478 = soft_2;
         let _e480 = dEnd;
-        param_43 = _e480;
-        param_44 = (_e478 * 0.5f);
-        let _e481 = coveragef1f1_((&param_43), (&param_44));
+        param_46 = _e480;
+        param_47 = (_e478 * 0.5f);
+        let _e481 = coveragef1f1_((&param_46), (&param_47));
         local_12 = (_e477 * _e481);
     }
     let _e483 = local_12;
@@ -14051,14 +14108,14 @@ fn paint() -> vec4<f32> {
         discard;
     }
     let _e486 = vBlur_1;
-    sharp = (1f - smoothstep(0.5f, 3f, _e486));
+    sharp_1 = (1f - smoothstep(0.5f, 3f, _e486));
     let _e489 = uBristles;
     let _e490 = widPx;
-    let _e493 = sharp;
+    let _e493 = sharp_1;
     bristleVis = ((_e489 * smoothstep(2.5f, 8f, _e490)) * _e493);
     let _e495 = widPx;
     let _e497 = uDryness;
-    let _e500 = sharp;
+    let _e500 = sharp_1;
     dryVis = ((smoothstep(1.5f, 5f, _e495) * step(0.001f, _e497)) * _e500);
     streak = 1f;
     paint_1 = 1f;
@@ -14067,30 +14124,30 @@ fn paint() -> vec4<f32> {
     rgb_3 = _e502.xyz;
     let _e504 = uTexture;
     let _e505 = (_e504 == 1i);
-    phi_2056_ = _e505;
+    phi_2147_ = _e505;
     if _e505 {
         let _e506 = bristleVis;
         let _e508 = dryVis;
         let _e511 = widPx;
-        phi_2056_ = (((_e506 > 0f) || (_e508 > 0f)) || (_e511 > 2f));
+        phi_2147_ = (((_e506 > 0f) || (_e508 > 0f)) || (_e511 > 2f));
     }
-    let _e515 = phi_2056_;
+    let _e515 = phi_2147_;
     if _e515 {
         let _e516 = widPx;
         let _e517 = uBristleDensity;
         nb = max(2f, (_e516 * _e517));
         let _e520 = v_2;
         let _e522 = nb;
-        across_1 = ((_e520 * 0.5f) * _e522);
-        let _e524 = across_1;
-        let _e525 = seed_1;
+        across_2 = ((_e520 * 0.5f) * _e522);
+        let _e524 = across_2;
+        let _e525 = seed_2;
         let _e528 = u_2;
-        param_45 = ((_e524 + (_e525 * 3.1f)) + (_e528 * 0.4f));
-        let _e531 = vnoisef1_((&param_45));
-        let _e533 = across_1;
-        let _e535 = seed_1;
-        param_46 = ((_e533 * 2.3f) + (_e535 * 5.7f));
-        let _e538 = vnoisef1_((&param_46));
+        param_48 = ((_e524 + (_e525 * 3.1f)) + (_e528 * 0.4f));
+        let _e531 = vnoisef1_((&param_48));
+        let _e533 = across_2;
+        let _e535 = seed_2;
+        param_49 = ((_e533 * 2.3f) + (_e535 * 5.7f));
+        let _e538 = vnoisef1_((&param_49));
         br = ((0.65f * _e531) + (0.35f * _e538));
         let _e541 = br;
         let _e543 = bristleVis;
@@ -14101,9 +14158,9 @@ fn paint() -> vec4<f32> {
             let _e549 = t_1;
             let _e551 = u_2;
             let _e552 = lenPx;
-            let _e555 = seed_1;
-            param_47 = (((_e551 * _e552) * 0.04f) + (_e555 * 4f));
-            let _e558 = vnoisef1_((&param_47));
+            let _e555 = seed_2;
+            param_50 = (((_e551 * _e552) * 0.04f) + (_e555 * 4f));
+            let _e558 = vnoisef1_((&param_50));
             load = (_e548 * (smoothstep(-0.1f, 1f, _e549) + (0.35f * (_e558 - 0.5f))));
             let _e563 = load;
             let _e565 = load;
@@ -14122,21 +14179,21 @@ fn paint() -> vec4<f32> {
         let _e587 = bristleVis;
         let _e589 = ridge;
         let _e590 = widPx;
-        let _e593 = sharp;
+        let _e593 = sharp_1;
         shade = (1f + (_e583 * ((((_e584 - 0.5f) * 0.4f) * _e587) + ((_e589 * smoothstep(3f, 8f, _e590)) * _e593))));
         let _e598 = widPx;
         if (_e598 > 2f) {
-            let _e600 = across_1;
-            let _e602 = seed_1;
+            let _e600 = across_2;
+            let _e602 = seed_2;
             let _e605 = u_2;
-            param_48 = (((_e600 * 0.6f) + (_e602 * 9.1f)) + (_e605 * 0.8f));
-            let _e608 = vnoisef1_((&param_48));
+            param_51 = (((_e600 * 0.6f) + (_e602 * 9.1f)) + (_e605 * 0.8f));
+            let _e608 = vnoisef1_((&param_51));
             mixN = _e608;
             let _e609 = vColor_1;
             let _e611 = vTint_1;
             let _e612 = mixN;
             let _e614 = widPx;
-            let _e617 = sharp;
+            let _e617 = sharp_1;
             rgb_3 = mix(_e609.xyz, _e611, vec3(((smoothstep(0.35f, 0.75f, _e612) * smoothstep(2f, 6f, _e614)) * _e617)));
         }
     }
@@ -14158,36 +14215,36 @@ fn paint() -> vec4<f32> {
 }
 
 fn blob() -> vec4<f32> {
-    var p_3: vec2<f32>;
+    var p_4: vec2<f32>;
     var b_2: f32;
     var a_8: f32;
-    var param_49: f32;
-    var param_50: f32;
-    var param_51: f32;
     var param_52: f32;
     var param_53: f32;
     var param_54: f32;
+    var param_55: f32;
+    var param_56: f32;
+    var param_57: f32;
 
     let _e186 = vUV_1;
     let _e187 = vSize_1;
-    p_3 = ((_e186 * _e187) * 0.5f);
+    p_4 = ((_e186 * _e187) * 0.5f);
     let _e190 = vBlur_1;
     b_2 = (_e190 + 0.5f);
     let _e193 = vColor_1[3u];
     let _e196 = vSize_1[0u];
-    let _e199 = p_3[0u];
-    param_49 = _e199;
-    param_50 = (_e196 * 0.5f);
+    let _e199 = p_4[0u];
+    param_52 = _e199;
+    param_53 = (_e196 * 0.5f);
     let _e200 = b_2;
-    param_51 = _e200;
-    let _e201 = blurredBoxf1f1f1_((&param_49), (&param_50), (&param_51));
+    param_54 = _e200;
+    let _e201 = blurredBoxf1f1f1_((&param_52), (&param_53), (&param_54));
     let _e204 = vSize_1[1u];
-    let _e207 = p_3[1u];
-    param_52 = _e207;
-    param_53 = (_e204 * 0.5f);
+    let _e207 = p_4[1u];
+    param_55 = _e207;
+    param_56 = (_e204 * 0.5f);
     let _e208 = b_2;
-    param_54 = _e208;
-    let _e209 = blurredBoxf1f1f1_((&param_52), (&param_53), (&param_54));
+    param_57 = _e208;
+    let _e209 = blurredBoxf1f1f1_((&param_55), (&param_56), (&param_57));
     a_8 = (((_e193 * 0.6f) * _e201) * _e209);
     let _e211 = a_8;
     if (_e211 < 0.003921569f) {
@@ -14208,7 +14265,7 @@ fn paintStroke() {
     var c_3: vec4<f32>;
     var local_14: vec4<f32>;
     var a_9: f32;
-    var param_55: vec4<f32>;
+    var param_58: vec4<f32>;
 
     let _e185 = vSlot_1;
     let _e188 = unnamed.puPaintA[_e185];
@@ -14277,8 +14334,8 @@ fn paintStroke() {
         c_3 = vec4<f32>(_e258.x, _e258.y, _e258.z, _e259);
     }
     let _e264 = c_3;
-    param_55 = _e264;
-    let _e265 = texturedvf4_((&param_55));
+    param_58 = _e264;
+    let _e265 = texturedvf4_((&param_58));
     fragColor = _e265;
     let _e266 = vFalloff_1;
     if (_e266 > 0f) {
@@ -15697,6 +15754,7 @@ var suLongBrush: sampler;
 var tuPencilBrush: texture_2d_array<f32>;
 @group(0) @binding(17)
 var suPencilBrush: sampler;
+var<private> uDryness: f32;
 @group(0) @binding(0)
 var<uniform> unnamed: Params;
 var<private> vSlot_1: i32;
@@ -15717,7 +15775,6 @@ var<private> vDabOffset_1: vec4<f32>;
 var<private> vTexture_1: vec4<f32>;
 var<private> vTexGrad_1: vec4<f32>;
 var<private> uBristles: f32;
-var<private> uDryness: f32;
 var<private> uBristleDensity: f32;
 var<private> uImpasto: f32;
 var<private> fragColor: vec4<f32>;
@@ -15901,8 +15958,8 @@ fn texturedvf4_(col: ptr<function, vec4<f32>>) -> vec4<f32> {
     var d_1: f32;
     var mark: f32;
     var local_3: f32;
-    var phi_1812_: bool;
-    var phi_1985_: bool;
+    var phi_1905_: bool;
+    var phi_2078_: bool;
 
     let _e227 = vSlot_1;
     let _e230 = unnamed.puTextureA[_e227];
@@ -15914,12 +15971,12 @@ fn texturedvf4_(col: ptr<function, vec4<f32>>) -> vec4<f32> {
     kind_1 = i32((_e236 + 0.5f));
     let _e239 = kind_1;
     let _e240 = (_e239 == 0i);
-    phi_1812_ = _e240;
+    phi_1905_ = _e240;
     if !(_e240) {
         let _e243 = (*col)[3u];
-        phi_1812_ = (_e243 <= 0f);
+        phi_1905_ = (_e243 <= 0f);
     }
-    let _e246 = phi_1812_;
+    let _e246 = phi_1905_;
     if _e246 {
         let _e247 = (*col);
         return _e247;
@@ -16017,12 +16074,12 @@ fn texturedvf4_(col: ptr<function, vec4<f32>>) -> vec4<f32> {
     }
     let _e367 = pattern[1u];
     let _e368 = (_e367 != 0f);
-    phi_1985_ = _e368;
+    phi_2078_ = _e368;
     if !(_e368) {
         let _e371 = pattern[2u];
-        phi_1985_ = (_e371 != 0f);
+        phi_2078_ = (_e371 != 0f);
     }
-    let _e374 = phi_1985_;
+    let _e374 = phi_2078_;
     if _e374 {
         let _e375 = t;
         let _e378 = pattern[2u];
@@ -16283,10 +16340,10 @@ fn secondMaskvf2vf4vf4u1_(p_2: ptr<function, vec2<f32>>, d_2: ptr<function, vec4
     var r_2: f32;
     var local_8: f32;
     var aa_1: f32;
-    var phi_1363_: bool;
-    var phi_1378_: bool;
-    var phi_1427_: bool;
-    var phi_1428_: bool;
+    var phi_1457_: bool;
+    var phi_1472_: bool;
+    var phi_1520_: bool;
+    var phi_1521_: bool;
 
     let _e211 = (*d_2)[0u];
     style = i32(_e211);
@@ -16354,24 +16411,24 @@ fn secondMaskvf2vf4vf4u1_(p_2: ptr<function, vec2<f32>>, d_2: ptr<function, vec4
     }
     let _e296 = style;
     let _e297 = (_e296 == 13i);
-    phi_1363_ = _e297;
+    phi_1457_ = _e297;
     if _e297 {
         let _e299 = (*tip)[3u];
-        phi_1363_ = (_e299 == 4f);
+        phi_1457_ = (_e299 == 4f);
     }
-    let _e302 = phi_1363_;
+    let _e302 = phi_1457_;
     if _e302 {
         let _e303 = (*p_2);
         return (1f - smoothstep(0.15f, 1f, length(_e303)));
     }
     let _e307 = style;
     let _e308 = (_e307 == 13i);
-    phi_1378_ = _e308;
+    phi_1472_ = _e308;
     if _e308 {
         let _e310 = (*tip)[3u];
-        phi_1378_ = (_e310 == 3f);
+        phi_1472_ = (_e310 == 3f);
     }
-    let _e313 = phi_1378_;
+    let _e313 = phi_1472_;
     if _e313 {
         let _e314 = (*p_2);
         param_13 = _e314;
@@ -16393,19 +16450,19 @@ fn secondMaskvf2vf4vf4u1_(p_2: ptr<function, vec2<f32>>, d_2: ptr<function, vec4
     }
     let _e336 = style;
     let _e337 = (_e336 == 0i);
-    phi_1428_ = _e337;
+    phi_1521_ = _e337;
     if !(_e337) {
         let _e339 = style;
         let _e340 = (_e339 == 13i);
-        phi_1427_ = _e340;
+        phi_1520_ = _e340;
         if _e340 {
             let _e342 = (*tip)[3u];
-            phi_1427_ = (_e342 == 2f);
+            phi_1520_ = (_e342 == 2f);
         }
-        let _e345 = phi_1427_;
-        phi_1428_ = _e345;
+        let _e345 = phi_1520_;
+        phi_1521_ = _e345;
     }
-    let _e347 = phi_1428_;
+    let _e347 = phi_1521_;
     if _e347 {
         let _e349 = (*p_2)[0u];
         let _e352 = (*p_2)[1u];
@@ -16452,7 +16509,7 @@ fn dualBrushvf4_(col_1: ptr<function, vec4<f32>>) -> vec4<f32> {
     var param_20: f32;
     var param_21: f32;
     var param_22: i32;
-    var phi_1545_: bool;
+    var phi_1638_: bool;
 
     let _e216 = vSlot_1;
     let _e219 = unnamed.puDual[_e216];
@@ -16500,12 +16557,12 @@ fn dualBrushvf4_(col_1: ptr<function, vec4<f32>>) -> vec4<f32> {
     centre = _e275;
     let _e277 = dab[0u];
     let _e278 = (_e277 > 0f);
-    phi_1545_ = _e278;
+    phi_1638_ = _e278;
     if _e278 {
         let _e280 = dab[0u];
-        phi_1545_ = (_e280 < 1f);
+        phi_1638_ = (_e280 < 1f);
     }
-    let _e283 = phi_1545_;
+    let _e283 = phi_1638_;
     reach = select(0i, 1i, _e283);
     let _e285 = reach;
     k_1 = -(_e285);
@@ -16765,68 +16822,125 @@ fn pencil_1() -> vec4<f32> {
     var param_34: u32;
     var rgb_1: vec3<f32>;
     var a_4: f32;
+    var p_4: vec2<f32>;
+    var seed: f32;
+    var tooth: f32;
+    var param_35: vec2<f32>;
+    var across_1: f32;
+    var param_36: vec2<f32>;
+    var track: f32;
+    var param_37: vec2<f32>;
+    var sharp: f32;
+    var pressure: f32;
 
-    let _e208 = vUV_1[0u];
-    u_1 = _e208;
-    let _e210 = vUV_1[1u];
-    let _e211 = vBend_1;
-    let _e212 = u_1;
-    let _e213 = u_1;
-    v_1 = (_e210 - (_e211 * ((_e212 * _e213) - 0.3333f)));
-    let _e218 = vSeed_1;
-    h_5 = u32((_e218 * 16777216f));
-    let _e221 = vStyle_1;
-    if (_e221 == 11i) {
-        let _e223 = vUV_1;
-        let _e224 = vSize_1;
-        q_3 = ((_e223 * _e224) * 0.5f);
-        let _e228 = q_3[1u];
-        let _e230 = q_3[0u];
-        let _e233 = vSize_1;
-        across = (vec2<f32>(_e228, -(_e230)) / (_e233 * 0.5f));
-        let _e236 = vColor_1;
-        lum = dot(_e236.xyz, vec3<f32>(0.299f, 0.587f, 0.114f));
-        let _e239 = vUV_1;
-        param_26 = _e239;
-        let _e241 = vLayer_1[0u];
-        param_27 = _e241;
-        let _e242 = h_5;
-        param_28 = _e242;
-        let _e243 = pencilInkvf2f1u1_((&param_26), (&param_27), (&param_28));
-        let _e244 = h_5;
-        let _e247 = across;
-        param_29 = _e247;
-        let _e249 = vLayer_1[1u];
-        param_30 = _e249;
-        param_31 = ((_e244 * 747796405u) + 2891336453u);
-        let _e250 = pencilInkvf2f1u1_((&param_29), (&param_30), (&param_31));
-        let _e251 = lum;
-        ink_3 = max(_e243, (_e250 * (1f - smoothstep(0.35f, 0.6f, _e251))));
+    let _e218 = vUV_1[0u];
+    u_1 = _e218;
+    let _e220 = vUV_1[1u];
+    let _e221 = vBend_1;
+    let _e222 = u_1;
+    let _e223 = u_1;
+    v_1 = (_e220 - (_e221 * ((_e222 * _e223) - 0.3333f)));
+    let _e228 = vSeed_1;
+    h_5 = u32((_e228 * 16777216f));
+    let _e231 = vStyle_1;
+    if (_e231 == 11i) {
+        let _e233 = vUV_1;
+        let _e234 = vSize_1;
+        q_3 = ((_e233 * _e234) * 0.5f);
+        let _e238 = q_3[1u];
+        let _e240 = q_3[0u];
+        let _e243 = vSize_1;
+        across = (vec2<f32>(_e238, -(_e240)) / (_e243 * 0.5f));
+        let _e246 = vColor_1;
+        lum = dot(_e246.xyz, vec3<f32>(0.299f, 0.587f, 0.114f));
+        let _e249 = vUV_1;
+        param_26 = _e249;
+        let _e251 = vLayer_1[0u];
+        param_27 = _e251;
+        let _e252 = h_5;
+        param_28 = _e252;
+        let _e253 = pencilInkvf2f1u1_((&param_26), (&param_27), (&param_28));
+        let _e254 = h_5;
+        let _e257 = across;
+        param_29 = _e257;
+        let _e259 = vLayer_1[1u];
+        param_30 = _e259;
+        param_31 = ((_e254 * 747796405u) + 2891336453u);
+        let _e260 = pencilInkvf2f1u1_((&param_29), (&param_30), (&param_31));
+        let _e261 = lum;
+        ink_3 = max(_e253, (_e260 * (1f - smoothstep(0.35f, 0.6f, _e261))));
     } else {
-        let _e256 = u_1;
-        let _e257 = v_1;
-        param_32 = vec2<f32>(_e256, _e257);
-        let _e260 = vLayer_1[0u];
-        param_33 = _e260;
-        let _e261 = h_5;
-        param_34 = _e261;
-        let _e262 = pencilInkvf2f1u1_((&param_32), (&param_33), (&param_34));
-        ink_3 = _e262;
+        let _e266 = u_1;
+        let _e267 = v_1;
+        param_32 = vec2<f32>(_e266, _e267);
+        let _e270 = vLayer_1[0u];
+        param_33 = _e270;
+        let _e271 = h_5;
+        param_34 = _e271;
+        let _e272 = pencilInkvf2f1u1_((&param_32), (&param_33), (&param_34));
+        ink_3 = _e272;
     }
-    let _e263 = vColor_1;
-    rgb_1 = _e263.xyz;
-    let _e266 = vColor_1[3u];
-    let _e267 = ink_3;
-    a_4 = (_e266 * _e267);
-    let _e269 = a_4;
-    if (_e269 < 0.003921569f) {
+    let _e273 = vColor_1;
+    rgb_1 = _e273.xyz;
+    let _e276 = vColor_1[3u];
+    let _e277 = ink_3;
+    a_4 = (_e276 * _e277);
+    let _e279 = a_4;
+    if (_e279 < 0.003921569f) {
         discard;
     }
-    let _e271 = rgb_1;
-    let _e272 = a_4;
-    let _e273 = (_e271 * _e272);
-    let _e274 = a_4;
-    return vec4<f32>(_e273.x, _e273.y, _e273.z, _e274);
+    let _e281 = uTexture;
+    if (_e281 != 0i) {
+        let _e283 = u_1;
+        let _e284 = v_1;
+        let _e286 = vSize_1;
+        p_4 = ((vec2<f32>(_e283, _e284) * _e286) * 0.5f);
+        let _e289 = vSeed_1;
+        seed = (_e289 * 157f);
+        let _e291 = p_4;
+        let _e293 = seed;
+        param_35 = ((_e291 * 0.9f) + vec2(_e293));
+        let _e296 = n2vf2_((&param_35));
+        tooth = (_e296 - 0.5f);
+        let _e299 = p_4[1u];
+        let _e300 = p_4;
+        let _e302 = seed;
+        param_36 = ((_e300 * 0.12f) + vec2(_e302));
+        let _e305 = n2vf2_((&param_36));
+        across_1 = (_e299 + (0.75f * (_e305 - 0.5f)));
+        let _e310 = p_4[0u];
+        let _e312 = across_1;
+        let _e315 = seed;
+        param_37 = (vec2<f32>((_e310 * 0.06f), (_e312 * 0.65f)) + vec2(_e315));
+        let _e318 = n2vf2_((&param_37));
+        track = (_e318 - 0.5f);
+        let _e321 = vStrength_1[1u];
+        let _e325 = vSize_1[0u];
+        sharp = ((1f - smoothstep(0.3f, 2f, _e321)) * smoothstep(1f, 4f, _e325));
+        let _e328 = sharp;
+        let _e329 = uRoughness;
+        let _e330 = tooth;
+        let _e332 = uDryness;
+        let _e333 = track;
+        pressure = (_e328 * ((_e329 * _e330) + (_e332 * _e333)));
+        let _e337 = pressure;
+        let _e340 = a_4;
+        a_4 = (_e340 * clamp((1f + _e337), 0f, 1f));
+        let _e342 = rgb_1;
+        let _e343 = vTint_1;
+        let _e344 = sharp;
+        let _e345 = uDryness;
+        let _e347 = track;
+        rgb_1 = mix(_e342, _e343, vec3(((_e344 * _e345) * (_e347 + 0.5f))));
+        let _e352 = rgb_1;
+        let _e353 = pressure;
+        rgb_1 = clamp((_e352 * (1f - (0.42f * _e353))), vec3(0f), vec3(1f));
+    }
+    let _e360 = rgb_1;
+    let _e361 = a_4;
+    let _e362 = (_e360 * _e361);
+    let _e363 = a_4;
+    return vec4<f32>(_e362.x, _e362.y, _e362.z, _e363);
 }
 
 fn cutout() -> vec4<f32> {
@@ -16835,12 +16949,12 @@ fn cutout() -> vec4<f32> {
     var uv_6: vec2<f32>;
     var a_5: f32;
     var f_2: f32;
-    var param_35: vec2<f32>;
-    var param_36: u32;
+    var param_38: vec2<f32>;
+    var param_39: u32;
     var r_3: f32;
     var grain: f32;
-    var param_37: vec2<f32>;
-    var param_38: vec2<f32>;
+    var param_40: vec2<f32>;
+    var param_41: vec2<f32>;
     var edge: f32;
     var alpha_1: f32;
 
@@ -16862,10 +16976,10 @@ fn cutout() -> vec4<f32> {
         let _e225 = cut;
         if (_e225 == 3i) {
             let _e227 = uv_6;
-            param_35 = _e227;
+            param_38 = _e227;
             let _e228 = h_6;
-            param_36 = _e228;
-            let _e229 = clusterDistancevf2u1_((&param_35), (&param_36));
+            param_39 = _e228;
+            let _e229 = clusterDistancevf2u1_((&param_38), (&param_39));
             f_2 = _e229;
         } else {
             let _e230 = uv_6;
@@ -16879,12 +16993,12 @@ fn cutout() -> vec4<f32> {
         r_3 = length(_e238);
         let _e240 = uv_6;
         let _e242 = vSeed_1;
-        param_37 = ((_e240 * 2.2f) + vec2((_e242 * 97f)));
-        let _e246 = n2vf2_((&param_37));
+        param_40 = ((_e240 * 2.2f) + vec2((_e242 * 97f)));
+        let _e246 = n2vf2_((&param_40));
         let _e247 = uv_6;
         let _e249 = vSeed_1;
-        param_38 = ((_e247 * 6f) + vec2((_e249 * 53f)));
-        let _e253 = n2vf2_((&param_38));
+        param_41 = ((_e247 * 6f) + vec2((_e249 * 53f)));
+        let _e253 = n2vf2_((&param_41));
         grain = ((_e246 + (0.5f * _e253)) - 0.75f);
         let _e257 = r_3;
         let _e260 = grain;
@@ -16913,33 +17027,33 @@ fn cutout() -> vec4<f32> {
 }
 
 fn watercolor() -> vec4<f32> {
-    var p_4: vec2<f32>;
-    var seed: f32;
+    var p_5: vec2<f32>;
+    var seed_1: f32;
     var d_4: f32;
     var px: f32;
     var blurUV: f32;
     var dir: vec2<f32>;
     var local_16: vec2<f32>;
     var edgeR: f32;
-    var param_39: vec2<f32>;
-    var param_40: vec2<f32>;
+    var param_42: vec2<f32>;
+    var param_43: vec2<f32>;
     var feather: f32;
     var inside: f32;
     var a_6: f32;
     var rim: f32;
     var bloom: f32;
-    var param_41: vec2<f32>;
+    var param_44: vec2<f32>;
     var gran: f32;
-    var param_42: vec2<f32>;
+    var param_45: vec2<f32>;
     var wash: f32;
     var a_7: f32;
     var rgb_2: vec3<f32>;
 
     let _e210 = vUV_1;
-    p_4 = _e210;
+    p_5 = _e210;
     let _e211 = vSeed_1;
-    seed = (_e211 * 157f);
-    let _e213 = p_4;
+    seed_1 = (_e211 * 157f);
+    let _e213 = p_5;
     d_4 = length(_e213);
     let _e216 = vSize_1[1u];
     px = (2f / max(_e216, 1f));
@@ -16955,7 +17069,7 @@ fn watercolor() -> vec4<f32> {
     }
     let _e232 = d_4;
     if (_e232 > 0.0001f) {
-        let _e234 = p_4;
+        let _e234 = p_5;
         let _e235 = d_4;
         local_16 = (_e234 / vec2(_e235));
     } else {
@@ -16965,14 +17079,14 @@ fn watercolor() -> vec4<f32> {
     dir = _e238;
     let _e239 = uRoughness;
     let _e241 = dir;
-    let _e243 = seed;
-    param_39 = ((_e241 * 1.6f) + vec2(_e243));
-    let _e246 = n2vf2_((&param_39));
+    let _e243 = seed_1;
+    param_42 = ((_e241 * 1.6f) + vec2(_e243));
+    let _e246 = n2vf2_((&param_42));
     let _e250 = uRoughness;
     let _e252 = dir;
-    let _e254 = seed;
-    param_40 = ((_e252 * 4.5f) + vec2((_e254 * 1.9f)));
-    let _e258 = n2vf2_((&param_40));
+    let _e254 = seed_1;
+    param_43 = ((_e252 * 4.5f) + vec2((_e254 * 1.9f)));
+    let _e258 = n2vf2_((&param_43));
     edgeR = ((1f + ((_e239 * 0.55f) * (_e246 - 0.5f))) + ((_e250 * 0.22f) * (_e258 - 0.5f)));
     let _e262 = px;
     let _e264 = uSoftness;
@@ -17012,15 +17126,15 @@ fn watercolor() -> vec4<f32> {
     let _e309 = inside;
     let _e311 = uRim;
     rim = ((smoothstep(((_e299 - _e300) - 0.15f), (_e303 - (_e304 * 0.4f)), _e307) * _e309) * _e311);
-    let _e313 = p_4;
-    let _e315 = seed;
-    param_41 = ((_e313 * 1.8f) + vec2((_e315 * 3f)));
-    let _e319 = n2vf2_((&param_41));
+    let _e313 = p_5;
+    let _e315 = seed_1;
+    param_44 = ((_e313 * 1.8f) + vec2((_e315 * 3f)));
+    let _e319 = n2vf2_((&param_44));
     bloom = _e319;
     let _e320 = gl_FragCoord_1;
-    let _e323 = seed;
-    param_42 = ((_e320.xy * 0.45f) + vec2(_e323));
-    let _e326 = n2vf2_((&param_42));
+    let _e323 = seed_1;
+    param_45 = ((_e320.xy * 0.45f) + vec2(_e323));
+    let _e326 = n2vf2_((&param_45));
     gran = _e326;
     let _e327 = uWash;
     let _e328 = bloom;
@@ -17051,32 +17165,29 @@ fn watercolor() -> vec4<f32> {
 fn paint() -> vec4<f32> {
     var uv_7: vec2<f32>;
     var a_8: f32;
-    var param_43: vec2<f32>;
-    var param_44: f32;
-    var param_45: f32;
+    var param_46: vec2<f32>;
+    var param_47: f32;
+    var param_48: f32;
     var g: f32;
     var lenPx: f32;
     var widPx: f32;
-    var seed_1: f32;
+    var seed_2: f32;
     var u_2: f32;
     var v_2: f32;
     var t_1: f32;
     var prof: f32;
     var edgeN: f32;
-    var param_46: f32;
-    var param_47: f32;
+    var param_49: f32;
+    var param_50: f32;
     var hw: f32;
     var endN: f32;
-    var param_48: f32;
+    var param_51: f32;
     var endLimit: f32;
     var soft_2: f32;
     var dSide: f32;
     var dEnd: f32;
     var shape: f32;
     var local_17: f32;
-    var param_49: f32;
-    var param_50: f32;
-    var param_51: f32;
     var param_52: f32;
     var param_53: f32;
     var param_54: f32;
@@ -17084,7 +17195,10 @@ fn paint() -> vec4<f32> {
     var param_56: f32;
     var param_57: f32;
     var param_58: f32;
-    var sharp: f32;
+    var param_59: f32;
+    var param_60: f32;
+    var param_61: f32;
+    var sharp_1: f32;
     var bristleVis: f32;
     var dryVis: f32;
     var streak: f32;
@@ -17092,20 +17206,20 @@ fn paint() -> vec4<f32> {
     var shade: f32;
     var rgb_3: vec3<f32>;
     var nb: f32;
-    var across_1: f32;
+    var across_2: f32;
     var br: f32;
-    var param_59: f32;
-    var param_60: f32;
+    var param_62: f32;
+    var param_63: f32;
     var load: f32;
-    var param_61: f32;
+    var param_64: f32;
     var side: f32;
     var ridge: f32;
     var mixN: f32;
-    var param_62: f32;
+    var param_65: f32;
     var alpha_2: f32;
-    var phi_2233_: bool;
-    var phi_2297_: bool;
-    var phi_2521_: bool;
+    var phi_2326_: bool;
+    var phi_2390_: bool;
+    var phi_2613_: bool;
 
     let _e243 = vStyle_1;
     if (_e243 == 15i) {
@@ -17120,12 +17234,12 @@ fn paint() -> vec4<f32> {
         let _e260 = vSlot_1;
         let _e261 = vSlot_1;
         let _e262 = uv_7;
-        param_43 = _e262;
+        param_46 = _e262;
         let _e266 = unnamed.puHead[_e260][0u];
-        param_44 = _e266;
+        param_47 = _e266;
         let _e270 = unnamed.puHead[_e261][1u];
-        param_45 = _e270;
-        let _e271 = stampMaskvf2f1f1_((&param_43), (&param_44), (&param_45));
+        param_48 = _e270;
+        let _e271 = stampMaskvf2f1f1_((&param_46), (&param_47), (&param_48));
         a_8 = (_e259 * _e271);
         let _e273 = a_8;
         if (_e273 < 0.003921569f) {
@@ -17165,12 +17279,12 @@ fn paint() -> vec4<f32> {
     }
     let _e311 = vStyle_1;
     let _e312 = (_e311 == 5i);
-    phi_2233_ = _e312;
+    phi_2326_ = _e312;
     if !(_e312) {
         let _e314 = vStyle_1;
-        phi_2233_ = (_e314 >= 11i);
+        phi_2326_ = (_e314 >= 11i);
     }
-    let _e317 = phi_2233_;
+    let _e317 = phi_2326_;
     if _e317 {
         let _e318 = pencil_1();
         return _e318;
@@ -17185,7 +17299,7 @@ fn paint() -> vec4<f32> {
     let _e325 = vSize_1[1u];
     widPx = _e325;
     let _e326 = vSeed_1;
-    seed_1 = (_e326 * 157f);
+    seed_2 = (_e326 * 157f);
     let _e329 = vUV_1[0u];
     u_2 = _e329;
     let _e331 = vUV_1[1u];
@@ -17200,15 +17314,15 @@ fn paint() -> vec4<f32> {
     let _e346 = lenPx;
     let _e349 = vStrength_1[1u];
     let _e352 = ((abs(_e342) * _e344) > ((_e346 + 1f) + (2f * _e349)));
-    phi_2297_ = _e352;
+    phi_2390_ = _e352;
     if !(_e352) {
         let _e354 = v_2;
         let _e357 = uRoughness;
         let _e360 = widPx;
         let _e363 = vStrength_1[1u];
-        phi_2297_ = ((((abs(_e354) - 1f) - (0.45f * _e357)) * _e360) > (1f + (2f * _e363)));
+        phi_2390_ = ((((abs(_e354) - 1f) - (0.45f * _e357)) * _e360) > (1f + (2f * _e363)));
     }
-    let _e368 = phi_2297_;
+    let _e368 = phi_2390_;
     if _e368 {
         discard;
     }
@@ -17230,14 +17344,14 @@ fn paint() -> vec4<f32> {
     }
     let _e392 = u_2;
     let _e393 = lenPx;
-    let _e396 = seed_1;
-    param_46 = (((_e392 * _e393) * 0.07f) + _e396);
-    let _e398 = vnoisef1_((&param_46));
+    let _e396 = seed_2;
+    param_49 = (((_e392 * _e393) * 0.07f) + _e396);
+    let _e398 = vnoisef1_((&param_49));
     let _e400 = u_2;
     let _e401 = lenPx;
-    let _e404 = seed_1;
-    param_47 = (((_e400 * _e401) * 0.22f) + (_e404 * 1.7f));
-    let _e407 = vnoisef1_((&param_47));
+    let _e404 = seed_2;
+    param_50 = (((_e400 * _e401) * 0.22f) + (_e404 * 1.7f));
+    let _e407 = vnoisef1_((&param_50));
     edgeN = ((_e398 - 0.5f) + (0.5f * (_e407 - 0.5f)));
     let _e411 = prof;
     let _e412 = uRoughness;
@@ -17245,9 +17359,9 @@ fn paint() -> vec4<f32> {
     hw = max((_e411 * (1f + ((_e412 * _e413) * 0.6f))), 0f);
     let _e419 = v_2;
     let _e420 = widPx;
-    let _e423 = seed_1;
-    param_48 = (((_e419 * _e420) * 0.18f) + (_e423 * 2.3f));
-    let _e426 = vnoisef1_((&param_48));
+    let _e423 = seed_2;
+    param_51 = (((_e419 * _e420) * 0.18f) + (_e423 * 2.3f));
+    let _e426 = vnoisef1_((&param_51));
     endN = _e426;
     let _e427 = uRoughness;
     let _e429 = endN;
@@ -17272,10 +17386,10 @@ fn paint() -> vec4<f32> {
         let _e462 = soft_2;
         let _e466 = vStrength_1[1u];
         let _e467 = soft_2;
-        param_49 = ((abs(_e453) * _e455) * 0.5f);
-        param_50 = (((_e458 * _e459) * 0.5f) - (_e462 * 0.5f));
-        param_51 = ((_e466 + (_e467 * 0.5f)) + 0.5f);
-        let _e471 = blurredBoxf1f1f1_((&param_49), (&param_50), (&param_51));
+        param_52 = ((abs(_e453) * _e455) * 0.5f);
+        param_53 = (((_e458 * _e459) * 0.5f) - (_e462 * 0.5f));
+        param_54 = ((_e466 + (_e467 * 0.5f)) + 0.5f);
+        let _e471 = blurredBoxf1f1f1_((&param_52), (&param_53), (&param_54));
         let _e472 = u_2;
         let _e474 = lenPx;
         let _e477 = endLimit;
@@ -17283,22 +17397,22 @@ fn paint() -> vec4<f32> {
         let _e481 = soft_2;
         let _e485 = vStrength_1[1u];
         let _e486 = soft_2;
-        param_52 = ((abs(_e472) * _e474) * 0.5f);
-        param_53 = (((_e477 * _e478) * 0.5f) - (_e481 * 0.25f));
-        param_54 = ((_e485 + (_e486 * 0.25f)) + 0.5f);
-        let _e490 = blurredBoxf1f1f1_((&param_52), (&param_53), (&param_54));
+        param_55 = ((abs(_e472) * _e474) * 0.5f);
+        param_56 = (((_e477 * _e478) * 0.5f) - (_e481 * 0.25f));
+        param_57 = ((_e485 + (_e486 * 0.25f)) + 0.5f);
+        let _e490 = blurredBoxf1f1f1_((&param_55), (&param_56), (&param_57));
         local_17 = (_e471 * _e490);
     } else {
         let _e492 = dSide;
-        param_55 = _e492;
+        param_58 = _e492;
         let _e493 = soft_2;
-        param_56 = _e493;
-        let _e494 = coveragef1f1_((&param_55), (&param_56));
+        param_59 = _e493;
+        let _e494 = coveragef1f1_((&param_58), (&param_59));
         let _e495 = soft_2;
         let _e497 = dEnd;
-        param_57 = _e497;
-        param_58 = (_e495 * 0.5f);
-        let _e498 = coveragef1f1_((&param_57), (&param_58));
+        param_60 = _e497;
+        param_61 = (_e495 * 0.5f);
+        let _e498 = coveragef1f1_((&param_60), (&param_61));
         local_17 = (_e494 * _e498);
     }
     let _e500 = local_17;
@@ -17308,14 +17422,14 @@ fn paint() -> vec4<f32> {
         discard;
     }
     let _e504 = vStrength_1[1u];
-    sharp = (1f - smoothstep(0.5f, 3f, _e504));
+    sharp_1 = (1f - smoothstep(0.5f, 3f, _e504));
     let _e507 = uBristles;
     let _e508 = widPx;
-    let _e511 = sharp;
+    let _e511 = sharp_1;
     bristleVis = ((_e507 * smoothstep(2.5f, 8f, _e508)) * _e511);
     let _e513 = widPx;
     let _e515 = uDryness;
-    let _e518 = sharp;
+    let _e518 = sharp_1;
     dryVis = ((smoothstep(1.5f, 5f, _e513) * step(0.001f, _e515)) * _e518);
     streak = 1f;
     paint_1 = 1f;
@@ -17324,30 +17438,30 @@ fn paint() -> vec4<f32> {
     rgb_3 = _e520.xyz;
     let _e522 = uTexture;
     let _e523 = (_e522 == 1i);
-    phi_2521_ = _e523;
+    phi_2613_ = _e523;
     if _e523 {
         let _e524 = bristleVis;
         let _e526 = dryVis;
         let _e529 = widPx;
-        phi_2521_ = (((_e524 > 0f) || (_e526 > 0f)) || (_e529 > 2f));
+        phi_2613_ = (((_e524 > 0f) || (_e526 > 0f)) || (_e529 > 2f));
     }
-    let _e533 = phi_2521_;
+    let _e533 = phi_2613_;
     if _e533 {
         let _e534 = widPx;
         let _e535 = uBristleDensity;
         nb = max(2f, (_e534 * _e535));
         let _e538 = v_2;
         let _e540 = nb;
-        across_1 = ((_e538 * 0.5f) * _e540);
-        let _e542 = across_1;
-        let _e543 = seed_1;
+        across_2 = ((_e538 * 0.5f) * _e540);
+        let _e542 = across_2;
+        let _e543 = seed_2;
         let _e546 = u_2;
-        param_59 = ((_e542 + (_e543 * 3.1f)) + (_e546 * 0.4f));
-        let _e549 = vnoisef1_((&param_59));
-        let _e551 = across_1;
-        let _e553 = seed_1;
-        param_60 = ((_e551 * 2.3f) + (_e553 * 5.7f));
-        let _e556 = vnoisef1_((&param_60));
+        param_62 = ((_e542 + (_e543 * 3.1f)) + (_e546 * 0.4f));
+        let _e549 = vnoisef1_((&param_62));
+        let _e551 = across_2;
+        let _e553 = seed_2;
+        param_63 = ((_e551 * 2.3f) + (_e553 * 5.7f));
+        let _e556 = vnoisef1_((&param_63));
         br = ((0.65f * _e549) + (0.35f * _e556));
         let _e559 = br;
         let _e561 = bristleVis;
@@ -17358,9 +17472,9 @@ fn paint() -> vec4<f32> {
             let _e567 = t_1;
             let _e569 = u_2;
             let _e570 = lenPx;
-            let _e573 = seed_1;
-            param_61 = (((_e569 * _e570) * 0.04f) + (_e573 * 4f));
-            let _e576 = vnoisef1_((&param_61));
+            let _e573 = seed_2;
+            param_64 = (((_e569 * _e570) * 0.04f) + (_e573 * 4f));
+            let _e576 = vnoisef1_((&param_64));
             load = (_e566 * (smoothstep(-0.1f, 1f, _e567) + (0.35f * (_e576 - 0.5f))));
             let _e581 = load;
             let _e583 = load;
@@ -17379,21 +17493,21 @@ fn paint() -> vec4<f32> {
         let _e605 = bristleVis;
         let _e607 = ridge;
         let _e608 = widPx;
-        let _e611 = sharp;
+        let _e611 = sharp_1;
         shade = (1f + (_e601 * ((((_e602 - 0.5f) * 0.4f) * _e605) + ((_e607 * smoothstep(3f, 8f, _e608)) * _e611))));
         let _e616 = widPx;
         if (_e616 > 2f) {
-            let _e618 = across_1;
-            let _e620 = seed_1;
+            let _e618 = across_2;
+            let _e620 = seed_2;
             let _e623 = u_2;
-            param_62 = (((_e618 * 0.6f) + (_e620 * 9.1f)) + (_e623 * 0.8f));
-            let _e626 = vnoisef1_((&param_62));
+            param_65 = (((_e618 * 0.6f) + (_e620 * 9.1f)) + (_e623 * 0.8f));
+            let _e626 = vnoisef1_((&param_65));
             mixN = _e626;
             let _e627 = vColor_1;
             let _e629 = vTint_1;
             let _e630 = mixN;
             let _e632 = widPx;
-            let _e635 = sharp;
+            let _e635 = sharp_1;
             rgb_3 = mix(_e627.xyz, _e629, vec3(((smoothstep(0.35f, 0.75f, _e630) * smoothstep(2f, 6f, _e632)) * _e635)));
         }
     }
@@ -17415,36 +17529,36 @@ fn paint() -> vec4<f32> {
 }
 
 fn blob() -> vec4<f32> {
-    var p_5: vec2<f32>;
+    var p_6: vec2<f32>;
     var b_2: f32;
     var a_9: f32;
-    var param_63: f32;
-    var param_64: f32;
-    var param_65: f32;
     var param_66: f32;
     var param_67: f32;
     var param_68: f32;
+    var param_69: f32;
+    var param_70: f32;
+    var param_71: f32;
 
     let _e198 = vUV_1;
     let _e199 = vSize_1;
-    p_5 = ((_e198 * _e199) * 0.5f);
+    p_6 = ((_e198 * _e199) * 0.5f);
     let _e203 = vStrength_1[1u];
     b_2 = (_e203 + 0.5f);
     let _e206 = vColor_1[3u];
     let _e209 = vSize_1[0u];
-    let _e212 = p_5[0u];
-    param_63 = _e212;
-    param_64 = (_e209 * 0.5f);
+    let _e212 = p_6[0u];
+    param_66 = _e212;
+    param_67 = (_e209 * 0.5f);
     let _e213 = b_2;
-    param_65 = _e213;
-    let _e214 = blurredBoxf1f1f1_((&param_63), (&param_64), (&param_65));
+    param_68 = _e213;
+    let _e214 = blurredBoxf1f1f1_((&param_66), (&param_67), (&param_68));
     let _e217 = vSize_1[1u];
-    let _e220 = p_5[1u];
-    param_66 = _e220;
-    param_67 = (_e217 * 0.5f);
+    let _e220 = p_6[1u];
+    param_69 = _e220;
+    param_70 = (_e217 * 0.5f);
     let _e221 = b_2;
-    param_68 = _e221;
-    let _e222 = blurredBoxf1f1f1_((&param_66), (&param_67), (&param_68));
+    param_71 = _e221;
+    let _e222 = blurredBoxf1f1f1_((&param_69), (&param_70), (&param_71));
     a_9 = (((_e206 * 0.6f) * _e214) * _e222);
     let _e224 = a_9;
     if (_e224 < 0.003921569f) {
@@ -17465,10 +17579,10 @@ fn paintStroke() {
     var c_4: vec4<f32>;
     var local_19: vec4<f32>;
     var a_10: f32;
-    var param_69: vec4<f32>;
-    var param_70: vec2<f32>;
+    var param_72: vec4<f32>;
+    var param_73: vec2<f32>;
     var rim_1: f32;
-    var param_71: vec4<f32>;
+    var param_74: vec4<f32>;
 
     let _e200 = vSlot_1;
     let _e203 = unnamed.puPaintA[_e200];
@@ -17537,8 +17651,8 @@ fn paintStroke() {
         c_4 = vec4<f32>(_e277.x, _e277.y, _e277.z, _e278);
     }
     let _e283 = c_4;
-    param_69 = _e283;
-    let _e284 = dualBrushvf4_((&param_69));
+    param_72 = _e283;
+    let _e284 = dualBrushvf4_((&param_72));
     c_4 = _e284;
     let _e285 = vSlot_1;
     let _e289 = unnamed.puFinish[_e285][0u];
@@ -17546,8 +17660,8 @@ fn paintStroke() {
         let _e291 = vUV_1;
         let _e292 = vSize_1;
         let _e295 = vSeed_1;
-        param_70 = (((_e291 * _e292) * 0.45f) + vec2((_e295 * 91f)));
-        let _e299 = n2vf2_((&param_70));
+        param_73 = (((_e291 * _e292) * 0.45f) + vec2((_e295 * 91f)));
+        let _e299 = n2vf2_((&param_73));
         let _e302 = c_4;
         c_4 = (_e302 * (0.45f + (0.55f * _e299)));
     }
@@ -17566,8 +17680,8 @@ fn paintStroke() {
         c_4 = vec4<f32>(_e322.x, _e322.y, _e322.z, _e323.w);
     }
     let _e329 = c_4;
-    param_71 = _e329;
-    let _e330 = texturedvf4_((&param_71));
+    param_74 = _e329;
+    let _e330 = texturedvf4_((&param_74));
     fragColor = _e330;
     let _e332 = vStrength_1[3u];
     if (_e332 > 0f) {

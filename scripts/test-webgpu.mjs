@@ -522,6 +522,18 @@ async function pencilHead(page, url) {
       const painted = await pixels({ shape: 'oil', rules: [{ brush: 'pencil', when: [{ on: 'ratio', op: '>', value: 2 }], tip }] });
       const solid = await pixels({ shape: 'pencil', tip: { ...tip, sampleOpacity: 0 } });
       const manual = await pixels({ shape: 'pencil', tip: { ...tip, sampleShape: 0, sampleOpacity: 0 } });
+      // Each pencil detail control should break up the solid mark on its
+      // own, with the same pattern on a second render of the same pose.
+      const pencilDetail = (roughness, dryness) => pixels({
+        shape: 'pencil', tip: { ...tip, sampleOpacity: 0, detail: true, roughness, dryness },
+      });
+      const grain = await pencilDetail(1, 0);
+      const streaks = await pencilDetail(0, 1);
+      for (const sample of [grain, streaks]) {
+        if (!sample.some((c, i) => c - solid[i] > 10)) throw Error('Missing pencil detail on ' + v.backend);
+      }
+      const repeat = await pencilDetail(1, 0);
+      if (grain.some((c, i) => c !== repeat[i])) throw Error('Pencil grain moved on ' + v.backend);
       let excess = 0, faded = 0, moved = 0;
       for (let i = 0; i < reference.length; i += 4) {
         excess = Math.max(excess, reference[i] - painted[i]);

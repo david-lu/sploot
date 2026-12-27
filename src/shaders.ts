@@ -1442,6 +1442,20 @@ vec4 pencil() {
   vec3 rgb = vColor.rgb;
   float a = vColor.a * ink;
   if (a < 1.0 / 255.0) discard;
+  if (uTexture != 0) {
+    // The side of a pencil leaves neighbouring tracks of uneven pressure.
+    // Work in the bent tip's frame so the grain travels with the mark.
+    vec2 p = vec2(u, v) * vSize * 0.5;
+    float seed = vSeed * 157.0;
+    float tooth = n2(p * 0.9 + seed) - 0.5;
+    float across = p.y + 0.75 * (n2(p * 0.12 + seed) - 0.5);
+    float track = n2(vec2(p.x * 0.06, across * 0.65) + seed) - 0.5;
+    float sharp = (1.0 - smoothstep(0.3, 2.0, vBlur)) * smoothstep(1.0, 4.0, vSize.x);
+    float pressure = sharp * (uRoughness * tooth + uDryness * track);
+    a *= clamp(1.0 + pressure, 0.0, 1.0);
+    rgb = mix(rgb, vTint, sharp * uDryness * (track + 0.5));
+    rgb = clamp(rgb * (1.0 - 0.42 * pressure), 0.0, 1.0);
+  }
   return vec4(rgb * a, a);
 }
 

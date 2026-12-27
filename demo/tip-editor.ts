@@ -309,7 +309,10 @@ export function tipEditor(opts: EditorOptions) {
         number('opacityGamma', 'Opacity curve', 0.2, 2, 0.01, { format: v => v.toFixed(2) }),
         row('Tint', tint), number('tintAmount', 'Tint amount'),
         pair(check('noise', 'Noise'), check('wetEdges', 'Wet edges'), check('buildUp', 'Build-up')));
-      if (['watercolor', 'flat', 'round', 'comet'].includes(shape)) {
+      if (['pencil', 'scratch', 'crosshatch'].includes(shape)) {
+        body.append(check('detail', 'Detail inside strokes', true));
+        if (t.detail) body.append(number('roughness', 'Paper grain'), number('dryness', 'Pencil streaks'));
+      } else if (['watercolor', 'flat', 'round', 'comet'].includes(shape)) {
         body.append(number('roughness', 'Roughness'), number('softness', 'Softness'), check('detail', 'Detail inside strokes', true));
         if (t.detail) {
           if (shape === 'watercolor') body.append(number('wash', 'Wash'), number('rim', 'Rim'));
