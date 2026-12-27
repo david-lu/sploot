@@ -1,4 +1,4 @@
-import { DoubleSide, Mesh, MeshBasicMaterial, Raycaster, Vector3 } from 'three';
+import { type BufferGeometry, DoubleSide, Mesh, MeshBasicMaterial, Raycaster, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
 import { detailBlock } from '../src/blockDetail';
 import { designKit } from '../src/kitBlocks';
@@ -15,6 +15,36 @@ const kind = (m: RuinMap) => {
   const { plan } = buildMap(m);
   return plan.kinds[plan.sections[0].kind];
 };
+
+// Compare exact uploaded coordinates, including the points where two
+// differently clipped faces meet. Opposite directed edges must cancel.
+function checkClosed(g: BufferGeometry, from: number, to: number) {
+  const p = g.getAttribute('position'), n = g.getAttribute('normal');
+  const ids = new Map<string, number>(), edges = new Map<number, number>();
+  const id = (i: number) => {
+    const key = [p.getX(i), p.getY(i), p.getZ(i)].join(',');
+    if (!ids.has(key)) ids.set(key, ids.size);
+    return ids.get(key)!;
+  };
+  const edge = (a: number, b: number) => {
+    const key = Math.min(a, b) * p.count + Math.max(a, b);
+    const balance = (edges.get(key) ?? 0) + Math.sign(a - b);
+    if (balance) edges.set(key, balance); else edges.delete(key);
+  };
+  const a = new Vector3(), b = new Vector3(), c = new Vector3(), normal = new Vector3();
+  let invalid = 0;
+  for (let i = from; i < to; i += 3) {
+    const u = id(i), v = id(i + 1), w = id(i + 2);
+    edge(u, v); edge(v, w); edge(w, u);
+    a.fromBufferAttribute(p, i);
+    b.fromBufferAttribute(p, i + 1).sub(a);
+    c.fromBufferAttribute(p, i + 2).sub(a);
+    normal.fromBufferAttribute(n, i);
+    if (!(b.cross(c).normalize().dot(normal) > 0.999)) invalid++;
+  }
+  expect(invalid, 'collapsed or inverted triangles').toBe(0);
+  expect(edges.size, 'unpaired edges').toBe(0);
+}
 
 describe('sci-fi brutalist blocks', () => {
   it('fills the requested envelope, from small podiums to broad towers', () => {
@@ -57,7 +87,7 @@ describe('sci-fi brutalist blocks', () => {
     for (const attr of ['position', 'color']) expect(a.getAttribute(attr).array).toEqual(b.getAttribute(attr).array);
   });
 
-  it('cuts obliquely through a rotated block, including trims, ribs and intermediate floors at every LOD', () => {
+  it('cuts obliquely through a rotated block, including trims, ribs and the core at every LOD', () => {
     const m = { ...map, cuts: [cut] };
     expect(parseMap(JSON.stringify(m))).toEqual(m);
     expect(parseMap(JSON.stringify({ ...map, cuts: [{ ...cut, offset: [1] }] }))).toBeUndefined();
@@ -88,6 +118,53 @@ describe('sci-fi brutalist blocks', () => {
       }
       expect(interior).toBe(0);
       expect(section).toBeGreaterThan(0);
+    }
+  });
+
+  it('seals the entire back and sides of a partial cut in solid concrete', () => {
+    const k = kind(map);
+    k.size = [40, 164, 48];
+    k.blocks = [{ x: 0, z: 0, w: 40, d: 48, y0: 0, y1: 164, corner: 2, face: 'plates' }];
+    k.cuts = [{ x0: -8, x1: 8, y0: 48, y1: 92, z0: -4, z1: 30 }];
+    for (const lod of [0, 1, 2]) {
+      const g = kindGeometry(k, lod).building;
+      g.setDrawRange(0, g.userData.structureVertices);
+      const mesh = new Mesh(g, new MeshBasicMaterial());
+      for (let y = 49.3; y < 92; y += 1.7) {
+        for (const x of [-7.8, -5, -1, 0.1, 4.5, 7.8]) {
+          const back = new Raycaster(new Vector3(x, y, 0), new Vector3(0, 0, -1));
+          const hit = back.intersectObject(mesh)[0];
+          expect(hit?.distance).toBeGreaterThanOrEqual(3.99999);
+          expect(hit.distance).toBeLessThan(4.52);
+        }
+        for (const side of [-1, 1]) {
+          const wall = new Raycaster(new Vector3(0, y, 3), new Vector3(side, 0, 0));
+          expect(wall.intersectObject(mesh)[0]?.distance).toBeLessThan(8.52);
+        }
+      }
+    }
+  });
+
+  it('closes cut surfaces and rubble at every LOD within the section budget', () => {
+    // This concave shape has an outside edge collinear with an internal
+    // diagonal, plus an extra point on the straight run.
+    const notch: RuinPrism = { poly: [[-5, -30], [0, -30], [5, -30], [5, 30], [-5, 30], [0, 0]], y0: 26, y1: 70 };
+    for (const cuts of [[notch], [cut, notch], [cut, cut], [notch, { ...notch, y0: 70, y1: 104 }]]) {
+      const k = kind({ ...map, cuts });
+      for (const lod of [0, 1, 2]) {
+        const g = kindGeometry(k, lod).building;
+        const { structureVertices, solidVertices } = g.userData, count = g.getAttribute('position').count;
+        checkClosed(g, 0, structureVertices);
+        checkClosed(g, structureVertices, solidVertices);
+        checkClosed(g, solidVertices, count);
+        const clean = kindGeometry(k, lod, false).building.getAttribute('position').count;
+        expect((count - clean) / 3).toBeLessThanOrEqual([3400, 480, 12][lod]);
+        expect(g.groups.length).toBe(0);
+        const [w, h, d] = k.size;
+        const { min, max } = g.boundingBox!;
+        expect(min.x >= -w / 2 && min.y >= 0 && min.z >= -d / 2).toBe(true);
+        expect(max.x <= w / 2 && max.y <= h && max.z <= d / 2).toBe(true);
+      }
     }
   });
 

@@ -3,7 +3,7 @@
  * Only these large masses contribute landing sites. The smaller parts that
  * dress them are generated at mesh time by blockDetail.ts. */
 export interface Foot { x: number; z: number; w: number; d: number }
-type Face = 'plinth' | 'fins' | 'plates' | 'riser' | 'drum' | 'stilts' | 'bridge' | 'head' | 'plant' | 'slope' | 'mantle';
+type Face = 'plinth' | 'fins' | 'plates' | 'riser' | 'drum' | 'stilts' | 'bridge' | 'head' | 'plant' | 'slope' | 'mantle' | 'spine';
 export interface KitBlock extends Foot {
   face: Face;
   y0: number;
@@ -95,7 +95,7 @@ export function designKit(seed: number, w: number, d: number, h: number, style: 
     mass('stilts', part(full, 0.88, 0.86), base, y);
     cap(full, y, h, wall);
   } else if (family === 1) {
-    // Two separate pylons and a passage through the air between them.
+    // Two pylons tied together by a solid recessed shear wall.
     const gap = range(0.12, 0.23), left = range(0.39, 0.51), right = 1 - gap - left;
     const a = part(full, left, 0.96, hand), b = part(full, right, range(0.7, 1), -hand, 0.62);
     const y = base + (h - base) * range(0.67, 0.9);
@@ -104,6 +104,7 @@ export function designKit(seed: number, w: number, d: number, h: number, style: 
     plant(b, y);
     const tie = base + (y - base) * range(0.5, 0.78);
     mass('bridge', { x: hand * w * (0.5 - left - gap / 2), z: 0, w: w * (gap + 0.22), d: d * 0.43 }, tie, tie + Math.min(short * 0.3, (y - tie) * 0.75), 0);
+    mass('spine', { x: hand * w * (0.5 - left - gap / 2), z: 0, w: w * (gap + 0.34), d: d * 0.39 }, base, y - 0.18, 0);
   } else if (family === 2) {
     // Deep open service levels separate offset armoured superblocks.
     const n = h > short * 5 ? 3 : 2;
@@ -122,6 +123,7 @@ export function designKit(seed: number, w: number, d: number, h: number, style: 
     mass('mantle', tall, h - step, h);
     mass('drum', side, base, y, 0.28);
     plant(side, y);
+    mass('spine', part(full, 0.38, 0.52), base, y - 0.18, 0);
   } else if (family === 4) {
     // A solid keel with two unequal shoulders, one held up on pilotis.
     const width = range(0.46, 0.6), a = range(0.18, 0.26), b = 1 - width - a;
@@ -134,6 +136,8 @@ export function designKit(seed: number, w: number, d: number, h: number, style: 
       if (lift > base) mass('stilts', part(f, 0.9, 0.86), base, lift);
       mass('plates', f, lift, y);
       if (side < 0) plant(f, y);
+      const seam = spine.x + side * hand * spine.w / 2;
+      mass('spine', { x: seam, z: 0, w: Math.min(f.w, spine.w * 0.68), d: d * 0.4 }, base, y - 0.18, 0);
     }
   } else {
     // A heavy transfer slab at the setback, a stepped upper citadel.

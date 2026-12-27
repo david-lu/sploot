@@ -6,7 +6,8 @@
  */
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { kindGeometry, loadKitTextures } from '../src/ruinMeshes';
+import { kindGeometry } from '../src/ruinMeshes';
+import { plasterTexture } from '../src/plaster';
 import { OUTPOST_MODELS, outpostMesh } from '../src/outpostMesh';
 import type { PropKind } from '../src/outpost';
 import { buildMap, districtMap, parseMap, sampleMap, type RuinMap } from '../src/ruinMap';
@@ -536,16 +537,16 @@ renderer.setAnimationLoop(() => {
 });
 
 async function start() {
-  const base = import.meta.env.BASE_URL;
-  const textures = await loadKitTextures(`${base}city/kit/`);
-  // The pack's concrete is dark and olive: the game paints and grades it. Here it's made grey (its colour taken
-  // out, only its light and dark kept) and lifted to a pale weathered concrete.
-  const grey = new THREE.MeshStandardMaterial({ vertexColors: true, map: textures.walls, color: new THREE.Color(0xd9d3cc), roughness: 0.95, metalness: 0 });
+  // The game's tiled plaster holds value, warmth, wear and bristle
+  // marks together. One filtered sample covers the whole preview.
+  const plaster = plasterTexture();
+  const grey = new THREE.MeshStandardMaterial({ vertexColors: true, map: plaster, color: new THREE.Color(0xd9d3cc), roughness: 0.95, metalness: 0 });
   grey.onBeforeCompile = (shader) => {
     shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', `
-      vec4 texel = texture2D(map, vMapUv);
-      float lum = dot(texel.rgb, vec3(0.299, 0.587, 0.114));
-      diffuseColor.rgb *= mix(vec3(0.55), vec3(1.25), smoothstep(0.02, 0.32, lum));`);
+      vec4 coat = texture2D(map, vMapUv) - 0.5;
+      float dry = smoothstep(0.16, 0.33, coat.b + 0.32 * coat.a);
+      diffuseColor.rgb *= 0.85 + 0.19 * coat.r + 0.16 * coat.a + 0.055 * dry
+        + vec3(0.115, -0.025, -0.14) * coat.g;`);
   };
   concrete = grey;
   showOptions();

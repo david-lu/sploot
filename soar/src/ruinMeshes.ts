@@ -15,6 +15,7 @@ import {
   JOINT, JUTTING, COLONNADE, COLONNADED, HAT, BEVEL, BEVELLED, inset, inwards, bodyOutline, LAUNCH, launchHead, PRONGS, RING, MITRE, HORNS, FLARE, mitreInset, hornsOf, SAUCER, SLAB, SLOT, SPAN, SPIRE, STEPS, TAPER, WEDGE, BUTTRESS, spanSolids, cutPoly, inCut3, clip3, bayCell, bayTop, bodySolids, cutBy, headSize, jengaSlab, octagon,
   outline, podsOf, saucerRadius, wingOf, type Cut as Chunk, type KindSpec, type Plane, type Rect,
 } from './ruins';
+import { cutPour, cutterFaces } from './blockCuts';
 import { detailBlock } from './blockDetail';
 import { RuinDebris } from './ruinDebris';
 
@@ -25,6 +26,7 @@ const TILE = 7;
 
 /** Triangles with normals and UVs, every face its own corners (flat shading, hard creases). */
 class Geo {
+  constructor(private readonly minArea = 1e-6) {}
   readonly p: number[] = [];
   readonly n: number[] = [];
   readonly uv: number[] = [];
@@ -43,14 +45,14 @@ class Geo {
       nz += (a[0] - b[0]) * (a[1] + b[1]);
     }
     const len = Math.hypot(nx, ny, nz);
-    if (len < 1e-6) return;
+    if (len < this.minArea) return;
     nx /= len; ny /= len; nz /= len;
     if (out && nx * out[0] + ny * out[1] + nz * out[2] < 0) { pts = [...pts].reverse(); nx = -nx; ny = -ny; nz = -nz; }
     const level = Math.abs(ny) > 0.7;
     const tl = Math.hypot(nz, nx) || 1, tx = nz / tl, tz = -nx / tl;
     const uvOf = (q: V3): P2 => (level ? [q[0] / TILE, q[2] / TILE] : [(q[0] * tx + q[2] * tz) / TILE, q[1] / TILE]);
     for (let i = 1; i < pts.length - 1; i++) {
-      if (pts.length > 3 && Math.abs(dot(cross(sub(pts[i], pts[0]), sub(pts[i + 1], pts[0])), [nx, ny, nz])) < 1e-7) continue;
+      if (pts.length > 3 && Math.abs(dot(cross(sub(pts[i], pts[0]), sub(pts[i + 1], pts[0])), [nx, ny, nz])) < this.minArea * 0.1) continue;
       for (const q of [pts[0], pts[i], pts[i + 1]]) {
         this.p.push(q[0], q[1], q[2]);
         this.n.push(nx, ny, nz);
@@ -1718,18 +1720,31 @@ function ring(g: Geo, steel: Geo, k: KindSpec, lod: number) {
 /** Clip the structural parts and the architectural relief together. All
  * pieces use the same coordinate system and cutters, at every detail level. */
 function blockGeometry(k: KindSpec, lod: number, debris: boolean) {
-  const g = new Geo(), colors: number[] = [], cuts = k.cuts ?? [];
+  // A grazing slice can leave a sub-millimetre cap that still closes
+  // three visible faces. Preserve it after stitching the boundary.
+  const g = new Geo(1e-10), colors: number[] = [], cuts = k.cuts ?? [];
   const fracture: V3 = [0.49, 0.465, 0.43];
   const paint = (tint: V3) => {
     while (colors.length < g.p.length) colors.push(...tint);
   };
-  const floorTint: V3 = [0.33, 0.35, 0.35];
-  const damage = debris && cuts.length ? new RuinDebris(k, lod,
-    (pts, n, tint) => { g.face(pts, n); paint(tint); },
+  const cutters = cuts.map(c => ({ cut: c, faces: cutterFaces(planesOf(c)) }));
+  // A wash across the existing vertices. The same paint map covers both
+  // the architecture and the rubble, so neither needs an extra draw.
+  const brush = (pts: V3[], n: V3, tint: V3, wash?: (x: number, y: number, z: number) => V3) => {
+    g.face(pts, n);
+    while (colors.length < g.p.length) {
+      const i = colors.length, j = i / 3 * 2;
+      colors.push(...(wash ? wash(g.p[i], g.p[i + 1], g.p[i + 2]) : tint));
+      const u = g.uv[j], v = g.uv[j + 1];
+      g.uv[j] = u * 0.58 - v * 0.34;
+      g.uv[j + 1] = u * 0.65 + v * 1.12;
+    }
+  };
+  const damage = debris && cuts.length ? new RuinDebris(k, lod, brush,
     (a, b, width, depth, tint) => { g.beam(a, b, width, depth); paint(tint); }, planesOf) : undefined;
-  const pour = (lower: P2[], y0: number, y1: number, tint: V3, upper = lower, shell = false, slab = false) => {
+  const pour = (lower: P2[], y0: number, y1: number, tint: V3, upper = lower) => {
     if (y1 - y0 < 1e-5) return;
-    const active = cuts.filter(c => c.y0 < y1 && c.y1 > y0 &&
+    const active = cutters.filter(({ cut: c }) => c.y0 < y1 && c.y1 > y0 &&
       ![0, 1].some(axis => {
         const l = axis ? c.z0 : c.x0, h = axis ? c.z1 : c.x1;
         return (lower.every(p => p[axis] <= l) && upper.every(p => p[axis] <= l))
@@ -1744,63 +1759,12 @@ function blockGeometry(k: KindSpec, lod: number, debris: boolean) {
       paint(tint);
       return;
     }
-    if (shell) {
-      // Only open cores need interiors. At a breach the skin has a real
-      // return, and the slabs run back to the inner wall. Put a slab exactly
-      // under an authored cut even if it falls between two storeys.
-      const [x, z] = centroid(lower);
-      const inner: P2[] = lower.map(([u, v]) => [x + (u - x) * 0.94, z + (v - z) * 0.94]);
-      lower.forEach((a, i) => {
-        const j = (i + 1) % lower.length;
-        pour([a, lower[j], inner[j], inner[i]], y0, y1, tint);
-      });
-      const levels = new Set([y1, Math.min(y1, y0 + 0.45)]);
-      for (const c of active) {
-        if (c.y0 > y0) levels.add(c.y0);
-        if (c.y1 < y1) levels.add(Math.min(y1, c.y1 + 0.54));
-      }
-      for (let y = y0 + FLOOR; y < y1; y += FLOOR) {
-        if (active.some(c => y > c.y0 - FLOOR && y < c.y1 + FLOOR)
-          && ![...levels].some(v => Math.abs(v - y) < 1)) levels.add(y);
-      }
-      for (const y of levels) pour(inner, Math.max(y0, y - 0.54), y, floorTint, inner, false, true);
-      // Recessed structural posts become visible between surviving floors.
-      if (damage && lod < 2) {
-        const xx = inner.map(p => p[0]), zz = inner.map(p => p[1]);
-        const w = Math.max(...xx) - Math.min(...xx), d = Math.max(...zz) - Math.min(...zz);
-        const half = Math.min(0.54, w * 0.04, d * 0.04);
-        const nx = Math.min(4, Math.floor(w / 7)), nz = Math.min(4, Math.floor(d / 7));
-        for (let i = 0; i < nx; i++) for (let j = 0; j < nz; j++) {
-          const u = x + w * ((i + 0.5) / nx - 0.5), v = z + d * ((j + 0.5) / nz - 0.5);
-          const post = rectPoly({ x0: u - half, z0: v - half, x1: u + half, z1: v + half });
-          if (post.every(([px, pz]) => inside(inner, px, pz))) pour(post, y0, y1, [0.25, 0.25, 0.23]);
-        }
-      }
-      return;
-    }
     const solid = frustumOf(lower, y0, upper, y1);
-    const original = new Set(solid.map(f => f.n));
-    for (const f of solid) f.shown = true;
-    let pieces = [solid];
-    for (const cut of active) {
-      let planes = planesOf(cut);
-      if (damage && slab && y0 > cut.y0 + 0.1 && y1 < cut.y1 - 0.1) {
-        // Individual floors break back different distances. Leave the
-        // bottom slab intact so the landing stays at the authored level.
-        const r = rng(k.seed ^ Math.round(y1 * 3791)), loss = 0.12 + r() ** 2 * 3.8;
-        planes = planes.map(p => Math.abs(p.n[1]) > 0.95 || p.internal ? p : { n: p.n, d: p.d + loss * (0.46 + r() * 0.64) });
-      }
-      pieces = pieces.flatMap(s => minusCutter(s, planes));
-    }
-    for (const part of pieces) for (const f of part) if (f.shown) {
-      const cutFace = !original.has(f.n);
-      if (damage && cutFace) damage.fracture(f.pts, f.n, slab, fracture);
-      else {
-        if (damage && f.n[1] > 0.9999) damage.floor(f.pts);
-        if (damage && !slab && tint[0] >= 0.55) damage.panel(f.pts, f.n);
-        g.face(f.pts, f.n);
-        paint(cutFace ? fracture : tint);
-      }
+    for (const { pts, n, broken } of cutPour(solid, active.map(c => c.faces))) {
+      if (damage && n[1] > 0.999999) damage.floor(pts);
+      if (broken && damage && damage.fracture(pts, n, fracture, solid)) continue;
+      g.face(pts, n);
+      paint(broken ? fracture : tint);
     }
   };
   k.blocks!.forEach((b, i) => detailBlock(b, k.seed + i * 7919, k.seed >>> 8, lod, pour));

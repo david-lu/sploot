@@ -4,7 +4,7 @@ type Point = [number, number];
 type Tint = [number, number, number];
 /** Every part, from a service rail to an entire concrete pier, is a convex
  * solid. Lower and upper rings have corresponding vertices and planar sides. */
-export type Pour = (lower: Point[], y0: number, y1: number, tint: Tint, upper?: Point[], shell?: boolean) => void;
+export type Pour = (lower: Point[], y0: number, y1: number, tint: Tint, upper?: Point[]) => void;
 
 const bone: Tint = [1, 0.96, 0.87], chalk: Tint = [1.14, 1.12, 1.07], ash: Tint = [0.64, 0.67, 0.66];
 const steel: Tint = [0.22, 0.27, 0.30], well: Tint = [0.055, 0.08, 0.102], iron: Tint = [0.108, 0.143, 0.164];
@@ -13,6 +13,7 @@ const enamel: Tint[] = [[0.96, 0.205, 0.052], [0.91, 0.45, 0.095], [0.15, 0.46, 
 /** Full plate on top, recessed body below. Set the depth from the shorter
  * dimension so narrow annexes and shallow bridges still have a solid core. */
 function setback(b: KitBlock) {
+  if (b.face === 'spine') return 0;
   const width = Math.min(b.w, b.d);
   return Math.min((b.y1 - b.y0) * 0.36, width * (b.face === 'stilts' ? 0.24 : b.face === 'plinth' ? 0.06 : 0.105));
 }
@@ -28,6 +29,10 @@ export function detailBlock(b: KitBlock, seed: number, accent: number, lod: numb
   const plate = (a: number, end: number, t: number, tint: Tint) => pour(coreOf(b, t), a, end, tint);
   const ribs = face === 'fins', head = face === 'head', drum = face === 'drum', base = face === 'plinth';
   const cast = r() < 0.52 ? bone : r() < 0.48 ? ash : chalk;
+  if (face === 'spine') {
+    pour(core, y0, y1, steel);
+    return;
+  }
   if (b.pad) {
     // A sheared, flat-topped wedge, with a pair of cast rails flanking a
     // recessed sloping face. Both rings have exactly parallel edges.
@@ -93,7 +98,7 @@ export function detailBlock(b: KitBlock, seed: number, accent: number, lod: numb
   const low = y0 + sill, high = y1 - lid, height = high - low;
   // The spine is visible in reveals, between the vertical piers and in the
   // shadow line immediately under the roof. Keep these recesses at all LODs.
-  pour(core, y0, high, well, undefined, true);
+  pour(core, y0, high, well);
   pour(edge, high, y1, head ? chalk : ash);
   if (head || drum || base) {
     plate(y0, low, 0.18, steel);
