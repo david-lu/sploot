@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { KEEP, SPIRE, galleryCast, galleryWorld, hub, stations } from '../src/gallery';
+import { BODY, HUB, POSTS, galleryWorld, hub, spiderSpots } from '../src/gallery';
 import { Gunners, type Target } from '../src/npcs';
 import {
   BOXES, CANNON, CROSS, FEET, HIPS, LEAD, LEG_REACH, LEGS, MUZZLE_AHEAD, PARTS, PART_HP, RIDE, SPIDER_GIRTH, STAB, TRIPODS, TURN_IN,
-  Spiders, blockProbe, gunOf, inWorld, partCentre, type PartName, type Spider, TURN_OVER, WALK,
+  Spiders, gunOf, inWorld, partCentre, type PartName, type Spider, TURN_OVER, WALK,
 } from '../src/spider';
 import type { Block, Vec3, World } from '../src/world';
 import { DT, empty } from './helpers';
@@ -573,39 +573,37 @@ describe('the spider tank as an enemy', () => {
 });
 
 describe('the spider tank in the rogues’ gallery', () => {
-  const at = stations(), base = galleryWorld(at), cast = galleryCast(at), middle = hub();
-  const world: World = { ...base, bottom: undefined, blocks: [...base.blocks, SPIRE, KEEP] };
+  const base = galleryWorld(), middle = hub(), [first] = spiderSpots();
+  const world: World = { ...base, bottom: undefined, blocks: [...base.blocks, BODY] };
 
-  it('clings to the wall of its own tower, out of reach of the platforms and out of sight of where she starts', () => {
-    expect(cast.spiders).toHaveLength(1);
-    const g = new Gunners(world, 0, 23, 60, cast.posts), spiders = new Spiders(g, cast.spiders), s = spiders.spiders[0];
+  it('is set on the front wall of the enemies’ platform, and is out of sight of the middle of hers wherever it goes', () => {
+    const g = new Gunners(world, 0, 23, 60, POSTS), spiders = new Spiders(g, [first]), s = spiders.spiders[0];
     const start: Target = { pos: [0, middle.max[1] + 1.6, 0], vel: [0, 0, 0], mode: 'ground' };
     spiders.step(start, DT);
     expect(s.placed).toBe(true);
-    // On a wall, head up, under the level of its roof.
-    expect(s.up[1]).toBe(0); expect(s.fwd[1]).toBe(1);
-    expect(s.centre[1]).toBeLessThan(SPIRE.max[1] - 3);
-    expect(Math.abs(outside(s.centre, [SPIRE, KEEP]) - RIDE)).toBeLessThan(1e-6);
-    // Further from every platform than a soldier can jump.
-    for (const st of at) expect(outside([SPIRE.min[0], st.roof.max[1], SPIRE.min[2]], [st.roof])).toBeGreaterThan(6);
-    // Wherever its rounds take it (over the roof and up the block on it included), she's hidden from it while she
-    // stays in the middle of the middle platform.
-    let top = false, high = -Infinity;
+    // On the wall facing her, head up, under the deck's top.
+    expect(s.up).toEqual([0, 0, -1]); expect(s.fwd[1]).toBe(1);
+    expect(s.centre[1]).toBeLessThan(BODY.max[1] - 3);
+    expect(Math.abs(outside(s.centre, [BODY]) - RIDE)).toBeLessThan(1e-6);
+    // Wherever its rounds take it (over the edge onto the deck included), she's hidden from it while she stays in
+    // the middle of her platform.
+    let top = false;
     for (let k = 0; k < 300 * 120; k++) {
       spiders.step(start, DT);
-      top ||= s.up[1] > 0.99; high = Math.max(high, s.centre[1]);
+      top ||= s.up[1] > 0.99;
       expect(s.sees).toBe(false);
-      expect(Math.abs(outside(s.centre, [SPIRE, KEEP]) - RIDE)).toBeLessThan(0.6);
+      expect(Math.abs(outside(s.centre, [BODY]) - RIDE)).toBeLessThan(0.6);
     }
     expect(s.hostile).toBe(false);
     expect(top).toBe(true);
     expect(s.crossed).toBeGreaterThan(0);
-    // From the corner of the middle platform nearest it she looks down on the whole of its roof, and it sees her.
-    const corner: Target = { pos: [6.5, middle.max[1] + 1.6, 6.5], vel: [0, 0, 0], mode: 'ground' };
-    for (const [x, z] of [[26, 26], [34, 26], [26, 34], [29, 29]]) {
-      spiders.stand(s, [x, SPIRE.max[1], z], [0, 1, 0], [-1, 0, -1]);
+    // From the front edge of hers she looks down on the deck, and it sees her anywhere on it.
+    const edge: Target = { pos: [0, middle.max[1] + 1.6, HUB / 2 - 0.5], vel: [0, 0, 0], mode: 'ground' };
+    const [cx, , cz] = [(BODY.min[0] + BODY.max[0]) / 2, 0, (BODY.min[2] + BODY.max[2]) / 2];
+    for (const [x, z] of [[cx, cz], [cx - 14, cz + 14], [cx + 14, cz - 14], [cx, BODY.max[2] - 4]]) {
+      spiders.stand(s, [x, BODY.max[1], z], [0, 1, 0], [0, 0, -1]);
       s.hostile = false; s.detection = 0; s.lastSeen = null;
-      for (let k = 0; k < 4 * 120 && !s.hostile; k++) spiders.step(corner, DT);
+      for (let k = 0; k < 4 * 120 && !s.hostile; k++) spiders.step(edge, DT);
       expect(s.hostile).toBe(true);
     }
     // And is back on its wall the moment she starts over.
@@ -613,16 +611,5 @@ describe('the spider tank in the rogues’ gallery', () => {
     spiders.step(start, DT);
     expect(s.placed).toBe(true);
     expect(s.up).toEqual([0, 0, -1]);
-    expect(high).toBeGreaterThan(SPIRE.max[1]);
-  });
-
-  it('has a block on its roof to turn up onto, flush with the tower’s own walls', () => {
-    expect(KEEP.min[1]).toBe(SPIRE.max[1]);
-    expect(KEEP.max[0]).toBe(SPIRE.max[0]); expect(KEEP.max[2]).toBe(SPIRE.max[2]);
-    // High enough for the whole turn, and a top broad enough to stand on.
-    expect(KEEP.max[1] - KEEP.min[1]).toBeGreaterThan(RIDE + TURN_IN + LEAD);
-    expect(KEEP.max[0] - KEEP.min[0]).toBeGreaterThan(2 * FEET[2][0]);
-    const probe = blockProbe(world), hit = probe([34, SPIRE.max[1] + 20, 34], [0, -1, 0], 40);
-    expect(hit!.point[1]).toBe(KEEP.max[1]);
   });
 });

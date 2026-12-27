@@ -577,7 +577,7 @@ export class Gunners {
 
   /**
    * One crew to a rooftop, away from the tower she starts on and the platforms she lands on. Or, given `posts`,
-   * exactly the crews asked for on exactly those roofs (the rogues' gallery lays its stations out this way).
+   * exactly the crews asked for on exactly those roofs (the rogues' gallery posts its platform this way).
    */
   /** Whether the crews make camp on their roofs (rooftops.ts). Not where they've been posted by name. */
   readonly camps: boolean;

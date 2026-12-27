@@ -73,18 +73,18 @@ import { EDGE_LAYER, SEE_THROUGH_LAYER, Picture, createRenderer } from './takram
 import { ActionSounds } from './actionSounds';
 import { AMBIENT_SOUNDS, Sound, validAmbientSound } from './sound';
 import { makeWorld, type Block, type Vec3 } from './world';
-import { galleryCast, galleryWorld, hub, mechSpots, slabMesh, slabs, spiderSpots, stations, ROOM, SPAWNS, SPIDER, START, type Slab, type Spawn } from './gallery';
+import { DECK, POSTS, galleryWorld, hub, mechSpots, slabMesh, slabs, spiderSpots, ROOM, SPAWNS, START, type Slab, type Spawn } from './gallery';
 
 const query = new URLSearchParams(location.search);
 // Settings → Debug mode switches it too (setDebug), keeping the URL in step.
 let debug = debugEnabled(query);
 document.documentElement.classList.toggle('debug', debug);
-// (The rogues' gallery: the same game on a platform with a different kind of enemy on each side. See gallery.ts.)
-const gallery = query.has('gallery') ? stations() : null, cast = gallery && galleryCast(gallery);
+// (The rogues' gallery: the same game on a platform with one below it in front to put enemies on. See gallery.ts.)
+const gallery = query.has('gallery');
 // (The city's generated ruins (ruins.ts); ?ruins=0 for the mesas fitted with the baked pack of buildings, as before,
 // and ?ruins=lineup for every family of the kit in a row by the launch tower.)
 const ruins = query.get('ruins') === 'lineup' ? 'lineup' as const : query.get('ruins') !== '0';
-const world = gallery ? galleryWorld(gallery, ruins) : makeWorld(7, { ruins });
+const world = gallery ? galleryWorld(ruins) : makeWorld(7, { ruins });
 let skyReady: ReturnType<typeof initialClouds> | undefined = initialClouds(world.clouds);
 // Fetch the large models while the worker builds the volume and the GPU starts.
 // These match the URLs and CORS mode used by the model loaders in prepare().
@@ -378,7 +378,7 @@ function setUpCity() {
   world.spawn = gallery ? gallerySpawn() : towerSpawn();
   flyer.toTower();
   cam.yaw = world.spawn.yaw;
-  // (In the gallery she looks down a little from the start, over the platform's edge at the mech below it.)
+  // (In the gallery she looks down a little from the start, over her platform's edge at the one below it.)
   if (gallery) cam.pitch = 0.6;
   placeLinked();
   showNoclip();
@@ -441,7 +441,7 @@ function gallerySpawn(): typeof world.spawn {
   return { pos: clearSpot(middle, floorOn(middle), START.pos) ?? START.pos, yaw: START.yaw };
 }
 
-const gunners = cast ? new Gunners(world, 0, 23, 60, cast.posts) : new Gunners(world);
+const gunners = gallery ? new Gunners(world, 0, 23, 60, POSTS) : new Gunners(world);
 flyer.opponents = gunners;
 let roofProps: RoofProps;
 const gunnersView = new GunnersView(gunners, gallery ? ROOM.soldiers : 0);
@@ -455,18 +455,18 @@ for (const light of [sun, sunNear, skyLight]) light.layers.enable(EDGE_LAYER);
 const gunnerBodies = new GunnerBodies();
 scene.add(gunnerBodies.group);
 // The walkers that guard the broadest roofs alongside their crews.
-const mechs = new Mechs(gunners, undefined, undefined, cast?.mechs), mechsView = new MechsView(mechs);
+const mechs = new Mechs(gunners, undefined, undefined, gallery ? [] : undefined), mechsView = new MechsView(mechs);
 const mechHealth = new MechHealth(document.getElementById('app')!, world);
 scene.add(mechsView.group);
 // (Spider tanks: on the walls of roofs the mechs aren't on.)
-const spiders = new Spiders(gunners, cast?.spiders, undefined, new Set(mechs.mechs.map(m => m.block))), spidersView = new SpidersView(spiders);
+const spiders = new Spiders(gunners, gallery ? [] : undefined, undefined, new Set(mechs.mechs.map(m => m.block))), spidersView = new SpidersView(spiders);
 const spiderHealth = new SpiderHealth(document.getElementById('app')!, world);
 scene.add(spidersView.group);
-// The gallery: plain decks on columns, with their ramps and cover (see gallery.ts).
-const decks: Slab[] = gallery ? slabs(gallery) : [];
+// The gallery: plain decks on columns, with the ramp and cover (see gallery.ts).
+const decks: Slab[] = gallery ? slabs() : [];
 if (decks.length) {
   const paint = (hex: number) => charcoalMaterial(new THREE.MeshLambertMaterial({ color: new THREE.Color(hex) }), 'prop');
-  const paints = { deck: paint(0x9a958c), hub: paint(0x8fa39d), column: paint(0x6d6a66), cover: paint(0xb86a3c), ramp: paint(0xc9a35a), post: paint(0xd9a02c), spire: paint(0x8c8f96), keep: paint(0xa6875f) };
+  const paints = { deck: paint(0x9a958c), hub: paint(0x8fa39d), column: paint(0x6d6a66), body: paint(0x7d7a74), cover: paint(0xb86a3c), ramp: paint(0xc9a35a), post: paint(0xd9a02c) };
   for (const d of decks) {
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(...d.size), paints[d.part]);
     mesh.position.fromArray(d.centre); mesh.rotation.set(d.pitch ?? 0, d.yaw, 0, 'YXZ');
@@ -866,7 +866,7 @@ function respawnAtCheckpoint() {
   hud.reset();
   hudClock = 1;
 }
-// --- The gallery: which enemy is on which side of her as she starts, along the top. ---
+// --- The gallery: putting enemies on its platform, and taking them away. ---
 /** The place among `spots` that nothing of `taken` is standing on or near. */
 function freeSpot<S extends { pos?: Vec3 }>(spots: readonly S[], taken: readonly Vec3[]): S | undefined {
   return spots.find(s => taken.every(t => Math.hypot(t[0] - s.pos![0], t[1] - s.pos![1], t[2] - s.pos![2]) > SPAWN_CLEAR));
@@ -877,22 +877,22 @@ const SPAWN_CLEAR = 5.5;
 function spawnable(what: Spawn): (() => void) | null {
   if (!gallery) return null;
   if (what.mech) {
-    const at = gallery.find(s => s.mech), spot = at && mechs.mechs.length < ROOM.mechs && freeSpot(mechSpots(at), mechs.mechs.map(m => m.pos));
+    // (Clear of the soldiers too: they're on the same deck.)
+    const spot = mechs.mechs.length < ROOM.mechs && freeSpot(mechSpots(), [...mechs.mechs.map(m => m.pos), ...gunners.gunners.map(g => g.pos)]);
     return spot ? () => mechs.add(spot) : null;
   }
   if (what.spider) {
     const spot = spiders.spiders.length < ROOM.spiders && freeSpot(spiderSpots(), spiders.spiders.map(s => s.centre));
     return spot ? () => spiders.add(spot) : null;
   }
-  const at = gallery.find(s => s.name === what.station);
-  return at && what.kind && gunners.gunners.length < ROOM.soldiers && gunners.room(at.roof) ? () => gunners.post(at.roof, what.kind!, what.jetpack) : null;
+  return what.kind && gunners.gunners.length < ROOM.soldiers && gunners.room(DECK) ? () => gunners.post(DECK, what.kind!, what.jetpack) : null;
 }
-/** One more of a kind, on its own platform. */
+/** One more of a kind, on the platform. */
 function spawnEnemy(what: Spawn) {
   spawnable(what)?.();
   showSpawnRoom();
 }
-/** Every enemy gone, with whatever they had in the air: the platforms are left as they were. */
+/** Every enemy gone, with whatever they had in the air: the platform is left as it was. */
 function clearEnemies() {
   gunners.clear();
   mechs.clear();
@@ -904,22 +904,20 @@ function clearEnemies() {
   showSpawnRoom();
 }
 const spawnButtons = new Map<Spawn, HTMLButtonElement>();
-/** Gray the buttons there's no room to act on (a machine's spots all stood on, a platform full of soldiers, or as many of them as can be drawn). */
+/** Gray the buttons there's no room to act on (a machine's spots all stood on, the deck full of soldiers, or as many of them as can be drawn). */
 function showSpawnRoom() {
   for (const [what, button] of spawnButtons) {
     const full = !spawnable(what);
     button.classList.toggle('inactive', full);
     button.setAttribute('aria-disabled', String(full));
-    button.title = full ? `No room for another ${what.name.toLowerCase()}: clear some first` : `Put one more ${what.name.toLowerCase()} on its platform`;
+    button.title = full ? `No room for another ${what.name.toLowerCase()}: clear some first` : `Put one more ${what.name.toLowerCase()} on the platform`;
   }
 }
-// --- The gallery: which enemy is on which side of her as she starts, along the top, and under that a button for
-// one more of each kind and one to take them all away. The number keys press them. ---
+// --- The gallery: along the top, a button for one more of each kind of enemy and one to take them all away, and
+// the way back to the city. The number keys press them. ---
 if (gallery) {
   document.title = 'Rogues’ gallery · Soar';
   document.getElementById('gallery')!.hidden = false;
-  document.getElementById('stations')!.append(...[...gallery, SPIDER].map(s => el('span', {}, el('small', {}, s.side), s.name)),
-    el('a', { href: import.meta.env.BASE_URL, title: 'Back to the city' }, 'City'));
   // (A button that keeps the focus would be pressed again by the next Space or Enter meant for her.)
   const press = (act: () => void) => (e: Event) => { act(); (e.currentTarget as HTMLElement).blur(); };
   const row = document.getElementById('spawn')!;
@@ -929,7 +927,8 @@ if (gallery) {
     spawnButtons.set(what, button);
     row.append(button);
   });
-  row.append(el('button', { type: 'button', className: 'clear', title: 'Take every enemy away', onclick: press(clearEnemies) }, el('small', {}, '0'), 'Clear'));
+  row.append(el('button', { type: 'button', className: 'clear', title: 'Take every enemy away', onclick: press(clearEnemies) }, el('small', {}, '0'), 'Clear'),
+    el('a', { href: import.meta.env.BASE_URL, title: 'Back to the city' }, 'City'));
   showSpawnRoom();
   // (A machine walks off the spot it was set on, and then there's room there for another.)
   setInterval(showSpawnRoom, 500);
