@@ -389,7 +389,7 @@ function setUpCity() {
 // Resolve the starting roof before the physics mesh takes over from the blocks.
 const launchRoof = blockBelow(world, ...world.spawn.pos);
 const TOWER_VIEW = ruins === true && !gallery
-  ? { x: world.spawn.pos[0], z: world.spawn.pos[2], yaw: world.spawn.yaw, pitch: 0.09 }
+  ? { x: world.spawn.pos[0], z: world.spawn.pos[2], yaw: world.spawn.yaw, pitch: 0.04 }
   : { x: 17, z: 4, yaw: 1.3, pitch: 0.29 };
 
 /** The floor on top of a block, a metre grid of it, as the collision has it. */
@@ -852,7 +852,7 @@ function clearInput() {
   clearPresses();
   if (flightLook.steering) flightLook.cancel();
 }
-function faceCity() {
+function faceOutlook() {
   if (ruins !== true || gallery || flyer.checkpoint !== world.spawn) return;
   // Returning from flight skips the ordinary wingsuit-to-orbit blend.
   flightLook.reset();
@@ -865,13 +865,13 @@ function returnToStart() {
   bow.reset();
   sound.reset();
   flyer.toTower();
-  faceCity();
+  faceOutlook();
 }
 function respawnAtCheckpoint() {
   clearPresses();
   bow.reset();
   flyer.respawn();
-  faceCity();
+  faceOutlook();
   sound.reset();
   gunners.reset();
   mechs.reset();
@@ -1969,6 +1969,7 @@ const CAMERA_LEVELS = 2.5;
 /** How long (s) after she takes off the flight camera takes to come up to its full turning rate. */
 const CAMERA_SETTLES = 1.2;
 const chase = new ChaseCamera();
+let lookoutLift = 0;
 const eased = { q: new THREE.Quaternion(), hers: false, since: 0, settle: 0, roll: 0, kick: 0, kickSide: 0, follow: 20, init: false, window: 0 };
 function placeCamera(dt: number) {
   const flying = flyer.mode === 'flying' && !bow.aiming;
@@ -1987,6 +1988,13 @@ function placeCamera(dt: number) {
   // (What changes between on foot and flying is eased across, not switched: where it looks on her, and how closely it follows.)
   const mounted = flyer.mode === 'mounted';
   chase.frame(flyer, flying, cam.zoom, gentle * dt);
+  // Give the skyline more of the frame while standing at the lookout.
+  // Ease into the normal chase on departure and leave aiming untouched.
+  const [sx, sy, sz] = world.spawn.pos;
+  const atLookout = ruins === true && !gallery && flyer.mode === 'ground' && !flyer.noclip
+    && Math.hypot(at[0] - sx, at[1] - flyer.hip - sy, at[2] - sz) < 1.6;
+  const lift = atLookout ? 0.55 * Math.min(cam.zoom, 1) * (1 - flyer.crouch) : 0;
+  lookoutLift += (lift - lookoutLift) * (eased.init ? k(4) : 1);
   eased.follow += ((flying ? 12 : 20) - eased.follow) * k(3);
   // Frame the kick without changing the steering frame or the comfort camera.
   const kick = flyer.flyby ? THREE.MathUtils.smoothstep(flyer.flyby.t, -0.5, -0.14)
@@ -2068,6 +2076,7 @@ function placeCamera(dt: number) {
     look = orbitDirection();
     target = new THREE.Vector3(at[0], at[1] + fey.stepOffset + chase.lift, at[2]);
   }
+  target.y += lookoutLift * (1 - shoulder);
   // Slide the pivot over her shoulder before probing behind it. If a wall
   // pushes the eye in close, the bow stays clear of the reticle.
   if (shoulder) {

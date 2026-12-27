@@ -255,6 +255,22 @@ export function makeWorld(seed = 7, { ruins = false as boolean | 'lineup' } = {}
   const updrafts = specs.map(makeUpdraft);
   const clouds = cloudsOver(seed, size, updrafts);
   const spawn: World['spawn'] = city?.spawn ?? { pos: [0, towerH, 0], yaw: 0 };
+  if (city?.spawn) {
+    // A rising bank beyond the right shoulder and lower, wind-stretched
+    // folds below the terraces. Keep the sun and the line of flight clear.
+    const s = Math.sin(spawn.yaw), c = Math.cos(spawn.yaw);
+    const bank = (side: number, ahead: number, base: number, width: number, height: number, depth: number) => {
+      const x = ahead * s + side * c, z = ahead * c - side * s;
+      clouds.push({ shape: 'heap', seed: seed * 79 + ahead, min: [x - width / 2, base, z - depth / 2],
+        max: [x + width / 2, base + height, z + depth / 2] });
+    };
+    bank(-1440, 1850, 350, 1580, 1080, 1150);
+    bank(-760, 2070, 630, 1020, 540, 820);
+    bank(1240, 1780, 20, 1680, 595, 1000);
+    bank(146, 1310, -150, 730, 446, 520);
+    bank(380, 675, -155, 520, 430, 510);
+    bank(-450, 500, -155, 560, 445, 480);
+  }
   return { size, blocks: city?.blocks ?? blocks, clouds, updrafts, spawn, bottom: BOTTOM, ruins: city?.plan };
 }
 

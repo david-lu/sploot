@@ -36,7 +36,7 @@ export function avenues(seed: number) {
 const pier = { x: 0, z: -4.2, w: 8.4, d: 8.4, corner: 0.55 };
 
 /** Look out into the scattered towers with the capital at our back.
- * Prefer diagonals to leave space on both sides of the far city wall. */
+ * Favour the morning side of the city, with the disc off the flight line. */
 export function lookoutSite(plan: Pick<RuinPlan, 'sections' | 'buildings' | 'kinds'>) {
   const inset = Math.hypot(pier.w, pier.d) / 2 + 0.25;
   let site: { x: number; y: number; z: number; yaw: number; building: number } | undefined, best = Infinity;
@@ -47,15 +47,16 @@ export function lookoutSite(plan: Pick<RuinPlan, 'sections' | 'buildings' | 'kin
     // drop. Use the outermost supported corner of the upper two floors.
     let lip = 0;
     const [cx, , cz] = section.pos, top = plan.buildings[section.building].top;
-    const score = Math.abs(Math.hypot(cx, cz) - 3400) + 1.5 * Math.abs(top - 520)
-      + 0.4 * Math.abs(Math.abs(cx) - Math.abs(cz)) + (kind.cuts ? 600 : 0);
+    const bearing = Math.atan2(cx, cz);
+    const score = Math.abs(Math.hypot(cx, cz) - 3450) * 0.7 + 1.3 * Math.abs(top - 510)
+      + 560 * Math.abs(Math.abs(bearing - 0.77) - 0.4) + (kind.cuts ? 450 : 0);
     if (score >= best) continue;
     for (const { min, max } of section.roofs ?? []) {
       if (max[1] < top - 10 || Math.min(max[0] - min[0], max[2] - min[2]) < 2 * inset) continue;
       const x = cx < 0 ? min[0] + inset : max[0] - inset;
       const z = cz < 0 ? min[2] + inset : max[2] - inset;
       const r = Math.hypot(x, z);
-      if (r < CITY_RADIUS + WALL_CLEARANCE || r <= lip) continue;
+      if (r < 3100 || r <= lip) continue;
       lip = r;
       best = score;
       site = { x: x - pier.z * x / r, y: max[1], z: z - pier.z * z / r, yaw: Math.atan2(x, z), building: section.building };
@@ -101,7 +102,7 @@ export function addLookout(plan: RuinPlan, blocks: Block[], site: ReturnType<typ
     ['tanks', 1.34, -6.42], ['pipes', 2.38, -3.5], ['generator', -2.97, -6.32, 1],
     ['mast', -3.24, -3.41, 1], ['relay', -3.08, -1.12, 1],
     // Spares by the pump, a loose delivery by the edge, and a windbreak.
-    ['supplies', 3.03, -0.21, -1], ['supplies', -3.02, 4.52, 1.08],
+    ['supplies', 3.03, -0.21, -1], ['supplies', -3.32, 2.0, 1.05],
     ['barrier', 3.78, 5.19, -1],
   ];
   plan.roofSites = (plan.roofSites ?? []).filter(roof => roof.props.length);

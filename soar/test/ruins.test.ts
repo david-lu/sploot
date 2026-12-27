@@ -203,6 +203,17 @@ describe('ruined city layout', () => {
     expect(outer.filter(b => damaged.has(b)).length).toBeGreaterThan(outer.length * 0.45);
     expect(damaged.has(city.buildings[0])).toBe(false);
     expect(city.buildings[0].top).toBeGreaterThanOrEqual(2 * Math.max(...wards.map(b => b.top)));
+    // The first flight runs between two groups rather than crossing a
+    // rooftop. Keep the taller silhouettes off the centre of the view.
+    const { yaw, pos: [, y] } = world.spawn;
+    const view = city.buildings.map(b => ({
+      along: b.x * Math.sin(yaw) + b.z * Math.cos(yaw),
+      side: b.x * Math.cos(yaw) - b.z * Math.sin(yaw), height: b.top - y,
+    })).filter(b => b.along > 0 && b.along < 3400);
+    for (const sign of [-1, 1]) {
+      expect(view.some(b => b.along < 500 && b.height > -50 && b.side * sign > 100)).toBe(true);
+    }
+    expect(view.every(b => b.height < -70 || Math.abs(b.side) > 0.09 * b.along)).toBe(true);
     const arms = city.sections.filter(s => s.building === 0 && s.turn !== 0);
     expect(new Set(arms.map(s => s.scale[1])).size).toBe(3);
     expect(new Set(arms.map(s => s.kind)).size).toBe(1);
