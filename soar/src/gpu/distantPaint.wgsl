@@ -31,14 +31,16 @@ fn distantPaint(p: vec3f, at: vec3f, radius: vec3f, eye: vec3f, crown: bool) -> 
     gap = min(gap,roofGap(at.xy,radius.xy,eye.xy));
     gap = min(gap,roofGap(at.zy,radius.zy,eye.zy));
   }
-  let band = amount*min(.0068*span,.25*halfWidth);
-  if gap<band {
-    // Soften isolated bristles as the tower recedes.
-    let fine = textureSampleGrad(plaster,repeatLinear,uv/142.,dx/96.,dy/96.)-.5;
-    let bite = smoothstep(-.11,.18,fine.b+.45*broad.b+.19*fine.r-.18*broad.a);
-    if max(gap,0.)<band*bite { return TowerDab(1.,0.,0.); }
+  let band = amount*min(.0048*span,.17*halfWidth);
+  var coverage = 1.;
+  if gap<1.4*band && band>0. {
+    // Filter the bristles together and feather both sides of the cut.
+    let fine = textureSampleGrad(plaster,repeatLinear,uv/168.,dx/58.,dy/58.)-.5;
+    let bite = smoothstep(-.18,.23,.82*fine.b+.48*broad.b+.09*fine.r-.10*broad.a);
+    // Alpha controls both sample coverage and the premultiplied resolve.
+    coverage = sqrt(smoothstep(bite-.4,bite+.4,max(gap,0.)/band));
   }
   // Only the long, loaded strokes reach the interior of the wall.
   let stroke = amount*sign(broad.a)*smoothstep(.09,.31,abs(broad.a));
-  return TowerDab(1.+.22*stroke,.085*stroke,1.);
+  return TowerDab(1.+.22*stroke,.085*stroke,coverage);
 }

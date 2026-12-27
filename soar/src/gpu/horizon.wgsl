@@ -103,5 +103,7 @@ struct Tower {
   let light = (.32+.28*facing+.66*max(facing,0.))*wall*wall;
   let value = select(facadeValue(v.normal.xz,f.sun.xz),1.,top);
   // Positive values identify cloud banks in the composite.
-  return ridgeAt(v.ray,length(v.ray),light,min(value*dab.value-1.,0.));
+  var ridge = ridgeAt(v.ray,length(v.ray),light,min(value*dab.value-1.,0.));
+  ridge.data *= dab.coverage;
+  return ridge;
 }

@@ -282,7 +282,10 @@ export class SceneDraw {
           targets: [{ format: 'rgba16float', blend, writeMask: depthOnly ? 0 : GPUColorWrite.ALL }],
         },
         primitive: { cullMode, topology: lines ? 'line-list' : 'triangle-list' },
-        multisample: { count: pencil || single ? 1 : 4 },
+        multisample: {
+          count: pencil || single ? 1 : 4,
+          alphaToCoverageEnabled: entryPoint === 'buildingDepth' || entryPoint === 'meshColour',
+        },
         depthStencil: single ? undefined : pencil
           ? { format: 'depth32float', depthWriteEnabled: depthOnly, depthCompare: depthOnly ? 'greater' : 'equal' }
           : { format: 'depth32float', depthWriteEnabled: !transparent, depthCompare: 'greater-equal' },

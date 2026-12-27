@@ -88,7 +88,7 @@ export class Horizon {
         fragment: { module, entryPoint: name + 'Colour', targets: [{ format: 'rgba16float' }] },
         depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
         primitive: { cullMode: 'back' },
-        multisample: { count: 4 },
+        multisample: { count: 4, alphaToCoverageEnabled: name === 'tower' },
       });
     }
     const attr = (shaderLocation: number, width: 2 | 3 | 4, instance = false): GPUVertexBufferLayout => ({

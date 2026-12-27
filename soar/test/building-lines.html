@@ -1574,16 +1574,18 @@
       camera.setViewOffset(128, 512, 4, 0, 128, 512);
       const pan = sample(1);
       camera.clearViewOffset();
-      let area = 0, lost = 0, marks = 0, drift = 0;
+      let area = 0, lost = 0, feather = 0, marks = 0, drift = 0;
       for (let i = 0; i < plain.length; i += 4) {
         if (plain[i + 3] === 0) continue;
         area++;
-        if (paint[i + 3] === 0) lost++;
-        else if (Math.abs(plain[i + channel] - paint[i + channel]) > 0.015) marks++;
-        if (paint[i + 3] !== pan[i - 16 + 3] || Math.abs(paint[i + channel] - pan[i - 16 + channel]) > 0.015) drift++;
+        const cover = paint[i + 3];
+        lost += 1 - cover;
+        if (cover > 0.05 && cover < 0.95) feather++;
+        if (cover === 1 && Math.abs(plain[i + channel] - paint[i + channel]) > 0.015) marks++;
+        if (Math.abs(cover - pan[i - 16 + 3]) > 0.015 || Math.abs(paint[i + channel] - pan[i - 16 + channel]) > 0.015) drift++;
       }
-      const ok = lost > 0.03 * area && lost < 0.25 * area && marks > 0.08 * area && drift < 0.01 * area;
-      output.textContent += `${ok ? 'PASS' : 'FAIL'}  ${label} edge losses, dabs and drift  ${lost}, ${marks}, ${drift} of ${area}\n`;
+      const ok = lost > 0.01 * area && lost < 0.15 * area && feather > 0.02 * area && marks > 0.08 * area && drift < 0.01 * area;
+      output.textContent += `${ok ? 'PASS' : 'FAIL'}  ${label} edge losses, feather, dabs and drift  ${lost.toFixed(1)}, ${feather}, ${marks}, ${drift} of ${area}\n`;
       BRUSHWORK.value = brush;
       renderer.setClearAlpha(alpha);
       renderer.setRenderTarget(null);

@@ -254,6 +254,7 @@ export class City {
         // their darks gone, for a reason not yet found. Pass true here to try it.)
         const made = dissolving(new THREE.MeshLambertMaterial({
           map: s.map, alphaMap: s.alphaMap, color: this.tone.clone(), vertexColors: s.vertexColors,
+          alphaToCoverage: concrete,
           alphaTest: s.alphaMap ? s.alphaTest : cut ? 0.5 : 0, side: cut ? THREE.DoubleSide : THREE.FrontSide,
         }), shelter, m.matrixWorld, this.paint, concrete);
         if (concrete) wallSurfaces.set(made, { shelter, uv: shelter.toUV.clone().multiply(m.matrixWorld) });

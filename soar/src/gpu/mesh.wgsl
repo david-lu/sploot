@@ -439,12 +439,14 @@ fn facadeAlpha(maskValue: vec3f) -> f32 {
   return mix(maskValue.g,maskValue.b,f.wall.x);
 }
 
-@fragment fn buildingDepth(v: Surface) {
+@fragment fn buildingDepth(v: Surface) -> @location(0) vec4f {
   let dab = wallDab(v);
   var alpha = v.colour.a;
   if draw.features.w>0. { alpha *= textureSample(albedo,filtering,v.uv).a; }
   if draw.uv0.w>0. { alpha *= facadeAlpha(textureSample(mask,clampLinear,v.uv1).rgb); }
-  checkCoverage(v,alpha*dab.coverage);
+  checkCoverage(v,alpha);
+  // Colour writes are masked, but alpha still selects the depth samples.
+  return vec4f(0,0,0,dab.coverage);
 }
 
 @group(3) @binding(4) var sunGrid: texture_3d<f32>;
@@ -499,8 +501,8 @@ fn rubblePaint(v: Surface, paint: vec3f) -> vec3f {
 fn finishMesh(v: Surface, colour: vec3f, alpha: f32) -> vec4f {
   let dab = wallDab(v);
   let tint = dab.value*(1.+vec3f(.85,-.09,-1.05)*dab.warmth*f.wall.y);
-  checkCoverage(v,alpha*dab.coverage);
-  return vec4f(colour*tint,select(1.,alpha,translucent));
+  checkCoverage(v,alpha);
+  return vec4f(colour*tint,select(1.,alpha,translucent))*dab.coverage;
 }
 
 fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {

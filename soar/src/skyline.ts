@@ -236,14 +236,14 @@ const FRAG = /* glsl */ `
       sampleData = vec4(dist, light, 1.0, 1.0);
     #else
       float wall = abs(vNormal.y) > 0.5 ? 1.0 : texture(tFacades, vUv, -0.8)[vSide];
-      vec2 dab = distantPaint(vPaint, vOffset, vBox.xyz, -vRay, vBox.w > 0.0, paintConcrete ? brushwork : 0.0);
+      vec3 dab = distantPaint(vPaint, vOffset, vBox.xyz, -vRay, vBox.w > 0.0, paintConcrete ? brushwork : 0.0);
       if (wall < 0.16) discard;
       float facing = dot(vNormal, sun);
       float light = (0.32 + 0.28 * facing + 0.66 * max(facing, 0.0)) * wall * wall;
       // Keep the sunlight threshold independent of the wall's value.
       float value = abs(vNormal.y) > 0.5 ? 1.0 : facadeValue(vNormal.xz, sun.xz);
       // The composite reserves positive values in this channel for clouds.
-      sampleData = vec4(dist, light, min(value * (1.0 + dab.x) - 1.0, 0.0), 1.0);
+      sampleData = vec4(dist, light, min(value * (1.0 + dab.x) - 1.0, 0.0), 1.0) * dab.z;
     #endif
     // Submerged fragments must not erase the ridge behind them.
     if (cameraPosition.y + vRay.y * dist / length(vRay) < -65.0) discard;
@@ -255,6 +255,7 @@ export function skylineTowers({ towers, profiles, tops, paintConcrete }: Skyline
   if (!layout.length) return;
   const material = new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3, vertexShader: VERT, fragmentShader: FRAG,
+    alphaToCoverage: true,
     uniforms: {
       sun, facadeContrast: SHADOW_UNIFORMS.facadeContrast, tFacades: { value: facades(profiles) },
       paintConcrete, brushwork: BRUSHWORK, plaster: { value: plasterTexture() },
