@@ -17,6 +17,9 @@ export interface Lot {
 export const CITY_RADIUS = 1400;
 export const WALL_CLEARANCE = 160;
 
+/** Bearing of the first climb relative to the lookout, on the right. */
+export const FIRST_CLIMB = -0.66;
+
 /** Three arms radiate from the core. The valley between the two
  * western arms stays clear for the climbing route. */
 export const SPIRE_ARMS = [0.86, 0.77, 0.68].map((height, i) => ({
@@ -124,6 +127,7 @@ export function taperLookout(plan: Pick<RuinPlan, 'sections' | 'kinds'>, site: R
  * roof, so the generator never needs to reserve or clear a route. */
 export function roofSpawn(plan: RuinPlan, site: ReturnType<typeof lookoutSite>): World['spawn'] {
   const { x, y, z, yaw, roof } = site, s = Math.sin(yaw), c = Math.cos(yaw);
+  const climbX = Math.sin(yaw + FIRST_CLIMB), climbZ = Math.cos(yaw + FIRST_CLIMB);
   const fixtures: { x: number; z: number; w: number; d: number; h: number }[] = [];
   for (const p of plan.sections) {
     if (p.column || p.building !== site.building || Math.abs(p.pos[1] - y) > 0.01) continue;
@@ -145,8 +149,11 @@ export function roofSpawn(plan: RuinPlan, site: ReturnType<typeof lookoutSite>):
       if (room < 0.85) continue;
       const distance = Math.hypot(a - x - s * 3, b - z - c * 3);
       let score = Math.min(room, 1.8) - distance;
-      // Face open air rather than starting with our nose against a vent.
-      for (let t = 1; t <= 3; t++) score -= 3 * Math.max(0, 0.75 - gap(a + t * s, b + t * c, 0));
+      // Keep roof equipment clear of the view and the step toward the first climb.
+      for (let t = 1; t <= 3; t++) {
+        score -= 3 * Math.max(0, 0.75 - gap(a + t * s, b + t * c, 0));
+        score -= 3 * Math.max(0, 0.75 - gap(a + t * climbX, b + t * climbZ, 0));
+      }
       // Keep the initial third-person view out of a wall or air intake.
       for (let t = 1; t <= 4; t++) score -= 3 * Math.max(0, 0.95 - gap(a - t * s, b - t * c, 1 + 0.44 * t));
       if (score > best) { best = score; start = { pos: [a, y, b], yaw }; }

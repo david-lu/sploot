@@ -42,7 +42,7 @@ describe('makeWorld', () => {
     expect(JSON.stringify(a.blocks)).not.toBe(JSON.stringify(c.blocks));
   });
 
-  it.each([undefined, 7, 48])('keeps the horizon clear and lift within a glide of the starting roof (seed %s)', seed => {
+  it.each([undefined, 7, 48])('frames the skyline with lift reachable off the right of the starting roof (seed %s)', seed => {
     const map = makeWorld(seed, { ruins: true });
     const { yaw, pos: [, y] } = map.spawn;
     for (const { min, max, shape } of map.clouds) {
@@ -53,6 +53,23 @@ describe('makeWorld', () => {
       if (ahead > 0 && ahead < 3800) expect(Math.abs(side)).toBeGreaterThan(0.7 * ahead);
     }
 
+    // The wisps reach the rim, including where a spiral turns back in.
+    const s = Math.sin(yaw), c = Math.cos(yaw);
+    let opening = Infinity;
+    for (const path of map.updrafts) for (const { pos: [x, h, z], width } of path.points) {
+      const ahead = x * s + z * c;
+      if (ahead > 0 && ahead < 2500 && Math.abs(h - y) < 0.5 * ahead) {
+        opening = Math.min(opening, (Math.abs(x * c - z * s) - width) / ahead);
+      }
+    }
+    expect(opening).toBeGreaterThan(0.25);
+
+    // Aim at the first visible crossing at eye level, as a player would.
+    const first = map.updrafts.find(u => u.crossing)!;
+    const [x, , z] = first.points.find(p => p.pos[1] >= y)!.pos;
+    const cameraYaw = Math.atan2(x, z);
+    expect(Math.sin(cameraYaw - yaw)).toBeLessThan(-0.45);
+    expect(Math.cos(cameraYaw - yaw)).toBeGreaterThan(0.75);
     // Keep collision for the first 450 m of the dive at any launch heading.
     const blocks = map.blocks.filter(b => [0, 2].every(axis => b.max[axis] > -450 && b.min[axis] < 450));
     const flyer = new Flyer({ ...map, blocks });
@@ -61,13 +78,30 @@ describe('makeWorld', () => {
     run(flyer, 14, (f, t) => {
       strongest = Math.max(strongest, streamAt(map, ...f.pos, f.vel).share);
       climb = Math.max(climb, f.vel[1]);
-      return keys({ forward: t < 1.5, cameraYaw: yaw });
+      return keys({ forward: t < 1.5, cameraYaw });
     });
     expect(flyer.lost).toBe(0);
     expect(strongest).toBeGreaterThan(0.85);
     expect(climb).toBeGreaterThan(5);
-    run(flyer, 40, () => keys({ cameraYaw: yaw }), f => f.pos[1] > 1800);
+    run(flyer, 40, () => keys({ cameraYaw }), f => f.pos[1] > 1800);
     expect(flyer.pos[1]).toBeGreaterThan(1800);
+  });
+
+  it('steps up from the cloud sea to the distant banks north and south of the starting roof', () => {
+    const map = makeWorld(undefined, { ruins: true });
+    const banks = map.clouds.filter(b => b.shape === 'heap' && b.min[1] < 0 && b.max[1] > 300)
+      .map(({ min, max }) => {
+        const x = (min[0] + max[0]) / 2, z = (min[2] + max[2]) / 2;
+        return { distance: Math.hypot(x, z), bearing: Math.atan2(x, z), top: max[1] };
+      });
+    for (const direction of [0, Math.PI]) {
+      const group = banks.filter(b => b.distance < 4000 && Math.cos(b.bearing - direction) > 0.82);
+      const peak = group.sort((a, b) => b.top - a.top)[0];
+      expect(peak?.top).toBeGreaterThan(850);
+      const layers = group.filter(b => b.distance < peak.distance - 400 && b.top < peak.top - 100);
+      expect(layers.some(b => b.top < map.spawn.pos[1])).toBe(true);
+      expect(layers.some(b => b.top > map.spawn.pos[1])).toBe(true);
+    }
   });
 
   it('leaves gaps for the low sun over the starting district', () => {

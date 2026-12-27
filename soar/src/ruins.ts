@@ -19,7 +19,7 @@
 import type { Block, Vec3 } from './world';
 import type { PropKind } from './outpost';
 import { planDistrict } from './cityPlan';
-import { CITY_RADIUS, SPIRE_ARMS, WALL_CLEARANCE, citadelShaft, cityRings, lookoutSite, roofSpawn, taperLookout, spireBuildings, westAscent, type Lot } from './capital';
+import { CITY_RADIUS, FIRST_CLIMB, SPIRE_ARMS, WALL_CLEARANCE, citadelShaft, cityRings, lookoutSite, roofSpawn, taperLookout, spireBuildings, westAscent, type Lot } from './capital';
 import { designKit, footprint, rng, type KitBlock } from './kitBlocks';
 import { supportOf } from './blockDetail';
 import { fittingBounds, keepInstallations, roofClearance, serviceRoof } from './roofLayout';
@@ -2671,13 +2671,14 @@ function spaceOutskirts(city: RuinCity, lots: OutlyingLot[], site: ReturnType<ty
   const heights = active.map(t => Math.max(...t.ids.map(i => buildings[i].top)));
   const layouts = buildings.map(() => [] as RuinSection[]);
   for (const p of sections) layouts[p.building].push(p);
-  const random = rng(seed ^ 0x34eb1), s = Math.sin(site.yaw), c = Math.cos(site.yaw);
+  const random = rng(seed ^ 0x34eb1), bearing = site.yaw + FIRST_CLIMB;
+  const s = Math.sin(bearing), c = Math.cos(bearing);
   function pressure(i: number, x: number, z: number) {
     const lot = active[i], a = x - site.x, b = z - site.z;
     if (Math.hypot(x, z) < CITY_RADIUS + WALL_CLEARANCE + lot.r) return Infinity;
     // Keep the low bend of the first ribbon clear of the scatter.
     const forward = a * s + b * c, across = a * c - b * s;
-    if (forward > -lot.r && forward < 535 + lot.r && Math.abs(across) < 165 + lot.r) return Infinity;
+    if (forward > -lot.r && forward < 610 + lot.r && Math.abs(across) < 185 + lot.r) return Infinity;
     let value = 0;
     for (let j = 0; j < active.length; j++) {
       const other = active[j];

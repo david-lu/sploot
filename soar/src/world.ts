@@ -7,7 +7,7 @@
 
 import type RAPIER from '@dimforge/rapier3d-compat';
 import { layoutLineup, layoutRuins, type RuinPlan } from './ruins';
-import { avenues } from './capital';
+import { FIRST_CLIMB, avenues } from './capital';
 import { placeCurrents } from './updraftLayout';
 
 export type Vec3 = [number, number, number];
@@ -257,18 +257,17 @@ export function makeWorld(seed?: number, { ruins = false as boolean | 'lineup' }
       if (specs.some(u => Math.hypot(u.x - x, u.z - z) < u.radius * 1.6 + u.wobble + 270)) continue;
       specs.push(updraft(kinds[Math.floor(rnd() * kinds.length)], x, z));
     }
-    // A low, curling catch straight out of the dive, followed by a
-    // higher spiral to the right and a slanting climb to the left.
+    // A low catch off the right corner, a taller spiral beyond it
+    // and a slanting climb on the left.
     const yaw = city.spawn.yaw, c = Math.cos(yaw), s = Math.sin(yaw);
     const local = (side: number, ahead: number): [number, number] => [side * c + ahead * s, ahead * c - side * s];
-    // A higher roof meets the slanted ribbon farther up its bend. Offset
-    // its foot so a straight glide still crosses the core.
-    const drift = 0.3 * Math.max(0, city.spawn.pos[1] - 430);
+    const bearing = yaw + FIRST_CLIMB;
+    const climb = (r: number): [number, number] => [r * Math.sin(bearing), r * Math.cos(bearing)];
     const routes: PathSpec[] = [
       { ...specs[0], radius: 102, wobble: 19 },
-      { ...updraft('ribbon', ...local(42 + drift, 85)), radius: 122, height: 2150, swirl: 13, strength: 91,
-        turn: 0.75 - yaw, pitch: 1140, wobble: 24, tilt: local(-0.32, 0.77), crossing: true },
-      { ...updraft('twister', ...local(-394, 970)), radius: 182, height: 1860, swirl: 63,
+      { ...updraft('ribbon', ...climb(120)), radius: 114, height: 2150, swirl: 7, strength: 91,
+        turn: Math.PI - bearing, pitch: 1140, wobble: 6, tilt: climb(0.69), crossing: true },
+      { ...updraft('twister', ...local(-592, 1050)), radius: 182, height: 1860, swirl: 63,
         turn: -yaw - 1.2, wobble: 119, tilt: local(-0.16, 0.12) },
       { ...updraft('rail', ...local(544, 1080)), radius: 128, height: 1250, tilt: local(0.72, 0.48) },
     ];
@@ -294,7 +293,7 @@ export function makeWorld(seed?: number, { ruins = false as boolean | 'lineup' }
     }
   }
   const paths = specs.map(makeUpdraft);
-  const updrafts = city?.spawn ? placeCurrents(paths, fixed, city.plan, edge, rnd) : paths;
+  const updrafts = city?.spawn ? placeCurrents(paths, fixed, city.plan, edge, rnd, city.spawn) : paths;
   const clouds = cloudsOver(seed, size, updrafts);
   const spawn: World['spawn'] = city?.spawn ?? { pos: [0, towerH, 0], yaw: 0 };
   if (city?.spawn) {
@@ -308,6 +307,9 @@ export function makeWorld(seed?: number, { ruins = false as boolean | 'lineup' }
       const ahead = x * s + z * c, side = x * c - z * s;
       const radius = Math.max(max[0] - min[0], max[2] - min[2]) / 2;
       if (ahead < 0 || ahead > 3900 + radius || Math.abs(side) > 0.8 * ahead + radius) continue;
+      // Keep the lower shoulders rooted when even their outer folds
+      // sit below the skyline. Lifting them breaks the bank in two.
+      if (min[1] < 0 && max[1] + 0.35 * radius < spawn.pos[1]) continue;
       const rise = Math.max(0, spawn.pos[1] + 0.22 * ahead + 0.45 * radius - min[1]);
       min[1] += rise; max[1] += rise;
     }
@@ -621,7 +623,22 @@ export function cloudsOver(seed: number, size: number, updrafts: readonly Updraf
     if (towers.some((t) => Math.hypot(x - t.x, z - t.z) < (span + t.span) * 0.58)) continue;
     const low = towers.length % 3 === 0 && (x < -1500 || Math.abs(z) > 1700);
     const base = low ? BOTTOM - 55 : range(1300, 2250);
-    cloud(x, base, z, span * 1.32, span * range(0.69, 1.25), span * range(1, 1.3));
+    const height = span * range(0.69, 1.25), depth = span * range(1, 1.3);
+    if (low && size === WORLD_SIZE) {
+      // Step down from the distant summit to the cloud sea. Stagger the
+      // nearer shoulders so their lit edges overlap at different depths.
+      const distance = Math.hypot(x, z), run = Math.min(distance - 1250, span * 1.4);
+      const rise = Math.min(1240, height * 0.76);
+      const side = towers.length % 2 ? -1 : 1;
+      cloud(x, base, z, span, rise, depth * 0.8);
+      for (const [t, offset, scale] of [[0.39, -0.38, 0.82], [0.7, 0.32, 0.57], [1, 0.18, 0.4]]) {
+        const along = 1 - t * run / distance, across = side * offset * span / distance;
+        cloud(x * along + z * across, base, z * along - x * across,
+          span * scale, rise * scale, depth * scale * 0.85);
+      }
+    } else {
+      cloud(x, base, z, span * 1.32, height, depth);
+    }
     towers.push({ x, z, span });
   }
 

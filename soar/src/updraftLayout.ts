@@ -1,5 +1,6 @@
+import { QUALITY_RANGES } from './quality';
 import type { RuinPlan } from './ruins';
-import type { Updraft } from './world';
+import type { Updraft, World } from './world';
 
 /** Keep the actual rideable path and its painted rim clear of buildings.
  * The cell lists include the crowns, roof plant and projecting spire arms. */
@@ -55,11 +56,12 @@ function airspace(plan: RuinPlan) {
 const LEG = 1300;
 type Point = { x: number; z: number };
 function crossings(start: Updraft, fixed: Updraft[], count: number, edge: number, rnd: () => number,
-  blocked: ReturnType<typeof airspace>['blocked']) {
+  blocked: ReturnType<typeof airspace>['blocked'], inView: (x: number, z: number, r: number) => boolean) {
   const candidates: (Point & { gap: number; reachable: boolean })[] = [];
   for (let i = 0; i < 6800; i++) {
     const x = (2 * rnd() - 1) * edge, z = (2 * rnd() - 1) * edge;
-    if (x * x + z * z < 800 ** 2) continue;
+    // The broadest column has a 108 m rim and up to 23 m of sway.
+    if (x * x + z * z < 800 ** 2 || inView(x, z, 135)) continue;
     if (fixed.some(p => (p.points[0].pos[0] - x) ** 2 + (p.points[0].pos[2] - z) ** 2 < 300 ** 2)) continue;
     // Allow for the full swing of a column, its wisps and the space
     // between samples, over the entire climb.
@@ -112,15 +114,26 @@ function crossings(start: Updraft, fixed: Updraft[], count: number, edge: number
 /** Place the approach and gates first. Redistribute the remaining currents
  * into gaps, comparing the whole spiral rather than only its foot. Translate
  * before the spline, cloud caps, search grid or render paths are built. */
-export function placeCurrents(paths: Updraft[], fixed: number, plan: RuinPlan, edge: number, rnd: () => number) {
+export function placeCurrents(paths: Updraft[], fixed: number, plan: RuinPlan, edge: number, rnd: () => number, spawn: World['spawn']) {
   const { blocked, reserve } = airspace(plan);
+  // Leave about 20 degrees either side of the lookout clear of wind trails.
+  // Glides can cross this sector freely. The first climb can curl underneath.
+  const s = Math.sin(spawn.yaw), c = Math.cos(spawn.yaw);
+  const slope = 0.36, margin = Math.hypot(1, slope);
+  const inView = (x: number, z: number, r: number, climbY?: number) => {
+    const ahead = x * s + z * c;
+    if (ahead <= 0 || ahead > QUALITY_RANGES.wispDraw + r) return false;
+    const side = Math.abs(x * c - z * s);
+    if (climbY !== undefined) return climbY > spawn.pos[1] - 0.5 * ahead && side < 0.25 * ahead + r;
+    return side < slope * ahead + margin * r;
+  };
   const placed: Updraft[] = [];
   let stops: Point[] = [];
   for (const [i, path] of paths.entries()) {
     const points = path.points, [x, , z] = points[0].pos;
     if (i === fixed && path.crossing) {
       const start = placed.find(p => p.crossing) ?? placed[0];
-      stops = crossings(start, placed, paths.slice(fixed).filter(p => p.crossing).length, edge, rnd, blocked);
+      stops = crossings(start, placed, paths.slice(fixed).filter(p => p.crossing).length, edge, rnd, blocked, inView);
     }
     if (stops.length && i === fixed + stops.length) {
       // Lay out the remaining spirals around the two-way glides. A
@@ -141,8 +154,11 @@ export function placeCurrents(paths: Updraft[], fixed: number, plan: RuinPlan, e
     for (let n = 0; n < (stop ? 1 : 256); n++) {
       if (best >= 0 && n > 6) break;
       const angle = n * 2.4, radius = (i === 0 || path.crossing ? 9 : 32) * Math.sqrt(n);
-      const u = stop ? stop.x : n === 0 ? x : pinned && n < 40 ? x + Math.cos(angle) * radius : (2 * rnd() - 1) * edge;
-      const v = stop ? stop.z : n === 0 ? z : pinned && n < 40 ? z + Math.sin(angle) * radius : (2 * rnd() - 1) * edge;
+      // A blocked first climb must stay within reach of the roof, even
+      // after the other landmarks would have switched to a map-wide search.
+      const local = n === 0 || (pinned && n < 40) || path.crossing;
+      const u = stop ? stop.x : local ? x + Math.cos(angle) * radius : (2 * rnd() - 1) * edge;
+      const v = stop ? stop.z : local ? z + Math.sin(angle) * radius : (2 * rnd() - 1) * edge;
       const a = u - x, b = v - z;
       if (!pinned && u * u + v * v < 690 ** 2) continue;
       let gap = Infinity;
@@ -155,6 +171,7 @@ export function placeCurrents(paths: Updraft[], fixed: number, plan: RuinPlan, e
       for (let j = 0; j < points.length; j += 2) {
         const { pos: [px, y, pz], width } = points[j];
         if (Math.max(Math.abs(px + a), Math.abs(pz + b)) > edge + 120 ||
+            (!stop && inView(px + a, pz + b, width, path.crossing ? y : undefined)) ||
             blocked(px + a, y, pz + b, width + 23)) {
           clear = false;
           break;
