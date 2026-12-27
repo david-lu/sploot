@@ -148,19 +148,30 @@ export function leafStrokes() {
   return { data, size };
 }
 
+type BrushPattern = 'wash' | 'directional';
+
 /**
  * A flat repeat of the same brushes for the scenery. Red carries value, green
  * carries warmth, both centred on grey. Lay down broad sweeps first, then
  * pick out a few groups of shorter strokes with the corner of the brush.
  */
-function brushField() {
+function brushField(pattern: BrushPattern) {
   const size = 512;
   const rand = rng(491);
   const data = new Uint8Array(size * size * 2).fill(128);
   const brush = brushStrokes(), rowH = brush.size / STROKE_ROWS;
   function stroke(cx: number, cy: number, length: number, width: number, tilt: number, value: number, warmth: number, opacity: number) {
-    const row = Math.floor(rand() * STROKE_ROWS), bend = (rand() - 0.5) * width;
-    const flip = rand() < 0.5;
+    const row = Math.floor(rand() * STROKE_ROWS);
+    let bend = (rand() - 0.5) * width;
+    // Along a wisp, pull every stroke the same way. Leave the dry ends
+    // trailing behind the leading edge, with just a little splay.
+    const flip = pattern === 'directional' || rand() < 0.5;
+    if (pattern === 'directional') {
+      length *= 1.8;
+      width *= 0.64;
+      tilt *= 0.12;
+      bend *= 0.28;
+    }
     for (let x = Math.ceil(cx - length); x < cx + length; x++) {
       const t = (x - cx) / length;
       const u = Math.floor((0.5 + (flip ? -t : t) * 0.5) * (brush.size - 1));
@@ -192,18 +203,19 @@ function brushField() {
   return { data, size };
 }
 
-let field: THREE.DataTexture | undefined;
-export function brushTexture(): THREE.DataTexture {
-  if (!field) {
-    const { data, size } = brushField();
-    field = new THREE.DataTexture(data, size, size, THREE.RGFormat);
-    field.wrapS = field.wrapT = THREE.RepeatWrapping;
-    field.magFilter = THREE.LinearFilter;
-    field.minFilter = THREE.LinearMipmapLinearFilter;
-    field.generateMipmaps = true;
-    field.anisotropy = 4;
-    field.needsUpdate = true;
-  }
+const fields: Partial<Record<BrushPattern, THREE.DataTexture>> = {};
+export function brushTexture(pattern: BrushPattern = 'wash'): THREE.DataTexture {
+  const cached = fields[pattern];
+  if (cached) return cached;
+  const { data, size } = brushField(pattern);
+  const field = new THREE.DataTexture(data, size, size, THREE.RGFormat);
+  field.wrapS = field.wrapT = THREE.RepeatWrapping;
+  field.magFilter = THREE.LinearFilter;
+  field.minFilter = THREE.LinearMipmapLinearFilter;
+  field.generateMipmaps = true;
+  field.anisotropy = 4;
+  field.needsUpdate = true;
+  fields[pattern] = field;
   return field;
 }
 

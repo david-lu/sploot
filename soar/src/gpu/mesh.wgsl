@@ -199,19 +199,24 @@ fn dissolvePixel(centre: vec3f) -> vec2f {
       tex = v.pos.xy;
       colour = v.tint;
     }
-    case 4: { // updraft filaments
-      let strand = f32(v.instance/2u);
-      let across = .5*f32((v.instance%2u)+(v.index%2u))-.5;
-      let seed = strand+v.data.w;
-      let offset = .70*(fract(.37*seed*seed*seed)-.5);
-      let breadth = mix(.9,1.55,fract(.43*seed*seed))+.74*smoothstep(.65,.9,v.data.y);
-      let phase = v.a.y + (strand+offset+breadth*.4*across)*.523599;
-      let radial = v.normal*cos(phase)+cross(v.b.xyz,v.normal)*sin(phase);
-      p = v.pos+v.data.x*radial;
-      normal = normalize(radial);
-      tex = vec2f(across*.4,strand);
-      let speed = (v.a.x-draw.fx.x*vec2f(.415,.78))*v.data.z + v.data.w;
-      colour = vec4f(speed,seed,v.a.z*v.data.y);
+    case 4: { // One left, centre and right vertex per sample of the spiral.
+      let timing = v.m0.xyz;
+      let x = .2*(f32(v.index%3u)-1.);
+      let angle = v.a.y+v.data.z;
+      normal = v.normal*cos(angle)+cross(v.b.xyz,v.normal)*sin(angle);
+      let centre = v.pos+v.data.x*normal;
+      let eye = (f.eye.xyz-centre)/max(.01,distance(f.eye.xyz,centre));
+      let radius = length(normal);
+      let facing = dot(normal,eye)/max(.0001,radius);
+      let tangent = normalize(v.b.xyz+v.b.w*v.data.x*cross(v.b.xyz,normal));
+      let across = cross(tangent,eye);
+      let width = v.data.x*radius*v.data.w*mix(.55,1.,facing*facing);
+      p = centre+across*(x*width*inverseSqrt(max(.08,dot(across,across))));
+      tex = vec2f(x,facing);
+      axis = vec2f(timing.y,v.data.y);
+      // The mask, wash and dry brush move at independent rates along the path.
+      let drift = draw.fx.x*timing.z*vec3f(1.,.14,.39);
+      colour = vec4f((vec3f(v.a.x)-drift)*timing.x+timing.y,v.a.z);
     }
     case 5: { // rain
       let fall = vec3f(2.1,-8.-4.*v.data.w,1.45);
@@ -299,33 +304,52 @@ fn dissolvePixel(centre: vec3f) -> vec2f {
   return Surface(clip,p,normal,tex,colour,fade,v.a.xy,volume,extent,face,paper,projection,axis,rootInfo,vec2f(v.tint.w,-v.m3.w));
 }
 fn stroke(x: f32, width: f32, pixel: f32) -> f32 {
-  let edge = 1.-smoothstep(0.,width+pixel,abs(x));
-  return edge*edge*min(1.,2.*width/pixel);
+  let edge = smoothstep(max(0.,.25*width-.5*pixel),width+.5*pixel,abs(x));
+  return (1.-edge)*min(1.,2.*width/pixel);
 }
-fn wisp(v: Surface, pixel: f32, front: bool, d: f32) -> vec4f {
-  let fade = smoothstep(2.,20.,d)*(1.-smoothstep(draw.fx.y*.65,draw.fx.y,d));
+// Match wispMaterial in scene.ts. Both brush layers share the same gradients.
+fn wisp(v: Surface, dx: vec2f, dy: vec2f, d: f32) -> vec4f {
+  let fade = v.colour.a*smoothstep(2.,20.,d)*(1.-smoothstep(draw.fx.y*.65,draw.fx.y,d));
   let near = 1.-smoothstep(320.,1350.,d);
-  let seed = fract(.318+v.uv.y*.618034);
-  let sail = smoothstep(.65,.9,v.colour.a);
-  let travel = v.colour.x*(.8+.4*seed)+seed;
-  let phase = fract(travel)/mix(.40,.88,fract((floor(travel)+v.colour.z)*.7548777));
-  let pulse = smoothstep(0.,.56,phase)*(1.-smoothstep(.67,1.,phase));
-  let glint = pow(.5+.5*cos(6.2831853*(1.45*v.colour.y+v.uv.y*.36)),4.);
-  let x = v.uv.x-(phase-.5)*.07;
-  let width = mix(.035,.143,pulse);
-  let mist = stroke(x,width,pixel);
-  let core = stroke(x+.26*width,.31*width+min(.025,.45*pixel),pixel);
-  let split = stroke(x-.55*width,.13*width,pixel)*sail*glint;
-  var a = (.42*mist+.78*core+.58*split)*pulse*(1.+.24*glint);
-  if !front { a *= mix(1.,.16,smoothstep(85.,300.,d)); }
-  a *= 1.-.37*smoothstep(320.,1700.,d);
-  a = min(1.,a)*v.colour.a*mix(draw.fx.z,1.,near)*fade;
+  let opacity = v.axis.y*mix(draw.fx.z,1.,near);
+  if opacity*fade<.003 { discard; }
+  let travel = v.colour.xyz;
+  let seed = v.axis.x;
+  let shape = fract(floor(travel.x)*vec3f(.618034,.414214,.754878)+seed*vec3f(7,11,17));
+  let phase = fract(travel.x)/mix(.34,.64,shape.x);
+  if phase>=1. { discard; }
+  let peak = mix(.45,.79,shape.y);
+  let pulse = smoothstep(0.,peak-.10,phase)*(1.-smoothstep(peak+.10,1.,phase));
+  let width = mix(.035,.145,pulse)*mix(.62,1.,shape.z);
+  let x = v.uv.x;
+  let pixel = max(.0001,abs(dx.y)+abs(dy.y));
+  if abs(x)>1.34*width+.5*pixel { discard; }
+
+  let brushwork = f.material.x;
+  let uv = vec2f(travel.y,x)+seed*vec2f(3,7);
+  let span = (abs(dx.x)+abs(dy.x))*1.45*f32(textureDimensions(albedo).x);
+  let pressure = textureSampleLevel(albedo,filtering,vec2f(1.45*uv.x,seed+.34*uv.x),log2(max(8.,span))).rg-.5;
+  let broad = vec2f(1.8,.60);
+  let dabs = textureSampleGrad(albedo,filtering,uv*broad,dx*broad,dy*broad).rg-.5;
+  var drag = brushwork*(.95*pressure.x+.55*dabs.y);
+  let wet = brushwork*(1.5*pressure.y+1.1*dabs.x);
+  let wash = stroke(x-width*clamp(.45*drag,-.22,.22),width*1.12,pixel);
+
+  let dryUV = vec2f(travel.z,x)+seed*vec2f(5,2);
+  let fine = vec2f(3.95,.95);
+  let bristles = textureSampleGrad(bump,filtering,dryUV*fine,dx*fine,dy*fine).rg-.5;
+  let load = .72*wet+brushwork*1.65*bristles.x;
+  drag += brushwork*.75*bristles.y;
+  let tip = width*mix(.40,.62,near)+min(.025,pixel*.40);
+  let paint = stroke(x-width*drag,tip*clamp(1.+load,.28,1.65),pixel);
+  var a = wash*(clamp(.24+.42*wet,.10,.48)+paint*clamp(.70+load,.08,.90))*pulse;
+
+  let farWall = smoothstep(85.,300.,d)*smoothstep(-.25,.25,-v.uv.y);
+  a *= mix(1.,.16,farWall)*(1.-.37*smoothstep(320.,1700.,d));
   let light = .5+.5*dot(normalize(v.normal),draw.bindPose[2].xyz);
-  let sun = draw.bindPose[1].xyz;
-  let wash = mix(draw.bindPose[0].xyz,sun,.24+.36*light)*vec3f(.65,1.18,1.45);
-  let pearl = mix(sun,vec3f(dot(sun,vec3f(.3,.6,.1))),.52);
-  let rgb = mix(wash,pearl,min(1.,.72*core+.22*pulse+split));
-  return vec4f(rgb*(1.08+.92*core+.65*glint+.64*split),a);
+  let warmth = .12+.38*light+.18*pulse+.28*paint+.35*load;
+  let rgb = mix(draw.bindPose[0].xyz,draw.bindPose[1].xyz,saturate(warmth));
+  return vec4f(rgb*(1.+.28*near*paint),min(1.,a)*opacity*fade);
 }
 // Green, blue and alpha store the nearest perpendicular planes in sixteenths of a cell.
 fn wallPlane(cell: vec3i, p: vec3f, u: vec3f, v: vec3f) -> vec2f {
@@ -868,9 +892,10 @@ struct Sight {
   let scene = z*length(vec3f((v.clip.xy-.5*f.screen.xy)/f.eye.w,1));
   let pixel = vec2f(dpdx(v.uv.x),dpdy(v.uv.x));
   if kind==4 {
+    let dx = vec2f(dpdx(v.colour.y),pixel.x);
+    let dy = vec2f(dpdy(v.colour.y),pixel.y);
     if d>=.9*f.air.y || d>scene { discard; }
-    let width = max(.0001,abs(pixel.x)+abs(pixel.y));
-    let c = wisp(v,width,front,d);
+    let c = wisp(v,dx,dy,d);
     if c.a<.003 { discard; }
     let transmission = throughCloud(uv,d,30.);
     if transmission<=0. { discard; }

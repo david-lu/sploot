@@ -404,8 +404,11 @@ export class SceneDraw {
   private binding(item: Item, map: THREE.Texture | undefined) {
     const { mesh, material } = item;
     const bones = this.geometry.bones(mesh);
-    const view = this.textures.view(map);
-    const sampler = this.textures.sampler(map);
+    // Wisps reuse the albedo and bump slots for the wash and directional brush.
+    const wisp = item.kind === Kind.Wisp ? material.uniforms : undefined;
+    const paint = wisp?.uBrush.value ?? map;
+    const view = this.textures.view(paint);
+    const sampler = this.textures.sampler(paint);
     const surface = charcoalSurfaces.get(material);
     const charcoal = surface !== undefined;
     const outpost = typeof surface === 'object';
@@ -418,7 +421,7 @@ export class SceneDraw {
           ? EDGE_UNIFORMS.strokeMap.value
           : (leafBrush.get(material) ?? material.alphaMap)
     );
-    const bump = this.textures.view(charcoal ? paper.value : material.normalMap);
+    const bump = this.textures.view(wisp?.uBristles.value ?? (charcoal ? paper.value : material.normalMap));
     const wall = wallSurfaces.get(material);
     const relief = this.textures.view(outpost ? material.normalMap : wall && plasterTexture());
     let cache = this.bindings.get(material);

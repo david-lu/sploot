@@ -123,7 +123,7 @@ const instanceFields: Record<Kind, [string, number][]> = {
   [Kind.Solid]: [], [Kind.Skin]: [], [Kind.Bolt]: [], [Kind.Sight]: [],
   [Kind.Plant]: [['root', 0], ['bloom', 4]],
   [Kind.Particle]: [['aOffset', 0], ['aStretch', 4], ['aProfile', 7]],
-  [Kind.Wisp]: [['aRadius', 20], ['aOpacity', 21], ['aTiming', 22]],
+  [Kind.Wisp]: [['aTiming', 0], ['aRadius', 20], ['aOpacity', 21], ['aProfile', 22]],
   [Kind.Rain]: [['drop', 20]],
   [Kind.Streak]: [['aHead', 0], ['aShape', 4]],
   [Kind.Pencil]: [['m0', 0], ['m1', 4], ['m2', 8], ['m3', 12]],

@@ -1,6 +1,7 @@
 /** Ground, platform markers and wisps winding around each updraft. City draws the buildings. */
 
 import * as THREE from 'three';
+import { BRUSHWORK, brushTexture } from './brushstroke';
 import { CLOUD_VISIBILITY_GLSL } from './cloudDepth';
 import { CLOUD_HAZE_GLSL } from './cloudHaze';
 import { HAZE_GLSL } from './haze';
@@ -189,7 +190,7 @@ export class WorldView {
   }
 }
 
-const STRANDS = 12, WISP_SIDES = 2, PITCH_RADIUS = 0.94;
+const STRANDS = 12, WISP_ROW = 3, PITCH_RADIUS = 0.94, WISP_HALF_WIDTH = 0.2;
 
 /** Keep the same pitch at every depth so the inner wisps don't drift across the outer ones. */
 function winding(p: UpdraftPoint) {
@@ -198,7 +199,7 @@ function winding(p: UpdraftPoint) {
 
 /** Cover the full range in every updraft, shuffling each property independently
  * so the brightest wisps don't always land at the same angle or depth. */
-function wispAttribute(rnd: () => number, sample: (t: number) => number) {
+function wispValues(rnd: () => number, sample: (t: number) => number) {
   const values = new Float32Array(STRANDS);
   for (let i = 0; i < STRANDS; i++) {
     const t = (i + rnd()) / STRANDS;
@@ -206,11 +207,49 @@ function wispAttribute(rnd: () => number, sample: (t: number) => number) {
     values[i] = values[j];
     values[j] = sample(t);
   }
-  return new THREE.InstancedBufferAttribute(values, 1, false, WISP_SIDES);
+  return values;
+}
+
+function addWispStrands(geo: THREE.InstancedBufferGeometry, meanSpeed: number, rnd: () => number) {
+  // Sample equal areas up to 30% of the diameter in from the rim.
+  const inner = 1 - 2 * 0.30;
+  const radii = wispValues(rnd, area => Math.sqrt(inner * inner + (1 - inner * inner) * area));
+  const opacity = new Float32Array(STRANDS);
+  const breadth = wispValues(rnd, t => 0.7 + 1.5 * t);
+  const periods = wispValues(rnd, t => 300 + 420 * t);
+  const phases = wispValues(rnd, t => t);
+
+  // Reserve a disc around each path, including across the seam. Inner paths
+  // need more angle for the same clearance. Jitter only in the space left over.
+  const turn = 2 * Math.PI;
+  const halfAngles = radii.map(r => Math.asin(0.16 / r));
+  const spare = (turn - 2 * halfAngles.reduce((sum, a) => sum + a, 0)) / STRANDS;
+  const profile = [], timing = [];
+  let angle = rnd() * turn, extent = 1;
+  for (let i = 0; i < STRANDS; i++) {
+    const width = breadth[i] * turn / STRANDS;
+    profile.push(angle + halfAngles[i] + rnd() * spare, width);
+    // A screen-facing edge can extend beyond the rim.
+    extent = Math.max(extent, radii[i] * (1 + WISP_HALF_WIDTH * width));
+    angle += 2 * halfAngles[i] + spare;
+    // A step of five visits all twelve opacity bands and separates the
+    // brightest ones. Stagger speeds so neighbours can't travel in lockstep.
+    const t = ((i * 5) % STRANDS + rnd()) / STRANDS;
+    opacity[i] = 0.3 + 0.6 * THREE.MathUtils.smoothstep(t, 2 / STRANDS, 1 - 3 / STRANDS);
+    const speed = 0.28 + 0.18 * (i % 2) + 0.12 * rnd();
+    timing.push(meanSpeed / periods[i], phases[i], speed);
+  }
+  geo.instanceCount = STRANDS;
+  geo.setAttribute('aRadius', new THREE.InstancedBufferAttribute(radii, 1));
+  geo.setAttribute('aOpacity', new THREE.InstancedBufferAttribute(opacity, 1));
+  geo.setAttribute('aProfile', new THREE.InstancedBufferAttribute(new Float32Array(profile), 2));
+  geo.setAttribute('aTiming', new THREE.InstancedBufferAttribute(new Float32Array(timing), 3));
+  return extent;
 }
 
 /** Transport a perpendicular frame along the curve without adding any roll.
- * Each sample supplies both sides of a strip. Split each wisp along its bright centre. */
+ * Give each strip a centre vertex so the stroke follows the curve
+ * without zigzagging along the triangle diagonals on tight turns. */
 function wispGeometry(u: Updraft): THREE.InstancedBufferGeometry {
   const [x, , z] = u.points[0].pos, rnd = random(Math.floor(x * 7 + z * 13));
   const positions: number[] = [], tangents: number[] = [], normals: number[] = [];
@@ -230,9 +269,9 @@ function wispGeometry(u: Updraft): THREE.InstancedBufferGeometry {
       if (Math.abs(tangent.x) > 0.9) normal.set(0, 0, 1);
       normal.cross(tangent).normalize();
     }
-    for (let side = 0; side < 2; side++) {
+    for (let side = 0; side < WISP_ROW; side++) {
       positions.push(...p.pos);
-      tangents.push(...p.tangent);
+      tangents.push(...p.tangent, nextSlope);
       normals.push(normal.x * p.width, normal.y * p.width, normal.z * p.width);
       flow.push(time, twist, p.power, p.directionIntensity);
     }
@@ -252,31 +291,26 @@ function wispGeometry(u: Updraft): THREE.InstancedBufferGeometry {
 
   const geo = new THREE.InstancedBufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('aTan', new THREE.Float32BufferAttribute(tangents, 3));
+  geo.setAttribute('aTan', new THREE.Float32BufferAttribute(tangents, 4));
   geo.setAttribute('aNormal', new THREE.Float32BufferAttribute(normals, 3));
   geo.setAttribute('aFlow', new THREE.Float32BufferAttribute(flow, 4));
   // The average length of a travelling stroke stays similar on fast jets and slow thermals.
   const meanSpeed = u.points.reduce((sum, p) => sum + p.directionIntensity, 0) / u.points.length;
-  geo.instanceCount = STRANDS * WISP_SIDES;
-  geo.setAttribute('aTiming', new THREE.InstancedBufferAttribute(new Float32Array([meanSpeed / 220, rnd()]), 2, false, geo.instanceCount));
-  // Sample equal areas up to 30% of the diameter in from the rim.
-  const inner = 1 - 2 * 0.30;
-  geo.setAttribute('aRadius', wispAttribute(rnd, area => Math.sqrt(inner * inner + (1 - inner * inner) * area)));
-  // Two faint paths, three bright ones, and a gradual spread between them.
-  geo.setAttribute('aOpacity', wispAttribute(rnd, t => 0.3 + 0.6 * THREE.MathUtils.smoothstep(t, 2 / STRANDS, 1 - 3 / STRANDS)));
+  const extent = addWispStrands(geo, meanSpeed, rnd);
   geo.setIndex(wispIndices(geo.attributes.position.count, 1));
   geo.computeBoundingBox();
-  geo.boundingBox!.expandByScalar(maxWidth);
+  geo.boundingBox!.expandByScalar(maxWidth * extent);
   geo.boundingSphere = geo.boundingBox!.getBoundingSphere(new THREE.Sphere());
   return geo;
 }
 
 function wispIndices(vertices: number, step: number) {
   const indices: number[] = [];
-  const end = vertices - 2;
-  for (let i = 0; i < end; i += 2 * step) {
-    const j = Math.min(end, i + 2 * step);
-    indices.push(i, i + 1, j, j, i + 1, j + 1);
+  const end = vertices - WISP_ROW;
+  for (let i = 0; i < end; i += WISP_ROW * step) {
+    const j = Math.min(end, i + WISP_ROW * step);
+    indices.push(i, i + 1, j, j, i + 1, j + 1,
+                 i + 1, i + 2, j + 1, j + 1, i + 2, j + 2);
   }
   return indices;
 }
@@ -292,21 +326,6 @@ function coarserWisps(path: THREE.InstancedBufferGeometry, step: number) {
   geo.setIndex(wispIndices(path.attributes.position.count, step));
   return geo;
 }
-
-const UPDRAFT_SURFACE = /* glsl */ `
-  attribute vec3 aTan, aNormal;
-  attribute vec4 aFlow; // travel time, integrated twist, end fade, axial speed
-  attribute float aRadius;
-  varying vec3 vWorld, vRadial, vFlow;
-  float stripFraction() {
-    return float(gl_InstanceID % SIDES + gl_VertexID % 2) / float(SIDES);
-  }
-  void surface(float angle, float across) {
-    vRadial = aNormal * cos(angle) + cross(aTan, aNormal) * sin(angle);
-    vWorld = position + aRadius * vRadial;
-    vFlow = vec3(aFlow.x, across, aFlow.z);
-    gl_Position = projectionMatrix * viewMatrix * vec4(vWorld, 1.0);
-  }`;
 
 const UPDRAFT_VISIBILITY = /* glsl */ `
   uniform float uRange;
@@ -348,6 +367,8 @@ function wispMaterial(): THREE.ShaderMaterial {
     uniforms: {
       uTime: { value: 0 }, uRange: { value: 2500 }, uUnit: { value: 1 }, uPixelRatio: { value: 1 },
       uDistantOpacity: { value: 1 },
+      uBrush: { value: brushTexture() }, uBristles: { value: brushTexture('directional') },
+      brushwork: BRUSHWORK,
       uSun: { value: new THREE.Color('#fff6e4') },
       uShade: { value: new THREE.Color('#6aa6f0') },
       uSunDir: { value: new THREE.Vector3(0.5, 1, 0.3).normalize() },
@@ -357,77 +378,114 @@ function wispMaterial(): THREE.ShaderMaterial {
     depthWrite: false,
     side: THREE.DoubleSide,
     forceSinglePass: true,
-    defines: { STRANDS, SIDES: WISP_SIDES },
     vertexShader: /* glsl */ `
-      ${UPDRAFT_SURFACE}
-      attribute vec2 aTiming;
-      attribute float aOpacity;
+      attribute vec4 aTan; // centreline tangent, radians of twist per metre
+      attribute vec3 aNormal;
+      attribute vec4 aFlow; // travel time, integrated twist, end fade, axial speed
+      attribute float aRadius, aOpacity;
+      attribute vec2 aProfile; // angle, angular width
+      attribute vec3 aTiming; // cycles per second of flow, phase, speed as a fraction of flow
       uniform float uTime;
-      varying vec2 vTravel;
-      flat varying vec3 vStrand;
+      varying vec3 vWorld, vRadial;
+      varying vec3 vFlow, vTravel;
+      flat varying vec2 vStrand;
       void main() {
-        float id = float(gl_InstanceID / SIDES);
-        float n = id + aTiming.y;
-        float offset = 0.70 * (fract(0.37 * n * n * n) - 0.5);
-        float breadth = mix(0.9, 1.55, fract(0.43 * n * n)) + 0.74 * smoothstep(0.65, 0.9, aOpacity);
-        float x = 0.4 * (stripFraction() - 0.5);
-        surface(aFlow.y + (id + offset + breadth * x) * 6.2831853 / float(STRANDS), x);
-        vStrand = vec3(id, n, aOpacity);
-        vTravel = (aFlow.x - uTime * vec2(0.415, 0.78)) * aTiming.x + aTiming.y;
+        float x = ${WISP_HALF_WIDTH} * float(gl_VertexID % ${WISP_ROW} - 1);
+        float angle = aFlow.y + aProfile.x;
+        vRadial = aNormal * cos(angle) + cross(aTan.xyz, aNormal) * sin(angle);
+        vec3 centre = position + aRadius * vRadial;
+
+        // Keep the spiral fixed. Turn its cross section towards the eye so a
+        // stroke on the silhouette still has room for the paint to show.
+        vec3 eye = isOrthographic ? vec3(viewMatrix[0].z, viewMatrix[1].z, viewMatrix[2].z)
+                                 : cameraPosition - centre;
+        eye *= inversesqrt(max(0.0001, dot(eye, eye)));
+        float radius = length(vRadial);
+        float facing = dot(vRadial, eye) / max(radius, 0.0001);
+        vec3 tangent = normalize(aTan.xyz + aTan.w * aRadius * cross(aTan.xyz, vRadial));
+        vec3 across = cross(tangent, eye);
+        // Narrow smoothly when looking straight down the strand.
+        across *= inversesqrt(max(0.08, dot(across, across)));
+        float width = aRadius * radius * aProfile.y * mix(0.55, 1.0, facing * facing);
+        vWorld = centre + across * (x * width);
+        gl_Position = projectionMatrix * viewMatrix * vec4(vWorld, 1.0);
+        vFlow = vec3(x, aFlow.z, facing);
+        vStrand = vec2(aTiming.y, aOpacity);
+        // Only the mask travels at full speed. The wash and dry paint drift
+        // continuously along the path, even between successive masks.
+        vec3 drift = uTime * aTiming.z * vec3(1.0, 0.14, 0.39);
+        vTravel = (aFlow.x - drift) * aTiming.x + aTiming.y;
       }`,
     fragmentShader: /* glsl */ `
       ${UPDRAFT_VISIBILITY}
       uniform vec3 uSun, uShade, uSunDir;
       uniform float uDistantOpacity;
-      varying vec3 vRadial, vFlow;
-      varying vec2 vTravel;
-      flat varying vec3 vStrand;
-      // A soft stroke: densest along its centre and thinning all the way to its edge, with no flat
-      // middle or crisp rim. A pixel of softness keeps thin, distant strokes from reading as hard
-      // lines, and subpixel lines fade.
+      uniform sampler2D uBrush, uBristles;
+      uniform float brushwork;
+      varying vec3 vRadial;
+      varying vec3 vFlow, vTravel;
+      flat varying vec2 vStrand;
+      // Soften each brush stroke by half a pixel and fade subpixel lines.
       float stroke(float x, float width, float pixel) {
-        float edge = smoothstep(0.0, width + pixel, abs(x));
-        return (1.0 - edge) * (1.0 - edge) * min(1.0, 2.0 * width / pixel);
+        float edge = smoothstep(max(0.0, 0.25 * width - 0.5 * pixel), width + 0.5 * pixel, abs(x));
+        return (1.0 - edge) * min(1.0, 2.0 * width / pixel);
       }
       void main() {
         float here = length(cameraPosition - vWorld);
-        float fade = vFlow.z * smoothstep(2.0, 20.0, here) * rangeFade(here);
-        float pixel = max(0.0001, fwidth(vFlow.y));
-        float id = vStrand.x, n = vStrand.y;
-        float x = vFlow.y;
+        float fade = vFlow.y * smoothstep(2.0, 20.0, here) * rangeFade(here);
+        float x = vFlow.x;
+        // Both layers have the same spatial derivatives. Take them before
+        // discarding gaps so the bristles filter out cleanly at a distance.
+        vec2 uv = vec2(vTravel.y, x) + vStrand.x * vec2(3.0, 7.0);
+        vec2 dx = dFdx(uv), dy = dFdy(uv);
+        float pixel = max(0.0001, abs(dx.y) + abs(dy.y));
         float near = 1.0 - smoothstep(${WISP_FADE.start}.0, ${WISP_FADE.end}.0, here);
-        float opacity = vStrand.z * mix(1.0, uDistantOpacity, 1.0 - near);
-        // The stroke is clamped to one before its opacity and fade.
-        if (opacity * fade < 0.003 || abs(x) > 0.15 + pixel) discard;
+        float opacity = vStrand.y * mix(1.0, uDistantOpacity, 1.0 - near);
+        if (opacity * fade < 0.003) discard;
 
-        // Each moving wisp has a different length. Fade to zero before the next one.
-        float seed = fract(0.318 + id * 0.618034);
-        float sail = smoothstep(0.65, 0.9, vStrand.z);
-        float travel = vTravel.x * (0.8 + 0.4 * seed) + seed;
-        float lengthSeed = fract((floor(travel) + n) * 0.7548777);
-        float phase = fract(travel) / mix(0.40, 0.88, lengthSeed);
+        // Vary the length, taper and thickness once per moving stroke. Leave
+        // a clear gap even after the longest strokes.
+        vec3 shape = fract(floor(vTravel.x) * vec3(0.618034, 0.414214, 0.754878)
+                         + vStrand.x * vec3(7.0, 11.0, 17.0));
+        float phase = fract(vTravel.x) / mix(0.34, 0.64, shape.x);
         if (phase >= 1.0) discard;
-        float pulse = smoothstep(0.0, 0.56, phase) * (1.0 - smoothstep(0.67, 1.0, phase));
-        float glint = pow(0.5 + 0.5 * cos(6.2831853 * (1.45 * vTravel.y + id * 0.36)), 4.0);
-        // A thin sun-facing seam sweeps through the broad wash. Its
-        // broken second edge catches the light a little behind the tip.
-        x -= (phase - 0.5) * 0.07;
-        float width = mix(0.035, 0.143, pulse);
-        float mist = stroke(x, width, pixel);
-        float core = stroke(x + 0.26 * width, 0.31 * width + min(0.025, 0.45 * pixel), pixel);
-        float split = stroke(x - 0.55 * width, 0.13 * width, pixel) * sail * glint;
-        float a = (0.42 * mist + 0.78 * core + 0.58 * split) * pulse * (1.0 + 0.24 * glint);
+        float peak = mix(0.45, 0.79, shape.y);
+        float pulse = smoothstep(0.0, peak - 0.10, phase) * (1.0 - smoothstep(peak + 0.10, 1.0, phase));
+        float width = mix(0.035, 0.145, pulse) * mix(0.62, 1.0, shape.z);
+        if (abs(x) > 1.34 * width + 0.5 * pixel) discard;
+
+        // Broad, slow wash. Sample along the centre for brush pressure and
+        // across the width for the wet edges of individual dabs.
+        float span = (abs(dx.x) + abs(dy.x)) * 1.45 * float(textureSize(uBrush, 0).x);
+        vec2 pressure = textureLod(uBrush, vec2(1.45 * uv.x, vStrand.x + 0.34 * uv.x), log2(max(8.0, span))).rg - 0.5;
+        vec2 scale = vec2(1.8, 0.60);
+        vec2 dabs = textureGrad(uBrush, uv * scale, dx * scale, dy * scale).rg - 0.5;
+        float drag = brushwork * (0.95 * pressure.x + 0.55 * dabs.y);
+        float wet = brushwork * (1.5 * pressure.y + 1.1 * dabs.x);
+        // Keep even the displaced wash within the strip's two edges.
+        float wash = stroke(x - width * clamp(0.45 * drag, -0.22, 0.22), width * 1.12, pixel);
+
+        // A second pass of dry paint slips over the wash. The same taper
+        // reveals both, so their overlap never produces a second wisp.
+        vec2 dryUV = vec2(vTravel.z, x) + vStrand.x * vec2(5.0, 2.0);
+        scale = vec2(3.95, 0.95);
+        vec2 bristles = textureGrad(uBristles, dryUV * scale, dx * scale, dy * scale).rg - 0.5;
+        float dry = brushwork * 1.65 * bristles.x;
+        float load = 0.72 * wet + dry;
+        drag += brushwork * 0.75 * bristles.y;
+        float tip = width * mix(0.40, 0.62, near) + min(0.025, pixel * 0.40);
+        float paint = stroke(x - width * drag, tip * clamp(1.0 + load, 0.28, 1.65), pixel);
+        float a = wash * (clamp(0.24 + 0.42 * wet, 0.10, 0.48) + paint * clamp(0.70 + load, 0.08, 0.9)) * pulse;
 
         // An outside view sees the far wall through the near one. Inside, keep that wall legible.
-        if (!gl_FrontFacing) a *= mix(1.0, 0.16, smoothstep(85.0, 300.0, here));
+        float farWall = smoothstep(85.0, 300.0, here) * smoothstep(-0.25, 0.25, -vFlow.z);
+        a *= mix(1.0, 0.16, farWall);
         a *= 1.0 - 0.37 * smoothstep(320.0, 1700.0, here);
         a = min(1.0, a) * opacity;
         if (a * fade < 0.003) discard;
         float light = 0.5 + 0.5 * dot(normalize(vRadial), uSunDir);
-        vec3 wash = mix(uShade, uSun, 0.24 + 0.36 * light) * vec3(0.65, 1.18, 1.45);
-        vec3 pearl = mix(uSun, vec3(dot(uSun, vec3(0.3, 0.6, 0.1))), 0.52);
-        vec3 colour = mix(wash, pearl, min(1.0, 0.72 * core + 0.22 * pulse + split));
-        colour *= 1.08 + 0.92 * core + 0.65 * glint + 0.64 * split;
+        float warmth = 0.12 + 0.38 * light + 0.18 * pulse + 0.28 * paint + 0.35 * load;
+        vec3 colour = mix(uShade, uSun, clamp(warmth, 0.0, 1.0)) * (1.0 + 0.28 * near * paint);
         gl_FragColor = vec4(colour, a * fade * visibility(here));
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -460,9 +518,9 @@ function flowGeometry(path: THREE.BufferGeometry) {
     frames.push(aFlow.getX(i), aFlow.getY(i) + turn, aFlow.getZ(i), aFlow.getW(i));
   };
   let nextRing = 1;
-  for (let i = 0; i < aFlow.count - 2; i += 2) {
+  for (let i = 0; i < aFlow.count - WISP_ROW; i += WISP_ROW) {
     end(i);
-    end(i + 2);
+    end(i + WISP_ROW);
     if (aFlow.getX(i) >= nextRing) {
       end(i);
       end(i, 2 * Math.PI / TUBE_SIDES);

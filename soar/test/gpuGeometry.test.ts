@@ -178,6 +178,23 @@ it('repacks changed instance prefixes and extends them when more instances becom
   expect(writeBuffer.mock.lastCall![2][44]).toBe(0.75);
 });
 
+it('packs the full timing and profile of each wisp without spilling into its neighbour', () => {
+  const { gpu, writeBuffer } = recorder();
+  const g = new THREE.InstancedBufferGeometry();
+  const mesh = new THREE.Mesh(g);
+  const field = (name: string, values: number[]) =>
+    g.setAttribute(name, new THREE.InstancedBufferAttribute(new Float32Array(values), values.length / 2));
+  field('aTiming', [1, 2, 3, 4, 5, 6]);
+  field('aRadius', [7, 8]);
+  field('aOpacity', [9, 10]);
+  field('aProfile', [11, 12, 13, 14]);
+  gpu.instance(mesh, 2, Kind.Wisp);
+  const data = writeBuffer.mock.lastCall![2];
+  expect(Array.from(data.subarray(0, 3))).toEqual([1, 2, 3]);
+  expect(Array.from(data.subarray(20, 27))).toEqual([7, 9, 11, 12, 4, 5, 6]);
+  expect(Array.from(data.subarray(44, 48))).toEqual([8, 10, 13, 14]);
+});
+
 it('matches a fresh pack for independently changed tube and flow attributes', () => {
   const { gpu, writeBuffer } = recorder();
   const g = new THREE.InstancedBufferGeometry();
