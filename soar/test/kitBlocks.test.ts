@@ -145,6 +145,34 @@ describe('sci-fi brutalist blocks', () => {
     }
   });
 
+  it('packs the space between broken floor slabs with displaced concrete against a sealed core', () => {
+    const k = kind(map);
+    k.size = [40, 164, 48];
+    k.blocks = [{ x: 0, z: 0, w: 40, d: 48, y0: 0, y1: 164, corner: 2, face: 'plates' }];
+    k.cuts = [{ x0: -8, x1: 8, y0: 48, y1: 84, z0: -4, z1: 30 }];
+    const g = kindGeometry(k, 0).building;
+    const { structureVertices, solidVertices } = g.userData;
+    const p = g.getAttribute('position'), texture = g.getAttribute('rubble');
+    const floors = new Set<number>();
+    for (let i = structureVertices; i < solidVertices; i++) {
+      if (Math.abs(p.getX(i)) > 7 || p.getZ(i) < -3.8 || p.getZ(i) > -1.5) continue;
+      if (p.getY(i) % 4 === 0 && texture.getY(i) > 0.9) floors.add(p.getY(i));
+    }
+    expect(floors.size).toBeGreaterThanOrEqual(5);
+    g.setDrawRange(0, solidVertices);
+    const mesh = new Mesh(g, new MeshBasicMaterial());
+    const depths: number[] = [];
+    for (let y = 54; y < 82; y += 4) {
+      for (const x of [-5.2, -2.7, 0.1, 3, 5.3]) {
+        const hit = new Raycaster(new Vector3(x, y, 0), new Vector3(0, 0, -1)).intersectObject(mesh)[0];
+        expect(hit.distance).toBeLessThanOrEqual(4.0001);
+        depths.push(4 - hit.distance);
+      }
+    }
+    expect(depths.filter(d => d > 0.1).length).toBeGreaterThan(depths.length * 0.7);
+    expect(Math.max(...depths) - Math.min(...depths)).toBeGreaterThan(0.5);
+  });
+
   it('closes cut surfaces and rubble at every LOD within the section budget', () => {
     // This concave shape has an outside edge collinear with an internal
     // diagonal, plus an extra point on the straight run.
@@ -164,6 +192,24 @@ describe('sci-fi brutalist blocks', () => {
         const { min, max } = g.boundingBox!;
         expect(min.x >= -w / 2 && min.y >= 0 && min.z >= -d / 2).toBe(true);
         expect(max.x <= w / 2 && max.y <= h && max.z <= d / 2).toBe(true);
+      }
+    }
+  });
+
+  it('leaves the middle of a narrow slot clear between opposing rubble faces', () => {
+    const k = kind(map);
+    k.size = [40, 164, 48];
+    k.blocks = [{ x: 0, z: 0, w: 40, d: 48, y0: 0, y1: 164, corner: 2, face: 'plates' }];
+    k.cuts = [{ x0: -1.5, x1: 1.5, y0: 48, y1: 84, z0: -30, z1: 30 }];
+    for (const lod of [0, 1, 2]) {
+      const g = kindGeometry(k, lod).building;
+      g.setDrawRange(0, g.userData.solidVertices);
+      const mesh = new Mesh(g, new MeshBasicMaterial({ side: DoubleSide }));
+      for (const x of [-0.65, 0, 0.65]) {
+        for (let y = 51; y < 83; y += 0.47) {
+          const ray = new Raycaster(new Vector3(x, y, -31), new Vector3(0, 0, 1));
+          expect(ray.intersectObject(mesh)).toHaveLength(0);
+        }
       }
     }
   });
@@ -264,8 +310,13 @@ describe('sci-fi brutalist blocks', () => {
     });
     const across = (y: number, z: number) => new Raycaster(new Vector3(-44, y, z), new Vector3(1, 0, 0)).intersectObjects(meshes);
     expect(across(15, -5)).toHaveLength(0);
-    expect(across(15, 9)[0].point.x).toBeGreaterThanOrEqual(-7.0001);
+    // The rubble projects into the opening. Its solid backing must
+    // still end exactly on the authored edge of the concave cutter.
+    expect(across(15, 9)[0].point.x).toBeGreaterThanOrEqual(-9.2);
     expect(across(33.9, -5)[0].point.x).toBeLessThan(-24);
+    for (const m of meshes) m.geometry.setDrawRange(0, m.geometry.userData.structureVertices);
+    expect(across(15, -5)).toHaveLength(0);
+    expect(across(15, 9)[0].point.x).toBeCloseTo(-7, 4);
   });
 
   it('removes every part of a block when a cutter engulfs it', () => {

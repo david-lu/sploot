@@ -1,7 +1,7 @@
 /** Closed concrete fragments and exposed reinforcement, in the local
  * space of a building. Anchors come from the surviving cut surfaces. */
 import { rng } from './kitBlocks';
-import { clip3, type Cut, type KindSpec, type Plane } from './ruins';
+import { clip3, FLOOR, type Cut, type KindSpec, type Plane } from './ruins';
 import type { Vec3 as V } from './world';
 
 type Wash = (x: number, y: number, z: number) => V;
@@ -10,14 +10,18 @@ type Beam = (from: V, to: V, width: number, depth: number, tint: V) => void;
 type Patch = { poly: V[]; centre: V; area: number; seed: number; height: number };
 type Heap = { patch: Patch; p: V; radius: number; yaw: number; seed: number };
 type Fragment = { foot: V[]; top: V[]; c: number; s: number; a: number; seed: number };
+type Wall = { poly: V[]; n: V; planes: Plane[]; out: V; side: V; lo: number; hi: number; area: number; seed: number };
+type Ceiling = { poly: V[]; p: V; n: V; area: number; depth: number };
+type Layer = 'rim' | 'soffit' | 'lip' | 'slab' | 'gravel' | 'rubble';
+type Row = { y: number; kind: Layer; floor: number };
 type Break = { p: V; n: V; side: V; radius: number; seed: number };
 
 // Counts are per damaged section, independent of the number of cut volumes.
 // Keep the largest piles and their silhouettes as distance increases.
 const detail = [
-  { heaps: 6, rocks: 8, chips: 19, scars: 20, bars: 3, facets: 440 },
-  { heaps: 4, rocks: 1, chips: 0, scars: 8, bars: 0, facets: 145 },
-  { heaps: 3, rocks: 0, chips: 0, scars: 0, bars: 0, facets: 0 },
+  { heaps: 6, rocks: 5, chips: 10, bars: 3, facets: 1390 },
+  { heaps: 3, rocks: 0, chips: 0, bars: 0, facets: 310 },
+  { heaps: 3, rocks: 0, chips: 0, bars: 0, facets: 0 },
 ];
 const up: V = [0, 1, 0], down: V = [0, -1, 0];
 const iron: V = [0.065, 0.084, 0.115], rust: V = [0.41, 0.145, 0.075];
@@ -54,11 +58,11 @@ export class RuinDebris {
   private readonly landings: V[];
   private readonly cuts: { cut: Cut; planes: Plane[] }[];
   private readonly budget;
-  private facetsLeft: number;
+  private readonly walls: Wall[] = [];
+  private readonly ceilings: Ceiling[] = [];
   constructor(private readonly k: KindSpec, private readonly lod: number,
     private readonly face: Face, private readonly beam: Beam, planesOf: (c: Cut) => Plane[]) {
     this.budget = detail[lod];
-    this.facetsLeft = this.budget.facets;
     this.landings = k.decks.map(d => [(d.min[0] + d.max[0]) / 2, d.y, (d.min[1] + d.max[1]) / 2]);
     this.cuts = k.cuts!.map(cut => ({ cut, planes: planesOf(cut) }));
   }
@@ -87,59 +91,257 @@ export class RuinDebris {
     }
   }
 
-  /** Keep the border identical to the clipped concrete, including the
-   * splits it shares with neighbouring faces. Paint a broken chalk rim
-   * fading into a cooler exposed core, with no floating overlay polygons. */
-  fracture(poly: V[], n: V, base: V, solid: { pts: V[]; n: V }[]) {
-    if (this.lod === 2 || n[1] > 0.999999 || poly.length > 12) return false;
-    const p = centreOf(poly), seed = seedAt(this.k.seed, p), r = rng(seed);
-    let radius = Infinity, longest = 0, side: V = up;
-    for (let i = 0; i < poly.length; i++) {
-      const a = poly[i], ab = delta(poly[(i + 1) % poly.length], a), len = length(ab);
-      if (len < 1e-5) return false;
-      radius = Math.min(radius, length(cross(delta(p, a), ab)) / len);
-      if (len > longest) { side = times(ab, 1 / len); longest = len; }
+  /** The sealed cut is the backing for the broken floors. Save the actual
+   * exposed polygons so a second cut can remove part of a bay. Choose the
+   * broadest sections first, independently of trim emission order. */
+  fracture(poly: V[], n: V) {
+    if (this.lod === 2 || n[1] > 0.86) return;
+    const p = centreOf(poly);
+    const cutter = this.cuts.find(c => c.planes.every(pl => dot(pl.n, p) <= pl.d + 1e-5));
+    if (!cutter) return;
+    if (n[1] < -0.86) {
+      const area = poly.reduce((sum, a, i) => sum + length(cross(delta(a, p), delta(poly[(i + 1) % poly.length], p))) / 2, 0);
+      const gap = cutter.cut.y1 - cutter.cut.y0;
+      if (!this.lod && area > 7 && gap > 3) this.ceilings.push({ poly, p, n, area, depth: Math.min(0.92, gap * 0.1) });
+      return;
     }
-    if (radius < 0.22 || longest < 1.8) return false;
-    if (this.breaks.length >= this.budget.scars || radius < (this.lod ? 1.3 : 0.31)) return false;
-    // Limit relief by the thickness behind the face. The entire inset
-    // stays in the convex hull of the perimeter and this deepest point.
-    let depth = Math.min(0.51, radius * 0.48);
-    for (const wall of solid) {
-      const slope = -dot(n, wall.n);
-      if (slope > 1e-6) depth = Math.min(depth, 0.85 * dot(delta(wall.pts[0], p), wall.n) / slope);
-    }
-    if (depth < 0.002) return false;
-    const center = along(p, n, -depth * (0.23 + 0.53 * r()));
-    const inset = Math.min(0.54, (0.46 + r() * 0.74) / radius);
-    // Leave a rim on the actual cutter plane. Vary depth only between
-    // its corners so the silhouette stays exact at all distances.
-    const inner = poly.map(v => mix(v, p, inset));
-    const steps = inner.map((v, i) => this.lod ? 1 : Math.min(7, Math.ceil(length(delta(v, inner[(i + 1) % inner.length])) / 2.4)));
-    // Stop between complete faces. The caller closes a plain face if
-    // there isn't room for its entire rim and centre.
-    const cost = steps.reduce((s, n) => s + 1 + n * 2, 0);
-    if (cost > this.facetsLeft) return false;
-    this.facetsLeft -= cost;
-    this.breaks.push({ p: center, n, side, radius, seed });
-    const pigment = mix(slate, stone, 0.32 + r() * 0.52);
+    const h = Math.hypot(n[0], n[2]);
+    const out: V = [n[0] / h, 0, n[2] / h], side: V = [out[2], 0, -out[0]];
+    const lo = Math.min(...poly.map(v => v[1])), hi = Math.max(...poly.map(v => v[1]));
+    let area = 0;
     for (let i = 0; i < poly.length; i++) {
-      const j = (i + 1) % poly.length;
-      const a = poly[i], b = poly[j], c = inner[i], d = inner[j];
-      const edge = mix(base, chalk, 0.08 + r() * 0.4);
-      const count = steps[i];
-      this.face([a, b, d], n, base, (x, y, z) => same(d, x, y, z) ? pigment : edge);
-      let prev = c;
-      for (let s = 1; s <= count; s++) {
-        const t = (s - 0.35 + 0.7 * r()) / count;
-        const q = s === count ? d : along(mix(mix(a, b, t), p, inset), n, -depth * inset * r());
-        const tint = times(pigment, 0.78 + 0.39 * r());
-        this.face([a, q, prev], n, base, (x, y, z) => same(a, x, y, z) ? edge : tint);
-        this.face([prev, q, center], n, base, (x, y, z) => same(center, x, y, z) ? pigment : tint);
-        prev = q;
+      const a = delta(poly[i], p), b = delta(poly[(i + 1) % poly.length], p);
+      area += Math.abs(dot(a, side) * b[1] - dot(b, side) * a[1]) * 0.5;
+    }
+    if (hi - lo < 1.7 || area < 6 || area < (hi - lo) * 0.88) return;
+    this.walls.push({ poly, n, planes: cutter.planes, out, side, lo, hi, area, seed: seedAt(this.k.seed, p) });
+  }
+
+  /** The underside has no floor lines. Let cracked pieces hang from
+   * the remaining concrete, tapering to the shared cut boundary. */
+  private overhang({ poly, p, n, depth }: Ceiling) {
+    const r = rng(seedAt(this.k.seed, p));
+    const back = along(p, n, -0.035), low = along(p, n, depth * 0.43);
+    const ring = poly.map(a => along(mix(a, p, 0.12 + r() * 0.46), n, depth * (0.28 + r() * 0.72)));
+    if (![back, low, ...ring].every(q => this.inside(q))) return 0;
+    for (let i = 0; i < poly.length; i++) {
+      const j = (i + 1) % poly.length, a = poly[i], b = poly[j], c = ring[i], d = ring[j];
+      this.face([back, b, a], times(n, -1), slate);
+      this.face([a, b, d], n, stone, undefined, 0.88);
+      this.face([a, d, c], n, mix(stone, slate, r()), undefined, 0.82);
+      this.face([low, c, d], n, mix(stone, slate, 0.42 + 0.57 * r()), undefined, -0.84);
+    }
+    return poly.length * 4;
+  }
+
+  /** Displace along a single direction for the whole face. A fourth
+   * of the available width leaves room to pass through narrow cuts. */
+  private heave(wall: Wall, p: V, depth: number) {
+    const { out, planes, poly } = wall;
+    const base = dot(delta(p, poly[0]), wall.n) / dot(out, wall.n);
+    for (const pl of planes) {
+      const slope = dot(out, pl.n);
+      if (slope > 1e-6) depth = Math.min(depth, (pl.d - dot(pl.n, p)) * 0.24 / slope - base * 0.76);
+    }
+    for (const axis of [0, 2]) {
+      const d = out[axis];
+      if (Math.abs(d) > 1e-6) depth = Math.min(depth, (this.k.size[axis] * 0.5 - Math.sign(d) * p[axis]) / Math.abs(d));
+    }
+    return along(p, out, Math.max(0, depth));
+  }
+
+  /** Bring a broken chunk through the gravel. Cut the corners off
+   * a whole cell so the piece can span both triangles. Keeping the
+   * original four edges makes it part of the same closed surface. */
+  private spall(wall: Wall, cell: V[], r: () => number) {
+    const [a, b, c, d] = cell, mid = centreOf(cell);
+    const inset = 0.17 + 0.28 * r(), depth = 0.22 + 0.29 * r();
+    const face = [mix(a, b, 0.08 + r() * 0.28), mix(a, b, 0.72 + r() * 0.25), mix(b, c, 0.24 + r() * 0.5),
+      mix(c, d, 0.04 + 0.31 * r()), mix(c, d, 0.67 + r() * 0.29), mix(d, a, 0.37 + r() * 0.35)]
+      .map(p => this.heave(wall, mix(p, mid, inset), depth * (0.61 + 0.72 * r())));
+    const [u, v, w, x, y, z] = face;
+    const core = mix(stone, slate, 0.25 + r() * 0.68);
+    const bevel = (p: V, q: V, t: V) => this.face([p, q, t], wall.out, times(core, 0.32 + 0.44 * r()), undefined, 0.87);
+    bevel(a, b, v); bevel(a, v, u);
+    bevel(b, c, w); bevel(b, w, v); bevel(c, x, w);
+    bevel(c, d, y); bevel(c, y, x);
+    bevel(d, a, z); bevel(d, z, y); bevel(a, u, z);
+    for (const tri of [[u, v, w], [u, w, z], [z, w, y], [w, x, y]]) {
+      this.face(tri, wall.out, times(core, 0.8 + r() * 0.32), undefined, r() < 0.23 ? 0.53 : -1);
+    }
+  }
+
+  /** Select the storeys before tessellating, so narrow strips and
+   * distant faces can share a much cheaper profile. */
+  private profile({ lo, hi, area }: Wall, budget: number, r: () => number) {
+    const rows: Row[] = [];
+    const bottom = lo + 0.035, top = hi - 0.035;
+    const row = (y: number, kind: Layer, floor = 0) => {
+      if (y <= bottom || y >= top) return;
+      rows.push({ y, kind, floor });
+    };
+    // Each row needs two ends and at least one displaced point.
+    // Group floors only when even that coarse strip wouldn't fit.
+    const limit = Math.floor((budget - 6) / 6);
+    if (limit < 1) return;
+    const storeys = Math.floor((limit - 1) / (this.lod ? 3 : 5));
+    const pitch = FLOOR * Math.max(1, Math.ceil((hi - lo) / (FLOOR * Math.max(1, storeys))));
+    const narrow = area < (hi - lo) * 3.2 || !storeys;
+    if (narrow) {
+      const count = Math.min(limit, Math.ceil((hi - lo) / 2.3));
+      for (let i = 1; i <= count; i++) row(lo + (hi - lo) * (i + r() * 0.56 - 0.28) / (count + 1), 'rubble');
+    } else for (let y = Math.ceil(lo / pitch) * pitch; y < hi; y += pitch) {
+      if (y < bottom + 0.92 || y > top - 0.4) continue;
+      if (!this.lod) row(y - 0.69, 'soffit');
+      row(y - 0.51, 'lip', y);
+      row(y, 'slab', y);
+      if (!this.lod) row(y + 0.18, 'gravel');
+      row(y + 1.25 + 0.94 * r(), 'rubble');
+    }
+    if (!rows.length || (rows.length < limit && rows[0].y > lo + 2.5)) {
+      rows.unshift({ y: lo + Math.min(1.16, (hi - lo) * 0.46), kind: 'rubble', floor: 0 });
+    }
+    rows.unshift({ y: bottom, kind: 'rim', floor: 0 });
+    rows.push({ y: top, kind: 'rim', floor: 0 });
+    return { rows, narrow };
+  }
+
+  /** Sweep the break horizontally. The section narrows with the actual
+   * clipped face, including the shear of an oblique cutter. The outer
+   * ring sits on the backing. All interior displacement runs horizontally
+   * so no slab can fold over its neighbours or lift the landing plane. */
+  private infill(wall: Wall, budget: number) {
+    const { poly, out, side, lo, hi, seed, area } = wall;
+    const r = rng(seed), profile = this.profile(wall, budget, r);
+    if (!profile) return 0;
+    const { rows, narrow } = profile;
+    const spans: { left: V; right: V; width: number }[] = [];
+    for (const { y } of rows) {
+      let left: V | undefined, right: V | undefined;
+      for (let i = 0; i < poly.length; i++) {
+        const a = poly[i], b = poly[(i + 1) % poly.length];
+        if ((a[1] > y) === (b[1] > y)) continue;
+        const q = mix(a, b, (y - a[1]) / (b[1] - a[1]));
+        if (!left || dot(q, side) < dot(left, side)) left = q;
+        if (!right || dot(q, side) > dot(right, side)) right = q;
+      }
+      if (!left || !right) return 0;
+      const width = length(delta(right, left));
+      if (width < 0.003) return 0;
+      spans.push({ left, right, width });
+    }
+    // A closed triangulated shell costs 2V-4. Reserve one vertex for
+    // the back and spend the rest on longer rows of crushed concrete.
+    const available = Math.floor(budget / 2) + 1 - rows.length * 2;
+    if (available < rows.length - 2) return 0;
+    const cols = Math.min(Math.floor(available / (rows.length - 2)), Math.ceil(area / (hi - lo) / (this.lod ? 5.2 : 2.95)));
+    const cost = (rows.length - 2) * (cols + 2) * 2 + 6;
+    const scale = Math.min(1, Math.sqrt(area) / 7);
+    const grid = rows.map(({ kind, floor }, i) => {
+      const { left, right, width } = spans[i];
+      const points: V[] = [left];
+      const lip = kind === 'lip' || kind === 'slab';
+      const noise = lip ? rng(seed ^ Math.imul(floor, 7193)) : r;
+      const ledge = 0.93 + noise() * 0.92;
+      const snap = noise() < 0.59 ? noise() : -1;
+      const extent = Math.min(scale, width / 2.3);
+      for (let j = 1; kind !== 'rim' && j <= cols; j++) {
+        const t = (j + (noise() - 0.5) * (lip ? 0.37 : 0.79)) / (cols + 1);
+        const p = mix(left, right, t);
+        const torn = Math.abs(t - snap) < 0.15;
+        const depth = lip ? ledge * (torn ? 0.15 : 0.54 + 0.55 * noise()) + (kind === 'slab' ? 0.05 : 0)
+          : kind === 'soffit' ? 0.13 + r() * 0.35 : kind === 'gravel' ? 0.57 + 0.84 * r() : 0.21 + r() ** 1.4 * 1.18;
+        points.push(this.heave(wall, p, extent * depth));
+      }
+      points.push(right);
+      return points;
+    });
+    const border = grid.map(row => row[0]).concat(grid.map(row => row[row.length - 1]).reverse());
+    const back = along(centreOf(border), out, -0.052);
+    if (!this.inside(back)) return 0;
+    // Connect consecutive rows even at a taper. The front has a common
+    // projected winding, and the back fan closes every perimeter edge.
+    let used = cost;
+    const chunks = rng(seed ^ 35261), frame = rng(seed ^ 73076);
+    const dark = times(slate, 0.41);
+    let prev: V[] | undefined;
+    for (let i = 0; i < border.length; i++) this.face([back, border[i], border[(i + 1) % border.length]], times(out, -1), dark);
+    for (let i = 1; i < grid.length; i++) {
+      const a = grid[i - 1], b = grid[i], layer = rows[i].kind;
+      const slab = layer === 'slab', shadow = layer === 'lip';
+      const cast = mix(stone, chalk, 0.07 + 0.52 * r());
+      let stones = this.lod || narrow ? 0 : Math.max(1, Math.floor(cols / 5));
+      const face = (v: V[]) => {
+        const tint = slab ? times(cast, 0.89 + r() * 0.25) : shadow ? times(slate, 0.31 + 0.34 * r())
+          : times(mix(slate, stone, 0.21 + 0.54 * r()), narrow ? 0.76 : 0.57);
+        const crease = layer === 'soffit' || (this.lod && layer === 'rubble');
+        const shade = times(tint, 0.19);
+        this.face(v, out, tint, crease ? (_x, y) => y > a[0][1] + 0.01 ? shade : tint : undefined,
+          slab ? -0.98 : layer === 'gravel' ? 0.72 : 0.88);
+      };
+      // Alternate diagonals through the rubble to avoid long parallel
+      // folds in the light. The end rows taper to a single edge.
+      if (a.length === b.length) {
+        for (let j = 1; j < b.length; j++) {
+          if (stones && (layer === 'rubble' || layer === 'soffit') && used + 12 <= budget && chunks() < 0.29) {
+            this.spall(wall, [a[j - 1], a[j], b[j], b[j - 1]], chunks);
+            stones--;
+            used += 12;
+          } else if (r() < 0.5) {
+            face([a[j - 1], a[j], b[j]]);
+            face([a[j - 1], b[j], b[j - 1]]);
+          } else {
+            face([a[j - 1], a[j], b[j - 1]]);
+            face([b[j - 1], a[j], b[j]]);
+          }
+        }
+      } else {
+        const [ends, run] = a.length === 2 ? [a, b] : [b, a];
+        const mid = Math.floor(run.length / 2);
+        face([ends[0], ends[1], run[mid]]);
+        for (let j = 1; j < run.length; j++) face([ends[j > mid ? 1 : 0], run[j - 1], run[j]]);
+      }
+      if (!slab) continue;
+      const j = 1 + Math.floor(frame() * cols);
+      const anchor = mix(a[j], b[j], 0.58);
+      if (this.roomForFrame(wall, anchor)) {
+        this.breaks.push({ p: anchor, n: out, side, seed: seed ^ i, radius: Math.min(1.4, spans[i].width / 4) });
+      }
+      if (prev && !this.lod && spans[i].width > 4.8) {
+        used += this.posts(prev, a, spans[i].width, wall, frame, budget - used);
+      }
+      prev = b;
+    }
+    return used;
+  }
+
+  // In a tight slot bury the frame completely. The gravel profile
+  // already fits to the opposite wall, but bars and posts have width.
+  private roomForFrame({ planes, out }: Wall, p: V) {
+    return planes.every(pl => dot(pl.n, out) <= 0 || dot(pl.n, along(p, out, 3)) <= pl.d);
+  }
+
+  private posts(lower: V[], upper: V[], span: number, wall: Wall, r: () => number, budget: number) {
+    const { side, out } = wall;
+    let used = 0;
+    const posts = Math.min(upper.length - 2, Math.max(1, Math.floor(span / 7.8)));
+    for (let post = 1; post <= posts && used + 12 <= budget; post++) {
+      if (r() < 0.1) continue;
+      const col = Math.round(post * (upper.length - 1) / (posts + 1));
+      const low = lower[col], high = upper[col];
+      if (!this.roomForFrame(wall, low) || !this.roomForFrame(wall, high)) continue;
+      // Part of each upright is buried. Keep it plumb even if
+      // the slab above has been sheared back into the building.
+      const end = dot(low, out) < dot(high, out) ? low : high;
+      const p = along(end, out, -0.12);
+      const foot: V = [p[0], low[1] - 0.16, p[2]], head: V = [p[0], high[1] + 0.15, p[2]];
+      const width = 0.53 + r() * 0.24;
+      if (this.inside(foot, width) && this.inside(head, width) && Math.abs(dot(delta(low, high), side)) < 2.5) {
+        this.beam(foot, head, width, width, mix(slate, stone, 0.12 + r() * 0.39));
+        used += 12;
       }
     }
-    return true;
+    return used;
   }
 
   private inside(p: V, margin = 0) {
@@ -385,13 +587,27 @@ export class RuinDebris {
   }
 
   finish(vertexCount: () => number) {
+    const walls = this.walls.sort((a, b) => b.area - a.area);
+    let left = this.budget.facets;
+    for (const ceiling of this.ceilings.sort((a, b) => b.area - a.area).slice(0, 2)) {
+      if (ceiling.poly.length <= 12) left -= this.overhang(ceiling);
+    }
+    // Share detail among the main sides of the opening. In a deep
+    // recess the two side walls can each be larger than the back.
+    let mainArea = walls.slice(0, 3).reduce((sum, wall) => sum + wall.area, 0);
+    for (const [i, wall] of walls.entries()) {
+      if (left < 18) break;
+      const share = i < 2 ? Math.floor(left * wall.area / mainArea) : left;
+      left -= this.infill(wall, Math.min(left, share));
+      mainArea -= wall.area;
+    }
     this.floors.sort((a, b) => b.area - a.area);
     const sites = this.floors.slice(0, 10).flatMap(f => this.sites(f)).sort((a, b) => b.radius - a.radius).slice(0, this.budget.heaps);
     const loose = sites.map(site => this.pile(site));
     const solid = vertexCount();
     if (this.lod === 0) {
       for (const scatter of loose) scatter?.();
-      const edges = this.breaks.sort((a, b) => b.radius - a.radius);
+      const edges = this.breaks.sort((a, b) => b.radius - a.radius || b.seed - a.seed);
       for (const edge of edges.slice(0, this.budget.bars)) this.steel(edge);
     }
     return solid;

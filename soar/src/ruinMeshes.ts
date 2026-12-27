@@ -1740,7 +1740,7 @@ function blockGeometry(k: KindSpec, lod: number, debris: boolean) {
       else marks.push({ from, to: g.p.length / 3, amount, fade });
     }
     const horizontal = Math.hypot(n[0], n[2]) || 1;
-    const tile = amount > 0 ? 3.65 : 8.7;
+    const tile = amount > 0 ? (Math.abs(n[1]) > 0.7 ? 3.65 : 5.2) : 8.7;
     while (colors.length < g.p.length) {
       const i = colors.length, j = i / 3 * 2;
       const x = g.p[i], y = g.p[i + 1], z = g.p[i + 2];
@@ -1776,7 +1776,9 @@ function blockGeometry(k: KindSpec, lod: number, debris: boolean) {
       if (damage && n[1] > 0.999999) damage.floor(pts);
       if (broken && damage) {
         if (n[1] > 0.999999) { brush(pts, n, fracture, undefined, 0.23); continue; }
-        if (damage.fracture(pts, n, fracture, solid)) continue;
+        damage.fracture(pts, n);
+        brush(pts, n, fracture, undefined, 0.68);
+        continue;
       }
       g.face(pts, n);
       paint(broken ? fracture : tint);
