@@ -135,15 +135,15 @@ describe('updraft wisps', () => {
     }
   });
 
-  it('spreads the paths reproducibly up to 30% of the diameter in from the rim', () => {
+  it('spreads the paths reproducibly from the centre to the rim', () => {
     const { surface, attributes } = wisps(25);
     const radii = attributes.aRadius as THREE.InstancedBufferAttribute;
     expect(radii.count).toBe(surface.geometry.instanceCount);
     expect(radii.meshPerAttribute).toBe(1);
     expect(radii.array).toEqual(wisps(25).attributes.aRadius.array);
     const sorted = Array.from(radii.array).sort((a, b) => a - b);
-    expect(sorted[0]).toBeGreaterThanOrEqual(0.4);
-    expect(sorted[0]).toBeLessThan(0.52);
+    expect(sorted[0]).toBeGreaterThanOrEqual(0.20);
+    expect(sorted[0]).toBeLessThan(0.28);
     expect(sorted.at(-1)).toBeGreaterThan(0.94);
     expect(sorted.at(-1)).toBeLessThanOrEqual(1);
     expect(sorted).not.toEqual(Array.from(radii.array));
@@ -172,9 +172,15 @@ describe('updraft wisps', () => {
       const { aRadius, aProfile, aOpacity, aTiming } = (mesh as THREE.Mesh).geometry.attributes;
       const centre = (i: number) => new THREE.Vector2(Math.cos(aProfile.getX(i)), Math.sin(aProfile.getX(i)))
         .multiplyScalar(aRadius.getX(i));
+      const radii = Array.from(aRadius.array);
+      expect(radii.filter(r => r < 0.44)).toHaveLength(3);
+      expect(radii.filter(r => r >= 0.44 && r < 0.68)).toHaveLength(3);
+      expect(radii.filter(r => r >= 0.68)).toHaveLength(6);
       for (let i = 0; i < aRadius.count; i++) {
+        for (let k = 0; k < i; k++) {
+          expect(centre(i).distanceTo(centre(k))).toBeGreaterThanOrEqual(0.32);
+        }
         const j = (i + 1) % aRadius.count;
-        expect(centre(i).distanceTo(centre(j))).toBeGreaterThanOrEqual(0.32);
         expect(Math.min(aOpacity.getX(i), aOpacity.getX(j))).toBeLessThan(0.8);
         expect(Math.abs(aTiming.getZ(i) - aTiming.getZ(j))).toBeGreaterThan(0.05);
       }

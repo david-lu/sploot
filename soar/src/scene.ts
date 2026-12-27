@@ -199,10 +199,10 @@ function winding(p: UpdraftPoint) {
 
 /** Cover the full range in every updraft, shuffling each property independently
  * so the brightest wisps don't always land at the same angle or depth. */
-function wispValues(rnd: () => number, sample: (t: number) => number) {
-  const values = new Float32Array(STRANDS);
-  for (let i = 0; i < STRANDS; i++) {
-    const t = (i + rnd()) / STRANDS;
+function wispValues(rnd: () => number, sample: (t: number) => number, count = STRANDS) {
+  const values = new Float32Array(count);
+  for (let i = 0; i < count; i++) {
+    const t = (i + rnd()) / count;
     const j = Math.floor(rnd() * (i + 1));
     values[i] = values[j];
     values[j] = sample(t);
@@ -211,27 +211,37 @@ function wispValues(rnd: () => number, sample: (t: number) => number) {
 }
 
 function addWispStrands(geo: THREE.InstancedBufferGeometry, meanSpeed: number, rnd: () => number) {
-  // Sample equal areas up to 30% of the diameter in from the rim.
-  const inner = 1 - 2 * 0.30;
-  const radii = wispValues(rnd, area => Math.sqrt(inner * inner + (1 - inner * inner) * area));
+  // Sample by radius so the middle of the column gets visible strokes too.
+  // Alternate the inner and middle paths, with a rim path in each gap.
+  const inner = wispValues(rnd, t => 0.20 + 0.24 * t, STRANDS / 4);
+  const middle = wispValues(rnd, t => 0.44 + 0.24 * t, STRANDS / 4);
+  const rim = wispValues(rnd, t => 0.68 + 0.32 * t, STRANDS / 2);
+  const radii = new Float32Array(STRANDS);
   const opacity = new Float32Array(STRANDS);
   const breadth = wispValues(rnd, t => 0.7 + 1.5 * t);
   const periods = wispValues(rnd, t => 300 + 420 * t);
   const phases = wispValues(rnd, t => t);
 
-  // Reserve a disc around each path, including across the seam. Inner paths
-  // need more angle for the same clearance. Jitter only in the space left over.
-  const turn = 2 * Math.PI;
-  const halfAngles = radii.map(r => Math.asin(0.16 / r));
-  const spare = (turn - 2 * halfAngles.reduce((sum, a) => sum + a, 0)) / STRANDS;
+  const turn = 2 * Math.PI, step = turn / STRANDS;
   const profile = [], timing = [];
-  let angle = rnd() * turn, extent = 1;
+  // Vary which depth gets the first bright stroke from one updraft to the next.
+  const start = rnd() * turn, offset = Math.floor(phases[0] * 4);
+  let extent = 1;
   for (let i = 0; i < STRANDS; i++) {
-    const width = breadth[i] * turn / STRANDS;
-    profile.push(angle + halfAngles[i] + rnd() * spare, width);
+    const slot = (i + offset) % STRANDS;
+    const outer = slot % 2 === 1;
+    const band = slot % 4 === 0 ? inner : middle;
+    const radius = outer ? rim[Math.floor(slot / 2)] : band[Math.floor(slot / 4)];
+    radii[i] = radius;
+    // A rim path can swing either way until its distance to the next
+    // radial line reaches 32% of the column radius, including across the seam.
+    const swing = outer ? step - Math.asin(0.32 / radius) : 0;
+    const angle = start + step * i + (2 * rnd() - 1) * swing;
+    // The shader scales angular width by radius. Keep small spirals legible.
+    const width = breadth[i] * step * Math.max(1, 0.44 / radius);
+    profile.push(angle, width);
     // A screen-facing edge can extend beyond the rim.
-    extent = Math.max(extent, radii[i] * (1 + WISP_HALF_WIDTH * width));
-    angle += 2 * halfAngles[i] + spare;
+    extent = Math.max(extent, radius * (1 + WISP_HALF_WIDTH * width));
     // A step of five visits all twelve opacity bands and separates the
     // brightest ones. Stagger speeds so neighbours can't travel in lockstep.
     const t = ((i * 5) % STRANDS + rnd()) / STRANDS;
