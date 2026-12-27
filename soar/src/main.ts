@@ -84,7 +84,7 @@ const gallery = query.has('gallery');
 // (The city's generated ruins (ruins.ts); ?ruins=0 for the mesas fitted with the baked pack of buildings, as before,
 // and ?ruins=lineup for every family of the kit in a row by the launch tower.)
 const ruins = query.get('ruins') === 'lineup' ? 'lineup' as const : query.get('ruins') !== '0';
-const world = gallery ? galleryWorld(ruins) : makeWorld(7, { ruins });
+const world = gallery ? galleryWorld(ruins) : makeWorld(undefined, { ruins });
 let skyReady: ReturnType<typeof initialClouds> | undefined = initialClouds(world.clouds);
 // Fetch the large models while the worker builds the volume and the GPU starts.
 // These match the URLs and CORS mode used by the model loaders in prepare().
@@ -389,7 +389,7 @@ function setUpCity() {
 // Resolve the starting roof before the physics mesh takes over from the blocks.
 const launchRoof = blockBelow(world, ...world.spawn.pos);
 const TOWER_VIEW = ruins === true && !gallery
-  ? { x: world.spawn.pos[0], z: world.spawn.pos[2], yaw: world.spawn.yaw, pitch: 0.04 }
+  ? { x: world.spawn.pos[0], z: world.spawn.pos[2], yaw: world.spawn.yaw, pitch: 0.29 }
   : { x: 17, z: 4, yaw: 1.3, pitch: 0.29 };
 
 /** The floor on top of a block, a metre grid of it, as the collision has it. */

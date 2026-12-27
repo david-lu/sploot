@@ -163,7 +163,8 @@ export function random(seed: number) {
 
 /** The playable map surrounds the launch point. Keep the old 8 km
  * district as the seed for the capital, its landmarks and its currents. */
-export function makeWorld(seed = 7, { ruins = false as boolean | 'lineup' } = {}): World {
+export function makeWorld(seed?: number, { ruins = false as boolean | 'lineup' } = {}): World {
+  seed ??= ruins === true ? 107 : 7;
   const rnd = random(seed);
   const range = (a: number, b: number) => a + (b - a) * rnd();
   const size = ruins === true ? WORLD_SIZE : DISTRICT_SIZE;
@@ -258,9 +259,12 @@ export function makeWorld(seed = 7, { ruins = false as boolean | 'lineup' } = {}
     // higher spiral to the right and a slanting climb to the left.
     const yaw = city.spawn.yaw, c = Math.cos(yaw), s = Math.sin(yaw);
     const local = (side: number, ahead: number): [number, number] => [side * c + ahead * s, ahead * c - side * s];
+    // A higher roof meets the slanted ribbon farther up its bend. Offset
+    // its foot so a straight glide still crosses the core.
+    const drift = 0.3 * Math.max(0, city.spawn.pos[1] - 430);
     const routes: PathSpec[] = [
       { ...specs[0], radius: 102, wobble: 19 },
-      { ...updraft('ribbon', ...local(42, 85)), radius: 122, height: 1180, swirl: 26,
+      { ...updraft('ribbon', ...local(42 + drift, 85)), radius: 122, height: 1180, swirl: 26,
         turn: 0.75 - yaw, pitch: 1140, wobble: 24, tilt: local(-0.32, 0.77) },
       { ...updraft('twister', ...local(-394, 970)), radius: 182, height: 1860, swirl: 63,
         turn: -yaw - 1.2, wobble: 119, tilt: local(-0.16, 0.12) },

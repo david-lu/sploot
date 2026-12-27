@@ -194,7 +194,7 @@ describe('ruined city layout', () => {
   });
 
   it('is what makeWorld gives with ruins on, and the old city stays the default', () => {
-    const world = makeWorld(7, { ruins: true }), city = world.ruins!;
+    const world = makeWorld(undefined, { ruins: true }), city = world.ruins!;
     const [spire] = city.buildings;
     const wards = city.buildings.filter(b => Math.hypot(b.x - spire.x, b.z - spire.z) <= CITY_RADIUS).slice(1);
     const damaged = new Set(city.sections.filter(s => city.kinds[s.kind].cuts).map(s => city.buildings[s.building]));
@@ -206,6 +206,7 @@ describe('ruined city layout', () => {
     // The outskirts continue through the starting view at the same density.
     // No requirement to flank the player or to leave an empty central strip.
     const { yaw } = world.spawn;
+    expect(world.spawn.pos[1]).toBeGreaterThan(550);
     const ahead = outer.filter(b => {
       const along = b.x * Math.sin(yaw) + b.z * Math.cos(yaw);
       const across = b.x * Math.cos(yaw) - b.z * Math.sin(yaw);
@@ -220,7 +221,7 @@ describe('ruined city layout', () => {
     expect(makeWorld(7).ruins).toBeUndefined();
   });
 
-  it.each([1, 7, 48])('launches into the outskirts with the capital behind the player for seed %i', seed => {
+  it.each([1, 7, 48, 107])('launches into the outskirts with the capital behind the player for seed %i', seed => {
     const world = makeWorld(seed, { ruins: true });
     const { pos, yaw } = world.spawn, [x, y, z] = pos;
     const spire = world.ruins!.buildings[0], r = Math.hypot(x - spire.x, z - spire.z);

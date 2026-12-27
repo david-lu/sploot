@@ -42,8 +42,8 @@ describe('makeWorld', () => {
     expect(JSON.stringify(a.blocks)).not.toBe(JSON.stringify(c.blocks));
   });
 
-  it('keeps the horizon clear and puts lift within a glide of the starting roof', () => {
-    const map = makeWorld(7, { ruins: true });
+  it.each([undefined, 7])('keeps the horizon clear and lift within a glide of the starting roof (seed %s)', seed => {
+    const map = makeWorld(seed, { ruins: true });
     const { yaw, pos: [, y] } = map.spawn;
     for (const { min, max, shape } of map.clouds) {
       if (shape !== 'heap' || min[1] > y || max[1] < y) continue;
@@ -53,8 +53,8 @@ describe('makeWorld', () => {
       if (ahead > 0 && ahead < 3800) expect(Math.abs(side)).toBeGreaterThan(0.7 * ahead);
     }
 
-    // Keep collision for the first 450 m of the dive.
-    const blocks = map.blocks.filter(b => b.max[0] > -150 && b.min[0] < 150 && b.max[2] > -50 && b.min[2] < 450);
+    // Keep collision for the first 450 m of the dive at any launch heading.
+    const blocks = map.blocks.filter(b => [0, 2].every(axis => b.max[axis] > -450 && b.min[axis] < 450));
     const flyer = new Flyer({ ...map, blocks });
     // Inertia carries her past the core before her climb rate peaks.
     let strongest = 0, climb = 0;
