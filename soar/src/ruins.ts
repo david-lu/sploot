@@ -2810,13 +2810,13 @@ export function layoutRuins(seed: number, o: RuinLayoutOptions) {
   // Keep each group together, including bridges, cuts and landing decks.
   // The outer reaches instance the same meshes with fresh neighbours and
   // rooftop equipment, without generating a second set of unique models.
-  const groups: { x: number; z: number; r: number; top: number; place: (x: number, z: number) => void }[] = [];
+  const groups: { x: number; z: number; r: number; place: (x: number, z: number) => void }[] = [];
   function scatter(key: number, cx: number, cz: number, r: number, boxes: RuinBox[], options: RuinBuildOptions) {
     const first = city.buildings.length, start = city.sections.length;
     const blocks = city.add(key, boxes, options);
     if (!o.playHalf || city.sections.length === start) return;
     const buildings = city.buildings.slice(first), sections = city.sections.slice(start);
-    groups.push({ x: cx, z: cz, r, top: Math.max(...buildings.map(b => b.top)), place(x, z) {
+    groups.push({ x: cx, z: cz, r, place(x, z) {
       const dx = x - cx, dz = z - cz;
       const shift = ([a, h, b]: Vec3): Vec3 => [a + dx, h, b + dz];
       const offset = city.buildings.length - first, index = city.sections.length - start;
@@ -2834,6 +2834,9 @@ export function layoutRuins(seed: number, o: RuinLayoutOptions) {
       });
     } });
   }
+  // The same spacing and mix of clusters and low stumps apply on both
+  // sides of the original district boundary.
+  const gap = 110, stumpGap = 90;
   const want = o.clusters ?? 210;
   for (let attempt = 0, n = 0; attempt < 6000 && n < want; attempt++) {
     const cx = range(-o.half, o.half), cz = range(-o.half, o.half);
@@ -2841,7 +2844,7 @@ export function layoutRuins(seed: number, o: RuinLayoutOptions) {
     const r = reach(d.boxes, cx, cz);
     if (!d.boxes.length || Math.hypot(cx, cz) < 340 + r) continue;
     // (Open air between the clusters: enough to fly through at speed, not so much the city thins out.)
-    if (placed.some(p => Math.hypot(p.x - cx, p.z - cz) < p.r + r + 110)) continue;
+    if (placed.some(p => Math.hypot(p.x - cx, p.z - cz) < p.r + r + gap)) continue;
     placed.push({ x: cx, z: cz, r });
     // Consume the same scatter slots, including their seeds, so the
     // countryside beyond the new city keeps its existing landmarks.
@@ -2850,12 +2853,12 @@ export function layoutRuins(seed: number, o: RuinLayoutOptions) {
     n++;
   }
   // Stumps near the cloud tops between the clusters: somewhere low to land.
-  const stubs = o.stubs ?? 90;
+  const stubs = o.stubs ?? 90, clusterEnd = groups.length;
   for (let attempt = 0, n = 0; attempt < 3000 && n < stubs; attempt++) {
     const cx = range(-o.half, o.half), cz = range(-o.half, o.half);
     const s = range(18, 34), b = box(cx, cz, s, s * range(0.8, 1.25), F, range(18, 85));
     const r = reach([b], cx, cz);
-    if (Math.hypot(cx, cz) < 380 + r || placed.some(q => Math.hypot(q.x - cx, q.z - cz) < q.r + r + 90)) continue;
+    if (Math.hypot(cx, cz) < 380 + r || placed.some(q => Math.hypot(q.x - cx, q.z - cz) < q.r + r + stumpGap)) continue;
     placed.push({ x: cx, z: cz, r });
     if (inside(cx, cz, r)) { n++; continue; }
     scatter(seed * 5000 + n + 1, cx, cz, r, [b], o.kit !== undefined ? { kit: o.kit } : {});
@@ -2865,44 +2868,22 @@ export function layoutRuins(seed: number, o: RuinLayoutOptions) {
   if (!edge) return { plan: city.plan, blocks: city.blocks };
 
   const site = lookoutSite(city);
-  // Frame the first glide with staggered pairs of towers. Each occupies
-  // a free parcel beyond the lookout, leaving the middle open to dive.
-  const angle = site.yaw, c = Math.cos(angle), s = Math.sin(angle);
-  const horizon = Math.hypot(site.x, site.z);
-  function approach(ahead: number, side: number, damage: number, boxes: RuinBox[]) {
-    const radius = horizon + ahead, r = reach(boxes, side, 0);
-    const x = radius * s + side * c, z = radius * c - side * s;
-    if (placed.some(p => (x - p.x) ** 2 + (z - p.z) ** 2 < (p.r + r + 38) ** 2)) return;
-    placeLot(city, { angle, radius, seed: seed * 1013 + ahead, style: 'brutalist', damage, boxes, bridges: 2 });
-    placed.push({ x, z, r });
-  }
-  const level = Math.min(530, site.y);
-  approach(364, -196, 0.74, [
-    box(-244, 0, 74, 89, F, level + 108), box(-148, 4, 42, 55, F, level - 18),
-    box(-274, -33, 44, 57, F, level + 30),
-  ]);
-  approach(268, 168, 0.62, [
-    box(162, 0, 58, 65, F, level - 22), box(207, 16, 50, 74, F, level - 87),
-  ]);
-  approach(806, 262, 0.68, [
-    box(293, 0, 72, 60, F, level + 133), box(194, 15, 52, 58, F, level + 40),
-  ]);
-  approach(658, -102, 0.56, [box(-102, 0, 62, 59, F, level - 68)]);
-
-  const count = Math.round(4 * (edge ** 2 - o.half ** 2) / 560 ** 2);
-  for (let attempt = 0, n = 0; attempt < count * 12 && n < count; attempt++) {
-    const group = groups[Math.floor(rnd() * groups.length)], r = group.r;
-    const x = site.x + range(r - edge, edge - r), z = site.z + range(r - edge, edge - r);
-    if (Math.max(Math.abs(x), Math.abs(z)) < o.half || Math.hypot(x - group.x, z - group.z) < 2200) continue;
-    // Keep a gap in the skyline directly behind the player. Lower
-    // stepping stones can still lead into the gap under the clouds.
-    const ahead = x * s + z * c - horizon;
-    if (ahead > 0 && ahead < 3400 && Math.abs(x * c - z * s) < r + 0.095 * ahead && group.top > level - 70) continue;
-    if (placed.some(p => (x - p.x) ** 2 + (z - p.z) ** 2 < (r + p.r + 130) ** 2)) continue;
-    group.place(x, z);
-    placed.push({ x, z, r });
-    n++;
-  }
+  const extraArea = (edge / o.half) ** 2 - 1;
+  const extend = (pool: typeof groups, density: number, spacing: number) => {
+    if (!pool.length) return;
+    const count = Math.round(density * extraArea);
+    for (let attempt = 0, n = 0; attempt < count * 30 && n < count; attempt++) {
+      const group = pool[Math.floor(rnd() * pool.length)], r = group.r;
+      const x = site.x + range(r - edge, edge - r), z = site.z + range(r - edge, edge - r);
+      if (Math.max(Math.abs(x), Math.abs(z)) < o.half || Math.hypot(x - group.x, z - group.z) < 2200) continue;
+      if (placed.some(p => (x - p.x) ** 2 + (z - p.z) ** 2 < (r + p.r + spacing) ** 2)) continue;
+      group.place(x, z);
+      placed.push({ x, z, r });
+      n++;
+    }
+  };
+  extend(groups.slice(0, clusterEnd), want, gap);
+  extend(groups.slice(clusterEnd), stubs, stumpGap);
 
   const { plan, blocks } = city;
   const spawn = addLookout(plan, blocks, site);

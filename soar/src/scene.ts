@@ -23,7 +23,7 @@ export const SKY_FILL = 0x9bb8e0;
 // close by, then join every second, third or fifth sample as it recedes.
 const WISP_LODS = [{ distance: 400, step: 2 }, { distance: 1000, step: 3 }, { distance: 2200, step: 5 }];
 /** Camera distance in metres over which bright nearby wisps fade to the distant opacity. */
-export const WISP_FADE = { start: 300, end: 600 } as const;
+export const WISP_FADE = { start: 320, end: 1350 } as const;
 
 export class WorldView {
   readonly group = new THREE.Group();
@@ -369,7 +369,7 @@ function wispMaterial(): THREE.ShaderMaterial {
         float id = float(gl_InstanceID / SIDES);
         float n = id + aTiming.y;
         float offset = 0.70 * (fract(0.37 * n * n * n) - 0.5);
-        float breadth = mix(0.95, 1.75, fract(0.43 * n * n));
+        float breadth = mix(0.9, 1.55, fract(0.43 * n * n)) + 0.74 * smoothstep(0.65, 0.9, aOpacity);
         float x = 0.4 * (stripFraction() - 0.5);
         surface(aFlow.y + (id + offset + breadth * x) * 6.2831853 / float(STRANDS), x);
         vStrand = vec3(id, n, aOpacity);
@@ -402,27 +402,32 @@ function wispMaterial(): THREE.ShaderMaterial {
 
         // Each moving wisp has a different length. Fade to zero before the next one.
         float seed = fract(0.318 + id * 0.618034);
+        float sail = smoothstep(0.65, 0.9, vStrand.z);
         float travel = vTravel.x * (0.8 + 0.4 * seed) + seed;
         float lengthSeed = fract((floor(travel) + n) * 0.7548777);
-        float phase = fract(travel) / mix(0.50, 0.98, lengthSeed);
+        float phase = fract(travel) / mix(0.40, 0.88, lengthSeed);
         if (phase >= 1.0) discard;
-        float pulse = smoothstep(0.0, 0.52, phase) * (1.0 - smoothstep(0.7, 1.0, phase));
+        float pulse = smoothstep(0.0, 0.56, phase) * (1.0 - smoothstep(0.67, 1.0, phase));
         float glint = pow(0.5 + 0.5 * cos(6.2831853 * (1.45 * vTravel.y + id * 0.36)), 4.0);
-        float width = mix(0.045, 0.145, pulse);
+        // A thin sun-facing seam sweeps through the broad wash. Its
+        // broken second edge catches the light a little behind the tip.
+        x -= (phase - 0.5) * 0.07;
+        float width = mix(0.035, 0.143, pulse);
         float mist = stroke(x, width, pixel);
-        // The bright centre is a glow within the mist, not a wire on top of it. It broadens on
-        // approach without thickening distant lines.
-        float core = stroke(x, mix(0.3, 0.45, near) * width + 0.005 + min(0.028, 0.46 * pixel), pixel);
-        float a = (mix(0.34, 0.46, near) * mist + 0.7 * core) * pulse * (1.0 + 0.16 * glint);
+        float core = stroke(x + 0.26 * width, 0.31 * width + min(0.025, 0.45 * pixel), pixel);
+        float split = stroke(x - 0.55 * width, 0.13 * width, pixel) * sail * glint;
+        float a = (0.42 * mist + 0.78 * core + 0.58 * split) * pulse * (1.0 + 0.24 * glint);
 
         // An outside view sees the far wall through the near one. Inside, keep that wall legible.
-        if (!gl_FrontFacing) a *= mix(0.06, 1.0, near);
-        a *= 1.0 - 0.62 * smoothstep(320.0, 1400.0, here);
+        if (!gl_FrontFacing) a *= mix(1.0, 0.16, smoothstep(85.0, 300.0, here));
+        a *= 1.0 - 0.37 * smoothstep(320.0, 1700.0, here);
         a = min(1.0, a) * opacity;
         if (a * fade < 0.003) discard;
         float light = 0.5 + 0.5 * dot(normalize(vRadial), uSunDir);
-        vec3 colour = mix(uShade, uSun, 0.14 + 0.25 * light + 0.32 * core + 0.22 * pulse) * (0.92 + 0.32 * glint);
-        colour *= 1.0 + 0.5 * near * core;
+        vec3 wash = mix(uShade, uSun, 0.24 + 0.36 * light) * vec3(0.65, 1.18, 1.45);
+        vec3 pearl = mix(uSun, vec3(dot(uSun, vec3(0.3, 0.6, 0.1))), 0.52);
+        vec3 colour = mix(wash, pearl, min(1.0, 0.72 * core + 0.22 * pulse + split));
+        colour *= 1.08 + 0.92 * core + 0.65 * glint + 0.64 * split;
         gl_FragColor = vec4(colour, a * fade * visibility(here));
         #include <tonemapping_fragment>
         #include <colorspace_fragment>

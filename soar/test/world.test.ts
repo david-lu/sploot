@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { BOTTOM, LINE_GRIP, LINE_PULL, TURN_LOAD, blockBelow, floorBelow, hitBlock, makeWorld, sampleUpdraft, streamAt, type UpdraftPoint, type UpdraftKind, type Vec3 } from '../src/world';
 import { Flyer } from '../src/flight';
-import { DT, dot, keys, len, world } from './helpers';
+import { DT, dot, keys, len, run, world } from './helpers';
 
 const KINDS: UpdraftKind[] = ['thermal', 'twister', 'column', 'pulse', 'ribbon', 'jet', 'rail', 'staircase'];
 
@@ -40,6 +40,32 @@ describe('makeWorld', () => {
     expect(JSON.stringify(a.updrafts)).toBe(JSON.stringify(b.updrafts));
     expect(JSON.stringify(a.blocks)).toBe(JSON.stringify(b.blocks));
     expect(JSON.stringify(a.blocks)).not.toBe(JSON.stringify(c.blocks));
+  });
+
+  it('keeps the horizon clear and puts lift within a glide of the starting roof', () => {
+    const map = makeWorld(7, { ruins: true });
+    const { yaw, pos: [, y] } = map.spawn;
+    for (const { min, max, shape } of map.clouds) {
+      if (shape !== 'heap' || min[1] > y || max[1] < y) continue;
+      const x = (min[0] + max[0]) / 2, z = (min[2] + max[2]) / 2;
+      const ahead = x * Math.sin(yaw) + z * Math.cos(yaw);
+      const side = x * Math.cos(yaw) - z * Math.sin(yaw);
+      if (ahead > 0 && ahead < 3800) expect(Math.abs(side)).toBeGreaterThan(0.7 * ahead);
+    }
+
+    // Keep collision for the first 450 m of the dive.
+    const blocks = map.blocks.filter(b => b.max[0] > -150 && b.min[0] < 150 && b.max[2] > -50 && b.min[2] < 450);
+    const flyer = new Flyer({ ...map, blocks });
+    // Inertia carries her past the core before her climb rate peaks.
+    let strongest = 0, climb = 0;
+    run(flyer, 14, (f, t) => {
+      strongest = Math.max(strongest, streamAt(map, ...f.pos, f.vel).share);
+      climb = Math.max(climb, f.vel[1]);
+      return keys({ forward: t < 1.5, cameraYaw: yaw });
+    });
+    expect(flyer.lost).toBe(0);
+    expect(strongest).toBeGreaterThan(0.85);
+    expect(climb).toBeGreaterThan(5);
   });
 
   it('leaves gaps for the low sun over the starting district', () => {

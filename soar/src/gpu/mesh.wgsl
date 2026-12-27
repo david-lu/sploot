@@ -204,7 +204,7 @@ fn dissolvePixel(centre: vec3f) -> vec2f {
       let across = .5*f32((v.instance%2u)+(v.index%2u))-.5;
       let seed = strand+v.data.w;
       let offset = .70*(fract(.37*seed*seed*seed)-.5);
-      let breadth = mix(.95,1.75,fract(.43*seed*seed));
+      let breadth = mix(.9,1.55,fract(.43*seed*seed))+.74*smoothstep(.65,.9,v.data.y);
       let phase = v.a.y + (strand+offset+breadth*.4*across)*.523599;
       let radial = v.normal*cos(phase)+cross(v.b.xyz,v.normal)*sin(phase);
       p = v.pos+v.data.x*radial;
@@ -299,27 +299,33 @@ fn dissolvePixel(centre: vec3f) -> vec2f {
   return Surface(clip,p,normal,tex,colour,fade,v.a.xy,volume,extent,face,paper,projection,axis,rootInfo,vec2f(v.tint.w,-v.m3.w));
 }
 fn stroke(x: f32, width: f32, pixel: f32) -> f32 {
-  let edge = smoothstep(max(0.,.25*width-.5*pixel),width+.5*pixel,abs(x));
-  return (1.-edge)*min(1.,2.*width/pixel);
+  let edge = 1.-smoothstep(0.,width+pixel,abs(x));
+  return edge*edge*min(1.,2.*width/pixel);
 }
 fn wisp(v: Surface, pixel: f32, front: bool, d: f32) -> vec4f {
   let fade = smoothstep(2.,20.,d)*(1.-smoothstep(draw.fx.y*.65,draw.fx.y,d));
-  let near = 1.-smoothstep(300.,600.,d);
+  let near = 1.-smoothstep(320.,1350.,d);
   let seed = fract(.318+v.uv.y*.618034);
+  let sail = smoothstep(.65,.9,v.colour.a);
   let travel = v.colour.x*(.8+.4*seed)+seed;
-  let phase = fract(travel)/mix(.50,.98,fract((floor(travel)+v.colour.z)*.7548777));
-  let pulse = smoothstep(0.,.52,phase)*(1.-smoothstep(.7,1.,phase));
+  let phase = fract(travel)/mix(.40,.88,fract((floor(travel)+v.colour.z)*.7548777));
+  let pulse = smoothstep(0.,.56,phase)*(1.-smoothstep(.67,1.,phase));
   let glint = pow(.5+.5*cos(6.2831853*(1.45*v.colour.y+v.uv.y*.36)),4.);
-  let width = mix(.045,.145,pulse);
-  let mist = stroke(v.uv.x,width,pixel);
-  let core = stroke(v.uv.x,mix(.12,.24,near)*width+.005+min(.028,.46*pixel),pixel);
-  var a = (mix(.20,.32,near)*mist+.95*core)*pulse*(1.+.16*glint);
-  if !front { a *= mix(.06,1.,near); }
-  a *= 1.-.62*smoothstep(320.,1400.,d);
+  let x = v.uv.x-(phase-.5)*.07;
+  let width = mix(.035,.143,pulse);
+  let mist = stroke(x,width,pixel);
+  let core = stroke(x+.26*width,.31*width+min(.025,.45*pixel),pixel);
+  let split = stroke(x-.55*width,.13*width,pixel)*sail*glint;
+  var a = (.42*mist+.78*core+.58*split)*pulse*(1.+.24*glint);
+  if !front { a *= mix(1.,.16,smoothstep(85.,300.,d)); }
+  a *= 1.-.37*smoothstep(320.,1700.,d);
   a = min(1.,a)*v.colour.a*mix(draw.fx.z,1.,near)*fade;
   let light = .5+.5*dot(normalize(v.normal),draw.bindPose[2].xyz);
-  let rgb = mix(draw.bindPose[0].xyz,draw.bindPose[1].xyz,.14+.25*light+.32*core+.22*pulse);
-  return vec4f(rgb*(.92+.32*glint)*(1.+near*core),a);
+  let sun = draw.bindPose[1].xyz;
+  let wash = mix(draw.bindPose[0].xyz,sun,.24+.36*light)*vec3f(.65,1.18,1.45);
+  let pearl = mix(sun,vec3f(dot(sun,vec3f(.3,.6,.1))),.52);
+  let rgb = mix(wash,pearl,min(1.,.72*core+.22*pulse+split));
+  return vec4f(rgb*(1.08+.92*core+.65*glint+.64*split),a);
 }
 // Green, blue and alpha store the nearest perpendicular planes in sixteenths of a cell.
 fn wallPlane(cell: vec3i, p: vec3f, u: vec3f, v: vec3f) -> vec2f {

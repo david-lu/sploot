@@ -7,6 +7,8 @@
 
 import type RAPIER from '@dimforge/rapier3d-compat';
 import { layoutLineup, layoutRuins, type RuinPlan } from './ruins';
+import { avenues } from './capital';
+import { placeCurrents } from './updraftLayout';
 
 export type Vec3 = [number, number, number];
 
@@ -240,7 +242,8 @@ export function makeWorld(seed = 7, { ruins = false as boolean | 'lineup' } = {}
   const city: { plan: RuinPlan; blocks: Block[]; spawn?: World['spawn'] } | undefined =
     ruins === true ? layoutRuins(seed, { ...options, playHalf: edge })
     : ruins === 'lineup' ? layoutLineup(seed, options) : undefined;
-  if (city && ruins === true) {
+  let fixed = 0;
+  if (city?.spawn) {
     // Keep the original thermal lined up with the two city gates. Spread
     // additional currents across the open country beyond the old district.
     const centre = city.plan.buildings[0];
@@ -251,25 +254,49 @@ export function makeWorld(seed = 7, { ruins = false as boolean | 'lineup' } = {}
       if (specs.some(u => Math.hypot(u.x - x, u.z - z) < u.radius * 1.6 + u.wobble + 270)) continue;
       specs.push(updraft(kinds[Math.floor(rnd() * kinds.length)], x, z));
     }
+    // A low, curling catch straight out of the dive, followed by a
+    // higher spiral to the right and a slanting climb to the left.
+    const yaw = city.spawn.yaw, c = Math.cos(yaw), s = Math.sin(yaw);
+    const local = (side: number, ahead: number): [number, number] => [side * c + ahead * s, ahead * c - side * s];
+    const routes: PathSpec[] = [
+      { ...specs[0], radius: 102, wobble: 19 },
+      { ...updraft('ribbon', ...local(42, 85)), radius: 122, height: 1180, swirl: 26,
+        turn: 0.75 - yaw, pitch: 1140, wobble: 24, tilt: local(-0.32, 0.77) },
+      { ...updraft('twister', ...local(-394, 970)), radius: 182, height: 1860, swirl: 63,
+        turn: -yaw - 1.2, wobble: 119, tilt: local(-0.16, 0.12) },
+      { ...updraft('rail', ...local(544, 1080)), radius: 128, height: 1250, tilt: local(0.72, 0.48) },
+    ];
+    // Alternate tall and low spirals on the circuit beyond the city wall.
+    // Leave room for the player to bank across the open end of each avenue.
+    for (const [i, angle] of avenues(seed).entries()) {
+      const r = range(1680, 1940);
+      const kind = (['column', 'ribbon', 'thermal', 'pulse'] as const)[i % 4];
+      const path = updraft(kind, centre.x + r * Math.sin(angle), centre.z + r * Math.cos(angle));
+      routes.push({ ...path, radius: range(110, 157), wobble: range(32, 62),
+        height: i % 2 ? range(980, 1450) : range(1710, 2160) });
+    }
+    // Reuse the wind budget so the number of cloud caps stays stable.
+    fixed = routes.length;
+    specs.splice(0, fixed, ...routes);
   }
-  const updrafts = specs.map(makeUpdraft);
+  const paths = specs.map(makeUpdraft);
+  const updrafts = city?.spawn ? placeCurrents(paths, fixed, city.plan, edge, rnd) : paths;
   const clouds = cloudsOver(seed, size, updrafts);
   const spawn: World['spawn'] = city?.spawn ?? { pos: [0, towerH, 0], yaw: 0 };
   if (city?.spawn) {
-    // A rising bank beyond the right shoulder and lower, wind-stretched
-    // folds below the terraces. Keep the sun and the line of flight clear.
+    // Keep the horizon open from the launch. Lift low, free-floating
+    // clouds out of the sightline without moving the caps or the sea.
     const s = Math.sin(spawn.yaw), c = Math.cos(spawn.yaw);
-    const bank = (side: number, ahead: number, base: number, width: number, height: number, depth: number) => {
-      const x = ahead * s + side * c, z = ahead * c - side * s;
-      clouds.push({ shape: 'heap', seed: seed * 79 + ahead, min: [x - width / 2, base, z - depth / 2],
-        max: [x + width / 2, base + height, z + depth / 2] });
-    };
-    bank(-1440, 1850, 350, 1580, 1080, 1150);
-    bank(-760, 2070, 630, 1020, 540, 820);
-    bank(1240, 1780, 20, 1680, 595, 1000);
-    bank(146, 1310, -150, 730, 446, 520);
-    bank(380, 675, -155, 520, 430, 510);
-    bank(-450, 500, -155, 560, 445, 480);
+    for (const cloud of clouds.slice(updrafts.length)) {
+      if (cloud.shape !== 'heap') continue;
+      const { min, max } = cloud;
+      const x = (min[0] + max[0]) / 2, z = (min[2] + max[2]) / 2;
+      const ahead = x * s + z * c, side = x * c - z * s;
+      const radius = Math.max(max[0] - min[0], max[2] - min[2]) / 2;
+      if (ahead < 0 || ahead > 3900 + radius || Math.abs(side) > 0.8 * ahead + radius) continue;
+      const rise = Math.max(0, spawn.pos[1] + 0.22 * ahead + 0.45 * radius - min[1]);
+      min[1] += rise; max[1] += rise;
+    }
   }
   return { size, blocks: city?.blocks ?? blocks, clouds, updrafts, spawn, bottom: BOTTOM, ruins: city?.plan };
 }
