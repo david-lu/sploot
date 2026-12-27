@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { BOTTOM, blockBelow, makeWorld } from '../src/world';
 import { avenues, CITY_RADIUS, cityRings } from '../src/capital';
 import { SIZE } from '../src/outpost';
-import { serviceRoof } from '../src/roofLayout';
+import { keepInstallations, serviceRoof } from '../src/roofLayout';
+import { towerProfile } from '../src/towerProfiles';
+import { skylineLayout } from '../src/skyline';
 import { RuinCity, inCut, inCut3, keepRuins, layoutLineup, layoutRuins, ruinKinds, subtractRects, type RuinBox } from '../src/ruins';
 import { kindGeometry } from '../src/ruinMeshes';
 
@@ -197,8 +199,18 @@ describe('ruined city layout', () => {
     const world = makeWorld(undefined, { ruins: true }), city = world.ruins!;
     const [spire] = city.buildings;
     const wards = city.buildings.filter(b => Math.hypot(b.x - spire.x, b.z - spire.z) <= CITY_RADIUS).slice(1);
-    const damaged = new Set(city.sections.filter(s => city.kinds[s.kind].cuts).map(s => city.buildings[s.building]));
+    const damaged = new Set(city.sections.filter(s => s.column && city.kinds[s.kind].cuts).map(s => city.buildings[s.building]));
     const outer = city.buildings.filter(b => Math.hypot(b.x - spire.x, b.z - spire.z) > CITY_RADIUS);
+    // The full scatter contained 2,064 buildings before thinning whole lots.
+    expect(city.buildings.length).toBe(Math.round(2064 * 0.7));
+    let neighbours = 0, similar = 0;
+    for (const [i, a] of outer.entries()) for (let j = 0; j < i; j++) {
+      const b = outer[j];
+      if ((a.x - b.x) ** 2 + (a.z - b.z) ** 2 >= 300 ** 2) continue;
+      neighbours++;
+      if (Math.abs(a.top - b.top) < 0.1 * Math.max(a.top, b.top)) similar++;
+    }
+    expect(similar / neighbours).toBeLessThan(0.05);
     expect(wards.filter(b => damaged.has(b)).length).toBeGreaterThan(wards.length * 0.55);
     expect(outer.filter(b => damaged.has(b)).length).toBeGreaterThan(outer.length * 0.45);
     expect(damaged.has(city.buildings[0])).toBe(false);
@@ -221,10 +233,38 @@ describe('ruined city layout', () => {
     expect(makeWorld(7).ruins).toBeUndefined();
   });
 
+  it('distributes a finite skyline across all bearings without reusing towers', () => {
+    const stacks = Array.from({ length: 400 }, () => []);
+    const tops = stacks.map((_, i) => 150 + i);
+    const placed = skylineLayout(stacks, tops);
+    expect(placed.length).toBeGreaterThan(350);
+    expect(new Set(placed.map(p => p.stack)).size).toBe(placed.length);
+    const sectors = new Set(placed.map(({ x, z }) => Math.floor(Math.atan2(x, z) * 8 / Math.PI)));
+    expect(sectors.size).toBe(16);
+  });
+
   it.each([1, 7, 48, 107])('launches into the outskirts with the capital behind the player for seed %i', seed => {
     const world = makeWorld(seed, { ruins: true });
     const { pos, yaw } = world.spawn, [x, y, z] = pos;
     const spire = world.ruins!.buildings[0], r = Math.hypot(x - spire.x, z - spire.z);
+    const { sections, buildings, kinds } = world.ruins!;
+    const towers = buildings.map(() => [] as typeof sections);
+    const hit = new Set<number>();
+    for (const s of sections) {
+      if (!s.column || kinds[s.kind].role !== 'block') continue;
+      towers[s.building].push(s);
+      if (kinds[s.kind].cuts?.length) hit.add(s.building);
+    }
+    expect(hit.size).toBe(Math.round(0.6 * buildings.length));
+    // Exclude the central spire. No differences in position, heading,
+    // scale, material, damage or roof props qualify as a unique tower.
+    const profiles = towers.slice(1).map(parts => towerProfile(parts, kinds));
+    expect(new Set(profiles).size).toBe(buildings.length - 1);
+    const horizon = world.ruins!.horizon!;
+    const used = new Set(sections.map(s => s.kind));
+    expect(horizon.every(parts => parts.every(s => used.has(s.kind)))).toBe(true);
+    const distant = horizon.map(parts => towerProfile(parts, kinds));
+    expect(new Set([...profiles, ...distant]).size).toBe(profiles.length + distant.length);
     expect(world.size).toBe(16000);
     expect(Math.hypot(x, z)).toBeLessThan(10);
     expect(r).toBeGreaterThan(3100);
@@ -248,7 +288,7 @@ describe('ruined city layout', () => {
     expect(((x - spire.x) * Math.sin(yaw) + (z - spire.z) * Math.cos(yaw)) / r).toBeCloseTo(1);
     const lookout = world.ruins!.sections.find(s => s.roofs?.includes(roof!))!;
     const [w, , d] = world.ruins!.kinds[lookout.kind].size;
-    expect(w * d).toBeLessThan(200);
+    expect(w * d).toBeLessThan(115);
     const pier = world.ruins!.kinds[lookout.kind].blocks![0];
     const feet = [-1, 1].flatMap(i => [-1, 1].map(j => {
       const u = pier.x + i * pier.w / 2, v = pier.z + j * pier.d / 2;
@@ -260,6 +300,7 @@ describe('ruined city layout', () => {
     const station = world.ruins!.roofSites!.find(s => s.centre[1] === y && s.centre[0] === lookout.pos[0])!;
     expect(station.props.length).toBeGreaterThan(6);
     // The front of the lookout has room to sprint straight off.
+    const toFront = (x - lookout.pos[0]) * Math.sin(yaw) + (z - lookout.pos[2]) * Math.cos(yaw);
     for (const p of station.props) {
       const dx = p.foot[0] - x, dz = p.foot[2] - z;
       const along = dx * Math.sin(yaw) + dz * Math.cos(yaw);
@@ -268,7 +309,7 @@ describe('ruined city layout', () => {
       const a = Math.abs(Math.cos(p.yaw - yaw)), b = Math.abs(Math.sin(p.yaw - yaw));
       const halfWidth = (a * width + b * depth) / 2, halfDepth = (a * depth + b * width) / 2;
       expect(Math.abs(across) + halfWidth).toBeLessThan(w / 2);
-      expect(Math.abs(along + 6.6) + halfDepth).toBeLessThan(d / 2);
+      expect(Math.abs(along + toFront) + halfDepth).toBeLessThan(d / 2);
       if (along + halfDepth > -4) expect(Math.abs(across) - halfWidth).toBeGreaterThan(1.5);
     }
   });
@@ -295,6 +336,24 @@ describe('ruined city layout', () => {
       }
     }
     expect(variants.size).toBeGreaterThanOrEqual(6);
+  });
+
+  it('keeps pipe runs connected and removes a whole installation when a cut takes out its support', () => {
+    let runs = 0;
+    for (let seed = 0; seed < 30; seed++) {
+      const site = serviceRoof([0, 255, 0], 36, 58, seed * 0.47, seed, false);
+      for (const p of site.props.filter(p => p.kind === 'pipes')) {
+        const machine = site.props.find(m => m.group === p.group && (m.kind === 'tanks' || m.kind === 'generator'))!;
+        const dx = p.foot[0] - machine.foot[0], dz = p.foot[2] - machine.foot[2];
+        expect(dx * Math.cos(machine.yaw) - dz * Math.sin(machine.yaw)).toBeCloseTo(0);
+        expect(dx * Math.sin(machine.yaw) + dz * Math.cos(machine.yaw)).toBeCloseTo(machine.kind === 'generator' ? -2.3 : 2.85);
+        const neighbours = site.props.filter(m => m.group !== p.group);
+        keepInstallations(site, m => m !== machine);
+        expect(site.props).toEqual(neighbours);
+        runs++;
+      }
+    }
+    expect(runs).toBeGreaterThan(0);
   });
 });
 

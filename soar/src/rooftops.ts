@@ -177,6 +177,7 @@ function layout(roof: Roof, solid?: Solid) {
 
   // The communications container carries a rotating dish and an aerial.
   // Separate the pivots so the reflector clears the aerial through a full turn.
+  if (!plan.communications) return;
   const cargo = props.find(p => p.kind === 'cargo');
   if (cargo) {
     const { foot: [cx, cy, cz], yaw, scale } = cargo;
@@ -184,7 +185,7 @@ function layout(roof: Roof, solid?: Solid) {
       const dx = (kind === 'base' ? -2.35 : 3.05) * scale;
       props.push({ kind, yaw, scale, foot: [cx + Math.cos(yaw) * dx, cy + CARGO_DECK * scale, cz - Math.sin(yaw) * dx] });
     }
-  } else if (plan.bays.some(([[kind]]) => kind === 'cargo')) {
+  } else {
     onEdge([['base', 0, 0], ['relay', 5.4, 0]], [10, 7, 5], 0.8);
   }
 }

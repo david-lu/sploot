@@ -30,7 +30,7 @@ export const CARGO_DECK = 5.32;
 // is the open yard. Pieces in a bay share the first piece's placement.
 export type Slot = [kind: PropKind, x: number, z: number, turn?: number];
 export type Bay = [Slot, ...Slot[]];
-interface Plan { name: string; crew: number; stores: Bay; bays: Bay[] }
+interface Plan { name: string; crew: number; stores: Bay; bays: Bay[]; communications?: boolean }
 
 // Leave the inward face of the case and the lane down the middle clear.
 // The back row and the case share a loading apron, even on a mirrored site.
@@ -64,7 +64,7 @@ const plans: Plan[] = [
     ],
   },
   {
-    name: 'Barracks', crew: 4, stores: stores(-1),
+    name: 'Barracks', crew: 4, stores: stores(-1), communications: true,
     bays: [
       // Two dormitories share a forecourt with a perpendicular service bay.
       [['shelter', -3.4, -12.35], ['shelter', -11.15, -12.35]],
@@ -76,7 +76,7 @@ const plans: Plan[] = [
     ],
   },
   {
-    name: 'Signal station', crew: 2, stores: stores(1),
+    name: 'Signal station', crew: 2, stores: stores(1), communications: true,
     bays: [
       // The service cabinets and lights flank the communications block.
       [['cargo', -1.8, -12.8], ['mast', -8.55, -12.8], ['mast', 4.95, -12.8]],

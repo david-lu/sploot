@@ -38,7 +38,7 @@ import type { SolidPiece } from './solid';
 import type { SkylineSource } from './skyline';
 import { random, type Block, type World } from './world';
 import { buildRuinKit, indexedRuin, loadKitTextures } from './ruinMeshes';
-import type { RuinPlan } from './ruins';
+import type { RuinPlan, RuinSection } from './ruins';
 
 // Hysteresis at the draw distance keeps storeys from flickering in and out.
 const SLACK = 0.08;
@@ -207,6 +207,7 @@ export class City {
 
   /** The generated ruins, when the world has them (see ruins.ts), in place of the pack fitted to its boxes. */
   private ruins?: RuinPlan;
+  private horizon?: SkylineSource['towers'];
 
   /** Fit the building models to the world footprints. The same geometry supplies the collision meshes. With
    * generated ruins, their kit is modelled here (ruinMeshes.ts) in place of the pack at `url`, and placed as planned. */
@@ -447,12 +448,18 @@ export class City {
   private placeRuins(plan: RuinPlan, made: Made[], shelters: Shelter[]) {
     const byId = new Map(made.map((k, i) => [k.id, i]));
     const q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), size = new THREE.Vector3();
+    const placement = (sec: RuinSection) => {
+      q.setFromAxisAngle(up, (sec.turn * Math.PI) / 2);
+      return new THREE.Matrix4().compose(new THREE.Vector3(...sec.pos), q, new THREE.Vector3(...sec.scale));
+    };
+    this.horizon = plan.horizon?.map(stack => stack.map(s => ({
+      kind: byId.get(plan.kinds[s.kind].id)!, matrix: placement(s),
+    })));
     plan.sections.forEach((sec) => {
       const spec = plan.kinds[sec.kind], kind = byId.get(spec.id);
       if (kind === undefined) return;
       const k = made[kind];
-      q.setFromAxisAngle(up, (sec.turn * Math.PI) / 2);
-      const matrix = new THREE.Matrix4().compose(new THREE.Vector3(...sec.pos), q, new THREE.Vector3(...sec.scale));
+      const matrix = placement(sec);
       const box = k.box.clone().applyMatrix4(matrix).expandByScalar(0.1);
       const fw = spec.size[0] * sec.scale[0], fd = spec.size[2] * sec.scale[2];
       const building = plan.buildings[sec.building];
@@ -600,9 +607,13 @@ export class City {
     EDGE_UNIFORMS.ratio.value = ratio;
   }
 
-  /** Reuse whole stacks in the distance, including the fit and turn of each ruin. */
+  /** Use the separate skyline where available. Legacy maps supply their own stacks. */
   skylineSource(): SkylineSource {
     const towers: Storey[][] = [];
+    if (this.horizon && this.ruins?.horizon) {
+      const tops = this.ruins.horizon.map(stack => this.ruins!.buildings[stack[0].building].top);
+      return { towers: this.horizon, tops, profiles: this.kinds, tone: this.tone };
+    }
     if (this.ruins) {
       // Each tower's column, whole: those standing up out of the banks and tall enough to be seen over them.
       const columns = new Map<number, Storey[]>();

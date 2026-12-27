@@ -11,27 +11,52 @@ export const SKYLINE_END = 17500;
 type Stack = readonly { kind: number; matrix: THREE.Matrix4 }[];
 export interface SkylineSource {
   towers: Stack[];
+  /** When present these are unique stacks, each placed at most once. */
+  tops?: number[];
   profiles: { shelter: Shelter; seat: number }[];
   tone: THREE.Color;
 }
 
-/** Scatter copies of the city's stacks with just a translation. */
-function skylineLayout(stacks: Stack[]) {
+/** Scatter the horizon stacks, keeping adjacent rooflines staggered. */
+export function skylineLayout(stacks: Stack[], tops?: number[]) {
   const rnd = random(125);
   const range = (lo: number, hi: number) => lo + (hi - lo) * rnd();
   const towers: { x: number; z: number; stack: Stack }[] = [];
   if (!stacks.length) return towers;
-  // Leave channels of open cloud between groups of neighbours.
+  const pool = tops?.map((_, i) => i);
+  // Visit cells in seeded order so a finite pool fills all bearings.
   const cell = TILE / 16;
-  for (let i = -8; i < 8; ++i) for (let j = -8; j < 8; ++j) {
+  const cells = Array.from({ length: 16 * 16 }, (_, i) => i);
+  if (pool) for (let i = cells.length - 1; i > 0; i--) {
+    const j = Math.floor(rnd() * (i + 1));
+    [cells[i], cells[j]] = [cells[j], cells[i]];
+  }
+  for (const n of cells) {
+    const i = Math.floor(n / 16) - 8, j = n % 16 - 8;
     const cx = cell * (i + range(0.22, 0.78)), cz = cell * (j + range(0.22, 0.78));
     if (Math.max(Math.abs(cx), Math.abs(cz)) < SEA_SIZE / 2 || rnd() < 0.22) continue;
-    const count = 4 + Math.floor(rnd() * 6), turn = rnd() * Math.PI, spacing = range(220, 405);
+    const count = pool ? 2 + Math.floor(rnd() * 3) : 4 + Math.floor(rnd() * 6);
+    const turn = rnd() * Math.PI, spacing = range(220, 405);
+    const nearby: number[] = [];
     for (let k = 0; k < count; ++k) {
       const r = spacing * Math.sqrt(k), a = turn + k * 2.4;
       const x = cx + r * Math.cos(a), z = cz + r * Math.sin(a);
       if (Math.max(Math.abs(x), Math.abs(z)) < SEA_SIZE / 2 + 140) continue;
-      towers.push({ x, z, stack: stacks[Math.floor(rnd() * stacks.length)] });
+      if (!pool || !tops) {
+        towers.push({ x, z, stack: stacks[Math.floor(rnd() * stacks.length)] });
+        continue;
+      }
+      if (!pool.length) return towers;
+      let pick = 0, best = -1;
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const slot = Math.floor(rnd() * pool.length), h = tops[pool[slot]];
+        const gap = Math.min(...nearby.map(v => Math.abs(h - v) / Math.max(h, v)));
+        if (gap > best) { pick = slot; best = gap; }
+        if (best > 0.2) break;
+      }
+      const [index] = pool.splice(pick, 1);
+      nearby.push(tops[index]);
+      towers.push({ x, z, stack: stacks[index] });
     }
   }
   return towers;
@@ -206,8 +231,8 @@ const FRAG = /* glsl */ `
     gl_FragDepth = dist / ${SKYLINE_END}.0;
   }`;
 
-export function skylineTowers({ towers, profiles }: SkylineSource, sun: THREE.IUniform) {
-  const layout = skylineLayout(towers);
+export function skylineTowers({ towers, profiles, tops }: SkylineSource, sun: THREE.IUniform) {
+  const layout = skylineLayout(towers, tops);
   if (!layout.length) return;
   const material = new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3, vertexShader: VERT, fragmentShader: FRAG,

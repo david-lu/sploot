@@ -4,6 +4,7 @@ import { rng, type KitBlock } from './kitBlocks';
 import type { Deck, RuinBox, RuinLayoutOptions, RuinPlan, Style } from './ruins';
 import type { Block, Vec3, World } from './world';
 import type { Slot } from './outpost';
+import { keepInstallations } from './roofLayout';
 
 export interface Lot {
   angle: number;
@@ -33,7 +34,7 @@ export function avenues(seed: number) {
   return Array.from({ length: 8 }, (_, i) => i * Math.PI / 4 + (i % 4 ? (r() - 0.5) * 0.25 : 0));
 }
 
-const pier = { x: 0, z: -4.2, w: 8.4, d: 8.4, corner: 0.55 };
+const pier = { x: 0, z: -2.4, w: 7.6, d: 7.6, corner: 0.55 };
 
 /** Look out into the scattered towers with the capital at our back.
  * Favour the morning side of the city, with the disc off the flight line. */
@@ -70,7 +71,7 @@ export function addLookout(plan: RuinPlan, blocks: Block[], site: ReturnType<typ
   const { x, y, z, yaw, building } = site;
   const c = Math.cos(yaw), s = Math.sin(yaw), height = 8;
   const at = (u: number, v: number): Vec3 => [x + c * u + s * v, y + height, z + c * v - s * u];
-  const cap = { x: 0, z: 0, w: 10, d: 17, corner: 0.55 };
+  const cap = { x: 0, z: 0, w: 8.6, d: 12.6, corner: 0.55 };
   const kind = plan.kinds.length;
   plan.kinds.push({
     id: Math.max(...plan.kinds.map(k => k.id)) + 1, role: 'block', system: 'monolith', family: 0,
@@ -80,12 +81,12 @@ export function addLookout(plan: RuinPlan, blocks: Block[], site: ReturnType<typ
       { ...pier, face: 'transfer', pad: cap, y0: 3.2, y1: 7.1 },
       { ...cap, face: 'head', y0: 7.1, y1: height },
     ],
-    decks: [{ min: [-4.4, -8.4], max: [4.4, 8.4], y: height }],
+    decks: [{ min: [-3.9, -6.15], max: [3.9, 6.15], y: height }],
   });
   // Two conservative landing rectangles inside the turned slab.
-  const roofs = [-4, 4].map((v): Block => {
+  const roofs = [-3, 3].map((v): Block => {
     const [a, h, b] = at(0, v);
-    return { kind: 'rock', min: [a - 2.9, y, b - 2.9], max: [a + 2.9, h, b + 2.9] };
+    return { kind: 'rock', min: [a - 2.12, y, b - 2.12], max: [a + 2.12, h, b + 2.12] };
   });
   plan.sections.push({ kind, building, column: false, pos: [x, y, z], turn: yaw * 2 / Math.PI, scale: [1, 1, 1], roofs });
   plan.buildings[building].top = Math.max(plan.buildings[building].top, y + height);
@@ -94,21 +95,21 @@ export function addLookout(plan: RuinPlan, blocks: Block[], site: ReturnType<typ
   // Keep the footing clear of the host's plant.
   for (const roof of plan.roofSites ?? []) {
     if (Math.abs(roof.centre[1] - y) > 10) continue;
-    roof.props = roof.props.filter(({ foot: [a, , b] }) => Math.hypot(a - x, b - z) > 15);
+    keepInstallations(roof, ({ foot: [a, , b] }) => Math.hypot(a - x, b - z) > 15);
   }
   const kit: Slot[] = [
-    // Seat the heavy kit over the pier. The generator faces the tanks
-    // and the controls for the two aerials open onto the same aisle.
-    ['tanks', 1.34, -6.42], ['pipes', 2.38, -3.5], ['generator', -2.97, -6.32, 1],
-    ['mast', -3.24, -3.41, 1], ['relay', -3.08, -1.12, 1],
-    // Spares by the pump, a loose delivery by the edge, and a windbreak.
-    ['supplies', 3.03, -0.21, -1], ['supplies', -3.32, 2.0, 1.05],
-    ['barrier', 3.78, 5.19, -1],
+    // Two matched generator sets over the supporting pier. Pipe returns
+    // sit behind them, controls facing the clear cross aisle.
+    ['pipes', -1.85, -4.95], ['pipes', 1.85, -4.95],
+    ['generator', -1.85, -2.62], ['generator', 1.85, -2.62],
+    // Light the spares rack from across the runway. Guard the open side.
+    ['supplies', -2.92, 0.5, 1],
+    ['mast', 3, -0.2, -1], ['barrier', 3.45, 3.35, -1],
   ];
   plan.roofSites = (plan.roofSites ?? []).filter(roof => roof.props.length);
   plan.roofSites.push({ centre: at(0, 0), props: kit.map(([kind, u, v, turn = 0]) =>
     ({ kind, foot: at(u, v), yaw: yaw + turn * Math.PI / 2 })) });
-  return { pos: at(0, 6.6), yaw };
+  return { pos: at(0, 4.4), yaw };
 }
 
 export function cityRings(seed: number, radius: number, o: RuinLayoutOptions): Lot[] {

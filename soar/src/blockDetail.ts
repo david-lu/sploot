@@ -14,10 +14,10 @@ export interface ServicePipe {
   radius: number;
 }
 
-// A few values of the same cast concrete. Reserve the darkest mix
-// for the backs of the deep slots between piers.
-const bone: Tint = [1, 0.995, 0.975], chalk: Tint = [1.105, 1.09, 1.06], ash: Tint = [0.73, 0.74, 0.745];
-const slate: Tint = [0.46, 0.47, 0.485], well: Tint = [0.19, 0.20, 0.21], charcoal: Tint = [0.32, 0.33, 0.34];
+// Vary the aggregate between pours. Recesses get their depth from the
+// geometry and its shadows, including when only the distant shell is drawn.
+const bone: Tint = [1, 0.995, 0.975], chalk: Tint = [1.105, 1.09, 1.06], ash: Tint = [0.85, 0.86, 0.865];
+const slate: Tint = [0.78, 0.79, 0.8], well: Tint = [0.84, 0.83, 0.81], charcoal: Tint = [0.74, 0.75, 0.755];
 
 /** Full plate on top, recessed body below. Set the depth from the shorter
  * dimension so narrow annexes and shallow bridges still have a solid core. */
@@ -218,7 +218,7 @@ export function detailBlock(b: KitBlock, seed: number, lod: number, pour: Pour, 
   const low = y0 + sill, high = y1 - lid, height = high - low;
   // The spine is visible in reveals, between the vertical piers and in the
   // shadow line immediately under the roof. Keep these recesses at all LODs.
-  pour(core, y0, high, well);
+  pour(core, y0, high, cast);
   pour(edge, high, y1, head ? chalk : ash);
   if (head || base) {
     plate(y0, low, 0.18, slate);
@@ -245,7 +245,7 @@ export function detailBlock(b: KitBlock, seed: number, lod: number, pour: Pour, 
       pour(ring(n), low + height * u, low + height * v, tint, topN === n ? undefined : ring(topN));
     };
     if (dx && dz) {
-      // Folded corner guards, with a narrow dark channel down the middle.
+      // Folded corner guards with a narrow joint down the middle.
       if (L > width * 0.06 && mid) {
         panel(0.013, 0.976, 0.06, 0.42, 0.82, ash);
         panel(0.013, 0.976, 0.58, 0.94, 0.82, ash);

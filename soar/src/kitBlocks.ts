@@ -38,7 +38,7 @@ export function footprint({ x, z, w, d, round }: Foot, cut: number): [number, nu
 
 /** Six structural arrangements. Independent proportions within each keep
  * two examples of the same arrangement from sharing the same skyline. */
-export function designKit(seed: number, w: number, d: number, h: number, style: 'scifi' | 'brutalist', podium: boolean): KitBlock[] {
+export function designKit(seed: number, w: number, d: number, h: number, style: 'scifi' | 'brutalist', podium: boolean, arrangement?: number): KitBlock[] {
   const r = rng(seed), range = (a: number, b: number) => a + (b - a) * r();
   const blocks: KitBlock[] = [];
   const c = style === 'scifi' ? range(0.08, 0.16) : range(0.018, 0.045);
@@ -77,7 +77,7 @@ export function designKit(seed: number, w: number, d: number, h: number, style: 
   const base = Math.min(h * range(0.10, 0.25), short * range(0.65, 1.35));
   const secondary = rng(seed ^ 0xd176975);
   const foot = secondary();
-  const family = w < 14 ? 0 : Math.floor(r() * 6);
+  const family = w < 14 ? 0 : arrangement ?? Math.floor(r() * 6);
   mass(foot < 0.27 && family !== 0 && family !== 2 ? 'stilts' : foot < 0.52 ? 'plates' : 'plinth', full, 0, base, Math.min(0.065, c));
   const cap = (f: Foot, y: number, top: number, face: Face) => {
     const span = Math.min(f.w, f.d), len = top - y;
