@@ -1,4 +1,4 @@
-import { SEA_BASE, SEA_SIZE, random, type Cloud } from './world';
+import { BOTTOM, SEA_BASE, SEA_SIZE, random, type Cloud } from './world';
 
 /** A whole ellipsoid, shared by the visible cloud, fog and shadows. */
 export interface Puff { x: number; y: number; z: number; rx: number; ry: number; rz: number }
@@ -242,7 +242,7 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
     starts.push(out.length);
     for (const [ci, b] of clouds.entries()) {
       if (b.shape === 'bed' || b.shape === 'ball') continue;
-      const added = addBillows(out.slice(starts[ci], starts[ci + 1]), random(seed + 3 + (b.seed ?? ci * 7919)));
+      const added = addBillows(out.slice(starts[ci], starts[ci + 1]), random(seed + 3 + (b.seed ?? ci * 7919)), b.shape === 'sea');
       for (const p of added) {
         out.push(p);
         meta?.cloud.push(ci);
@@ -293,7 +293,7 @@ function boiling(rnd: () => number) {
  * lets crowns sink partway into each other, so heads clump instead of
  * spacing out evenly. The larger billows grow small heads too.
  */
-function addBillows(bank: readonly Puff[], rnd: () => number): Puff[] {
+function addBillows(bank: readonly Puff[], rnd: () => number, sea: boolean): Puff[] {
   const range = (a: number, b: number) => a + (b - a) * rnd();
   const boil = boiling(rnd);
   const all = [...bank], added: Puff[] = [];
@@ -304,13 +304,17 @@ function addBillows(bank: readonly Puff[], rnd: () => number): Puff[] {
     return dx * dx + dy * dy + dz * dz < (1 - depth) ** 2;
   });
   const grow = (p: Puff, depth: number) => {
+    // Keep the full parent volume for fog and shadow. Taper small
+    // billows into the mist between sea level and the flight floor.
+    const exposed = sea ? Math.min(1, (p.y + p.ry - BOTTOM) / -BOTTOM) : 1;
+    if (exposed <= 0) return;
     const size = Math.cbrt(p.rx * p.ry * p.rz);
     const longest = Math.max(p.rx, p.ry, p.rz);
     if (depth === 0 ? longest < BILLOW_PARENT : depth > 1 || longest < BILLOW_CHILD) return;
     // Boiling stretches crowd with heads; calm ones carry fewer, but enough
     // that no broad lobe is left a bare dome.
     const heat = boil(p.x, p.y, p.z);
-    const tries = Math.round((depth === 0 ? 15 + 33 * heat ** 1.5 : 4 + 8 * heat) * range(0.7, 1.3));
+    const tries = Math.round((depth === 0 ? 15 + 33 * heat ** 1.5 : 4 + 8 * heat) * range(0.7, 1.3) * exposed);
     // Bunch the heads around a few spots on the lobe.
     const spots = Array.from({ length: 1 + Math.floor(rnd() * 3) }, () => [rnd() * Math.PI * 2, range(0.15, 1)]);
     for (let i = 0; i < tries; i++) {
@@ -384,7 +388,7 @@ export interface PuffField { data: Uint8Array; nx: number; ny: number; nz: numbe
 
 /**
  * The puffs baked into a distance field at about `voxel` metres: 0.5 on the surface of their union, falling to 0
- * outside it and rising to 1 inside it over `band` (two voxels) either way.
+ * outside it and rising to 1 inside it over `band` metres either way.
  */
 export function bakePuffs(puffs: readonly Puff[], voxel = 22, maxDims: [number, number, number] = [480, 224, 480]): PuffField {
   const min: [number, number, number] = [Infinity, Infinity, Infinity], max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
@@ -399,7 +403,10 @@ export function bakePuffs(puffs: readonly Puff[], voxel = 22, maxDims: [number, 
   const ny = Math.min(maxDims[1], Math.ceil((max[1] - min[1]) / voxel));
   const nz = Math.min(maxDims[2], Math.ceil((max[2] - min[2]) / voxel));
   const vx = (max[0] - min[0]) / nx, vy = (max[1] - min[1]) / ny, vz = (max[2] - min[2]) / nz;
-  const band = 2 * Math.max(vx, vy, vz);
+  // The lighting probes have fixed distances in metres. Keep their
+  // density transition at two nominal voxels even when the wider map
+  // hits the texture limit. Allow at least one actual voxel for filtering.
+  const band = Math.max(2 * voxel, vx, vy, vz);
   const data = new Uint8Array(nx * ny * nz);
   const k255 = 255 / (2 * band);
   for (const p of puffs) {

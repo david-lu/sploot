@@ -107,6 +107,22 @@ describe('puffs', () => {
     }
     expect(heights.filter(h => h < -40).length).toBeGreaterThan(heights.length * 0.1);
     expect(heights.filter(h => h > 50).length).toBeGreaterThan(heights.length * 0.1);
+    // Even a nearly flat deck can vary over kilometres. Measure the
+    // relief between neighbouring shoulders at the scale seen in flight.
+    const offset = Math.round(180 * size / SEA_SIZE);
+    let rise = 0;
+    for (let z = 0; z < size; z++) for (let x = 0; x < size; x++) {
+      const here = tile[z * size + x], next = tile[z * size + (x + offset) % size];
+      rise += Math.abs(next - here) * SEA_RELIEF / 255;
+    }
+    expect(rise / tile.length).toBeGreaterThan(50);
+  });
+  test('extending the map does not thicken the shadow above a cloud', () => {
+    const bank = { x: 0, y: 0, z: 0, rx: 200, ry: 200, rz: 200 };
+    const bake = (x: number) => bakePuffs([bank, { ...bank, x }], 22, [64, 64, 64]);
+    const near = bake(500), far = bake(1900);
+    expect(far.nx).toBe(64);
+    expect(far.band).toBeCloseTo(near.band);
   });
   test('the distant sea wraps both axes and keeps the highest bank without baking floating clouds', () => {
     const sea = world.clouds.find(c => c.shape === 'sea')!;

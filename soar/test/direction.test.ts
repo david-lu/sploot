@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { apricotV16 } from './apricot';
 import { Color } from 'three';
 import { addCloudStop, newCloudGradient, readAwayGradients } from '../src/cloudGradient';
 import { CloudBandPalette } from '../src/cloudGradientShader';
@@ -110,7 +111,27 @@ describe('direction controls', () => {
     });
   });
 
+  it('lights the unedited Apricot sky while preserving custom clouds, sun and horizon', () => {
+    const old = apricotV16();
+    const saved = { ...old, fov: 82 };
+    upgradeLighting(saved);
+    expect(currentLook(saved)).toBe('Apricot sky');
+    expect(saved.fov).toBe(82);
+    expect(saved.sunHeight).toBeGreaterThan(old.sunHeight);
+    expect(saved.cloudDensity).toBeLessThan(old.cloudDensity);
+    expect(saved.cloudSkylight).toBeGreaterThan(old.cloudSkylight);
+    const skyAway = structuredClone(old.skyAway);
+    skyAway[0].colour = '#c39982';
+    for (const edit of [{ sunHeight: 11 }, { cloudAOAmount: 0 }, { skyAway },
+      { awayHaze: { ...old.awayHaze, cloudHazeHeight: 700 } }]) {
+      const custom = structuredClone({ ...old, ...edit });
+      upgradeLighting(custom);
+      expect(custom).toEqual({ ...old, ...edit, cloudRev: saved.cloudRev });
+    }
+  });
+
   const apricotV14 = {
+    ...apricotV16(),
     cloudShadowStrength: 0.3, windowFadeDistance: 2130, edgeOpacity: 0.5, cloudHazeHeight: 320, cloudHazeFalloff: 0.54,
     cloudHazeNear: 95, cloudHazeFar: 810, cloudHazeNearStrength: 0.05, cloudHazeFarStrength: 0.49,
   };

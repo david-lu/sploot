@@ -607,8 +607,17 @@ const skiesV15: Record<string, Look> = Object.fromEntries(
 // Revision 16. At 23 to 36% a roof under a dense cloud kept nearly all its
 // sun, so the clouds' shadows didn't read on the city.
 const CLOUD_SHADOWS = { cloudShadowStrength: 0.8 };
-export const SKIES: Record<string, Look> = Object.fromEntries(
+const skiesV16: Record<string, Look> = Object.fromEntries(
   Object.entries(skiesV15).map(([name, look]) => [name, { ...look, ...CLOUD_SHADOWS }]));
+// Shorter late-afternoon shadows and more sky on the open shoulders.
+// Keep the deep ink in the creases and the original light on the city.
+const apricotLight = {
+  sunHeight: 23, cloudDensity: 0.85, cloudAOAmount: 0.45, cloudBounceAmount: 0.9,
+  cloudSkylight: 0.48, cloudShadowSoftness: 0.35,
+};
+export const SKIES: Record<string, Look> = {
+  ...skiesV16, 'Apricot sky': { ...skiesV16['Apricot sky'], ...apricotLight },
+};
 export const CLEAR = SKIES['Clear day'];
 
 export function cloudLook(sunHeight: number, name = 'Clear day') {
@@ -641,7 +650,7 @@ export function setSunHeight(look: Pick<Look, 'sunHeight' | typeof ORIGINAL_KEYS
   look.sunHeight = height;
 }
 
-export const PALETTE_REV = 16;
+export const PALETTE_REV = 17;
 const rainV13 = {
   cloudShadowStrength: 0.38, buildingSat: 0.21, gradeContrast: 1.08, gradeSat: 0.22, gradeTintAmount: 0.68,
   cloudAOAmount: 0.64, cloudBounceAmount: 0.52, cloudSkylight: 0.19,
@@ -945,6 +954,21 @@ export function upgradeLighting(saved: Record<string, unknown>) {
     const name = saved.cloudPalette;
     if (typeof name === 'string' && Object.hasOwn(skiesV15, name) && matchesLook(saved as Look, skiesV15[name], true)) {
       Object.assign(saved, CLOUD_SHADOWS);
+    }
+    saved.cloudRev = 16;
+  }
+  if (saved.cloudRev === 16) {
+    const name = 'Apricot sky';
+    // The opposite horizon stores the original sun angle with every
+    // painted stop. Move those stops together with the default light.
+    if (saved.cloudPalette === name && matchesLook(saved as Look, skiesV16[name], true)
+        && !saved.skyToward && !saved.skyFlat && !usesGradient(saved)
+        && (saved.skyAway === undefined || (validSkyStops(saved.skyAway)
+          && sameSky(saved.skyAway, makeViews(skiesV16[name], AWAY[name]).skyAway)))
+        && (saved.awayHaze === undefined || (validViewHaze(saved.awayHaze as ViewHaze)
+          && sameAir(saved.awayHaze as ViewHaze, views[name].awayHaze)))) {
+      Object.assign(saved, apricotLight);
+      if (saved.skyAway) saved.skyAway = presetViews(name).skyAway;
     }
     saved.cloudRev = PALETTE_REV;
   }

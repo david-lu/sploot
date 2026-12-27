@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { apricotV16 } from './apricot';
 import { BUILDING_DEFAULTS } from '../src/buildingLod';
 import { applyQuality, currentQuality, QUALITY_KEYS, QUALITY_NAMES, QUALITY_PRESETS, QUALITY_RANGES } from '../src/quality';
 import { AWAY_KEYS, CLOUD_LIGHT_DEFAULTS, awayColoursAt } from '../src/lookColours';
@@ -587,8 +588,8 @@ describe('painted presets', () => {
   });
 
   it('gives an untouched revision 15 preset the stronger cloud shadows and keeps hand edits', () => {
-    const before = { ...structuredClone(SKIES['Apricot sky']), cloudShadowStrength: 0.3 };
-    const saved: Record<string, unknown> = { ...before, cloudRev: 15, cloudPalette: 'Apricot sky', ...presetViews('Apricot sky'), volume: 0.35 };
+    const before = { ...apricotV16(), cloudShadowStrength: 0.3 };
+    const saved: Record<string, unknown> = { ...before, cloudRev: 15, volume: 0.35 };
     upgradeLighting(saved);
     expect(saved.cloudShadowStrength).toBe(0.8);
     expect(currentLook(saved as never)).toBe('Apricot sky');
