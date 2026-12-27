@@ -1206,7 +1206,9 @@ export function standing(masses: Mass3[], taken: Taken[], above?: number) {
     const top = above ?? Math.max(...masses.filter(o => o.y1 > m.y0 && overlaps(o, m)).map(o => o.y1));
     const w = m.x1 - m.x0, d = m.z1 - m.z0, nx = Math.max(2, Math.round(w / STATICS_CELL)), nz = Math.max(2, Math.round(d / STATICS_CELL));
     const y0 = Math.max(m.y0, Math.min(...hits.map(t => t.y0))), y1 = Math.min(m.y1, Math.max(...hits.map(t => t.y1)));
-    for (let y = y0 + FLOOR / 2; y < y1; y += FLOOR) {
+    // A thin bearing plate or the end of a taper can be shorter than
+    // a storey. Still test its midpoint before accepting the cut.
+    for (let y = y0 + Math.min(FLOOR, y1 - y0) / 2; y < y1; y += FLOOR) {
       const here = hits.filter(t => y >= t.y0 && y <= t.y1);
       // (Nothing over this storey but what's cut: carried by nothing, it carries nothing.)
       if (!here.length || top <= Math.max(...here.map(t => t.y1)) + FLOOR / 2) continue;
@@ -1367,6 +1369,31 @@ function placeRect(min: [number, number], max: [number, number], sx: number, sz:
     zs.push(z - a * s + b * c);
   }
   return { x0: Math.min(...xs), z0: Math.min(...zs), x1: Math.max(...xs), z1: Math.max(...zs) };
+}
+
+/** Check a random side bite against each concrete pier it crosses. A
+ * single enclosing box can appear to be mostly intact with an entire
+ * pylon missing. Sample the sloped parts at their actual storey heights. */
+function supportedBite(cut: RuinPrism, blocks: KitBlock[], section: RuinSection, roof: number) {
+  if (cut.y1 >= roof) return [cut];
+  const { pos: [x, y, z], scale: [sx, sy, sz], turn } = section;
+  const piers: Mass3[] = [];
+  for (const b of blocks) {
+    if (b.face === 'plant' || b.face === 'spine' || b.face === 'bridge') continue;
+    const bottom = Math.max(cut.y0, y + b.y0 * sy), top = Math.min(cut.y1, y + b.y1 * sy);
+    if (bottom >= top) continue;
+    const support = supportOf(b);
+    const core = support.at ? undefined : fitRect(support.poly, 0);
+    for (let low = bottom; low < top; low += FLOOR) {
+      const high = Math.min(low + FLOOR, top), level = (low + high) / 2;
+      const r = support.at ? fitRect(support.at((level - y) / sy), 0) : core;
+      if (!r) continue;
+      const rect = placeRect([r.x0, r.z0], [r.x1, r.z1], sx, sz, turn, x, z);
+      piers.push({ ...rect, y0: low, y1: high });
+    }
+  }
+  if (!piers.length) return [];
+  return bearable(piers, [cut], takenOf, moveCutter, roof);
 }
 
 export interface RuinCityOptions {
@@ -1741,7 +1768,7 @@ export class RuinCity {
       && options.top === undefined && options.setbacks !== false && (options.kit === undefined || rnd() < options.kit));
     const drawn = generated || !!options.asDrawn;
     /** As drawn, the chunks bitten out of tops that came down. */
-    const bites: RuinPrism[] = [];
+    const bites: RuinCutter[] = [];
 
     const masses: Mass[] = boxes.map((b): Mass => ({
       rect: { x0: Math.min(b.min[0], b.max[0]), z0: Math.min(b.min[2], b.max[2]), x1: Math.max(b.min[0], b.max[0]), z1: Math.max(b.min[2], b.max[2]) },
@@ -2005,7 +2032,7 @@ export class RuinCity {
             const level = top ? m.y1 : m.y0 + height * (0.44 + damage() * 0.32);
             const cut = topBite(m.rect, level, Math.min(55, height * 0.32), damage);
             cut.offset = [(damage() - 0.5) * depth * 0.45, (damage() - 0.5) * depth * 0.45];
-            bites.push(cut);
+            bites.push(...supportedBite(cut, k.blocks!, sections[at], m.y1));
           }
         }
         continue;

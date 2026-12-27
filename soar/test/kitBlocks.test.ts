@@ -4,7 +4,7 @@ import { detailBlock, supportOf } from '../src/blockDetail';
 import { designKit, type KitBlock } from '../src/kitBlocks';
 import { buildMap, parseMap, sampleMap, type RuinMap } from '../src/ruinMap';
 import { kindGeometry } from '../src/ruinMeshes';
-import { inCut3, type RuinPrism } from '../src/ruins';
+import { inCut3, RuinCity, type RuinPrism } from '../src/ruins';
 
 const map: RuinMap = {
   seed: 7, blocks: [{ min: [-20, 0, -24], max: [20, 164, 24] }],
@@ -85,6 +85,64 @@ describe('sci-fi brutalist blocks', () => {
     const mesh = () => kindGeometry(kind(map), 0).building;
     const a = mesh(), b = mesh();
     for (const attr of ['position', 'color']) expect(a.getAttribute(attr).array).toEqual(b.getAttribute(attr).array);
+  });
+
+  it('keeps offset decks over their piers and spans the gap between twin pylons', () => {
+    let transfers = 0, spans = 0;
+    for (let seed = 1; seed <= 600; seed++) {
+      const w = 22 + (37 * seed) % 65, d = 12 + (19 * seed) % (w - 11);
+      const parts = designKit(seed, w, d, Math.max(d * 1.18, 28 + seed * 43 % 245), 'scifi', false);
+      for (const b of parts) {
+        if (b.face === 'transfer') {
+          const p = b.pad!, dx = Math.abs(p.x - b.x), dz = Math.abs(p.z - b.z);
+          expect(Math.max(dx / b.w, dz / b.d)).toBeLessThan(1 / 6);
+          const projection = Math.max(dx + (p.w - b.w) / 2, dz + (p.d - b.d) / 2);
+          expect(projection).toBeLessThanOrEqual(1.1 * (b.y1 - b.y0) + 1e-6);
+          transfers++;
+        }
+        if (b.face === 'bridge' && b.w > 0.7 * w) {
+          const piers = parts.filter(p => p.y1 === b.y0 && p.face !== 'spine');
+          expect(piers).toHaveLength(2);
+          for (const p of piers) {
+            expect(Math.abs(p.x - b.x)).toBeLessThan(b.w / 2);
+            expect(Math.abs(p.z - b.z)).toBeLessThan(b.d / 2);
+          }
+          const cap = parts.find(p => p.y0 === b.y1 && p.face === 'plates')!;
+          expect(piers.some(p => Math.abs(p.x - cap.x) < p.w / 6 && Math.abs(p.z - cap.z) < p.d / 6)).toBe(true);
+          spans++;
+        }
+      }
+    }
+    expect(transfers).toBeGreaterThan(300);
+    expect(spans).toBeGreaterThan(20);
+  });
+
+  it('leaves concrete in each individual shaft under automatic side damage', () => {
+    let hit = 0;
+    for (let seed = 1; seed <= 80; seed++) {
+      const city = new RuinCity({ cloud: 0, floor: -40 });
+      city.add(seed, [{ min: [-18, 0, -24], max: [18, 168, 24] }], { form: 'kit', ruined: 0, breaches: 1 });
+      const k = city.kinds[city.sections[0].kind];
+      if (!k.cuts?.length) continue;
+      const cuts = k.cuts;
+      for (const b of k.blocks!) {
+        if (b.face === 'plant' || b.face === 'bridge' || b.face === 'spine') continue;
+        const support = supportOf(b);
+        for (let y = Math.max(b.y0, cuts[0].y0) + 2; y < Math.min(b.y1, cuts[0].y1); y += 4) {
+          const ring = support.at?.(y) ?? support.poly;
+          const xs = ring.map(p => p[0]), zs = ring.map(p => p[1]);
+          const w = Math.max(...xs) - Math.min(...xs), d = Math.max(...zs) - Math.min(...zs);
+          let missing = 0;
+          for (let i = 0; i < 9; i++) for (let j = 0; j < 9; j++) {
+            const x = Math.min(...xs) + w * (0.12 + i * 0.095), z = Math.min(...zs) + d * (0.12 + j * 0.095);
+            if (cuts.some(c => inCut3(c, x, y, z))) missing++;
+          }
+          expect(missing, `seed ${seed}, ${b.face} at ${y}`).toBeLessThan(41);
+          if (missing) hit++;
+        }
+      }
+    }
+    expect(hit).toBeGreaterThan(80);
   });
 
   it('places cut floors on the actual slope of an overhanging deck', () => {

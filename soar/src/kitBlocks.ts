@@ -36,6 +36,24 @@ export function footprint({ x, z, w, d, round }: Foot, cut: number): [number, nu
   return [[l + c, a], [l, a + c], [l, b - c], [l + c, b], [r - c, b], [r, b - c], [r, a + c], [r - c, a]];
 }
 
+/** Size the pier from the deck it carries. Keep the axis of the load
+ * within the middle third of the recessed shaft, and leave room for
+ * a roughly diagonal haunch under either projecting edge. Work back
+ * down the stack so a change at the top reaches the foundation. */
+function bearing(pier: Foot, deck: Foot, rise: number, bounds: Foot): Foot {
+  const reach = rise * 1.1;
+  const seat = (at: number, size: number, centre: number, span: number, limit: number) => {
+    const width = Math.max(size, span - 2 * reach);
+    const shift = Math.min(0.13 * width, reach + (width - span) / 2);
+    const room = (limit - width) / 2;
+    const axis = Math.max(centre - shift, Math.min(centre + shift, at));
+    return [Math.max(-room, Math.min(room, axis)), width];
+  };
+  const [x, w] = seat(pier.x, pier.w, deck.x, deck.w, bounds.w);
+  const [z, d] = seat(pier.z, pier.d, deck.z, deck.d, bounds.d);
+  return { x, z, w, d };
+}
+
 /** Six structural arrangements. Independent proportions within each keep
  * two examples of the same arrangement from sharing the same skyline. */
 export function designKit(seed: number, w: number, d: number, h: number, style: 'scifi' | 'brutalist', podium: boolean): KitBlock[] {
@@ -101,20 +119,26 @@ export function designKit(seed: number, w: number, d: number, h: number, style: 
     if (top - y > 3) mass('plant', part(f, 0.61, 0.56, hand * 0.36, -0.4), y, top, 0.08);
   };
   if (family === 0) {
-    // A broad command deck cantilevered from a narrow, off-centre shaft.
-    const stem = part(full, 0.52 + shape() * 0.19, 0.63 + shape() * 0.16, -hand * 0.76, 0.47);
-    const span = h - base, neck = base + span * (0.52 + 0.14 * shape());
+    // The head is shallow on a tall tower. Its weight comes back
+    // through the shaft and into a colonnade centred under the shaft.
+    const span = h - base;
     const deck = part(full, 0.96, 1, hand);
+    const pier = part(full, 0.59 + shape() * 0.15, 0.66 + shape() * 0.15, -hand * 0.76, 0.47);
+    const rise = Math.min(span * 0.16, short * 0.44);
+    const stem = bearing(pier, deck, rise, full);
+    const crown = Math.min(span * (0.18 + 0.085 * shape()), short * 0.78);
+    const neck = h - crown - rise;
     const joint = base + Math.min(span * 0.13, short * 0.28);
-    mass('stilts', part(full, 0.84, 0.85), base, joint);
+    mass('stilts', { ...stem, w: Math.min(w - 2 * Math.abs(stem.x), stem.w * 1.17),
+      d: Math.min(d - 2 * Math.abs(stem.z), stem.d * 1.14) }, base, joint);
     mass(wall, stem, joint, neck);
-    transfer(stem, deck, neck, neck + span * 0.115);
-    const roof = h - span * (variant < 0.42 ? 0.045 : 0.125);
-    mass('mantle', deck, neck + span * 0.115, roof);
+    transfer(stem, deck, neck, h - crown);
+    const roof = h - crown * (variant < 0.42 ? 0.23 : 0.45);
+    mass('mantle', deck, h - crown, roof);
     if (variant < 0.42) mass('head', deck, roof, h);
     else {
-      const house = part(deck, 0.54, 0.72, -hand * 0.89, -0.5);
-      transfer(house, part(house, 0.75, 0.64, -hand, 1), roof, h);
+      const house = part(deck, 0.54, 0.72, -hand * 0.55, -0.5);
+      transfer(house, part(house, 0.75, 0.64, -hand * 0.52, 0.66), roof, h);
       plant(part(deck, 0.34, 0.76, hand), roof);
     }
   } else if (family === 1) {
@@ -128,10 +152,10 @@ export function designKit(seed: number, w: number, d: number, h: number, style: 
       // The lower connecting wall is recessed below the bridge.
       const span = h - base;
       const shoulder = y + (h - y) * 0.3;
-      const beam = part(full, 0.89, 0.68, hand, -0.5);
+      const beam = part(full, 0.89, 0.78, hand, -0.3);
       mass('riser', a, base, shoulder);
       mass('bridge', beam, shoulder, shoulder + span * 0.052, 0.047);
-      mass('plates', part(a, 0.82, 0.78, -hand), shoulder + span * 0.052, h);
+      mass('plates', part(a, 0.82, 0.72, -hand * 0.5, -0.25), shoulder + span * 0.052, h);
       plant(part(beam, 0.34, 0.6, -hand), shoulder + span * 0.052);
     }
     mass(wall, b, base, y);
@@ -141,13 +165,21 @@ export function designKit(seed: number, w: number, d: number, h: number, style: 
     mass('bridge', { x: hand * w * (0.5 - left - gap / 2), z: 0, w: w * (gap + 0.22), d: d * 0.43 }, tie, tie + Math.min(short * 0.3, (y - tie) * 0.75), 0);
     mass('spine', { x: hand * w * (0.5 - left - gap / 2), z: 0, w: w * (gap + 0.34), d: d * 0.39 }, base, variant < 0.5 ? y - 0.18 : tie, 0);
   } else if (family === 2) {
-    // Stagger the upper blocks across the entire width on sloped haunches.
+    // A continuous core through staggered floors. Set out the upper
+    // storeys first, then widen and align each support beneath them.
     const n = h > short * 5 ? 3 : 2;
-    let below = full;
-    for (let i = 0; i < n; i++) {
+    const tiers = Array.from({ length: n }, (_, i) => {
       const y = base + (h - base) * i / n, top = base + (h - base) * (i + 1) / n;
       const joint = y + (top - y) * range(0.22, 0.35);
-      const f = part(full, range(0.63, 0.78), range(0.72, 0.96), i % 2 ? hand : -hand, i % 2 ? 0.89 : -0.89);
+      const f = part(full, range(0.64, 0.81), range(0.72, 0.96), (i % 2 ? hand : -hand) * 0.6, i % 2 ? 0.68 : -0.68);
+      return { y, top, joint, f };
+    });
+    for (let i = n - 1; i > 0; i--) {
+      const upper = tiers[i], lower = tiers[i - 1];
+      lower.f = bearing(lower.f, upper.f, upper.joint - upper.y, full);
+    }
+    let below = full;
+    for (const [i, { y, joint, top, f }] of tiers.entries()) {
       transfer(below, f, y, joint);
       mass(i === n - 1 ? 'mantle' : wall, f, joint, top);
       below = f;
@@ -165,7 +197,7 @@ export function designKit(seed: number, w: number, d: number, h: number, style: 
     mass('riser', pier, base, top - step);
     if (main) mass('head', pier, top - step, top);
     else {
-      const crown = part(pier, 0.59, 0.66, hand, 0.68);
+      const crown = part(pier, 0.59, 0.66, hand * 0.62, 0.68);
       transfer(pier, crown, top - step, top - step * 0.5);
       mass('mantle', crown, top - step * 0.5, top);
     }
@@ -179,13 +211,14 @@ export function designKit(seed: number, w: number, d: number, h: number, style: 
     const wide = variant < 0.58 && short > 12;
     if (wide) {
       // The command bridge reaches out over the lower shoulder.
-      const edge = part(full, 1 - a - 0.035, 0.97, hand);
       const neck = base + (h - base) * (0.66 + shape() * 0.09);
       const bridge = base + (h - base) * 0.81, roof = base + (h - base) * 0.90;
+      const reach = Math.min((b - 0.035) * w, spine.w * 0.26, (bridge - neck) * 1.1);
+      const edge = { ...spine, x: spine.x + hand * reach / 2, w: spine.w + reach };
       mass('fins', spine, base, neck);
       transfer(spine, edge, neck, bridge);
       mass('head', edge, bridge, roof);
-      mass('riser', part(edge, 0.43, 0.73, -hand * 0.83), roof, h);
+      mass('riser', part(edge, 0.43, 0.73, -hand * 0.51), roof, h);
       plant(part(edge, 0.33, 0.6, hand), roof);
     } else cap(spine, base, h, 'fins', false);
     for (const side of [-1, 1]) {
@@ -201,7 +234,7 @@ export function designKit(seed: number, w: number, d: number, h: number, style: 
   } else {
     // A heavy transfer slab at the setback, a stepped upper citadel.
     const y = base + (h - base) * range(0.43, 0.7), joint = Math.min(short * 0.34, (h - y) * 0.34);
-    const tower = part(full, range(0.54, 0.71), range(0.61, 0.88), hand * 0.91, -0.55);
+    const tower = part(full, range(0.54, 0.71), range(0.61, 0.88), hand * 0.53, -0.55);
     const taper = y - joint * 0.48;
     mass(wall, part(full, 0.96, 0.98), base, taper);
     mass('head', full, taper, y);
