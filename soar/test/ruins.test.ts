@@ -195,9 +195,13 @@ describe('ruined city layout', () => {
 
   it('is what makeWorld gives with ruins on, and the old city stays the default', () => {
     const world = makeWorld(7, { ruins: true }), city = world.ruins!;
-    const wards = city.buildings.filter(b => Math.hypot(b.x, b.z) <= CITY_RADIUS).slice(1);
-    const damaged = new Set(city.sections.filter(s => city.kinds[s.kind].cuts && wards.includes(city.buildings[s.building])).map(s => s.building));
-    expect(damaged.size).toBeGreaterThan(wards.length * 0.4);
+    const [spire] = city.buildings;
+    const wards = city.buildings.filter(b => Math.hypot(b.x - spire.x, b.z - spire.z) <= CITY_RADIUS).slice(1);
+    const damaged = new Set(city.sections.filter(s => city.kinds[s.kind].cuts).map(s => city.buildings[s.building]));
+    const outer = city.buildings.filter(b => Math.hypot(b.x - spire.x, b.z - spire.z) > CITY_RADIUS);
+    expect(wards.filter(b => damaged.has(b)).length).toBeGreaterThan(wards.length * 0.55);
+    expect(outer.filter(b => damaged.has(b)).length).toBeGreaterThan(outer.length * 0.45);
+    expect(damaged.has(city.buildings[0])).toBe(false);
     expect(city.buildings[0].top).toBeGreaterThanOrEqual(2 * Math.max(...wards.map(b => b.top)));
     const arms = city.sections.filter(s => s.building === 0 && s.turn !== 0);
     expect(new Set(arms.map(s => s.scale[1])).size).toBe(3);
@@ -205,17 +209,42 @@ describe('ruined city layout', () => {
     expect(makeWorld(7).ruins).toBeUndefined();
   });
 
-  it.each([1, 7, 48])('starts on a rooftop beyond the walls facing the city for seed %i', seed => {
+  it.each([1, 7, 48])('launches into the outskirts with the capital behind the player for seed %i', seed => {
     const world = makeWorld(seed, { ruins: true });
-    const { pos, yaw } = world.spawn, [x, y, z] = pos, r = Math.hypot(x, z);
-    expect(r).toBeGreaterThan(CITY_RADIUS + 900);
+    const { pos, yaw } = world.spawn, [x, y, z] = pos;
+    const spire = world.ruins!.buildings[0], r = Math.hypot(x - spire.x, z - spire.z);
+    expect(world.size).toBe(16000);
+    expect(Math.hypot(x, z)).toBeLessThan(10);
+    expect(r).toBeGreaterThan(3100);
+    const floors = new Set(world.blocks);
+    expect(world.blocks.every(b => [0, 2].every(axis =>
+      b.min[axis] >= -world.size / 2 && b.max[axis] <= world.size / 2))).toBe(true);
+    expect(world.ruins!.sections.every(s => (!s.roofs || s.roofs.every(b => floors.has(b))) &&
+      (s.above === undefined || world.ruins!.sections[s.above].building === s.building))).toBe(true);
+    // The old district and its first current move together. The lookout
+    // stays clear even when the new outskirts reuse its host building.
+    const [tx, , tz] = world.updrafts[0].points[0].pos;
+    expect(Math.hypot(tx - spire.x, tz - spire.z - 700)).toBeLessThan(100);
+    expect(world.clouds.some(c => pos.every((v, i) => c.min[i] <= v && c.max[i] >= v))).toBe(false);
+    for (const side of [-1, 1]) for (const axis of [0, 2]) {
+      expect(world.blocks.some(b => b.max[axis] * side > 7000)).toBe(true);
+      expect(world.updrafts.some(u => u.points[0].pos[axis] * side > 7000)).toBe(true);
+    }
     const roof = blockBelow(world, ...pos);
     expect(roof?.kind).toBe('rock');
     expect(roof?.max[1]).toBe(y);
-    expect(-(x * Math.sin(yaw) + z * Math.cos(yaw)) / r).toBeGreaterThan(0.93);
+    expect(((x - spire.x) * Math.sin(yaw) + (z - spire.z) * Math.cos(yaw)) / r).toBeCloseTo(1);
     const lookout = world.ruins!.sections.find(s => s.roofs?.includes(roof!))!;
     const [w, , d] = world.ruins!.kinds[lookout.kind].size;
     expect(w * d).toBeLessThan(200);
+    const pier = world.ruins!.kinds[lookout.kind].blocks![0];
+    const feet = [-1, 1].flatMap(i => [-1, 1].map(j => {
+      const u = pier.x + i * pier.w / 2, v = pier.z + j * pier.d / 2;
+      return [lookout.pos[0] + u * Math.cos(yaw) + v * Math.sin(yaw),
+        lookout.pos[2] + v * Math.cos(yaw) - u * Math.sin(yaw)];
+    }));
+    expect(world.blocks.some(b => b.max[1] === lookout.pos[1] && feet.every(([a, bZ]) =>
+      a >= b.min[0] && a <= b.max[0] && bZ >= b.min[2] && bZ <= b.max[2]))).toBe(true);
     const station = world.ruins!.roofSites!.find(s => s.centre[1] === y && s.centre[0] === lookout.pos[0])!;
     expect(station.props.length).toBeGreaterThan(6);
     // The front of the lookout has room to sprint straight off.
@@ -223,7 +252,12 @@ describe('ruined city layout', () => {
       const dx = p.foot[0] - x, dz = p.foot[2] - z;
       const along = dx * Math.sin(yaw) + dz * Math.cos(yaw);
       const across = dx * Math.cos(yaw) - dz * Math.sin(yaw);
-      if (along > -4) expect(Math.abs(across) - SIZE[p.kind][2] / 2).toBeGreaterThan(1.5);
+      const [width, , depth] = SIZE[p.kind];
+      const a = Math.abs(Math.cos(p.yaw - yaw)), b = Math.abs(Math.sin(p.yaw - yaw));
+      const halfWidth = (a * width + b * depth) / 2, halfDepth = (a * depth + b * width) / 2;
+      expect(Math.abs(across) + halfWidth).toBeLessThan(w / 2);
+      expect(Math.abs(along + 6.6) + halfDepth).toBeLessThan(d / 2);
+      if (along + halfDepth > -4) expect(Math.abs(across) - halfWidth).toBeGreaterThan(1.5);
     }
   });
 
@@ -236,9 +270,11 @@ describe('ruined city layout', () => {
       variants.add(props.map(p => p.kind).join());
       const bounds = props.map(({ kind, foot, yaw }) => {
         const x = foot[0] - 50, z = foot[2] + 72;
-        const [w, , d] = SIZE[kind], turned = Math.abs(Math.sin(yaw - angle)) > 0.5;
-        return { u: c * x - s * z, v: s * x + c * z, a: (turned ? d : w) / 2, b: (turned ? w : d) / 2 };
+        const [w, , d] = SIZE[kind], cos = Math.abs(Math.cos(yaw - angle)), sin = Math.abs(Math.sin(yaw - angle));
+        return { u: c * x - s * z, v: s * x + c * z, a: (w * cos + d * sin) / 2, b: (d * cos + w * sin) / 2 };
       });
+      // A clear strip continues from the landing pad to at least one short edge.
+      expect([-1, 1].some(sign => bounds.every(({ u, v, a, b }) => Math.abs(u) >= a + 2.5 || sign * v + b <= -2.5))).toBe(true);
       for (const [i, { u, v, a, b }] of bounds.entries()) {
         expect(Math.abs(u) + a).toBeLessThan(18);
         expect(Math.abs(v) + b).toBeLessThan(29);

@@ -10,6 +10,12 @@ export const SIZE = {
 } satisfies Record<string, Vec3>;
 export type PropKind = keyof typeof SIZE;
 
+/** Half extents on the roof axes, including pallets left at a slight angle. */
+export function propFootprint(kind: PropKind, yaw: number) {
+  const [w, , d] = SIZE[kind], c = Math.abs(Math.cos(yaw)), s = Math.abs(Math.sin(yaw));
+  return { halfWidth: (w * c + d * s) / 2, halfDepth: (w * s + d * c) / 2 };
+}
+
 // Cross sections shared by the metalwork and its collision hulls.
 export function shelterProfile(inset: number) {
   const a = 3.49 - inset, b = 4.12 - inset;

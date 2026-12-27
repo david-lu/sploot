@@ -17,9 +17,9 @@
  * about y and a scale per axis.
  */
 import type { Block, Vec3 } from './world';
-import { SIZE, type PropKind } from './outpost';
+import { propFootprint, SIZE, type PropKind } from './outpost';
 import { planDistrict } from './cityPlan';
-import { CITY_RADIUS, SPIRE_ARMS, WALL_CLEARANCE, citadelShaft, cityRings, spireBuildings, westAscent, type Lot } from './capital';
+import { CITY_RADIUS, SPIRE_ARMS, WALL_CLEARANCE, addLookout, citadelShaft, cityRings, lookoutSite, spireBuildings, westAscent, type Lot } from './capital';
 import { designKit, footprint, rng, type KitBlock } from './kitBlocks';
 import { supportOf } from './blockDetail';
 import { roofClearance, serviceRoof } from './roofLayout';
@@ -1551,10 +1551,10 @@ export class RuinCity {
         const centre = at((l + r) / 2, dk.y, (b + f) / 2);
         const site = serviceRoof(centre, (r - l) * sx, (f - b) * sz, a, seed, false);
         if (k.cuts) site.props = site.props.filter(p => {
-          const [w, , d] = SIZE[p.kind], x = p.foot[0] - s.pos[0], z = p.foot[2] - s.pos[2];
+          const x = p.foot[0] - s.pos[0], z = p.foot[2] - s.pos[2];
           const u = (c * x - t * z) / sx, v = (t * x + c * z) / sz;
-          const across = Math.abs(Math.sin(p.yaw - a)) > 0.5;
-          const dx = (across ? d : w) / (2 * sx), dz = (across ? w : d) / (2 * sz);
+          const { halfWidth, halfDepth } = propFootprint(p.kind, p.yaw - a);
+          const dx = halfWidth / sx, dz = halfDepth / sz;
           // A single foot can straddle two adjoining deck rectangles.
           // Test the solid against the actual cut, including its rake.
           return !k.cuts!.some(cut => {
@@ -2125,10 +2125,20 @@ export class RuinCity {
           if (top || side) {
             // Bias wall damage toward the exposed part above the cloud.
             const low = Math.max(m.y0, Math.min(0, m.y1 - 50));
+            const city = this.options.paletteSeed !== undefined;
+            const bite = (level: number, deep: number) => {
+              const cut = topBite(m.rect, level, deep, damage);
+              cut.offset = [(damage() - 0.5) * depth * 0.45, (damage() - 0.5) * depth * 0.45];
+              bites.push(...supportedBite(cut, k.blocks!, sections[at], m.y1));
+              return cut.y0;
+            };
             const level = top ? m.y1 : low + (m.y1 - low) * (0.44 + damage() * 0.32);
-            const cut = topBite(m.rect, level, Math.min(55, height * 0.32), damage);
-            cut.offset = [(damage() - 0.5) * depth * 0.45, (damage() - 0.5) * depth * 0.45];
-            bites.push(...supportedBite(cut, k.blocks!, sections[at], m.y1));
+            const bottom = bite(level, city ? Math.min(68, height * 0.38) : Math.min(55, height * 0.32));
+            // A broken crown needn't cancel a hit on the shaft. Leave a
+            // belt of intact floors between the two independent fractures.
+            if (city && top && side && bottom - low > 110) {
+              bite(low + (bottom - low) * (0.48 + damage() * 0.22), Math.min(54, (bottom - low) * 0.3));
+            }
           }
         }
         continue;
@@ -2552,6 +2562,8 @@ export class RuinCity {
 export interface RuinLayoutOptions extends RuinCityOptions {
   /** How far out from the middle the towers go (m). */
   half: number;
+  /** In play, extend the scatter to this distance around the lookout. */
+  playHalf?: number;
   /** Chance to use a procedural design. Defaults to 1. Set to 0 for the older modular families. */
   kit?: number;
   /** The landmark tower at the origin. */
@@ -2620,7 +2632,7 @@ function turnDeck(b: Block, angle: number, radius: number) {
   b.max[0] = x + dx * fit; b.max[2] = z + dz * fit;
 }
 
-export function layoutRuins(seed: number, o: RuinLayoutOptions): { plan: RuinPlan; blocks: Block[] } {
+export function layoutRuins(seed: number, o: RuinLayoutOptions) {
   const rnd = rng(seed * 977 + 13);
   const range = (a: number, b: number) => a + (b - a) * rnd();
   const city = new RuinCity({ ...o, paletteSeed: seed });
@@ -2795,6 +2807,33 @@ export function layoutRuins(seed: number, o: RuinLayoutOptions): { plan: RuinPla
   const reach = (boxes: RuinBox[], cx: number, cz: number) => boxes.reduce((r, b) => Math.max(r, Math.hypot(Math.max(Math.abs(b.min[0] - cx), Math.abs(b.max[0] - cx)), Math.max(Math.abs(b.min[2] - cz), Math.abs(b.max[2] - cz)))), 0);
   const KINDS: [string, number][] = [['solo', 0.24], ['twins', 0.17], ['canyon', 0.1], ['podium', 0.12], ['stack', 0.1], ['fused', 0.12], ['grove', 0.08], ['split', 0.07]];
   const pick = () => { let u = rnd(); for (const [k, w] of KINDS) { if ((u -= w) < 0) return k; } return 'solo'; };
+  // Keep each group together, including bridges, cuts and landing decks.
+  // The outer reaches instance the same meshes with fresh neighbours and
+  // rooftop equipment, without generating a second set of unique models.
+  const groups: { x: number; z: number; r: number; place: (x: number, z: number) => void }[] = [];
+  function scatter(key: number, cx: number, cz: number, r: number, boxes: RuinBox[], options: RuinBuildOptions) {
+    const first = city.buildings.length, start = city.sections.length;
+    const blocks = city.add(key, boxes, options);
+    if (!o.playHalf || city.sections.length === start) return;
+    const buildings = city.buildings.slice(first), sections = city.sections.slice(start);
+    groups.push({ x: cx, z: cz, r, place(x, z) {
+      const dx = x - cx, dz = z - cz;
+      const shift = ([a, h, b]: Vec3): Vec3 => [a + dx, h, b + dz];
+      const offset = city.buildings.length - first, index = city.sections.length - start;
+      const floors = new Map<Block, Block>();
+      for (const b of blocks) {
+        const copy = { ...b, min: shift(b.min), max: shift(b.max) };
+        floors.set(b, copy);
+        city.blocks.push(copy);
+      }
+      for (const b of buildings) city.buildings.push({ ...b, x: b.x + dx, z: b.z + dz });
+      for (const s of sections) city.sections.push({
+        ...s, pos: shift(s.pos), building: s.building + offset,
+        above: s.above === undefined ? undefined : s.above + index,
+        roofs: s.roofs?.map(b => floors.get(b)!),
+      });
+    } });
+  }
   const want = o.clusters ?? 210;
   for (let attempt = 0, n = 0; attempt < 6000 && n < want; attempt++) {
     const cx = range(-o.half, o.half), cz = range(-o.half, o.half);
@@ -2807,7 +2846,7 @@ export function layoutRuins(seed: number, o: RuinLayoutOptions): { plan: RuinPla
     // Consume the same scatter slots, including their seeds, so the
     // countryside beyond the new city keeps its existing landmarks.
     if (inside(cx, cz, r)) { n++; continue; }
-    city.add(seed * 1000 + n + 1, d.boxes, { ...(radius ? { breaches: 0.18, ruined: 0.15 } : {}), ...(d.bridges !== undefined ? { bridges: d.bridges } : {}), ...(d.cuts ? { cuts: d.cuts } : {}), ...(o.kit !== undefined ? { kit: o.kit } : {}) });
+    scatter(seed * 1000 + n + 1, cx, cz, r, d.boxes, { ...(radius ? { breaches: 0.39, ruined: 0.26 } : {}), ...(d.bridges !== undefined ? { bridges: d.bridges } : {}), ...(d.cuts ? { cuts: d.cuts } : {}), ...(o.kit !== undefined ? { kit: o.kit } : {}) });
     n++;
   }
   // Stumps near the cloud tops between the clusters: somewhere low to land.
@@ -2819,10 +2858,39 @@ export function layoutRuins(seed: number, o: RuinLayoutOptions): { plan: RuinPla
     if (Math.hypot(cx, cz) < 380 + r || placed.some(q => Math.hypot(q.x - cx, q.z - cz) < q.r + r + 90)) continue;
     placed.push({ x: cx, z: cz, r });
     if (inside(cx, cz, r)) { n++; continue; }
-    city.add(seed * 5000 + n + 1, [b], o.kit !== undefined ? { kit: o.kit } : {});
+    scatter(seed * 5000 + n + 1, cx, cz, r, [b], o.kit !== undefined ? { kit: o.kit } : {});
     n++;
   }
-  return { plan: city.plan, blocks: city.blocks };
+  const edge = o.playHalf;
+  if (!edge) return { plan: city.plan, blocks: city.blocks };
+
+  const site = lookoutSite(city);
+  const count = Math.round(4 * (edge ** 2 - o.half ** 2) / 560 ** 2);
+  for (let attempt = 0, n = 0; attempt < count * 12 && n < count; attempt++) {
+    const group = groups[Math.floor(rnd() * groups.length)], r = group.r;
+    const x = site.x + range(r - edge, edge - r), z = site.z + range(r - edge, edge - r);
+    if (Math.max(Math.abs(x), Math.abs(z)) < o.half || Math.hypot(x - group.x, z - group.z) < 2200) continue;
+    if (placed.some(p => (x - p.x) ** 2 + (z - p.z) ** 2 < (r + p.r + 130) ** 2)) continue;
+    group.place(x, z);
+    placed.push({ x, z, r });
+    n++;
+  }
+
+  const { plan, blocks } = city;
+  const spawn = addLookout(plan, blocks, site);
+  // Move the whole layout together. Section roofs reference these same
+  // blocks, and model geometry and deck definitions stay in local space.
+  const [x, , z] = spawn.pos;
+  const move = (p: Vec3) => { p[0] -= x; p[2] -= z; };
+  for (const b of plan.buildings) { b.x -= x; b.z -= z; }
+  for (const s of plan.sections) move(s.pos);
+  for (const b of blocks) { move(b.min); move(b.max); }
+  for (const roof of plan.roofSites!) {
+    move(roof.centre);
+    for (const p of roof.props) move(p.foot);
+  }
+  move(spawn.pos);
+  return { plan, blocks, spawn };
 }
 
 /** Every family in a row, each with each of its tops, near the launch tower: to see the kit at a glance. */

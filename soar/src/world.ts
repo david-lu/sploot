@@ -6,7 +6,6 @@
  */
 
 import type RAPIER from '@dimforge/rapier3d-compat';
-import { addLookout } from './capital';
 import { layoutLineup, layoutRuins, type RuinPlan } from './ruins';
 
 export type Vec3 = [number, number, number];
@@ -142,7 +141,8 @@ export interface Solid {
 /** How far down the world goes (m): below it, in the cloud, she's lost. */
 export const BOTTOM = -90;
 
-const WORLD_SIZE = 8000;
+const DISTRICT_SIZE = 8000;
+const WORLD_SIZE = 2 * DISTRICT_SIZE;
 /** The banks overlap the city limits by 600 m on each side. */
 export const SEA_SIZE = WORLD_SIZE + 1200;
 export const SEA_BASE = BOTTOM - 85;
@@ -159,13 +159,13 @@ export function random(seed: number) {
   };
 }
 
-/** With `ruins`, the city is generated ruins (ruins.ts) in place of the mesas fitted with the baked pack. The
- * updrafts and clouds are the same either way. */
+/** The playable map surrounds the launch point. Keep the old 8 km
+ * district as the seed for the capital, its landmarks and its currents. */
 export function makeWorld(seed = 7, { ruins = false as boolean | 'lineup' } = {}): World {
   const rnd = random(seed);
   const range = (a: number, b: number) => a + (b - a) * rnd();
-  const size = WORLD_SIZE;
-  const half = size / 2 - 300;
+  const size = ruins === true ? WORLD_SIZE : DISTRICT_SIZE;
+  const half = DISTRICT_SIZE / 2 - 300;
 
   const blocks: Block[] = [];
   // The capital's keep rises above its inner ring. The lineup and
@@ -235,17 +235,27 @@ export function makeWorld(seed = 7, { ruins = false as boolean | 'lineup' } = {}
     specs.push(updraft(kinds[Math.floor(rnd() * kinds.length)], x, z));
   }
 
+  const options = { half, cloud: BOTTOM - 60, floor: BOTTOM - 200, launch: { size: ruins === true ? 28 : 14, top: towerH } };
+  const edge = size / 2 - 300;
+  const city: { plan: RuinPlan; blocks: Block[]; spawn?: World['spawn'] } | undefined =
+    ruins === true ? layoutRuins(seed, { ...options, playHalf: edge })
+    : ruins === 'lineup' ? layoutLineup(seed, options) : undefined;
+  if (city && ruins === true) {
+    // Keep the original thermal lined up with the two city gates. Spread
+    // additional currents across the open country beyond the old district.
+    const centre = city.plan.buildings[0];
+    for (const u of specs) { u.x += centre.x; u.z += centre.z; }
+    for (let i = 0; i < 360; i++) {
+      const x = range(-edge, edge), z = range(-edge, edge);
+      if (Math.max(Math.abs(x - centre.x), Math.abs(z - centre.z)) < half) continue;
+      if (specs.some(u => Math.hypot(u.x - x, u.z - z) < u.radius * 1.6 + u.wobble + 270)) continue;
+      specs.push(updraft(kinds[Math.floor(rnd() * kinds.length)], x, z));
+    }
+  }
   const updrafts = specs.map(makeUpdraft);
   const clouds = cloudsOver(seed, size, updrafts);
-  let spawn: World['spawn'] = { pos: [0, towerH, 0], yaw: 0 };
-  if (ruins) {
-    // (The mesas above were still laid out, so the updrafts drawn after them are where they always were.)
-    const layout = ruins === 'lineup' ? layoutLineup : layoutRuins;
-    const city = layout(seed, { half, cloud: BOTTOM - 60, floor: BOTTOM - 200, launch: { size: ruins === true ? 28 : 14, top: towerH } });
-    if (ruins === true) spawn = addLookout(city);
-    return { size, blocks: city.blocks, clouds, updrafts, spawn, bottom: BOTTOM, ruins: city.plan };
-  }
-  return { size, blocks, clouds, updrafts, spawn, bottom: BOTTOM };
+  const spawn: World['spawn'] = city?.spawn ?? { pos: [0, towerH, 0], yaw: 0 };
+  return { size, blocks: city?.blocks ?? blocks, clouds, updrafts, spawn, bottom: BOTTOM, ruins: city?.plan };
 }
 
 /** Parameters used only to lay out the seeded paths. Flight and drawing use the points alone. */
@@ -574,7 +584,10 @@ export function cloudsOver(seed: number, size: number, updrafts: readonly Updraf
   // Bend long fronts through the sea. A second, slower swell gathers high
   // crowns into groups and leaves stretches of low, wind-combed cloud between
   // them. Whole cycles across the tile keep the fronts going at the horizon.
-  const cells = 52, step = SEA_SIZE / cells, phase = range(0, 2 * Math.PI);
+  // Broaden the swells on the larger tile. The widths track spacing so
+  // adjacent banks still overlap without quadrupling the number of puffs.
+  const cells = 64, step = SEA_SIZE / cells, phase = range(0, 2 * Math.PI);
+  const spread = step / ((DISTRICT_SIZE + 1200) / 52);
   for (let i = 0; i < cells; i++) for (let j = 0; j < cells; j++) {
     const cx = (i + range(0.08, 0.92)) * step - edge, cz = (j + range(0.08, 0.92)) * step - edge;
     const u = 2 * Math.PI * cx / SEA_SIZE, v = 2 * Math.PI * cz / SEA_SIZE;
@@ -587,7 +600,7 @@ export function cloudsOver(seed: number, size: number, updrafts: readonly Updraf
     const w = range(270, 465) + 225 * stretch + 125 * ridge;
     const d = range(240, 385) - 55 * stretch + 95 * ridge;
     const h = range(105, 145) + 48 * ripple + ridge * range(90, 280);
-    cloud(cx, SEA_BASE, cz, w, h, d, 'sea');
+    cloud(cx, SEA_BASE, cz, w * spread, h, d * spread, 'sea');
   }
   return clouds;
 }

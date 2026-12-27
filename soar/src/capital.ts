@@ -33,32 +33,42 @@ export function avenues(seed: number) {
   return Array.from({ length: 8 }, (_, i) => i * Math.PI / 4 + (i % 4 ? (r() - 0.5) * 0.25 : 0));
 }
 
-/** Seat a small cantilevered lookout on a roof outside the wall. The
- * rear pier fits inside the host roof even at the maximum turn. */
-export function addLookout({ plan, blocks }: { plan: RuinPlan; blocks: Block[] }): World['spawn'] {
-  let site: { x: number; y: number; z: number; building: number } | undefined, best = Infinity;
+const pier = { x: 0, z: -4.2, w: 8.4, d: 8.4, corner: 0.55 };
+
+/** Look out into the scattered towers with the capital at our back.
+ * Prefer diagonals to leave space on both sides of the far city wall. */
+export function lookoutSite(plan: Pick<RuinPlan, 'sections' | 'buildings' | 'kinds'>) {
+  const inset = Math.hypot(pier.w, pier.d) / 2 + 0.25;
+  let site: { x: number; y: number; z: number; yaw: number; building: number } | undefined, best = Infinity;
   for (const section of plan.sections) {
     const kind = plan.kinds[section.kind];
     if (!section.column || kind.role !== 'block') continue;
+    // On a stepped roof the highest slab may be set well back from the
+    // drop. Use the outermost supported corner of the upper two floors.
+    let lip = 0;
+    const [cx, , cz] = section.pos, top = plan.buildings[section.building].top;
+    const score = Math.abs(Math.hypot(cx, cz) - 3400) + 1.5 * Math.abs(top - 520)
+      + 0.4 * Math.abs(Math.abs(cx) - Math.abs(cz)) + (kind.cuts ? 600 : 0);
+    if (score >= best) continue;
     for (const { min, max } of section.roofs ?? []) {
-      const x = (min[0] + max[0]) / 2, y = max[1], z = max[2] - 2.25;
-      if (z > -CITY_RADIUS - WALL_CLEARANCE - 10 || max[0] - min[0] < 16 || max[2] - min[2] < 13) continue;
-      if (y < plan.buildings[section.building].top - 0.01) continue;
-      // Leave about a kilometre of scattered rooftops before the -Z gate.
-      const score = Math.hypot(x, z + CITY_RADIUS + 1050, 2 * (y - 550))
-        + Math.max(0, 310 - y) * 4 + (kind.cuts ? 500 : 0);
-      if (score >= best) continue;
+      if (max[1] < top - 10 || Math.min(max[0] - min[0], max[2] - min[2]) < 2 * inset) continue;
+      const x = cx < 0 ? min[0] + inset : max[0] - inset;
+      const z = cz < 0 ? min[2] + inset : max[2] - inset;
+      const r = Math.hypot(x, z);
+      if (r < CITY_RADIUS + WALL_CLEARANCE || r <= lip) continue;
+      lip = r;
       best = score;
-      site = { x, y, z, building: section.building };
+      site = { x: x - pier.z * x / r, y: max[1], z: z - pier.z * z / r, yaw: Math.atan2(x, z), building: section.building };
     }
   }
-  if (!site) throw new Error('No outer roof overlooking the city gate');
-  const { x, y, z, building } = site;
-  const centre = Math.atan2(-x, -z), gate = Math.atan2(-x, -CITY_RADIUS - z);
-  const yaw = Math.sign(gate) * Math.min(Math.abs(gate), Math.abs(centre) + 0.28, 0.45);
+  if (!site) throw new Error('No outer roof for the lookout');
+  return site;
+}
+
+export function addLookout(plan: RuinPlan, blocks: Block[], site: ReturnType<typeof lookoutSite>): World['spawn'] {
+  const { x, y, z, yaw, building } = site;
   const c = Math.cos(yaw), s = Math.sin(yaw), height = 8;
   const at = (u: number, v: number): Vec3 => [x + c * u + s * v, y + height, z + c * v - s * u];
-  const pier = { x: 0, z: -4.2, w: 8.4, d: 8.4, corner: 0.55 };
   const cap = { x: 0, z: 0, w: 10, d: 17, corner: 0.55 };
   const kind = plan.kinds.length;
   plan.kinds.push({
@@ -74,23 +84,25 @@ export function addLookout({ plan, blocks }: { plan: RuinPlan; blocks: Block[] }
   // Two conservative landing rectangles inside the turned slab.
   const roofs = [-4, 4].map((v): Block => {
     const [a, h, b] = at(0, v);
-    return { kind: 'rock', min: [a - 3.4, y, b - 3.2], max: [a + 3.4, h, b + 3.2] };
+    return { kind: 'rock', min: [a - 2.9, y, b - 2.9], max: [a + 2.9, h, b + 2.9] };
   });
   plan.sections.push({ kind, building, column: false, pos: [x, y, z], turn: yaw * 2 / Math.PI, scale: [1, 1, 1], roofs });
-  plan.buildings[building].top = y + height;
+  plan.buildings[building].top = Math.max(plan.buildings[building].top, y + height);
   blocks.push(...roofs);
 
-  // Keep the footing clear of the host's plant. The nose has two low
-  // edges, a signal station on one side and service lines on the other.
+  // Keep the footing clear of the host's plant.
   for (const roof of plan.roofSites ?? []) {
-    if (Math.abs(roof.centre[1] - y) > 1) continue;
+    if (Math.abs(roof.centre[1] - y) > 10) continue;
     roof.props = roof.props.filter(({ foot: [a, , b] }) => Math.hypot(a - x, b - z) > 15);
   }
   const kit: Slot[] = [
-    ['barrier', 3.35, 6.05, -1], ['supplies', -3.35, 5.95, 1],
-    ['relay', -3.55, 2.95, 1], ['pipes', 3.55, 1.75, -1],
-    ['mast', 3.45, -1.35, -1], ['generator', -3.55, -0.35, 1],
-    ['tanks', -2.7, -5.15, 1], ['pipes', 0.6, -5.35, 1], ['supplies', 3.35, -5.5, -1],
+    // Seat the heavy kit over the pier. The generator faces the tanks
+    // and the controls for the two aerials open onto the same aisle.
+    ['tanks', 1.34, -6.42], ['pipes', 2.38, -3.5], ['generator', -2.97, -6.32, 1],
+    ['mast', -3.24, -3.41, 1], ['relay', -3.08, -1.12, 1],
+    // Spares by the pump, a loose delivery by the edge, and a windbreak.
+    ['supplies', 3.03, -0.21, -1], ['supplies', -3.02, 4.52, 1.08],
+    ['barrier', 3.78, 5.19, -1],
   ];
   plan.roofSites = (plan.roofSites ?? []).filter(roof => roof.props.length);
   plan.roofSites.push({ centre: at(0, 0), props: kit.map(([kind, u, v, turn = 0]) =>
@@ -127,7 +139,7 @@ export function cityRings(seed: number, radius: number, o: RuinLayoutOptions): L
         const offset = (r() - 0.5) * (depth * scale - d);
         const lot: Lot = {
           angle: angle + span / 2, radius: at * scale + (viaduct ? 0 : offset),
-          seed: key + i, boxes: [], bridges: 0, style: r() < 0.5 ? 'brutalist' : 'scifi', damage: 0.46,
+          seed: key + i, boxes: [], bridges: 0, style: r() < 0.5 ? 'brutalist' : 'scifi', damage: 0.68,
         };
         angle += span;
         lots.push(lot);
@@ -137,7 +149,7 @@ export function cityRings(seed: number, radius: number, o: RuinLayoutOptions): L
           block(lot, 0, w, d, top);
           if (gate || r() < 0.65) block(lot, 0, w * (gate ? 0.48 : 0.76), d * 0.68,
             roof(gate ? 0.65 : 0.31 + 0.19 * r()), top);
-          lot.damage = gate ? 0.18 : 0.42;
+          lot.damage = gate ? 0.32 : 0.65;
           continue;
         }
 
