@@ -127,7 +127,11 @@ describe('ruin map', () => {
       // And every section is inside the block it's of, at its height.
       for (const s of plan.sections) {
         const k = plan.kinds[s.kind], turned = s.turn % 2 === 1, w = k.size[turned ? 2 : 0] * s.scale[turned ? 2 : 0], d = k.size[turned ? 0 : 2] * s.scale[turned ? 0 : 2];
-        const b = blocks.find(b => s.pos[1] >= b.min[1] - 0.5 && s.pos[1] < b.max[1] - 0.5)!;
+        // A rooftop fitting is supported by the block ending at its
+        // foot. A shaft belongs to the block beginning at its foot.
+        const fitting = !s.column && k.role === 'block';
+        const b = blocks.find(b => fitting ? Math.abs(s.pos[1] - b.max[1]) < 0.5 :
+          s.pos[1] >= b.min[1] - 0.5 && s.pos[1] < b.max[1] - 0.5)!;
         expect(s.pos[0] - w / 2 >= b.min[0] - 0.01 && s.pos[0] + w / 2 <= b.max[0] + 0.01 && s.pos[2] - d / 2 >= b.min[2] - 0.01 && s.pos[2] + d / 2 <= b.max[2] + 0.01, `seed ${seed}: ${k.role} at ${s.pos[1]}`).toBe(true);
       }
     }

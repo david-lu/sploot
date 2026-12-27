@@ -107,22 +107,19 @@ it('carries the filtered moss density at each root into both plant detail levels
   }
 });
 
-it('frames the run to the parapet with plants on both sides of an open path', () => {
+it('keeps most of the concrete bare and scatters moss over the slab without a prescribed path', () => {
   const moss = gardenMap(new Float32Array(width * width).fill(height), width, height);
-  const { view, plants } = makeView();
-  view.show(moss, new THREE.Matrix4());
-  const sides = new Set<number>();
-  for (const g of plants) {
-    const roots = g.getAttribute('root');
-    for (let i = 0; i < g.instanceCount; i++) {
-      const z = roots.getZ(i);
-      if (z > 0.3) continue;
-      const offset = roots.getX(i) - (0.685 + 0.026 * Math.sin(25 * z));
-      expect(Math.abs(offset)).toBeGreaterThan(0.04);
-      if (z > 0.16 && Math.abs(offset) < 0.18) sides.add(Math.sign(offset));
-    }
-  }
-  expect(sides).toEqual(new Set([-1, 1]));
+  const samples = moss.map.image.data!.filter((_, i) => i % 4 === 0);
+  let middle = 0, rim = 0;
+  samples.forEach((cover, i) => {
+    if (cover < 120) return;
+    const u = i % width, v = Math.floor(i / width);
+    if (Math.min(u, v, width - u, width - v) > 9) middle++;
+    else rim++;
+  });
+  expect(middle).toBeGreaterThan(0);
+  expect(rim).toBeGreaterThan(middle);
+  expect(middle + rim).toBeLessThan(samples.length / 2);
 });
 
 it('leaves gaps between touches of the same green without alternating light and dark speckles', () => {

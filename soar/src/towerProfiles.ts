@@ -49,12 +49,11 @@ function baseBlocks(form: number): KitBlock[] {
   return blocks;
 }
 
-/** Prefer contrasting neighbours, keeping the scale of this district.
- * A bridge needs enough wall at both ends, even on the lower tower. */
-function chooseHeight(b: RuinBuilding, nearby: RuinBuilding[], floor: number, ceiling: number, random: () => number) {
+/** Prefer contrasting neighbours, keeping the scale of this district. */
+function chooseHeight(b: RuinBuilding, nearby: RuinBuilding[], ceiling: number, random: () => number) {
   let top = b.top, best = -Infinity;
   for (let i = 0; i < 14; i++) {
-    const h = i ? Math.min(ceiling, Math.max(floor, b.top * (0.54 + random() * 0.84))) : b.top;
+    const h = i ? Math.min(ceiling, b.top * (0.54 + random() * 0.84)) : b.top;
     let score = i ? -0.08 * Math.abs(h / b.top - 1) : 0;
     for (const other of nearby) {
       const distance = Math.hypot(b.x - other.x, b.z - other.z);
@@ -72,7 +71,6 @@ function chooseHeight(b: RuinBuilding, nearby: RuinBuilding[], floor: number, ce
 export function composeTowers(city: RuinCity, seed: number, lookout: number, districtRadius: number) {
   const { buildings, sections, kinds } = city;
   const stacks = buildings.map(() => [] as RuinSection[]);
-  const bridges = sections.filter(p => kinds[p.kind].role === 'bridge' || kinds[p.kind].role === 'span');
   for (const p of sections) if (p.column && kinds[p.kind].role === 'block') stacks[p.building].push(p);
   const bases = new Map<number, number>();
   function lower(form: number) {
@@ -99,12 +97,12 @@ export function composeTowers(city: RuinCity, seed: number, lookout: number, dis
   // Enumerate support shapes, landing heights and setbacks in seeded
   // order, checking the final geometry before committing a combination.
   const forms = Array.from({ length: 9 }, (_, i) => i);
-  function assemble(stack: RuinSection[], base: number, oldHeight: number, top: number, tied: boolean,
+  function assemble(stack: RuinSection[], base: number, oldHeight: number, top: number,
     random: () => number, available = forms) {
     const root = stack[0], [w, , d] = kinds[root.kind].size;
     const height = top - base;
     const first = Math.floor(random() * available.length), start = Math.floor(random() * 24);
-    const widths = tied || stack.length > 1 ? [1] : [0.64, 0.72, 0.8, 0.88, 0.96];
+    const widths = stack.length > 1 ? [1] : [0.64, 0.72, 0.8, 0.88, 0.96];
     const step = Math.floor(random() * widths.length);
     for (let j = 0; j < widths.length; j++) for (let l = 0; l < 24; l++) {
       const waist = widths[(step + j) % widths.length], level = (start + l * 7) % 24;
@@ -127,15 +125,8 @@ export function composeTowers(city: RuinCity, seed: number, lookout: number, dis
   for (const i of order) {
     const stack = stacks[i];
     if (!stack.length) continue;
-    const b = buildings[i], root = stack[0], [w, , d] = kinds[root.kind].size;
+    const b = buildings[i], root = stack[0];
     const random = rng(Math.imul(seed, 65537) ^ Math.imul(i, 104729));
-    const width = w * root.scale[0], depth = d * root.scale[2], radius = Math.hypot(width, depth) / 2;
-    let tie = 0;
-    for (const p of bridges) {
-      const length = kinds[p.kind].size[0] * p.scale[0];
-      if (Math.hypot(p.pos[0] - b.x, p.pos[2] - b.z) <= length / 2 + radius + 6)
-        tie = Math.max(tie, p.pos[1] + 32);
-    }
     const distance = Math.hypot(b.x - centre.x, b.z - centre.z);
     // Keep the climb up the spire and the parapets at the gates intact.
     const outside = distance > districtRadius;
@@ -144,8 +135,14 @@ export function composeTowers(city: RuinCity, seed: number, lookout: number, dis
     const nearLaunch = Math.hypot(b.x - buildings[lookout].x, b.z - buildings[lookout].z) < 500;
     const ceiling = nearLaunch ? b.top : outside ? 945 : 332;
     const nearby = neighbours.filter(q => (q.x - b.x) ** 2 + (q.z - b.z) ** 2 < 480 ** 2);
-    const top = (outside || (ward && !tie)) && i !== lookout
-      ? chooseHeight(b, nearby, Math.min(tie, b.top), ceiling, random) : b.top;
+    let top = (outside || ward) && i !== lookout
+      ? chooseHeight(b, nearby, ceiling, random) : b.top;
+    // A group of stumps can disappear under a single cloud bank. Bring
+    // one tower up through it if neither this group nor the next has one.
+    if (outside && !nearLaunch && top <= 180 && !buildings.some(q =>
+      q !== b && q.top > 180 && (q.x - b.x) ** 2 + (q.z - b.z) ** 2 < 670 ** 2)) {
+      top = 210 + random() * 145;
+    }
     neighbours.push(b);
 
     const oldHeight = b.top - b.base, stretch = (top - b.base) / oldHeight;
@@ -158,7 +155,7 @@ export function composeTowers(city: RuinCity, seed: number, lookout: number, dis
     const plain = stack.map(p => transform(p, b.base, 0, 1, stretch));
     const { foot, tiers, waist, rise, sy } = claim(plain)
       ? { foot: undefined, tiers: plain, waist: 1, rise: 0, sy: stretch }
-      : assemble(stack, b.base, oldHeight, top, !!tie, random);
+      : assemble(stack, b.base, oldHeight, top, random);
     if (foot) {
       foot.above = index.get(root);
       sections.push(foot);
@@ -182,7 +179,7 @@ export function composeTowers(city: RuinCity, seed: number, lookout: number, dis
   if (!available.length) return [];
   return horizon.map(stack => {
     const { base, top } = buildings[stack[0].building];
-    const { foot, tiers } = assemble(stack, base, top - base, top, false, random, available);
+    const { foot, tiers } = assemble(stack, base, top - base, top, random, available);
     return [foot, ...tiers];
   });
 }

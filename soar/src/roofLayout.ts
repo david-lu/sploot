@@ -2,6 +2,7 @@
 import { rng } from './kitBlocks';
 import { propFootprint, SIZE, type Bay } from './outpost';
 import type { KindSpec, RoofSite, RuinSection } from './ruins';
+import type { RoofForm, RoofPart } from './roofConcrete';
 import type { Vec3 } from './world';
 
 const quarter = Math.PI / 2;
@@ -23,17 +24,25 @@ const garage: Bay = [['shelter', 0, 0], ['mast', -5.45, -3.15]];
 const freight: Bay = [['cargo', 0, 0], ['supplies', -3.2, 4.2], ['supplies', 0.45, 4.2]];
 const store: Bay = [['barrier', 0, 0], ['barrier', 4.45, 0],
   ['supplies', 0.4, 2.1], ['supplies', 4.05, 2.1], ['mast', 8.1, 0.4]];
-const parts: Bay = [['supplies', 0, 0], ['supplies', 3.65, 0]];
 
-// A roof has one use. Each row is ordered from the first installation to
-// optional extensions. Smaller roofs stop at the last complete module.
-const cooling = [[fans, fans, backup], [pump, pump, power]];
-const plant = [[pump, pump, pump], [power, power, fans]];
-const depot = [[freight, freight], [garage, store, parts]];
-const workshop = [[garage, garage, power], [freight, store]];
-const communications = [[uplink, radio, backup], [garage, power, parts]];
-const patrol = [[watch, garage, parts], [store, power, radio]];
-const plans = [cooling, plant, depot, workshop, communications, patrol];
+// The main shaft continues through the roof. The plant backing onto it
+// determines its termination. Work outwards from there in complete bays.
+const plans: { form: RoofForm; bays: Bay[] }[] = [
+  { form: 'intake', bays: [fans, pump, fans, power, pump] },
+  { form: 'exhaust', bays: [pump, pump, power, power, fans] },
+  { form: 'lift', bays: [freight, garage, freight, store] },
+  { form: 'intake', bays: [garage, power, garage, freight, store] },
+  { form: 'lift', bays: [uplink, radio, power, garage, backup] },
+  { form: 'exhaust', bays: [watch, garage, store, power, radio] },
+];
+
+type Layout = RoofSite & { concrete: RoofPart[] };
+type Fitting = RoofSite['props'][number] | RoofPart;
+export function fittingBounds(p: Fitting, angle: number) {
+  const [w, h, d] = 'form' in p ? p.size : SIZE[p.kind];
+  const c = Math.abs(Math.cos(p.yaw - angle)), s = Math.abs(Math.sin(p.yaw - angle));
+  return { halfWidth: (w * c + d * s) / 2, halfDepth: (w * s + d * c) / 2, height: h };
+}
 
 function measure(bay: Bay) {
   let left = Infinity, right = -Infinity, back = Infinity, front = -Infinity;
@@ -49,61 +58,97 @@ function measure(bay: Bay) {
   return { left, back, width: right - left, depth: front - back };
 }
 
-/** Keep both ends of a five metre landing lane open on a full roof.
- * A narrow ledge can carry a short utility run across its closed end. */
-export function serviceRoof(centre: Vec3, width: number, depth: number, yaw: number, seed: number, terrace: boolean): RoofSite {
-  const props: RoofSite['props'] = [], random = rng(seed);
+/** Use the long axis of the actual slab, independent of the camera. The
+ * roofhouse, plant, and short sections of coping share the same setbacks. */
+export function serviceRoof(centre: Vec3, width: number, depth: number, yaw: number, seed: number, terrace: boolean): Layout {
+  const props: RoofSite['props'] = [], concrete: RoofPart[] = [], random = rng(seed);
   const w = Math.max(width, depth), d = Math.min(width, depth);
-  const angle = yaw + (width < depth ? quarter : 0) + (random() < 0.5 ? Math.PI : 0);
+  const angle = yaw + (width < depth ? quarter : 0) + (random() < 0.5 ? 0 : Math.PI);
   const c = Math.cos(angle), s = Math.sin(angle);
-  const margin = Math.min(2.2, 0.85 + d * 0.045);
-  const lane = 2.65;
-  let group = 0;
-  function row(bays: Bay[], rotation: number, span: number, reach: number) {
-    const cos = Math.round(Math.cos(rotation)), sin = Math.round(Math.sin(rotation));
-    let edge = margin - span / 2;
-    for (const bay of bays) {
-      const bounds = measure(bay);
-      if (edge + bounds.width > span / 2 - margin || bounds.depth + margin > reach / 2 - lane) {
-        if (edge === margin - span / 2) return;
-        continue;
-      }
-      const x = edge - bounds.left, z = margin - reach / 2 - bounds.back;
-      for (const [kind, dx, dz, turn = 0] of bay) {
-        const u = cos * (x + dx) + sin * (z + dz), v = cos * (z + dz) - sin * (x + dx);
-        const foot: Vec3 = [centre[0] + c * u + s * v, centre[1], centre[2] + c * v - s * u];
-        props.push({ kind, foot, yaw: angle + rotation + turn * quarter, group });
-      }
-      group++;
-      edge += bounds.width + 1.65;
+  const at = (x: number, z: number): Vec3 =>
+    [centre[0] + c * x + s * z, centre[1], centre[2] + c * z - s * x];
+  const margin = Math.min(1.45, 0.25 + d * 0.034);
+  const plan = plans[Math.floor(random() * (centre[1] < 100 ? 4 : plans.length))];
+  const compact = d < 15 || terrace;
+  const occupied: { x: number; z: number; a: number; b: number }[] = [];
+  const fits = (x: number, z: number, a: number, b: number, gap: number) =>
+    Math.abs(x) + a <= w / 2 - 0.12 && Math.abs(z) + b <= d / 2 - 0.12 &&
+    occupied.every(o => Math.abs(x - o.x) >= a + o.a + gap || Math.abs(z - o.z) >= b + o.b + gap);
+  function build(form: RoofForm, x: number, z: number, a: number, b: number, h: number, turn = 0) {
+    if (!fits(x, z, a, b, 0.22)) return;
+    const size: Vec3 = turn % 2 ? [2 * b, h, 2 * a] : [2 * a, h, 2 * b];
+    concrete.push({ form, foot: at(x, z), size, yaw: angle + turn * quarter });
+    occupied.push({ x, z, a, b });
+  }
+
+  const a = Math.min(10, w * (0.15 + random() * 0.06)), b = Math.min(6.5, d * 0.19, a * 0.92);
+  const x = compact ? -w / 2 + margin + a : (random() - 0.5) * (w - 2 * a) * 0.62;
+  const z = compact ? -d / 2 + margin + b : (random() - 0.5) * (d - 2 * b) * 0.58;
+  if (!terrace && w >= 6 && d >= 4.5) {
+    const h = Math.min(9.5, b * (1.18 + random() * 0.66));
+    build(plan.form, x, z, a, b, h);
+  }
+  // Parapets return over selected wall piers. Vary the return lengths
+  // independently, with breaks at the chamfered corners.
+  if (d >= 5) {
+    const lip = Math.min(0.66, d * 0.043);
+    const span = Math.min(16, w * (0.14 + 0.16 * random()));
+    build('parapet', w / 2 - span - margin, d / 2 - lip - 0.18, span, lip, 0.65 + random() * 0.51);
+    if (!compact) {
+      build('parapet', -w * 0.21, lip + 0.2 - d / 2, w * 0.23, lip, 0.83);
+      build('parapet', w / 2 - lip - 0.2, -d * 0.21, lip, d * 0.2, 1.35, 1);
     }
   }
 
-  if (!terrace && d >= 18) {
-    // A low loading deck favours freight. The highest unobstructed
-    // roofs favour communications and observation.
-    const options = centre[1] < 100 ? [plant, cooling, depot, workshop] : plans;
-    const plan = options[Math.floor(random() * options.length)];
-    row(plan[0], 0, w, d);
-    row(plan[1], Math.PI, w, d);
-  }
-  if (!props.length) {
-    // Only service equipment belongs on setbacks. A short ledge can
-    // take a smaller installation or stay empty.
-    const compact = terrace ? [power, pump, backup] : [radio, pump, power, backup];
-    const first = Math.floor(random() * compact.length);
-    for (let i = 0; i < compact.length && !props.length; i++) {
-      const bay = compact[(first + i) % compact.length];
-      row([bay], 0, w, d);
-      if (!props.length) row([bay], quarter, d, w);
+  let group = 0;
+  function place(bay: Bay) {
+    const bounds = measure(bay), gap = compact ? 0.45 : 1.12;
+    // Back the equipment against one wall of the core, or continue
+    // another bay on its alignment. Leave access at the control face.
+    for (let i = 0; i < 4; i++) {
+      const turn = (group + i) % 4;
+      const cos = Math.round(Math.cos(turn * quarter)), sin = Math.round(Math.sin(turn * quarter));
+      const hw = (sin ? bounds.depth : bounds.width) / 2, hd = (sin ? bounds.width : bounds.depth) / 2;
+      if (hw + margin > w / 2 || hd + margin > d / 2) continue;
+      const clamp = (v: number, limit: number) => Math.min(limit, Math.max(-limit, v));
+      const u = w / 2 - hw - margin, v = d / 2 - hd - margin;
+      const candidates: [number, number][] = [];
+      for (const o of occupied) {
+        if (o.a < 1 || o.b < 1) continue;
+        candidates.push([o.x + sin * (o.a + hw + gap), o.z + cos * (o.b + hd + gap)]);
+        for (const side of [-1, 1]) candidates.push([
+          o.x + side * cos * (o.a + hw + gap), o.z + side * sin * (o.b + hd + gap)]);
+      }
+      candidates.push([-u, -v], [u, v], [u, -v], [-u, v], [0, 0]);
+      for (const [px, pz] of candidates) {
+        const cx = clamp(px, u), cz = clamp(pz, v);
+        if (!fits(cx, cz, hw, hd, gap - 1e-6)) continue;
+        for (const [kind, dx, dz, facing = 0] of bay) {
+          const du = dx - bounds.left - bounds.width / 2, dv = dz - bounds.back - bounds.depth / 2;
+          const foot = at(cx + cos * du + sin * dv, cz + cos * dv - sin * du);
+          props.push({ kind, foot, yaw: angle + (turn + facing) * quarter, group });
+        }
+        occupied.push({ x: cx, z: cz, a: hw, b: hd });
+        group++;
+        return true;
+      }
     }
+    return false;
   }
-  return { centre, props };
+
+  if (!compact) for (const bay of plan.bays) place(bay);
+  if (!props.length) {
+    const small = terrace ? [power, pump, backup] : [radio, pump, power, backup];
+    const first = Math.floor(random() * small.length);
+    for (let i = 0; i < small.length; i++) if (place(small[(first + i) % small.length])) break;
+  }
+  return { centre, props, concrete };
 }
 
 /** A missing support invalidates the complete installation. Never leave
  * disconnected pipework, floodlights or freight from the same group. */
-export function keepInstallations(site: RoofSite, accepts: (p: RoofSite['props'][number]) => boolean) {
+export function keepInstallations(site: RoofSite & { concrete?: RoofPart[] }, accepts: (p: Fitting) => boolean) {
+  if (site.concrete) site.concrete = site.concrete.filter(accepts);
   const blocked = new Set<number>();
   site.props = site.props.filter(p => {
     if (accepts(p)) return true;
@@ -133,9 +178,11 @@ export function roofClearance(sections: RuinSection[], kinds: KindSpec[]) {
     const reach = Math.hypot(kinds[s.kind].size[0] * s.scale[0], kinds[s.kind].size[2] * s.scale[2]);
     const near = volumes.filter(v => v.section !== s && v.y1 > y + 0.01 && v.y0 < y + 10 &&
       Math.abs(v.x - x) < v.w + v.d + reach && Math.abs(v.z - z) < v.w + v.d + reach);
-    if (near.length) keepInstallations(site, ({ kind, foot: [a, , b] }) => {
-      const [w, h, d] = SIZE[kind], radius = kind === 'base' ? 3.65 : Math.hypot(w, d) / 2;
-      return !near.some(v => v.y0 < y + (kind === 'base' ? 9 : h) &&
+    if (near.length) keepInstallations(site, p => {
+      const [a, , b] = p.foot, dish = 'kind' in p && p.kind === 'base';
+      const [w, h, d] = 'form' in p ? p.size : SIZE[p.kind];
+      const radius = dish ? 3.65 : Math.hypot(w, d) / 2;
+      return !near.some(v => v.y0 < y + (dish ? 9 : h) &&
         Math.abs(v.c * (a - v.x) - v.t * (b - v.z)) < v.w + radius &&
         Math.abs(v.t * (a - v.x) + v.c * (b - v.z)) < v.d + radius);
     });

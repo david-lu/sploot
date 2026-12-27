@@ -17,12 +17,13 @@
  * about y and a scale per axis.
  */
 import type { Block, Vec3 } from './world';
-import { propFootprint, type PropKind } from './outpost';
+import type { PropKind } from './outpost';
 import { planDistrict } from './cityPlan';
-import { CITY_RADIUS, SPIRE_ARMS, WALL_CLEARANCE, addLookout, citadelShaft, cityRings, lookoutSite, spireBuildings, westAscent, type Lot } from './capital';
+import { CITY_RADIUS, SPIRE_ARMS, WALL_CLEARANCE, citadelShaft, cityRings, lookoutSite, roofSpawn, taperLookout, spireBuildings, westAscent, type Lot } from './capital';
 import { designKit, footprint, rng, type KitBlock } from './kitBlocks';
 import { supportOf } from './blockDetail';
-import { keepInstallations, roofClearance, serviceRoof } from './roofLayout';
+import { fittingBounds, keepInstallations, roofClearance, serviceRoof } from './roofLayout';
+import { addRoofConcrete, type RoofPart } from './roofConcrete';
 import { composeTowers } from './towerProfiles';
 export { rng };
 
@@ -543,8 +544,9 @@ export function roofPlant(w: number, d: number, roof: number, seed: number, o: {
   const site = serviceRoof([0, roof, 0], w, d, 0, seed, false);
   const poly = o.poly ?? outline(o.corner ? 'chamfer' : 'rect', w, d);
   const clear = (o.clear ?? 0) / 2;
-  keepInstallations(site, ({ kind, foot: [x, , z], yaw }) => {
-    const { halfWidth: a, halfDepth: b } = propFootprint(kind, yaw);
+  keepInstallations(site, p => {
+    const [x, , z] = p.foot;
+    const { halfWidth: a, halfDepth: b } = fittingBounds(p, 0);
     if (Math.abs(x) < clear + a && Math.abs(z) < clear + b) return false;
     return [-a, a].every(u => [-b, b].every(v => inPoly(poly, x + u, z + v)));
   });
@@ -1498,13 +1500,23 @@ export class RuinCity {
   readonly blocks: Block[] = [];
   constructor(readonly options: RuinCityOptions) {}
 
-  get plan(): RuinPlan { return { kinds: this.kinds, sections: this.sections, buildings: this.buildings, roofSites: this.roofSites() }; }
+  get plan(): RuinPlan {
+    const parts: { building: number; part: RoofPart }[] = [];
+    const roofSites = this.roofSites(parts);
+    const plan = { kinds: this.kinds.slice(), sections: this.sections.slice(), buildings: this.buildings, roofSites };
+    addRoofConcrete(plan, parts);
+    return plan;
+  }
 
   /** Fit the equipment after scaling the building. Physical dimensions,
    * collisions and spacing stay the same across all instances of a kind. */
-  private roofSites(): RoofSite[] {
+  private roofSites(parts: { building: number; part: RoofPart }[]): RoofSite[] {
     const out: RoofSite[] = [];
     const clear = roofClearance(this.sections, this.kinds);
+    const install = (s: RuinSection, site: ReturnType<typeof serviceRoof>) => {
+      if (clear(s, site)) out.push({ centre: site.centre, props: site.props });
+      for (const part of site.concrete) parts.push({ building: s.building, part });
+    };
     for (const s of this.sections) {
       const k = this.kinds[s.kind];
       if (k.role !== 'block' && !k.props?.length) continue;
@@ -1532,7 +1544,7 @@ export class RuinCity {
         if (k.cuts) keepInstallations(site, p => {
           const x = p.foot[0] - s.pos[0], z = p.foot[2] - s.pos[2];
           const u = (c * x - t * z) / sx, v = (t * x + c * z) / sz;
-          const { halfWidth, halfDepth } = propFootprint(p.kind, p.yaw - a);
+          const { halfWidth, halfDepth } = fittingBounds(p, a);
           const dx = halfWidth / sx, dz = halfDepth / sz;
           // A single foot can straddle two adjoining deck rectangles.
           // Test the solid against the actual cut, including its rake.
@@ -1543,7 +1555,7 @@ export class RuinCity {
               n[0] * u + n[1] * dk.y + n[2] * v - Math.abs(n[0]) * dx - Math.abs(n[2]) * dz > d);
           });
         });
-        if (site.props.length && clear(s, site)) out.push(site);
+        install(s, site);
       }
 
       // One smaller group on the largest exposed setback. Use the floor
@@ -1565,7 +1577,7 @@ export class RuinCity {
         const u = Math.abs(Math.cos(angle)), v = Math.abs(Math.sin(angle));
         const fit = Math.min(w / (u * w + v * d), d / (v * w + u * d));
         const site = serviceRoof(centre, w * fit, d * fit, angle, seed ^ 113, true);
-        if (site.props.length && clear(s, site)) out.push(site);
+        install(s, site);
       }
     }
     return out;
@@ -2577,13 +2589,13 @@ export interface RuinLayoutOptions extends RuinCityOptions {
 const box = (x: number, z: number, w: number, d: number, y0: number, y1: number): RuinBox => ({ min: [x - w / 2, y0, z - d / 2], max: [x + w / 2, y1, z + d / 2] });
 const rectOf = (b: RuinBox): Rect => ({ x0: b.min[0], z0: b.min[2], x1: b.max[0], z1: b.max[2] });
 
-/** Finish the whole lot before turning it. This keeps cuts, bridges
- * and their anchors in the same space. The physics uses the turned
+/** Finish the whole lot before turning it. This keeps cuts and
+ * their anchors in the same space. The physics uses the turned
  * triangles. The simpler roof rectangles must stay inside those decks. */
 function placeLot(city: RuinCity, lot: Lot) {
   const first = city.sections.length, start = city.buildings.length;
   const floors = city.add(lot.seed, lot.boxes, {
-    form: 'kit', style: lot.style, bridges: lot.bridges, spans: 0,
+    form: 'kit', style: lot.style, bridges: 0, spans: 0,
     breaches: lot.damage, ruined: lot.damage * 0.7,
   });
   const c = Math.cos(lot.angle), s = Math.sin(lot.angle);
@@ -2594,17 +2606,6 @@ function placeLot(city: RuinCity, lot: Lot) {
     section.turn += lot.angle * 2 / Math.PI;
   }
   for (const b of floors) turnDeck(b, lot.angle, lot.radius);
-  if (lot.link) {
-    const { angle, height, width } = lot.link;
-    const mid = lot.angle - angle / 2, reach = lot.radius * Math.cos(angle / 2);
-    const length = 2 * lot.radius * Math.sin(angle / 2);
-    const kind = city.kinds.findIndex(k => k.role === 'bridge' && k.style === 'brutalist');
-    city.sections.push({
-      kind, building: start, column: false, turn: mid * 2 / Math.PI,
-      pos: [reach * Math.sin(mid), height - 12, reach * Math.cos(mid)],
-      scale: [length / BRIDGE.length, 12 / BRIDGE.height, width / BRIDGE.width],
-    });
-  }
   return floors;
 }
 
@@ -2623,9 +2624,9 @@ function turnDeck(b: Block, angle: number, radius: number) {
 
 interface OutlyingLot { first: number; count: number; x: number; z: number; r: number }
 
-/** Thin entire lots, including their bridges and landing decks. Count a
+/** Thin entire lots, including their landing decks. Count a
  * damaged building once even if several storeys have separate fractures. */
-function spaceOutskirts(city: RuinCity, lots: OutlyingLot[], site: ReturnType<typeof lookoutSite>, seed: number) {
+function spaceOutskirts(city: RuinCity, lots: OutlyingLot[], site: ReturnType<typeof lookoutSite>, seed: number, edge: number) {
   const { buildings, sections, kinds } = city;
   const damaged = new Set<number>(), designs = new Map<number, number>();
   for (const s of sections) {
@@ -2662,6 +2663,62 @@ function spaceOutskirts(city: RuinCity, lots: OutlyingLot[], site: ReturnType<ty
     remove -= lot.count;
     hits -= lot.hits;
     if (!remove) break;
+  }
+  // Relieve local crowds in the surviving scatter. Visibility above the
+  // clouds matters: a patch of short roofs still needs taller landmarks.
+  // Compare continuous distances, never snap a lot to a cell or grid.
+  const active = ranked.filter(lot => !omit.has(buildings[lot.first]));
+  const heights = active.map(t => Math.max(...t.ids.map(i => buildings[i].top)));
+  const layouts = buildings.map(() => [] as RuinSection[]);
+  for (const p of sections) layouts[p.building].push(p);
+  const random = rng(seed ^ 0x34eb1), s = Math.sin(site.yaw), c = Math.cos(site.yaw);
+  function pressure(i: number, x: number, z: number) {
+    const lot = active[i], a = x - site.x, b = z - site.z;
+    if (Math.hypot(x, z) < CITY_RADIUS + WALL_CLEARANCE + lot.r) return Infinity;
+    // Keep the low bend of the first ribbon clear of the scatter.
+    const forward = a * s + b * c, across = a * c - b * s;
+    if (forward > -lot.r && forward < 535 + lot.r && Math.abs(across) < 165 + lot.r) return Infinity;
+    let value = 0;
+    for (let j = 0; j < active.length; j++) {
+      const other = active[j];
+      if (j === i || Math.abs(x - other.x) > 1100 || Math.abs(z - other.z) > 1100) continue;
+      const d2 = (x - other.x) ** 2 + (z - other.z) ** 2;
+      if (d2 > 1100 ** 2) continue;
+      const d = Math.sqrt(d2);
+      if (d < lot.r + other.r + 90) return Infinity;
+      const same = (heights[i] > 180) === (heights[j] > 180);
+      const close = Math.max(0, 1 - d / 560);
+      value += (0.7 + 0.3 * other.count) * (close * close * 6 + (same ? 2.5 : 0.7) * (1 - d / 1100) ** 2);
+      if (lot.ids.some(id => other.ids.some(k => designs.get(id) === designs.get(k)))) value += 6 * (1 - d / 1100);
+    }
+    return value;
+  }
+  for (const [i, lot] of active.entries()) {
+    if (lot.ids.includes(site.building)) continue;
+    let best = pressure(i, lot.x, lot.z), tx = lot.x, tz = lot.z;
+    // Leave the surrounding vista in place except where a building
+    // intersects the approach. Elsewhere only move for a clear gain.
+    if (Number.isFinite(best) && Math.hypot(lot.x - site.x, lot.z - site.z) < 1200) continue;
+    const limit = edge - lot.r;
+    best *= 0.79;
+    for (let k = 0; k < 14; k++) {
+      const x = site.x + (random() * 2 - 1) * limit, z = site.z + (random() * 2 - 1) * limit;
+      if (Math.hypot(x - site.x, z - site.z) < 900) continue;
+      const score = pressure(i, x, z);
+      if (score < best) { best = score; tx = x; tz = z; }
+    }
+    if (tx === lot.x && tz === lot.z) continue;
+    const dx = tx - lot.x, dz = tz - lot.z;
+    lot.x = tx; lot.z = tz;
+    const shift = (v: Vec3) => { v[0] += dx; v[2] += dz; };
+    for (const id of lot.ids) {
+      buildings[id].x += dx;
+      buildings[id].z += dz;
+      for (const p of layouts[id]) {
+        shift(p.pos);
+        for (const floor of p.roofs ?? []) { shift(floor.min); shift(floor.max); }
+      }
+    }
   }
   const host = buildings[site.building];
   const kept = keepRuins({ buildings, sections, kinds }, b => !omit.has(b));
@@ -2846,14 +2903,14 @@ export function layoutRuins(seed: number, o: RuinLayoutOptions) {
   const reach = (boxes: RuinBox[], cx: number, cz: number) => boxes.reduce((r, b) => Math.max(r, Math.hypot(Math.max(Math.abs(b.min[0] - cx), Math.abs(b.max[0] - cx)), Math.max(Math.abs(b.min[2] - cz), Math.abs(b.max[2] - cz)))), 0);
   const KINDS: [string, number][] = [['solo', 0.24], ['twins', 0.17], ['canyon', 0.1], ['podium', 0.12], ['stack', 0.1], ['fused', 0.12], ['grove', 0.08], ['split', 0.07]];
   const pick = () => { let u = rnd(); for (const [k, w] of KINDS) { if ((u -= w) < 0) return k; } return 'solo'; };
-  // Keep each group together, including bridges, cuts and landing decks.
+  // Keep each group together, including cuts and landing decks.
   // The outer reaches instance the same meshes with fresh neighbours and
   // rooftop equipment, without generating a second set of unique models.
   const lots: OutlyingLot[] = [];
   const groups: { x: number; z: number; r: number; place: (x: number, z: number) => void }[] = [];
   function scatter(key: number, cx: number, cz: number, r: number, boxes: RuinBox[], options: RuinBuildOptions) {
     const first = city.buildings.length, start = city.sections.length;
-    const blocks = city.add(key, boxes, options);
+    const blocks = city.add(key, boxes, o.playHalf ? { ...options, bridges: 0, spans: 0 } : options);
     if (!o.playHalf || city.sections.length === start) return;
     const buildings = city.buildings.slice(first), sections = city.sections.slice(start);
     lots.push({ first, count: buildings.length, x: cx, z: cz, r });
@@ -2926,12 +2983,13 @@ export function layoutRuins(seed: number, o: RuinLayoutOptions) {
   };
   extend(groups.slice(0, clusterEnd), want, gap);
   extend(groups.slice(clusterEnd), stubs, stumpGap);
-  spaceOutskirts(city, lots, site, seed);
+  spaceOutskirts(city, lots, site, seed, edge);
+  taperLookout(city, site);
   const horizon = composeTowers(city, seed, site.building, CITY_RADIUS);
 
   const { plan, blocks } = city;
   plan.horizon = horizon;
-  const spawn = addLookout(plan, blocks, site);
+  const spawn = roofSpawn(plan, site);
   // Move the whole layout together. Section roofs reference these same
   // blocks, and model geometry and deck definitions stay in local space.
   const [x, , z] = spawn.pos;

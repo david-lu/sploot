@@ -17,12 +17,12 @@ export const GARDEN_REACH = 48;
 export function gardenMap(top: Float32Array, width: number, height: number) {
   const data = new Uint8Array(width * width * 4);
   const rnd = random(812);
-  // Broken islands of green, mostly along the margins. Leave bare stone
-  // between them and a clear run through the centre of the roof.
-  const pools = Array.from({ length: 48 }, (_, i) => {
-    const a = rnd(), b = rnd() * 0.19;
+  // Damp patches collect in the joints and around the edges of the slab.
+  // A few reach across the stone wherever water would pool.
+  const pools = Array.from({ length: 38 }, (_, i) => {
+    const a = rnd(), b = rnd() * (i % 5 ? 0.15 : 0.5);
     const x = [a, b, a, 1 - b][i % 4], z = [b, a, 1 - b, a][i % 4];
-    return { x, z, r: 0.045 + 0.16 * rnd() };
+    return { x, z, r: 0.038 + 0.105 * rnd() };
   });
   for (let i = 0; i < top.length; i++) {
     const h = top[i] / height;
@@ -34,13 +34,7 @@ export function gardenMap(top: Float32Array, width: number, height: number) {
       cover = Math.max(cover, 1 - d2);
     }
     const fleck = Math.sin(32 * x + 9 * z) * Math.cos(29 * z - 12 * x);
-    // A narrow break winding down to the parapet keeps the lip visible.
-    const path = Math.abs(x - 0.685 - 0.026 * Math.sin(25 * z));
-    const margin = THREE.MathUtils.smoothstep(path + 0.42 * z, 0.075, 0.15);
-    // Two shoulders along the approach taper into the larger beds.
-    const shoulder = 1 - ((path - 0.136) / 0.069) ** 2 - ((z - 0.19) / 0.21) ** 2;
-    cover = Math.max(cover, shoulder);
-    const growth = margin * THREE.MathUtils.clamp(cover + 0.18 * fleck + 0.21 * (rnd() - 0.5), 0, 1);
+    const growth = THREE.MathUtils.clamp(cover + 0.18 * fleck + 0.21 * (rnd() - 0.5), 0, 1);
     data[4 * i] = Math.round(255 * growth);
     data[4 * i + 1] = Math.round(255 * h);
     // Filtering across a broken rim must distinguish bare stone from air.

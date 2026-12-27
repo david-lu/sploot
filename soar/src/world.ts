@@ -34,6 +34,8 @@ export type UpdraftKind = 'thermal' | 'twister' | 'column' | 'pulse' | 'ribbon' 
 export interface Updraft {
   kind: UpdraftKind;
   points: UpdraftPoint[];
+  /** Broad, sustained lift on the cross-map routes. */
+  crossing?: boolean;
   /** The original radius before narrowing the rideable air. */
   capRadius?: number;
 }
@@ -264,8 +266,8 @@ export function makeWorld(seed?: number, { ruins = false as boolean | 'lineup' }
     const drift = 0.3 * Math.max(0, city.spawn.pos[1] - 430);
     const routes: PathSpec[] = [
       { ...specs[0], radius: 102, wobble: 19 },
-      { ...updraft('ribbon', ...local(42 + drift, 85)), radius: 122, height: 1180, swirl: 26,
-        turn: 0.75 - yaw, pitch: 1140, wobble: 24, tilt: local(-0.32, 0.77) },
+      { ...updraft('ribbon', ...local(42 + drift, 85)), radius: 122, height: 2150, swirl: 13, strength: 91,
+        turn: 0.75 - yaw, pitch: 1140, wobble: 24, tilt: local(-0.32, 0.77), crossing: true },
       { ...updraft('twister', ...local(-394, 970)), radius: 182, height: 1860, swirl: 63,
         turn: -yaw - 1.2, wobble: 119, tilt: local(-0.16, 0.12) },
       { ...updraft('rail', ...local(544, 1080)), radius: 128, height: 1250, tilt: local(0.72, 0.48) },
@@ -282,6 +284,14 @@ export function makeWorld(seed?: number, { ruins = false as boolean | 'lineup' }
     // Reuse the wind budget so the number of cloud caps stays stable.
     fixed = routes.length;
     specs.splice(0, fixed, ...routes);
+    // Keep the winding and slanted currents between the longer rides.
+    // These broad columns rise well above even the tallest ordinary roofs.
+    const count = Math.min(154, specs.length - fixed);
+    for (let i = fixed; i < fixed + count; i++) {
+      specs[i] = { ...specs[i], kind: 'column', crossing: true, height: range(2150, 2650),
+        radius: range(255, 280), wobble: range(12, 23), pitch: range(1250, 1970),
+        strength: range(88, 93), amplitude: 1.5, tilt: [0, 0], swirl: range(9, 15) * Math.sign(specs[i].swirl) };
+    }
   }
   const paths = specs.map(makeUpdraft);
   const updrafts = city?.spawn ? placeCurrents(paths, fixed, city.plan, edge, rnd) : paths;
@@ -308,6 +318,7 @@ export function makeWorld(seed?: number, { ruins = false as boolean | 'lineup' }
 /** Parameters used only to lay out the seeded paths. Flight and drawing use the points alone. */
 interface PathSpec {
   kind: UpdraftKind;
+  crossing?: boolean;
   x: number; z: number; height: number; radius: number;
   strength: number; swirl: number;
   wobble: number; pitch: number; turn: number;
@@ -320,7 +331,7 @@ export const TURN_LOAD = 40;
 
 function makeUpdraft(s: PathSpec): Updraft {
   // Keep at least a 60 m spiral radius on steep columns and jets so the rider can hold a bank.
-  const wobble = s.wobble + (s.kind === 'column' ? 45 : s.kind === 'jet' ? 55 : 0);
+  const wobble = s.wobble + (s.crossing ? 0 : s.kind === 'column' ? 45 : s.kind === 'jet' ? 55 : 0);
   const speed = s.strength + s.amplitude;
   // Halve only the extra radius above 75 m. Scale rim speed with it so
   // narrowing a broad current keeps the same angular speed and wisp pitch.
@@ -336,14 +347,19 @@ function makeUpdraft(s: PathSpec): Updraft {
     const y = s.height * (i / count), a = (y / pitch) * Math.PI * 2 + s.turn;
     const band = Math.sin((y / s.bandGap) * Math.PI * 2 + s.turn * 3);
     const wave = Math.sin(a * 1.5);
+    // The first ribbon meets the dive on a slant, then bends gently
+    // upright. Flare above its foot, clear of the low rooftops.
+    const approach = s.crossing && s.kind === 'ribbon';
+    const run = approach && y > 370 ? 370 + 300 * (1 - Math.exp((370 - y) / 300)) : y;
+    const breadth = approach ? width * (1 + 1.42 * smooth(78, 170, y)) : width;
     points.push({
-      pos: [s.x + wobble * Math.cos(a) + s.tilt[0] * y, y, s.z + wobble * Math.sin(a) + s.tilt[1] * y],
+      pos: [s.x + wobble * Math.cos(a) + s.tilt[0] * run, y, s.z + wobble * Math.sin(a) + s.tilt[1] * run],
       directionIntensity: s.strength + s.amplitude * band,
-      width: width * (1 + (s.kind === 'ribbon' ? 0.18 : 0.07) * wave),
+      width: breadth * (1 + (s.kind === 'ribbon' ? 0.18 : 0.07) * wave),
       rotationIntensity: swirl * (1 + (s.kind === 'ribbon' ? 0.45 : 0.15) * wave),
     });
   }
-  return { kind: s.kind, points, capRadius: s.radius };
+  return { kind: s.kind, points, capRadius: s.radius, ...(s.crossing ? { crossing: true } : {}) };
 }
 
 const smooth = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };

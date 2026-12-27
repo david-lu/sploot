@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { BOTTOM, blockBelow, makeWorld } from '../src/world';
 import { avenues, CITY_RADIUS, cityRings } from '../src/capital';
-import { SIZE } from '../src/outpost';
-import { keepInstallations, serviceRoof } from '../src/roofLayout';
+import { fittingBounds, keepInstallations, serviceRoof } from '../src/roofLayout';
 import { towerProfile } from '../src/towerProfiles';
 import { skylineLayout } from '../src/skyline';
 import { RuinCity, inCut, inCut3, keepRuins, layoutLineup, layoutRuins, ruinKinds, subtractRects, type RuinBox } from '../src/ruins';
@@ -201,8 +200,9 @@ describe('ruined city layout', () => {
     const wards = city.buildings.filter(b => Math.hypot(b.x - spire.x, b.z - spire.z) <= CITY_RADIUS).slice(1);
     const damaged = new Set(city.sections.filter(s => s.column && city.kinds[s.kind].cuts).map(s => city.buildings[s.building]));
     const outer = city.buildings.filter(b => Math.hypot(b.x - spire.x, b.z - spire.z) > CITY_RADIUS);
-    // The full scatter contained 2,064 buildings before thinning whole lots.
-    expect(city.buildings.length).toBe(Math.round(2064 * 0.7));
+    // The scatter is centred on the starting roof. A different roof
+    // changes the peripheral lots slightly around the 2,064 baseline.
+    expect(city.buildings.length / 2064).toBeCloseTo(0.7, 2);
     let neighbours = 0, similar = 0;
     for (const [i, a] of outer.entries()) for (let j = 0; j < i; j++) {
       const b = outer[j];
@@ -211,6 +211,22 @@ describe('ruined city layout', () => {
       if (Math.abs(a.top - b.top) < 0.1 * Math.max(a.top, b.top)) similar++;
     }
     expect(similar / neighbours).toBeLessThan(0.05);
+    // Sample empty space as well as neighbours. A cluster of low roofs
+    // should still have a visible landmark within a glide.
+    let largestGap = 0, landmarkGap = 0;
+    for (let x = -7500; x <= 7500; x += 500) for (let z = -7500; z <= 7500; z += 500) {
+      if (Math.hypot(x - spire.x, z - spire.z) < 1700) continue;
+      let nearest = Infinity, landmark = Infinity;
+      for (const b of city.buildings) {
+        const d2 = (x - b.x) ** 2 + (z - b.z) ** 2;
+        nearest = Math.min(nearest, d2);
+        if (b.top > 180) landmark = Math.min(landmark, d2);
+      }
+      largestGap = Math.max(largestGap, Math.sqrt(nearest));
+      landmarkGap = Math.max(landmarkGap, Math.sqrt(landmark));
+    }
+    expect(largestGap).toBeLessThan(650);
+    expect(landmarkGap).toBeLessThan(950);
     expect(wards.filter(b => damaged.has(b)).length).toBeGreaterThan(wards.length * 0.55);
     expect(outer.filter(b => damaged.has(b)).length).toBeGreaterThan(outer.length * 0.45);
     expect(damaged.has(city.buildings[0])).toBe(false);
@@ -248,6 +264,18 @@ describe('ruined city layout', () => {
     const { pos, yaw } = world.spawn, [x, y, z] = pos;
     const spire = world.ruins!.buildings[0], r = Math.hypot(x - spire.x, z - spire.z);
     const { sections, buildings, kinds } = world.ruins!;
+    expect(sections.some(s => ['bridge', 'span'].includes(kinds[s.kind].role))).toBe(false);
+    // Each stop is within a glide of the existing network, starting
+    // with the current by the roof. Cover all four sides and corners.
+    const stops = world.updrafts.filter(u => u.crossing).map(u => u.points.at(-1)!.pos);
+    expect(stops.length).toBeGreaterThan(130);
+    for (const [i, [a, h, b]] of stops.entries()) {
+      expect(h).toBeGreaterThan(2000);
+      if (i) expect(stops.slice(0, i).some(([u, , v]) => Math.hypot(a - u, b - v) < 1400)).toBe(true);
+    }
+    for (const a of [-7700, 0, 7700]) for (const b of [-7700, 0, 7700]) {
+      expect(stops.some(([u, , v]) => Math.hypot(a - u, b - v) < 1300)).toBe(true);
+    }
     const towers = buildings.map(() => [] as typeof sections);
     const hit = new Set<number>();
     for (const s of sections) {
@@ -287,55 +315,57 @@ describe('ruined city layout', () => {
     expect(roof?.max[1]).toBe(y);
     expect(((x - spire.x) * Math.sin(yaw) + (z - spire.z) * Math.cos(yaw)) / r).toBeCloseTo(1);
     const lookout = world.ruins!.sections.find(s => s.roofs?.includes(roof!))!;
-    const [w, , d] = world.ruins!.kinds[lookout.kind].size;
-    expect(w * d).toBeLessThan(115);
-    const pier = world.ruins!.kinds[lookout.kind].blocks![0];
-    const feet = [-1, 1].flatMap(i => [-1, 1].map(j => {
-      const u = pier.x + i * pier.w / 2, v = pier.z + j * pier.d / 2;
-      return [lookout.pos[0] + u * Math.cos(yaw) + v * Math.sin(yaw),
-        lookout.pos[2] + v * Math.cos(yaw) - u * Math.sin(yaw)];
-    }));
-    expect(world.blocks.some(b => b.max[1] === lookout.pos[1] && feet.every(([a, bZ]) =>
-      a >= b.min[0] && a <= b.max[0] && bZ >= b.min[2] && bZ <= b.max[2]))).toBe(true);
-    const station = world.ruins!.roofSites!.find(s => s.centre[1] === y && s.centre[0] === lookout.pos[0])!;
-    expect(station.props.length).toBeGreaterThan(6);
-    // The front of the lookout has room to sprint straight off.
-    const toFront = (x - lookout.pos[0]) * Math.sin(yaw) + (z - lookout.pos[2]) * Math.cos(yaw);
-    for (const p of station.props) {
-      const dx = p.foot[0] - x, dz = p.foot[2] - z;
-      const along = dx * Math.sin(yaw) + dz * Math.cos(yaw);
-      const across = dx * Math.cos(yaw) - dz * Math.sin(yaw);
-      const [width, , depth] = SIZE[p.kind];
-      const a = Math.abs(Math.cos(p.yaw - yaw)), b = Math.abs(Math.sin(p.yaw - yaw));
-      const halfWidth = (a * width + b * depth) / 2, halfDepth = (a * depth + b * width) / 2;
-      expect(Math.abs(across) + halfWidth).toBeLessThan(w / 2);
-      expect(Math.abs(along + toFront) + halfDepth).toBeLessThan(d / 2);
-      if (along + halfDepth > -4) expect(Math.abs(across) - halfWidth).toBeGreaterThan(1.5);
+    // The existing column tapers all the way to the only top slab.
+    // No freestanding launch platform or broad floor directly beneath it.
+    expect(lookout.column).toBe(true);
+    const shaft = kinds[lookout.kind];
+    const head = shaft.blocks!.at(-1)!, shoulder = shaft.blocks!.at(-2)!;
+    expect(head.w * lookout.scale[0] * head.d * lookout.scale[2]).toBeLessThan(115);
+    expect(shoulder.pad).toEqual({ x: head.x, z: head.z, w: head.w, d: head.d });
+    expect(shoulder.y1).toBe(head.y0);
+    expect(lookout.roofs!.filter(f => f.max[1] > y - 10)).toEqual([roof]);
+    expect(Math.min(x - roof!.min[0], roof!.max[0] - x, z - roof!.min[2], roof!.max[2] - z)).toBeGreaterThan(0.95);
+    const fittings = sections.filter(s => !s.column && s.building === lookout.building && Math.abs(s.pos[1] - y) < 0.01);
+    expect(fittings.length).toBeGreaterThan(0);
+    const check = (a: number, b: number, hw: number, hd: number) => {
+      expect(Math.hypot(Math.max(0, Math.abs(x - a) - hw), Math.max(0, Math.abs(z - b) - hd))).toBeGreaterThan(0.84);
+    };
+    for (const part of fittings) {
+      const [w, , d] = kinds[part.kind].size;
+      const [a, b] = [w * part.scale[0] / 2, d * part.scale[2] / 2];
+      check(part.pos[0], part.pos[2], part.turn % 2 ? b : a, part.turn % 2 ? a : b);
+    }
+    for (const site of world.ruins!.roofSites!) for (const p of site.props) {
+      if (Math.abs(p.foot[1] - y) > 0.01) continue;
+      const { halfWidth, halfDepth } = fittingBounds(p, 0);
+      check(p.foot[0], p.foot[2], halfWidth, halfDepth);
     }
   });
 
-  it('fits varied service groups on the finished roof, keeping the centre open through rotation', () => {
+  it('assembles occupied roof centres and staggered parapets inside the slab at any rotation', () => {
     const variants = new Set<string>();
+    let occupied = 0;
     for (let seed = 0; seed < 30; seed++) {
       const angle = seed * 0.47, c = Math.cos(angle), s = Math.sin(angle);
-      const { props } = serviceRoof([50, 380, -72], 36, 58, angle, seed, false);
+      const { props, concrete } = serviceRoof([50, 380, -72], 36, 58, angle, seed, false);
       expect(props.length).toBeGreaterThan(9);
       variants.add(props.map(p => p.kind).join());
-      const bounds = props.map(({ kind, foot, yaw }) => {
-        const x = foot[0] - 50, z = foot[2] + 72;
-        const [w, , d] = SIZE[kind], cos = Math.abs(Math.cos(yaw - angle)), sin = Math.abs(Math.sin(yaw - angle));
-        return { u: c * x - s * z, v: s * x + c * z, a: (w * cos + d * sin) / 2, b: (d * cos + w * sin) / 2 };
+      expect(concrete.some(p => p.form === 'parapet')).toBe(true);
+      expect(concrete.some(p => p.form !== 'parapet')).toBe(true);
+      const bounds = [...concrete, ...props].map(p => {
+        const x = p.foot[0] - 50, z = p.foot[2] + 72;
+        const { halfWidth: a, halfDepth: b } = fittingBounds(p, angle);
+        return { u: c * x - s * z, v: s * x + c * z, a, b };
       });
-      // A clear strip continues from the landing pad to at least one short edge.
-      expect([-1, 1].some(sign => bounds.every(({ u, v, a, b }) => Math.abs(u) >= a + 2.5 || sign * v + b <= -2.5))).toBe(true);
+      if (bounds.some(({ u, v, a, b }) => Math.abs(u) < a && Math.abs(v) < b)) occupied++;
       for (const [i, { u, v, a, b }] of bounds.entries()) {
         expect(Math.abs(u) + a).toBeLessThan(18);
         expect(Math.abs(v) + b).toBeLessThan(29);
-        expect(Math.abs(u) >= a + 2.5 || Math.abs(v) >= b + 2.5).toBe(true);
         expect(bounds.slice(i + 1).every(p => Math.abs(p.u - u) >= p.a + a || Math.abs(p.v - v) >= p.b + b)).toBe(true);
       }
     }
     expect(variants.size).toBeGreaterThanOrEqual(6);
+    expect(occupied).toBeGreaterThan(10);
   });
 
   it('keeps pipe runs connected and removes a whole installation when a cut takes out its support', () => {

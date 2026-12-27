@@ -42,7 +42,7 @@ describe('makeWorld', () => {
     expect(JSON.stringify(a.blocks)).not.toBe(JSON.stringify(c.blocks));
   });
 
-  it.each([undefined, 7])('keeps the horizon clear and lift within a glide of the starting roof (seed %s)', seed => {
+  it.each([undefined, 7, 48])('keeps the horizon clear and lift within a glide of the starting roof (seed %s)', seed => {
     const map = makeWorld(seed, { ruins: true });
     const { yaw, pos: [, y] } = map.spawn;
     for (const { min, max, shape } of map.clouds) {
@@ -66,6 +66,8 @@ describe('makeWorld', () => {
     expect(flyer.lost).toBe(0);
     expect(strongest).toBeGreaterThan(0.85);
     expect(climb).toBeGreaterThan(5);
+    run(flyer, 40, () => keys({ cameraYaw: yaw }), f => f.pos[1] > 1800);
+    expect(flyer.pos[1]).toBeGreaterThan(1800);
   });
 
   it('leaves gaps for the low sun over the starting district', () => {
