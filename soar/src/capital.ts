@@ -1,7 +1,9 @@
 /** Each parcel follows the tangent to a circular street. Its local X is
  * along the street and +Z faces away from the centre. */
 import { rng, type KitBlock } from './kitBlocks';
-import type { Deck, RuinBox, RuinLayoutOptions, Style } from './ruins';
+import type { Deck, RuinBox, RuinLayoutOptions, RuinPlan, Style } from './ruins';
+import type { Block, Vec3, World } from './world';
+import type { Slot } from './outpost';
 
 export interface Lot {
   angle: number;
@@ -16,12 +18,84 @@ export interface Lot {
 }
 
 export const CITY_RADIUS = 1400;
+export const WALL_CLEARANCE = 160;
 
-/** Keep the launch run and the opposite gate on the first thermal's
+/** Three arms radiate from the core. The valley between the two
+ * western arms stays clear for the climbing route. */
+export const SPIRE_ARMS = [0.86, 0.77, 0.68].map((height, i) => ({
+  angle: Math.PI / 2 + i * Math.PI * 2 / 3, height,
+}));
+
+/** Keep the two opposing gates on the first thermal's
  * axis. The other avenues divide the city into unequal wedges. */
 export function avenues(seed: number) {
   const r = rng(seed ^ 0x5ac3);
   return Array.from({ length: 8 }, (_, i) => i * Math.PI / 4 + (i % 4 ? (r() - 0.5) * 0.25 : 0));
+}
+
+/** Seat a small cantilevered lookout on a roof outside the wall. The
+ * rear pier fits inside the host roof even at the maximum turn. */
+export function addLookout({ plan, blocks }: { plan: RuinPlan; blocks: Block[] }): World['spawn'] {
+  let site: { x: number; y: number; z: number; building: number } | undefined, best = Infinity;
+  for (const section of plan.sections) {
+    const kind = plan.kinds[section.kind];
+    if (!section.column || kind.role !== 'block') continue;
+    for (const { min, max } of section.roofs ?? []) {
+      const x = (min[0] + max[0]) / 2, y = max[1], z = max[2] - 2.25;
+      if (z > -CITY_RADIUS - WALL_CLEARANCE - 10 || max[0] - min[0] < 16 || max[2] - min[2] < 13) continue;
+      if (y < plan.buildings[section.building].top - 0.01) continue;
+      // Prefer a high, intact roof overlooking the -Z gate.
+      const score = Math.hypot(x, z + CITY_RADIUS + 550, 2 * (y - 550))
+        + Math.max(0, 310 - y) * 4 + (kind.cuts ? 500 : 0);
+      if (score >= best) continue;
+      best = score;
+      site = { x, y, z, building: section.building };
+    }
+  }
+  if (!site) throw new Error('No outer roof overlooking the city gate');
+  const { x, y, z, building } = site;
+  const centre = Math.atan2(-x, -z), gate = Math.atan2(-x, -CITY_RADIUS - z);
+  const yaw = Math.sign(gate) * Math.min(Math.abs(gate), Math.abs(centre) + 0.28, 0.45);
+  const c = Math.cos(yaw), s = Math.sin(yaw), height = 8;
+  const at = (u: number, v: number): Vec3 => [x + c * u + s * v, y + height, z + c * v - s * u];
+  const pier = { x: 0, z: -4.2, w: 8.4, d: 8.4, corner: 0.55 };
+  const cap = { x: 0, z: 0, w: 10, d: 17, corner: 0.55 };
+  const kind = plan.kinds.length;
+  plan.kinds.push({
+    id: Math.max(...plan.kinds.map(k => k.id)) + 1, role: 'block', system: 'monolith', family: 0,
+    style: 'brutalist', plan: 'rect', size: [cap.w, height, cap.d], seed: 41, roof: height,
+    blocks: [
+      { ...pier, face: 'plates', y0: 0, y1: 3.2 },
+      { ...pier, face: 'transfer', pad: cap, y0: 3.2, y1: 7.1 },
+      { ...cap, face: 'head', y0: 7.1, y1: height },
+    ],
+    decks: [{ min: [-4.4, -8.4], max: [4.4, 8.4], y: height }],
+  });
+  // Two conservative landing rectangles inside the turned slab.
+  const roofs = [-4, 4].map((v): Block => {
+    const [a, h, b] = at(0, v);
+    return { kind: 'rock', min: [a - 3.4, y, b - 3.2], max: [a + 3.4, h, b + 3.2] };
+  });
+  plan.sections.push({ kind, building, column: false, pos: [x, y, z], turn: yaw * 2 / Math.PI, scale: [1, 1, 1], roofs });
+  plan.buildings[building].top = y + height;
+  blocks.push(...roofs);
+
+  // Keep the footing clear of the host's plant. The nose has two low
+  // edges, a signal station on one side and service lines on the other.
+  for (const roof of plan.roofSites ?? []) {
+    if (Math.abs(roof.centre[1] - y) > 1) continue;
+    roof.props = roof.props.filter(({ foot: [a, , b] }) => Math.hypot(a - x, b - z) > 15);
+  }
+  const kit: Slot[] = [
+    ['barrier', 3.35, 6.05, -1], ['supplies', -3.35, 5.95, 1],
+    ['relay', -3.55, 2.95, 1], ['pipes', 3.55, 1.75, -1],
+    ['mast', 3.45, -1.35, -1], ['generator', -3.55, -0.35, 1],
+    ['tanks', -2.7, -5.15, 1], ['pipes', 0.6, -5.35, 1], ['supplies', 3.35, -5.5, -1],
+  ];
+  plan.roofSites = (plan.roofSites ?? []).filter(roof => roof.props.length);
+  plan.roofSites.push({ centre: at(0, 0), props: kit.map(([kind, u, v, turn = 0]) =>
+    ({ kind, foot: at(u, v), yaw: yaw + turn * Math.PI / 2 })) });
+  return { pos: at(0, 6.6), yaw };
 }
 
 export function cityRings(seed: number, radius: number, o: RuinLayoutOptions): Lot[] {
@@ -113,10 +187,46 @@ export function cityRings(seed: number, radius: number, o: RuinLayoutOptions): L
   return lots;
 }
 
-/** Central load-bearing drum and a wing of the tower. Each wing is
- * instanced three times around the drum, with its own vertical scale.
- * Neighbouring shafts overlap through their recessed cores. */
-export function citadelShaft(s: number, h: number) {
+/** The low end of each wing fans into a group of buildings. Each has
+ * its own ground footprint and crown. Keep the tops back from the
+ * main shafts so their roofs and the west approach stay usable. */
+export function spireBuildings(seed: number, s: number, floor: number, top: number): Lot[] {
+  const lots: Lot[] = [];
+  const tower = (angle: number, x: number, radius: number, w: number, d: number, height: number) => {
+    const key = Math.imul(seed, 104729) + 3109 * (lots.length + 1);
+    const r = rng(key);
+    const roof = Math.round(top * height * (0.89 + 0.21 * r()));
+    const box = (width: number, depth: number, y0: number, y1: number): RuinBox => ({
+      min: [(x - width / 2) * s, y0, -depth * s / 2],
+      max: [(x + width / 2) * s, y1, depth * s / 2],
+    });
+    const shoulder = Math.round(roof * (0.34 + r() * 0.32));
+    const boxes = [box(w, d, floor, shoulder),
+      box(w * (0.62 + r() * 0.21), d * (0.64 + r() * 0.22), shoulder, roof)];
+    lots.push({ angle, radius: radius * s, seed: key, boxes, bridges: 0,
+      style: r() < 0.55 ? 'brutalist' : 'scifi', damage: 0 });
+  };
+  for (const { angle, height } of SPIRE_ARMS) {
+    // Stagger the two sides, then step down to the end of the arm.
+    for (const side of [-1, 1]) {
+      tower(angle, side * 2.19, 4.25, 2.05, 2.02, height * (0.36 + side * 0.035));
+      tower(angle, side * 1.95, 6.28, 1.92, 1.98, height * (0.24 - side * 0.04));
+      tower(angle, side * 2.35, 8.1, 1.83, 1.62, height * (0.16 + side * 0.03));
+    }
+    tower(angle, 0, 7.54, 2.79, 2.56, height * 0.33);
+    tower(angle, 0, 9.65, 1.92, 1.61, height * 0.17);
+  }
+  // Gatehouses beside the ascent. The entrance remains open to the west.
+  for (const side of [-1, 1]) {
+    tower(-Math.PI / 2, side * 2.1, 6.77, 1.61, 2.16, 0.23);
+    tower(-Math.PI / 2, side * 1.72, 8.93, 2.0, 2.08, 0.13);
+  }
+  return lots;
+}
+
+/** The core and each of the three bundled arms stand on their own
+ * foundations. The arms share one mesh, scaled from ground level. */
+export function citadelShaft(s: number, h: number, below: number) {
   const core: KitBlock[] = [], wing: KitBlock[] = [];
   const stage = (blocks: KitBlock[], face: KitBlock['face'], z: number, w: number, d: number, low: number, high: number) => {
     blocks.push({ face, x: 0, z: z * s, w: w * s, d: d * s, y0: low * h, y1: high * h, corner: Math.min(w, d) * s * 0.18 });
@@ -128,7 +238,7 @@ export function citadelShaft(s: number, h: number) {
   stage(core, 'fins', 0, 1.08, 1.08, 0.88, 1);
 
   // A stepped skyline along each arm, with distinct crowns and deep
-  // vertical joints between the shafts. All rise from the same terrace.
+  // vertical joints between the shafts.
   stage(wing, 'fins', 2.66, 3.8, 3.5, 0, 0.62);
   stage(wing, 'plates', 2.44, 3.12, 3.06, 0.62, 0.81);
   stage(wing, 'fins', 2.1, 2.32, 2.24, 0.81, 0.95);
@@ -141,6 +251,10 @@ export function citadelShaft(s: number, h: number) {
   stage(wing, 'plates', 6.86, 2.16, 2.04, 0.36, 0.51);
   stage(wing, 'head', 6.86, 2.1, 1.98, 0.51, 0.534);
   stage(wing, 'riser', 6.66, 1.24, 1.24, 0.534, 0.578);
+  for (const block of wing) {
+    if (block.y0 > 0) block.y0 += below;
+    block.y1 += below;
+  }
   return { core, wing };
 }
 
@@ -169,6 +283,9 @@ export function westAscent(s: number, base: number, terrace: number, headAt: num
   const podium = flight(base, entry, terrace, 11 * s, 9.5 * s, s, 0.8 * s, 8.5 * s);
   podium.blocks.unshift({ face: 'fins', x: -10 * s, z: 0, w: 3 * s, d: 1.22 * s, y0: 0, y1: entry - base, corner: 0.14 * s });
   podium.decks.unshift({ min: [-11.5 * s, -0.36 * s], max: [-11 * s, 0.36 * s], y: entry - base });
+  // Only the gatehouse roof spans the space between the two flights.
+  podium.blocks.push({ face: 'plates', x: -8.65 * s, z: 0, w: 1.7 * s, d: 1.48 * s, y0: 0, y1: terrace - base, corner: 0.1 * s });
+  podium.decks.push({ min: [-9.5 * s, -0.56 * s], max: [-7.8 * s, 0.56 * s], y: terrace - base });
   const shaft = flight(terrace, terrace, headAt, 7.8 * s, 0.64 * s, 0.72 * s, 0.25 * s);
   // The sides of the stair are a stepped wing of their own. Each pair
   // of piers opens onto a landing. Keep the centre free for the climb.
@@ -186,6 +303,8 @@ export function westAscent(s: number, base: number, terrace: number, headAt: num
       );
     }
   }
+  // Continue the west spine and its flanking piers to the ground.
+  for (const b of shaft.blocks) if (b.y0 === 0) podium.blocks.push({ ...b, y1: terrace - base });
   const last = (top - headAt) / Math.ceil((top - headAt) / 12);
   const head = flight(headAt, headAt, top - last, 0.64 * s, summit, 0.25 * s, 0.19 * s);
   const neck = top - headAt - last;

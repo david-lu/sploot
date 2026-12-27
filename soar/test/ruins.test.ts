@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { BOTTOM, makeWorld } from '../src/world';
+import { BOTTOM, blockBelow, makeWorld } from '../src/world';
 import { avenues, CITY_RADIUS, cityRings } from '../src/capital';
+import { SIZE } from '../src/outpost';
+import { serviceRoof } from '../src/roofLayout';
 import { RuinCity, inCut, inCut3, keepRuins, layoutLineup, layoutRuins, ruinKinds, subtractRects, type RuinBox } from '../src/ruins';
 import { kindGeometry } from '../src/ruinMeshes';
 
@@ -164,7 +166,7 @@ describe('ruined city layout', () => {
     expect(rings.filter((s) => s.roofs?.length).length).toBeGreaterThan(rings.length / 2);
   });
 
-  it('stands the launch spire whole at the middle, its head\'s roof the first tower block, at the top', () => {
+  it('stands the spire whole at the middle, its head\'s roof the first tower block, at the top', () => {
     const parts = plan.sections.filter((s) => plan.kinds[s.kind].role === 'launch');
     expect(new Set(parts.map((s) => plan.kinds[s.kind].part))).toEqual(new Set(['foot', 'podium', 'shaft', 'head']));
     expect(parts.every((s) => s.pos[0] === 0 && s.pos[2] === 0 && !plan.kinds[s.kind].cuts)).toBe(true);
@@ -174,6 +176,14 @@ describe('ruined city layout', () => {
     // (Each part stood on the last, foot to roof.)
     const ys = parts.map((s) => s.pos[1]);
     expect(ys).toEqual([...ys].sort((a, b) => a - b));
+  });
+
+  it('builds the base from separate towers at varied heights and keeps each support narrow', () => {
+    const towers = plan.buildings.slice(1).filter(b => Math.hypot(b.x, b.z) < 11 * CITY.launch.size);
+    expect(towers.length).toBeGreaterThan(20);
+    expect(new Set(towers.map(b => b.top)).size).toBeGreaterThan(10);
+    const spire = plan.kinds.filter(k => k.role === 'launch').flatMap(k => k.blocks ?? []);
+    expect(Math.max(...spire.map(b => Math.min(b.w, b.d)))).toBeLessThan(6 * CITY.launch.size);
   });
 
   it('can be cut down to some buildings, keeping only their blocks', () => {
@@ -188,11 +198,55 @@ describe('ruined city layout', () => {
     const wards = city.buildings.filter(b => Math.hypot(b.x, b.z) <= CITY_RADIUS).slice(1);
     const damaged = new Set(city.sections.filter(s => city.kinds[s.kind].cuts && wards.includes(city.buildings[s.building])).map(s => s.building));
     expect(damaged.size).toBeGreaterThan(wards.length * 0.4);
-    expect(world.spawn.pos[1]).toBeGreaterThanOrEqual(2 * Math.max(...wards.map(b => b.top)));
+    expect(city.buildings[0].top).toBeGreaterThanOrEqual(2 * Math.max(...wards.map(b => b.top)));
     const arms = city.sections.filter(s => s.building === 0 && s.turn !== 0);
     expect(new Set(arms.map(s => s.scale[1])).size).toBe(3);
     expect(new Set(arms.map(s => s.kind)).size).toBe(1);
     expect(makeWorld(7).ruins).toBeUndefined();
+  });
+
+  it.each([1, 7, 48])('starts on a rooftop beyond the walls facing the city for seed %i', seed => {
+    const world = makeWorld(seed, { ruins: true });
+    const { pos, yaw } = world.spawn, [x, y, z] = pos, r = Math.hypot(x, z);
+    expect(r).toBeGreaterThan(CITY_RADIUS + 160);
+    const roof = blockBelow(world, ...pos);
+    expect(roof?.kind).toBe('rock');
+    expect(roof?.max[1]).toBe(y);
+    expect(-(x * Math.sin(yaw) + z * Math.cos(yaw)) / r).toBeGreaterThan(0.93);
+    const lookout = world.ruins!.sections.find(s => s.roofs?.includes(roof!))!;
+    const [w, , d] = world.ruins!.kinds[lookout.kind].size;
+    expect(w * d).toBeLessThan(200);
+    const station = world.ruins!.roofSites!.find(s => s.centre[1] === y && s.centre[0] === lookout.pos[0])!;
+    expect(station.props.length).toBeGreaterThan(6);
+    // The front of the lookout has room to sprint straight off.
+    for (const p of station.props) {
+      const dx = p.foot[0] - x, dz = p.foot[2] - z;
+      const along = dx * Math.sin(yaw) + dz * Math.cos(yaw);
+      const across = dx * Math.cos(yaw) - dz * Math.sin(yaw);
+      if (along > -4) expect(Math.abs(across) - SIZE[p.kind][2] / 2).toBeGreaterThan(1.5);
+    }
+  });
+
+  it('fits varied service groups on the finished roof, keeping the centre open through rotation', () => {
+    const variants = new Set<string>();
+    for (let seed = 0; seed < 30; seed++) {
+      const angle = seed * 0.47, c = Math.cos(angle), s = Math.sin(angle);
+      const { props } = serviceRoof([50, 380, -72], 36, 58, angle, seed, false);
+      expect(props.length).toBeGreaterThan(9);
+      variants.add(props.map(p => p.kind).join());
+      const bounds = props.map(({ kind, foot, yaw }) => {
+        const x = foot[0] - 50, z = foot[2] + 72;
+        const [w, , d] = SIZE[kind], turned = Math.abs(Math.sin(yaw - angle)) > 0.5;
+        return { u: c * x - s * z, v: s * x + c * z, a: (turned ? d : w) / 2, b: (turned ? w : d) / 2 };
+      });
+      for (const [i, { u, v, a, b }] of bounds.entries()) {
+        expect(Math.abs(u) + a).toBeLessThan(18);
+        expect(Math.abs(v) + b).toBeLessThan(29);
+        expect(Math.abs(u) >= a + 2.5 || Math.abs(v) >= b + 2.5).toBe(true);
+        expect(bounds.slice(i + 1).every(p => Math.abs(p.u - u) >= p.a + a || Math.abs(p.v - v) >= p.b + b)).toBe(true);
+      }
+    }
+    expect(variants.size).toBeGreaterThanOrEqual(6);
   });
 });
 

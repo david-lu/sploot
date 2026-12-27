@@ -608,6 +608,8 @@ export class Gunners {
       // (Nothing built on top of it where the gunner would walk.)
       if (world.blocks.some((o) => o !== b && o.min[1] < top + 3 && o.max[1] > top + 0.1 && o.max[0] > b.min[0] && o.min[0] < b.max[0] && o.max[2] > b.min[2] && o.min[2] < b.max[2])) return false;
       const x = (b.min[0] + b.max[0]) / 2, z = (b.min[2] + b.max[2]) / 2;
+      // Keep the spire's climbing route clear even when starting outside the walls.
+      if (world.ruins && (b.kind === 'tower' || Math.hypot(x, z) <= 300)) return false;
       return Math.hypot(x - world.spawn.pos[0], z - world.spawn.pos[2]) > 300;
     });
     // (Shuffled, then taken while they're not on top of each other.)

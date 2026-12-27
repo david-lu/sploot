@@ -86,7 +86,8 @@ export class RoofProps {
         paints.set(key, paint);
       }
       // (A camp's share on each crew's roof, and every one of the ruins' own.)
-      const copies = capacity(kind), decor = kind in SIZE ? this.sites.decorCount(kind as PropKind) : 0;
+      const source = kind === 'dish' ? 'base' : kind;
+      const copies = capacity(kind), decor = source in SIZE ? this.sites.decorCount(source as PropKind) : 0;
       const mesh = new THREE.InstancedMesh(geometry, paint, Math.max(1, npcs.rooftops.size * copies + decor));
       mesh.name = name;
       mesh.renderOrder = 1; // Write the charcoal stencil after opaque walls.

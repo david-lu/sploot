@@ -6,6 +6,7 @@
  */
 
 import type RAPIER from '@dimforge/rapier3d-compat';
+import { addLookout } from './capital';
 import { layoutLineup, layoutRuins, type RuinPlan } from './ruins';
 
 export type Vec3 = [number, number, number];
@@ -56,7 +57,7 @@ export interface World {
   blocks: Block[];
   clouds: Cloud[];
   updrafts: Updraft[];
-  /** Where you start, on top of the tower, and which way you face (radians about y; 0 faces +z). */
+  /** Starting position and heading (radians about y, 0 faces +z). */
   spawn: { pos: Vec3; yaw: number };
   /**
    * With no ground: the height below which she's lost (down in the cloud that lies over the bottom of the world),
@@ -236,11 +237,12 @@ export function makeWorld(seed = 7, { ruins = false as boolean | 'lineup' } = {}
 
   const updrafts = specs.map(makeUpdraft);
   const clouds = cloudsOver(seed, size, updrafts);
-  const spawn = { pos: [0, towerH, 0] as Vec3, yaw: 0 };
+  let spawn: World['spawn'] = { pos: [0, towerH, 0], yaw: 0 };
   if (ruins) {
     // (The mesas above were still laid out, so the updrafts drawn after them are where they always were.)
     const layout = ruins === 'lineup' ? layoutLineup : layoutRuins;
     const city = layout(seed, { half, cloud: BOTTOM - 60, floor: BOTTOM - 200, launch: { size: ruins === true ? 28 : 14, top: towerH } });
+    if (ruins === true) spawn = addLookout(city);
     return { size, blocks: city.blocks, clouds, updrafts, spawn, bottom: BOTTOM, ruins: city.plan };
   }
   return { size, blocks, clouds, updrafts, spawn, bottom: BOTTOM };

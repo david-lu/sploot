@@ -72,7 +72,7 @@ import { OPTIMIZATIONS, OPTIMIZATION_KEYS, optimizationControls, optimized, setO
 import { EDGE_LAYER, SEE_THROUGH_LAYER, Picture, createRenderer } from './takram';
 import { ActionSounds } from './actionSounds';
 import { AMBIENT_SOUNDS, Sound, validAmbientSound } from './sound';
-import { makeWorld, type Block, type Vec3 } from './world';
+import { blockBelow, makeWorld, type Block, type Vec3 } from './world';
 import { DECK, POSTS, galleryWorld, hub, mechSpots, slabMesh, slabs, spiderSpots, ROOM, SPAWNS, START, type Slab, type Spawn } from './gallery';
 
 const query = new URLSearchParams(location.search);
@@ -386,9 +386,10 @@ function setUpCity() {
   solid.focus(focused, 'startup');
 }
 
-// Look out over the city from the flowered corner of the launch tower. Angles in radians.
+// Resolve the starting roof before the physics mesh takes over from the blocks.
+const launchRoof = blockBelow(world, ...world.spawn.pos);
 const TOWER_VIEW = ruins === true && !gallery
-  ? { x: 0, z: 4, yaw: 0, pitch: 0.71 }
+  ? { x: world.spawn.pos[0], z: world.spawn.pos[2], yaw: world.spawn.yaw, pitch: 0.09 }
   : { x: 17, z: 4, yaw: 1.3, pitch: 0.29 };
 
 /** The floor on top of a block, a metre grid of it, as the collision has it. */
@@ -415,7 +416,7 @@ function clearSpot(block: Block, floor: ReturnType<typeof floorOn>, by?: Vec3): 
 }
 
 function towerSpawn(): typeof world.spawn {
-  const tower = world.blocks.find((b) => b.kind === 'tower')!;
+  const tower = launchRoof ?? world.blocks.find((b) => b.kind === 'tower')!;
   const floor = floorOn(tower);
   const start = TOWER_VIEW;
   const height = floor(start.x, start.z);
@@ -424,8 +425,9 @@ function towerSpawn(): typeof world.spawn {
   }
 
   // If a different tower mesh removes or obstructs the ledge, find a clear run to the nearest edge.
-  const best = clearSpot(tower, floor);
+  const best = clearSpot(tower, floor, world.spawn.pos);
   if (!best) throw new Error('No clear starting position on the launch tower');
+  if (ruins === true) return { pos: best, yaw: start.yaw };
   let yaw = world.spawn.yaw;
   // (Each way in turn: level floor all the way to the tower's edge, and the shortest of those.)
   let run = Infinity;
@@ -850,10 +852,26 @@ function clearInput() {
   clearPresses();
   if (flightLook.steering) flightLook.cancel();
 }
+function faceCity() {
+  if (ruins !== true || gallery || flyer.checkpoint !== world.spawn) return;
+  // Returning from flight skips the ordinary wingsuit-to-orbit blend.
+  flightLook.reset();
+  eased.init = eased.hers = false;
+  eased.settle = eased.roll = 0;
+  cam.yaw = world.spawn.yaw;
+  cam.pitch = TOWER_VIEW.pitch;
+}
+function returnToStart() {
+  bow.reset();
+  sound.reset();
+  flyer.toTower();
+  faceCity();
+}
 function respawnAtCheckpoint() {
   clearPresses();
   bow.reset();
   flyer.respawn();
+  faceCity();
   sound.reset();
   gunners.reset();
   mechs.reset();
@@ -1008,7 +1026,7 @@ window.addEventListener('keydown', (e) => {
     case 'Space': pressJump(); e.preventDefault(); break;
     case 'KeyF': meleePressed = true; break;
     case 'KeyR': respawnAtCheckpoint(); break;
-    case 'KeyT': bow.reset(); sound.reset(); flyer.toTower(); break;
+    case 'KeyT': returnToStart(); break;
     case 'KeyE': if (!flyer.noclip) interactPressed = true; break;
     case 'KeyQ': if (!flyer.noclip && flyer.mode !== 'mounted' && !flyer.wall) return; break;
     case 'KeyC': flyer.toggleCrouch(); break;
@@ -1078,7 +1096,7 @@ function readController(seconds: number) {
   interactPressed ||= pad.interact;
   if (pad.crouch) flyer.toggleCrouch();
   if (pad.respawn) respawnAtCheckpoint();
-  if (pad.tower) { bow.reset(); sound.reset(); flyer.toTower(); }
+  if (pad.tower) returnToStart();
   if (pad.lookX || pad.lookY) lookAround(pad.lookX * 3 * seconds, pad.lookY * 2 * seconds);
   if (pad.zoom) zoomBy(pad.zoom * 1.3 * seconds);
   return pad;
