@@ -298,6 +298,8 @@ describe('the blade', () => {
 describe('a soldier with a gun, at arm\'s length', () => {
   const fight = (kind: Kind, gap: number, seconds: number) => {
     const { g, n } = lone(kind, [10 - gap, 0]), t = afoot(10);
+    // (Squared up to her already.)
+    n.yaw = n.face = Math.PI / 2;
     const start = [...n.pos];
     const blows: number[] = [], kinds = new Set<Kind>();
     let shots = 0, busy = 0;

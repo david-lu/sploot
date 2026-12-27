@@ -7,7 +7,7 @@ import { GUNNER_HEIGHT, HERO_HEIGHT } from '../src/figureSize';
 import { REACH } from '../src/flight';
 import { GunnerBodies } from '../src/gunnerBody';
 import { takeOff } from '../src/jetpack';
-import { BACK_OFF, DOWN, Gunners, MISSILE_RELOAD, MUZZLE, RELOAD, RUN, WALK } from '../src/npcs';
+import { BACK_OFF, DOWN, Gunners, MISSILE_RELOAD, MUZZLE, RELOAD, RUN, WALK, comeRound } from '../src/npcs';
 import { GunnersView } from '../src/npcsView';
 import { Ragdoll } from '../src/ragdoll';
 import { CitySolid } from '../src/solid';
@@ -22,6 +22,8 @@ const bodies = new GunnerBodies();
 const distant = new GunnersView(new Gunners(roof));
 const eye = new Vector3(0, 42, 4);
 const away = new Vector3(1000, 40, 1000);
+/** A frame of the bodies, each soldier's facing first brought round as the soldiers' own step does. */
+const frame = (crew: Gunners, dt = 1 / 60) => { for (const g of crew.gunners) comeRound(g, dt); return bodies.update(crew, eye, dt); };
 const joint = (name: string) => bodies.group.getObjectByName(name)!.getWorldPosition(new Vector3());
 
 // Load the actual rig and props, with file URLs in place of the Vite server.
@@ -314,13 +316,13 @@ describe('the rooftop soldiers', () => {
 
   it('scans over planted feet, then steps through a turn without spinning both boots', () => {
     const crew = new Gunners(roof), g = crew.gunners[0];
-    g.yaw = 0;
-    bodies.update(crew, eye, 0);
+    g.yaw = g.face = 0;
+    frame(crew, 0);
     const left = joint('foot_l'), right = joint('foot_r');
     const head = bodies.group.getObjectByName('Head')!;
     let min = 1, max = -1;
     for (let i = 0; i < 210; i++) {
-      bodies.update(crew, eye, 1 / 60);
+      frame(crew);
       const x = head.getWorldDirection(new Vector3()).x;
       min = Math.min(min, x);
       max = Math.max(max, x);
@@ -331,7 +333,7 @@ describe('the rooftop soldiers', () => {
     g.yaw = 1.7;
     let lifted = 0;
     for (let i = 0; i < 60; i++) {
-      bodies.update(crew, eye, 1 / 60);
+      frame(crew);
       const a = joint('foot_l').y, b = joint('foot_r').y;
       lifted = Math.max(lifted, a - 40, b - 40);
       expect(Math.min(a, b)).toBeLessThan(40.17);
@@ -343,18 +345,18 @@ describe('the rooftop soldiers', () => {
   it('comes about on its feet: head first, the hips only as the boots are stepped round, and quicker with her to turn to', () => {
     const about = (hostile: boolean) => {
       const crew = new Gunners(roof), g = crew.gunners[0];
-      g.yaw = 0;
+      g.yaw = g.face = 0;
       // (A different soldier each time: each has its own rig.)
-      bodies.update(crew, eye, 0);
+      frame(crew, 0);
       const rig = bodies.group.children[0], head = bodies.group.getObjectByName('Head')!;
-      for (let i = 0; i < 30; i++) bodies.update(crew, eye, 1 / 60);
+      for (let i = 0; i < 30; i++) frame(crew);
       const facing = () => { const d = head.getWorldDirection(new Vector3()); return Math.atan2(d.x, d.z); };
       const before = facing(), ground = Math.max(joint('foot_l').y, joint('foot_r').y);
       g.yaw = 2.4; g.hostile = hostile;
       const hips: number[] = [], looks: number[] = [];
       let steps = 0, up = false, both = 0;
       for (let i = 0; i < 180; i++) {
-        bodies.update(crew, eye, 1 / 60);
+        frame(crew);
         hips.push(rig.rotation.y); looks.push(facing() - before);
         const l = joint('foot_l').y - ground > 0.04, r = joint('foot_r').y - ground > 0.04;
         if (l && r) both++;
@@ -385,15 +387,15 @@ describe('the rooftop soldiers', () => {
 
   it('takes a small change of heading in its back over planted boots, and a quarter turn in two long steps', () => {
     const crew = new Gunners(roof), g = crew.gunners[0];
-    g.yaw = 0; g.hostile = true;
-    bodies.update(crew, eye, 0);
+    g.yaw = g.face = 0; g.hostile = true;
+    frame(crew, 0);
     const rig = bodies.group.children.find(c => c.visible)!, head = bodies.group.getObjectByName('Head')!;
-    for (let i = 0; i < 30; i++) bodies.update(crew, eye, 1 / 60);
+    for (let i = 0; i < 30; i++) frame(crew);
     const left = joint('foot_l'), right = joint('foot_r'), ground = Math.max(left.y, right.y);
     const looking = () => { const d = head.getWorldDirection(new Vector3()); return Math.atan2(d.x, d.z); };
     const before = looking();
     g.yaw = 0.35;
-    for (let i = 0; i < 40; i++) bodies.update(crew, eye, 1 / 60);
+    for (let i = 0; i < 40; i++) frame(crew);
     // The head has gone with it. The boots and the hips haven't moved.
     expect(looking() - before).toBeGreaterThan(0.2);
     expect(joint('foot_l').distanceTo(left)).toBeLessThan(0.003);
@@ -403,7 +405,7 @@ describe('the rooftop soldiers', () => {
     let steps = 0, up = false, highest = 0;
     const hips: number[] = [];
     for (let i = 0; i < 60; i++) {
-      bodies.update(crew, eye, 1 / 60);
+      frame(crew);
       hips.push(rig.rotation.y);
       const l = joint('foot_l').y - ground, r = joint('foot_r').y - ground, air = Math.max(l, r) > 0.03;
       expect(Math.min(l, r)).toBeLessThan(0.03);
@@ -423,7 +425,7 @@ describe('the rooftop soldiers', () => {
   it('lays a raised gun on the line to her, and steps round to keep it there as she goes round it', () => {
     const crew = new Gunners(roof), g = crew.gunners[0];
     g.kind = 'marksman';
-    g.yaw = 0;
+    g.yaw = g.face = 0;
     g.sees = g.hostile = true;
     g.aim = 0.5;
     const rig = () => bodies.group.children.find(c => c.visible)!;
@@ -434,7 +436,7 @@ describe('the rooftop soldiers', () => {
       const a = Math.max(0, i / 60 - 0.5);
       her.set(g.pos[0] + 20 * Math.sin(a), 43, g.pos[2] + 20 * Math.cos(a));
       g.at = [her.x, her.y, her.z]; g.yaw = a;
-      const { muzzles } = bodies.update(crew, eye, 1 / 60);
+      const { muzzles } = frame(crew);
       if (i < 30) continue;
       const m = muzzles!.get(g)!;
       expect(m.aimed).toBeGreaterThan(0.9);
@@ -667,6 +669,8 @@ describe('the rooftop soldiers', () => {
     const crew = new Gunners(roof), g = crew.gunners[0];
     g.sees = true;
     g.speed = BACK_OFF;
+    // (Backing off a while now: come round to face her, the other way from where it's going.)
+    g.face = g.yaw + Math.PI;
 
     distant.update({ nearby: [g], riggedCount: 0 });
     const matrix = new Matrix4();
@@ -685,6 +689,8 @@ describe('the rooftop soldiers', () => {
     bodies.update(crew, eye, DT);
 
     const next = new Gunners(roof), target = next.gunners[0];
+    // (Taken from in front: it's facing her.)
+    target.face = Math.PI;
     next.pin(target);
     next.step({ pos: [0, 41, -3], vel: [0, 0, 0], mode: 'air', executing: true }, DT);
     bodies.update(next, eye, DT);

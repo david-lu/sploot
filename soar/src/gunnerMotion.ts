@@ -4,7 +4,7 @@
 import { Bone, Euler, Group, MathUtils, Matrix4, Mesh, Quaternion, Vector3 } from 'three';
 import { JET_SPEED } from './jetpack';
 import { LEAP_WINDUP } from './nav';
-import { BURST_GAP, DOWN, MUZZLE, REEL, RUN, backingUp, facingYaw, meleeOf, reloadTime, striding, type Gunner } from './npcs';
+import { BURST_GAP, DOWN, MUZZLE, REEL, RUN, backingUp, facingYaw, meantYaw, meleeOf, reloadTime, striding, turnRate, type Gunner } from './npcs';
 
 const { clamp, lerp, smoothstep } = MathUtils;
 const { sin, cos, PI } = Math;
@@ -171,7 +171,7 @@ const COLLAR = { l: { ahead: 0.16, up: 0.02, aimAhead: 0.2, aimUp: 0.06 }, r: { 
  * A step's down and round by STEP_DOWN of its time (the last of it is never drawn: a frame's a good part of it).
  */
 const TURN_AT = 0.5, TURN_CALM = 0.65, TURN_SETTLE = 0.14, TURN_PATIENCE = 1.1, TURN_WIDE = 1.7;
-const TURN_TIME = [0.34, 0.15], TURN_EASY = 1.4, TURN_AHEAD = 0.3, STEP_LIFT = 0.1, STEP_SHIFT = 0.035, STEP_DOWN = 0.85;
+const TURN_TIME = [0.34, 0.15], TURN_EASY = 1.4, TURN_AHEAD = 0.3, HEAD_TURN = 9, HIPS_CATCH = 1.25, PIVOT_EASE = 1.65, STEP_LIFT = 0.1, STEP_SHIFT = 0.035, STEP_DOWN = 0.85;
 
 /**
  * Down the sights, which is how every gun but a launcher is aimed and fired: where the grip goes from the chest
@@ -305,7 +305,10 @@ export class GunnerMotion {
 
   /** Turn in place (see TURN_AT): the hips' one sweep, and the boots stepped round under them. */
   private pivotFeet(g: Gunner, dt: number) {
-    const want = facingYaw(g);
+    // Standing, the boots go round after its facing. Where it means to end up further round the same way, the
+    // steps are planned for all of it: never the other way about, whatever it means to do next.
+    const toFace = angle(facingYaw(g) - this.yaw), further = angle(meantYaw(g) - facingYaw(g));
+    const want = this.yaw + toFace + (Math.sign(further) === Math.sign(toFace) ? further : 0);
     // (How fast she's taking the heading round. A heading that jumps isn't going round: it's somewhere new.)
     const moved = angle(want - this.wanted);
     this.wanted = want;
@@ -325,26 +328,33 @@ export class GunnerMotion {
         const u = this.stopStep(side);
         if (u < 1) this.planted[side] = this.stopYaw + (to - this.stopYaw) * u;
       }
-      const between = this.planted.r + angle(this.planted.l - this.planted.r) / 2;
-      this.yaw += angle(between - this.yaw) * (1 - Math.exp(-16 * dt));
+      const between = this.planted.r + angle(this.planted.l - this.planted.r) / 2, most = HIPS_CATCH * turnRate(g) * dt;
+      this.yaw += clamp(angle(between - this.yaw) * (1 - Math.exp(-16 * dt)), -most, most);
       return;
     }
     const hurried = g.sees || g.hostile || g.turn > 0;
     const ahead = clamp(this.drift * TURN_AHEAD, -0.35, 0.35);
     const begin = (by: number) => {
-      const span = g.turn > 0 ? Math.max(0.3, g.turn) : (TURN_TIME[0] + TURN_TIME[1] * Math.abs(by)) * (hurried ? 1 : TURN_EASY);
+      // (Its hips at their quickest, eased in and out, go no quicker than it can turn: see turnRate.)
+      const span = Math.max(g.turn > 0 ? Math.max(0.3, g.turn) : (TURN_TIME[0] + TURN_TIME[1] * Math.abs(by)) * (hurried ? 1 : TURN_EASY),
+        PIVOT_EASE * Math.abs(by) / turnRate(g));
       const lead: Side = by > 0 ? 'l' : 'r';
       this.turn = { from: this.yaw, by, time: 0, span, lead, steps: Math.abs(by) > TURN_WIDE ? 3 : 2, step: -1, start: 0 };
       this.off = 0;
     };
-    const err = angle(want - this.yaw);
+    const err = want - this.yaw;
     if (!this.turn) {
       this.off = Math.abs(err) > TURN_SETTLE ? this.off + dt : 0;
       if (Math.abs(err) > (g.turn > 0 ? TURN_SETTLE : hurried ? TURN_AT : TURN_CALM) || this.off > TURN_PATIENCE) begin(err + ahead);
     } else {
       // Wherever she goes meanwhile, the turn ends on her. But sent off a new way altogether, it's a new turn from here.
       const aside = angle(want + ahead - (this.turn.from + this.turn.by));
-      if (Math.abs(aside) > 0.8) begin(err + ahead); else this.turn.by += aside * (1 - Math.exp(-10 * dt));
+      if (Math.abs(aside) > 0.8) begin(err + ahead);
+      else {
+        // (Further round than it was: it takes longer about it.)
+        this.turn.by += aside * (1 - Math.exp(-10 * dt));
+        this.turn.span = Math.max(this.turn.span, PIVOT_EASE * Math.abs(this.turn.by) / turnRate(g));
+      }
     }
     const turn = this.turn;
     if (!turn) return;
@@ -385,7 +395,8 @@ export class GunnerMotion {
     const follow = 1 - Math.exp(-12 * dt);
     if (striding(g) || g.jet || g.down || g.reel > 0) {
       // On the move the stride carries it round. (Standing, its feet do: see pivotFeet.)
-      const maxTurn = (striding(g) ? 10 : 6) * dt;
+      // (Behind where it faces, the hips catch up a little quicker than it turns: never all at once.)
+      const maxTurn = HIPS_CATCH * turnRate(g) * dt;
       this.yaw += clamp(angle(facingYaw(g) - this.yaw) * follow, -maxTurn, maxTurn);
     }
     if (striding(g)) {
@@ -406,8 +417,9 @@ export class GunnerMotion {
       this.stopTime += dt;
     }
     this.pivotFeet(g, dt);
-    // (The head and shoulders go ahead of the hips, toward where it's turning.)
-    this.lead += (clamp(angle(facingYaw(g) - this.yaw), -0.72, 0.72) - this.lead) * (1 - Math.exp(-18 * dt));
+    // (The head and shoulders go ahead of the hips, toward where it means to turn: quickly, but not all at once.)
+    const toward = clamp(angle(meantYaw(g) - this.yaw), -0.72, 0.72) - this.lead;
+    this.lead += clamp(toward * (1 - Math.exp(-18 * dt)), -HEAD_TURN * dt, HEAD_TURN * dt);
     const travel = Math.hypot(g.pos[0] - this.root.position.x, g.pos[2] - this.root.position.z);
     this.root.position.set(...g.pos);
     this.root.rotation.set(0, this.yaw, 0);

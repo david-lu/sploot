@@ -86,7 +86,8 @@ describe('hunting on foot', () => {
       expect(n).toMatchObject({ sees: true, hostile: true, mind: 'engage' });
       // (Level with the wall's end, or past it: the wall is from 50 to 51.)
       expect(n.pos[0]).toBeGreaterThan(50);
-      expect(Math.abs(n.pos[2])).toBeGreaterThan(6);
+      // (Round the end: out past it, or behind the wall, which is only to be got to round an end.)
+      expect(Math.abs(n.pos[2]) > 6 || n.pos[0] > 51).toBe(true);
       expect(n.at).toEqual(t.pos);
     }
     expect(new Set([...found].map(n => Math.sign(n.pos[2]))).size).toBe(2);

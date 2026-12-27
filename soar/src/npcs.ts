@@ -279,8 +279,10 @@ export interface Gunner {
   jetpack?: boolean;
   jet: Jetpack | null;
   jetReady: number;
-  /** Heading in radians about y (0 along +z). While moving this follows the feet. */
+  /** Where it means to face, in radians about y (0 along +z): the way it's going, or her. (Backing off, it faces the other way.) */
   yaw: number;
+  /** Where it does face: turned toward `yaw` at TURN_SPEED, never all at once. It's seen, sees and fires this way. */
+  face: number;
   /** The burst's charge (0-1), and the time (s) until it can start another. */
   aim: number; cool: number;
   /** Suspicion rises from 0 to 1. Once hostile it remembers her until this drains completely. */
@@ -326,7 +328,17 @@ export interface Gunner {
 
 /** A retreat reverses the stride and keeps the soldier facing the player. */
 export const backingUp = (g: Gunner) => g.sees && g.speed === BACK_OFF;
-export const facingYaw = (g: Gunner) => g.yaw + (backingUp(g) ? Math.PI : 0);
+/** Where it means to face: the way it's going (or round about, backing off), or her. */
+export const meantYaw = (g: Gunner) => g.yaw + (backingUp(g) ? Math.PI : 0);
+/** Where it faces. */
+export const facingYaw = (g: Gunner) => g.face;
+/**
+ * How fast (rad/s) a soldier turns: steadily about its rounds, quicker with her about or on the run. Nothing it does
+ * turns it at once: `face` comes round to where it means to face at this rate. It won't step while it faces more than
+ * STEP_OFF (rad) off its way, and slows short of that; it lays no aim on her, nor fires, more than FIRE_OFF off her.
+ */
+export const TURN_SPEED = { calm: 3, hurried: 5.5 }, STEP_OFF = 0.7, FIRE_OFF = 0.3;
+const off = (a: number, b: number) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
 /**
  * A soldier faces the way it goes. Setting off, or doubling back, somewhere ABOUT_FACE (rad) or more off the way it
  * faces, it first turns there on the spot, which takes TURN_TIME[0] seconds and TURN_TIME[1] more per radian (and
@@ -337,9 +349,20 @@ export const facingYaw = (g: Gunner) => g.yaw + (backingUp(g) ? Math.PI : 0);
 export const ABOUT_FACE = 1, TURN_TIME = [0.24, 0.13], TURN_CALM = 1.4, TURN_REST = 0.5;
 /** How fast it's walking (m/s): its speed, but nothing while it turns to face the way it means to go. */
 export const striding = (g: Gunner) => g.turn > 0 ? 0 : g.speed;
-/** Where it faces, part-way through such a turn (the turn eased in and out) and otherwise. */
-export function turningYaw(g: Gunner) {
-  const to = facingYaw(g);
+/** Where it faces (it's turned toward turnTarget). */
+export const turningYaw = (g: Gunner) => g.face;
+/** How fast it can come round just now, in radians a second (see TURN_SPEED). */
+export const turnRate = (g: Gunner) =>
+  g.sees || g.hostile || !!g.jet || g.speed > WALK || g.reel > 0 || g.swing !== null ? TURN_SPEED.hurried : TURN_SPEED.calm;
+/** A step of its turning: toward where it means to face (eased, in a turn on the spot), never quicker than turnRate. */
+export function comeRound(g: Gunner, dt: number) {
+  const most = turnRate(g) * dt, by = turnTarget(g) - g.face;
+  const face = g.face + Math.max(-most, Math.min(most, Math.atan2(Math.sin(by), Math.cos(by))));
+  g.face = Math.atan2(Math.sin(face), Math.cos(face));
+}
+/** Where it means to face, part-way through such a turn (the turn eased in and out) and otherwise. */
+function turnTarget(g: Gunner) {
+  const to = meantYaw(g);
   if (g.turn <= 0) return to;
   const u = 1 - g.turn / g.turnFor, by = to - g.turnFrom;
   return to - Math.atan2(Math.sin(by), Math.cos(by)) * (1 - u * u * (3 - 2 * u));
@@ -399,7 +422,7 @@ type GunnerStart = Pick<Gunner, 'kind' | 'block' | 'pos' | 'offset' | 'yaw' | 'c
 function atStart(start: GunnerStart): Gunner {
   const [x, y, z] = start.pos;
   return {
-    ...start, pos: [x, y, z], roofStart: start.pos, offset: [...start.offset], missile: null, jet: null, jetReady: 0,
+    ...start, face: start.yaw, pos: [x, y, z], roofStart: start.pos, offset: [...start.offset], missile: null, jet: null, jetReady: 0,
     detection: 0, hostile: false, aim: 0, sees: false, at: [x, y + MUZZLE, z + 1], since: 99,
     goal: null, speed: 0, lastSeen: null, burst: 0, gap: 0, meant: false, swing: null, rest: 0,
     mind: 'patrol', path: null, plan: null, planned: -9, leap: null, land: 0, landFor: 0, turn: 0, turnFor: 0, turnFrom: 0, turned: -9, stranded: false, pace: 0,
@@ -983,7 +1006,7 @@ export class Gunners {
    * it turns its mind goes on as ever, and its feet stay where they are.
    */
   private afoot(g: Gunner, target: Target, dt: number) {
-    const was = g.pos, faced = facingYaw(g), body = turningYaw(g), turning = g.turn > 0;
+    const was = g.pos, faced = meantYaw(g), turning = g.turn > 0;
     this.aside = false;
     this.moveOnRoof(g, target, dt);
     if (turning) {
@@ -992,14 +1015,21 @@ export class Gunners {
     }
     if (g.jet || g.leap || !g.speed || (g.pos[0] === was[0] && g.pos[2] === was[2])) return;
     const between = (a: number, b: number) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
-    const to = facingYaw(g);
+    const to = meantYaw(g);
     // (A step round a crewmate or along a wall isn't a new way to go: no stopping to turn for those.)
     if (!this.aside && between(to, faced) >= ABOUT_FACE && (turning || this.clock - g.turned >= TURN_REST)) {
-      g.turn = g.turnFor = (TURN_TIME[0] + TURN_TIME[1] * between(to, body)) * (g.speed > WALK ? 1 : TURN_CALM);
-      g.turnFrom = body;
+      // (Never so quick that, eased in and out, it would go round faster than it can turn: see turnRate.)
+      const by = between(to, g.face);
+      g.turn = g.turnFor = Math.max((TURN_TIME[0] + TURN_TIME[1] * by) * (g.speed > WALK ? 1 : TURN_CALM), 1.5 * by / turnRate(g));
+      g.turnFrom = g.face;
     }
-    // (The step is taken back: it goes when it's round.)
-    if (g.turn > 0) g.pos = was;
+    // (The step is taken back: it goes when it's round. Most of the way round, it goes slower the further off it is.)
+    const wrong = this.aside ? 0 : off(g.face, to);
+    if (g.turn > 0 || wrong > STEP_OFF) g.pos = was;
+    else if (wrong > 0.15) {
+      const k = Math.cos(wrong);
+      g.pos = [was[0] + (g.pos[0] - was[0]) * k, g.pos[1], was[2] + (g.pos[2] - was[2]) * k];
+    }
   }
 
   /** A step toward its place, passing round a crewmate if their paths cross. */
@@ -1280,7 +1310,7 @@ export class Gunners {
     g.swing += dt;
     if (before < hand.hit) turnTowards(g, Math.atan2(dx, dz), 2.2 * dt);
     if (before < hand.hit && g.swing >= hand.hit) {
-      const ahead = (dx * Math.sin(g.yaw) + dz * Math.cos(g.yaw)) / d;
+      const ahead = (dx * Math.sin(g.face) + dz * Math.cos(g.face)) / d;
       const chest: Vec3 = [g.pos[0], g.pos[1] + EXECUTE_CHEST, g.pos[2]];
       if (fair && !target.executing && d < hand.reach && ahead > 0.5 && Math.abs(target.pos[1] - HIPS - g.pos[1]) < 1.8 && !blocked(this.world, chest, target.pos)) {
         this.cuts.push({ by: [(dx / d) * 6, 1.5, (dz / d) * 6], cost: hand.cost, from: chest, kind: g.kind });
@@ -1611,6 +1641,8 @@ export class Gunners {
       if (!steady && g.burst === 0) { g.aim = Math.max(0, g.aim - dt * (engaged ? 0.5 : 2)); continue; }
       const m = this.muzzle(g), to = sub(target.pos, m), d = len(to);
       g.yaw = Math.atan2(to[0], to[2]);
+      // (Still coming round to her: no aim laid yet, and a burst under way waits till it's back on her.)
+      if (off(g.face, g.yaw) > (g.burst > 0 ? 2 * FIRE_OFF : FIRE_OFF)) continue;
       // A launcher: the lock, then one missile (and none again while that one's still in the air).
       if (g.kind === 'rocket') {
         if (g.missile) { g.aim = Math.max(0, g.aim - dt * 2); continue; }
@@ -1684,6 +1716,8 @@ export class Gunners {
         if (--g.burst === 0) { g.cool = g.jet ? JET_RELOAD : f.reload; g.aim = f.fresh ? 0 : 0.3; }
       }
     }
+    // Each comes round toward where it means to face, at its pace. (Down, it lies as it fell.)
+    for (const g of this.awake) if (g.down <= 0) comeRound(g, dt);
     // The bolts: straight on, until they find her, hit something or fade.
     let hit: Vec3 | null = null;
     for (let i = this.bolts.length - 1; i >= 0; i--) {

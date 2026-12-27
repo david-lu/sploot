@@ -409,6 +409,8 @@ describe('executions', () => {
     const { g, n, f } = approach(50);
     n.cool = n.look = 0;
     n.detection = n.aim = 1;
+    // (Aimed, and so facing her.)
+    n.face = Math.atan2(f.pos[0] - n.pos[0], f.pos[2] - n.pos[2]);
     g.step(f.gunnerTarget, DT);
     expect(g.fired).toBe(1);
     expect(f.execute(n.pos, n.yaw)).toBe(true);
@@ -435,6 +437,7 @@ describe('executions', () => {
     expect(f.gunnerTarget).toMatchObject({ mode: 'air', executing: true });
     other.look = other.cool = 0;
     other.detection = other.aim = 1;
+    other.face = Math.atan2(f.pos[0] - other.pos[0], f.pos[2] - other.pos[2]);
     g.step(f.gunnerTarget, DT);
     expect(g.fired).toBe(1);
     expect(f.execute(second.pos, second.yaw)).toBe(true);

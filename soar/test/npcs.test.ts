@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AIM_TIME, BOLT_SPEED, BURST, DETECTION_TIME, DOWN, FORGET_TIME, GIRTH, GUNNER_HP, GUNNER_RANGE, Gunners, LUNGE_RANGE, MELEE_RANGE, MUZZLE, RUN, SEARCH_TIME, TURN_CALM, TURN_TIME, WALK, blocked, detectionTime, striding, turningYaw, type Target } from '../src/npcs';
+import { AIM_TIME, BOLT_SPEED, BURST, DETECTION_TIME, DOWN, FORGET_TIME, GIRTH, GUNNER_HP, GUNNER_RANGE, Gunners, LUNGE_RANGE, MELEE_RANGE, MUZZLE, RUN, SEARCH_TIME, STEP_OFF, TURN_CALM, TURN_SPEED, TURN_TIME, WALK, blocked, detectionTime, meantYaw, striding, turningYaw, type Target } from '../src/npcs';
 import type { Block, Vec3, World } from '../src/world';
 import { AERIAL_ATTACKS, ATTACKS, Flyer, HEAL_AFTER, HEAL_TIME, HIT_COST, REACH } from '../src/flight';
 
@@ -26,7 +26,8 @@ describe('the gunners', () => {
   it('restores the same crew and patrol on reset, including downed and pinned soldiers', () => {
     const g = new Gunners(broadRoof), fresh = new Gunners(broadRoof);
     const [leader, second] = g.gunners;
-    for (const n of g.gunners) { n.detection = n.aim = 1; n.cool = 0; n.sees = true; }
+    // (Each already facing her: none fires before it's come round to her.)
+    for (const n of g.gunners) { n.detection = n.aim = 1; n.cool = 0; n.sees = true; n.face = Math.atan2(80 - n.pos[0], -n.pos[2]); }
     g.step(still([80, 100, 0]), DT);
     expect(g.bolts.length).toBeGreaterThan(0);
     expect(g.missiles.length).toBeGreaterThan(0);
@@ -118,9 +119,9 @@ describe('the gunners', () => {
   it('turns on the spot to face the way it means to go, then goes: and a small change of heading its stride carries round', () => {
     const g = new Gunners(broadRoof), [n] = g.gunners, away = still([-100, 400, 0]);
     for (const o of g.gunners) { o.look = 0; o.wait = 99; }
-    const from = [...n.pos], time = (TURN_TIME[0] + TURN_TIME[1] * Math.PI) * TURN_CALM;
+    const from = [...n.pos], time = Math.max((TURN_TIME[0] + TURN_TIME[1] * Math.PI) * TURN_CALM, 1.5 * Math.PI / TURN_SPEED.calm);
     // Its goal is straight behind it.
-    n.yaw = 0; n.goal = [from[0], from[2] - 6]; n.speed = WALK;
+    n.yaw = n.face = 0; n.goal = [from[0], from[2] - 6]; n.speed = WALK;
     // (A step or two while its way there is worked out.)
     for (let i = 0; i < 20 && !n.turn; i++) g.step(away, DT);
     expect(n.turn).toBeCloseTo(time);
@@ -265,8 +266,8 @@ describe('the gunners', () => {
       expect(n).toMatchObject({ sees: false, aim: 0, speed: RUN });
       expect(n.lastSeen).toMatchObject({ pos: t.pos, vel: t.vel });
       expect(n.lastSeen).not.toBe(lookout.lastSeen);
-      // (Off toward her at once, or as soon as it's turned to face that way.)
-      expect(n.turn > 0 || n.pos[0] > n.roofStart[0]).toBe(true);
+      // (Off toward her at once, or as soon as it's come round to face that way.)
+      expect(n.turn > 0 || Math.abs(Math.atan2(Math.sin(n.face - meantYaw(n)), Math.cos(n.face - meantYaw(n)))) > STEP_OFF || n.pos[0] > n.roofStart[0]).toBe(true);
     }
     expect(first.goal).not.toEqual(second.goal);
     expect(down.lastSeen).toBeNull();

@@ -86,7 +86,7 @@ describe('sneak attacks', () => {
     const crew = new Gunners({ ...empty, spawn: { pos: [5000, 0, 0], yaw: 0 },
       blocks: [{ kind: 'rock', min: [-15, 0, -15], max: [15, 60, 15] }] });
     const g = crew.gunners[0], f = new Flyer(crew.world);
-    g.yaw = 0; g.wait = 10;
+    g.yaw = g.face = 0; g.wait = 10;
     f.pos = [0, 60 + f.hip, -distance];
     f.opponents = crew;
     f.toggleCrouch();
@@ -122,7 +122,7 @@ describe('sneak attacks', () => {
 
   it.each([Math.PI / 2, Math.PI])('still recognises her from the side or front (guard yaw %s)', yaw => {
     const { f, g, step } = approach();
-    g.yaw = yaw;
+    g.yaw = g.face = yaw;
     step();
     expect(g.hostile).toBe(true);
     expect(f.sneakTarget(keys())).toBeNull();
@@ -143,7 +143,7 @@ describe('sneak attacks', () => {
     const { crew, f, g, step } = approach();
     step(keys({ melee: true, forward: true }));
     expect(f.attack?.sneak).toBe(true);
-    g.yaw = Math.PI;
+    g.yaw = g.face = Math.PI;
     for (let i = 0; i < 60 && !f.strike; i++) step();
     expect(g.hp).toBe(GUNNER_HP - 1);
     expect(crew.killed).toBe(0);

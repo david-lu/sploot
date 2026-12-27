@@ -27,7 +27,7 @@ import { connectedPads, Gamepads, hasShortcutModifier, heldControls, menuIndex }
 import { controlHints, movementHints, movementState, playerHud, setReadout } from './hud';
 import { ITEMS } from './inventory';
 import { HAZE, SKY, WISP_FADE, WorldView } from './scene';
-import { CHAIN_RANGE, EXECUTE_CHEST, EXECUTE_HIT_RADIUS, Gunners, HIT_RADIUS, type Gunner } from './npcs';
+import { CHAIN_RANGE, EXECUTE_CHEST, EXECUTE_HIT_RADIUS, Gunners, HIT_RADIUS, facingYaw, type Gunner } from './npcs';
 import { GunnersView, SoldierHealthBars } from './npcsView';
 import { GunnerBodies } from './gunnerBody';
 import { RoofProps, ROOF_REACH } from './roofProps';
@@ -2470,7 +2470,7 @@ function frame(now: number) {
     // Flying with a gunner marked: F swoops on it (the keys are hers again once it's done). Just after a kill, with
     // another marked: F leaps at that one too, a chain.
     if (c.melee && execTarget) {
-      if (flyer.execute(execTarget.pos, execTarget.yaw, !!execTarget.jet)) {
+      if (flyer.execute(execTarget.pos, facingYaw(execTarget), !!execTarget.jet)) {
         gunners.pin(execTarget); executing = execTarget; execTarget = null; c.melee = false;
       }
     }
