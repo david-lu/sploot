@@ -6,6 +6,7 @@ import { bind, buffer, upload } from '../../engine/device';
 import { cacheOrder } from '../../engine/vertexCache';
 import { optimized } from '../optimizations';
 import { NOISE_WIDTH } from '../puffNoise';
+import { NearField } from './nearField';
 
 const FILL_ROW = 32768;
 // Fill the puff noise slots that puffNoise.ts handed out this frame, with
@@ -61,6 +62,7 @@ export class Clouds {
   private readonly fillNoise: GPUComputePipeline;
   private fillGroup?: GPUBindGroup;
   private readonly resolve: GPURenderPipeline;
+  private readonly nearField: NearField;
   private readonly sky: GPURenderPipeline[][];
   private readonly airPipeline: GPUComputePipeline;
   private readonly airGroup: GPUBindGroup;
@@ -101,8 +103,11 @@ export class Clouds {
         image(3),
         { binding: 4, visibility: fragment, texture: { sampleType: 'depth', multisampled: true } },
         ...paper,
+        // The nearest edge of a near bank (nearField.ts).
+        { binding: 8, visibility: fragment, buffer: { type: 'read-only-storage' } },
       ],
     });
+    this.nearField = new NearField(device);
     const output = device.createBindGroupLayout({
       entries: [
         {
@@ -154,7 +159,8 @@ export class Clouds {
       { format: 'rgba16float' },
       { format: 'rgba16float' },
       { format: 'rgba8unorm' },
-      { format: 'rg16float' },
+      // Near-layer depth, then each puff's rim point (rimPoint in cloud.wgsl).
+      { format: 'rgba16float' },
     ];
     const depthStencil: GPUDepthStencilState = {
       format: 'depth32float',
@@ -256,8 +262,8 @@ export class Clouds {
     const unpainted = make('rgba16float'),
       rawDist = make('rgba16float');
     const drag = make('rgba8unorm'),
-      near = make('rg16float');
-    const attachments: GPURenderPassColorAttachment[] = [colour, data, make('rgba8unorm', 4), make('rg16float', 4)].map(
+      near = make('rgba16float');
+    const attachments: GPURenderPassColorAttachment[] = [colour, data, make('rgba8unorm', 4), make('rgba16float', 4)].map(
       (view, i) => ({ view, resolveTarget: [unpainted, rawDist, drag, near][i], loadOp: 'clear', storeOp: 'discard' })
     );
     const source = this.device.createBindGroup({
@@ -272,7 +278,7 @@ export class Clouds {
     });
     const pigment = fast ? unpainted : make('rgba16float'),
       dist = fast ? rawDist : make('rgba16float'),
-      close = fast ? near : make('rg16float');
+      close = fast ? near : make('rgba16float');
     const resolved: GPURenderPassColorAttachment[] = [pigment, dist, close].map((view) => ({
       view,
       loadOp: 'clear',
@@ -288,7 +294,8 @@ export class Clouds {
       depth,
       this.brush,
       this.grain,
-      this.dabs
+      this.dabs,
+      { buffer: this.nearField.prepare(width, height, dist) }
     );
     return {
       width,
@@ -420,14 +427,17 @@ export class Clouds {
       pass.drawIndexed(index.count, geo.instanceCount);
     }
     pass.end();
-    if (target.fast) return;
-    const resolve = encoder.beginRenderPass({ label: 'Cloud boundary paint', colorAttachments: target.resolved });
-    resolve.setPipeline(this.resolve);
-    resolve.setBindGroup(0, frame);
-    resolve.setBindGroup(1, target.source);
-    resolve.setBindGroup(2, lighting);
-    resolve.draw(3);
-    resolve.end();
+    if (!target.fast) {
+      const resolve = encoder.beginRenderPass({ label: 'Cloud boundary paint', colorAttachments: target.resolved });
+      resolve.setPipeline(this.resolve);
+      resolve.setBindGroup(0, frame);
+      resolve.setBindGroup(1, target.source);
+      resolve.setBindGroup(2, lighting);
+      resolve.draw(3);
+      resolve.end();
+    }
+    // Find the near banks' edges in the depths compose reads.
+    this.nearField.run(encoder);
   }
 
   /** Sample the noise for the puffs that took a new slot this frame. */

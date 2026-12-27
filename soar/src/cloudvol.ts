@@ -446,6 +446,147 @@ function edgeBounds(source: THREE.Texture, near?: THREE.Texture) {
   return { target, material };
 }
 
+/**
+ * The nearest edge of a near bank, for every pixel: the WebGL side of
+ * gpu/nearField.ts. Mark where each bank nearer than RIM_DISTANCE covers
+ * half a pixel, at half resolution, then flood the nearest such point
+ * outward (jump flooding). The rim pass reads exactly where and how far the
+ * nearest edge is, and that changes smoothly as the camera moves. Each cell
+ * holds the point in full-resolution pixels, or -1.
+ *
+ * The composite has no texture unit to spare. So a last pass joins the
+ * answer to the near layer at full resolution: the near layer's distance and
+ * share stay in rg, and ba hold the nearest edge point less this pixel's
+ * centre, or NO_NEAR_EDGE. Everything reading tCloudNear reads this.
+ */
+const NO_NEAR_EDGE = 6e4;
+class NearFieldGL {
+  private readonly targets = [0, 1].map(() => new THREE.WebGLRenderTarget(1, 1, {
+    type: THREE.FloatType, format: THREE.RGFormat, depthBuffer: false,
+    minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
+  }));
+  private readonly edges: THREE.RawShaderMaterial;
+  private readonly flood: THREE.RawShaderMaterial;
+  private readonly joined = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
+  private readonly join: THREE.RawShaderMaterial;
+  readonly texture = this.joined.texture;
+
+  constructor(dist: THREE.Texture, near: THREE.Texture) {
+    const base = { glslVersion: THREE.GLSL3, depthTest: false, depthWrite: false, vertexShader: QUAD_VERT };
+    this.edges = new THREE.RawShaderMaterial({
+      ...base,
+      uniforms: { tDist: { value: dist } },
+      fragmentShader: /* glsl */ `
+        precision highp float;
+        uniform highp sampler2D tDist;
+        out vec4 seed;
+        // Coverage and distance at a full-resolution pixel.
+        vec2 tapAt(ivec2 p) {
+          vec4 d = texelFetch(tDist, clamp(p, ivec2(0), textureSize(tDist, 0) - 1), 0);
+          return vec2(d.a, d.a > 0.001 ? d.x / max(d.a, 0.001) : 1e9);
+        }
+        // How much of a pixel the bank at this distance covers. A pixel split
+        // between it and something farther carries their mean distance, so
+        // this falls smoothly across the edge as the edge slides.
+        float share(vec2 t, float front) { return t.x * (1.0 - smoothstep(1.15 * front, 1.5 * front, t.y)); }
+        // One Newton step from the cell's centre to where the nearest bank
+        // covers half a pixel. The cell is on the edge if that lies within it.
+        void main() {
+          ivec2 p = ivec2(gl_FragCoord.xy) * 2;
+          vec2 taps[16];
+          float front = 1e9;
+          for (int k = 0; k < 16; k++) {
+            taps[k] = tapAt(p + ivec2(k % 4, k / 4) - 1);
+            if (taps[k].x > 0.5) front = min(front, taps[k].y);
+          }
+          seed = vec4(-1.0);
+          if (front >= ${RIM_DISTANCE.toFixed(1)}) return;
+          float w[16];
+          for (int k = 0; k < 16; k++) w[k] = share(taps[k], front);
+          float mid = 0.25 * (w[5] + w[6] + w[9] + w[10]);
+          vec2 slope = vec2(w[7] + w[11] - w[4] - w[8], w[13] + w[14] - w[1] - w[2]) / 6.0;
+          float g = dot(slope, slope);
+          if (g <= 0.003) return;
+          vec2 step = slope * (0.5 - mid) / g;
+          if (all(lessThanEqual(abs(step), vec2(1.0)))) seed.xy = vec2(p) + 1.0 + step;
+        }`,
+    });
+    this.flood = new THREE.RawShaderMaterial({
+      ...base,
+      uniforms: { tSeed: { value: null }, jump: { value: 1 } },
+      fragmentShader: /* glsl */ `
+        precision highp float;
+        uniform highp sampler2D tSeed;
+        uniform int jump;
+        out vec4 best;
+        // Look one step away in eight directions and keep the nearest edge
+        // any of them knows. The step halves from pass to pass.
+        void main() {
+          ivec2 cell = ivec2(gl_FragCoord.xy), size = textureSize(tSeed, 0);
+          vec2 here = vec2(cell) * 2.0 + 1.0;
+          best = vec4(-1.0);
+          float closest = 1e30;
+          for (int k = 0; k < 9; k++) {
+            ivec2 q = cell + (ivec2(k % 3, k / 3) - 1) * jump;
+            if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size))) continue;
+            vec2 seed = texelFetch(tSeed, q, 0).xy;
+            vec2 d = here - seed;
+            if (seed.x >= 0.0 && dot(d, d) < closest) { closest = dot(d, d); best.xy = seed; }
+          }
+        }`,
+    });
+    this.join = new THREE.RawShaderMaterial({
+      ...base,
+      uniforms: { tSeed: { value: this.targets[0].texture }, tNear: { value: near } },
+      fragmentShader: /* glsl */ `
+        precision highp float;
+        uniform highp sampler2D tSeed, tNear;
+        out vec4 joined;
+        void main() {
+          ivec2 size = textureSize(tSeed, 0);
+          vec2 here = gl_FragCoord.xy;
+          // Check the four cells around this pixel, so the answer does not
+          // step from one cell to the next.
+          ivec2 base = ivec2(floor(here * 0.5 - 0.5));
+          vec2 best = vec2(${NO_NEAR_EDGE.toFixed(1)});
+          float closest = 1e30;
+          for (int k = 0; k < 4; k++) {
+            vec2 seed = texelFetch(tSeed, clamp(base + ivec2(k % 2, k / 2), ivec2(0), size - 1), 0).xy;
+            vec2 d = seed - here;
+            if (seed.x >= 0.0 && dot(d, d) < closest) { closest = dot(d, d); best = d; }
+          }
+          joined = vec4(texelFetch(tNear, ivec2(here), 0).rg, best);
+        }`,
+    });
+  }
+
+  render(r: THREE.WebGLRenderer, quad: THREE.Mesh, scene: THREE.Scene, camera: THREE.Camera, width: number, height: number) {
+    const w = Math.ceil(width / 2), h = Math.ceil(height / 2);
+    const [a, b] = this.targets;
+    for (const t of this.targets) if (t.width !== w || t.height !== h) t.setSize(w, h);
+    quad.material = this.edges;
+    r.setRenderTarget(a);
+    r.render(scene, camera);
+    // Halve the step from half the larger side down to one. An even number
+    // of passes leaves the answer back in the first target.
+    const steps: number[] = [];
+    for (let s = 2 ** Math.ceil(Math.log2(Math.max(w, h))) / 2; s >= 1; s /= 2) steps.push(s);
+    if (steps.length % 2) steps.push(1);
+    quad.material = this.flood;
+    steps.forEach((s, i) => {
+      const [src, dst] = i % 2 ? [b, a] : [a, b];
+      this.flood.uniforms.tSeed.value = src.texture;
+      this.flood.uniforms.jump.value = s;
+      r.setRenderTarget(dst);
+      r.render(scene, camera);
+    });
+    if (this.joined.width !== width || this.joined.height !== height) this.joined.setSize(width, height);
+    quad.material = this.join;
+    r.setRenderTarget(this.joined);
+    r.render(scene, camera);
+  }
+}
+
 // Displacement retained at the silhouette, from broad rolls to fine noise.
 const ORIGINAL_RIM = new THREE.Vector2(1, 1);
 const DEFAULT_RIM = new THREE.Vector2(0.51, 0.04);
@@ -460,6 +601,7 @@ export class CloudsEffect extends Effect {
   private readonly edgeTiles = edgeBounds(this.out.textures[1], this.out.textures[2]);
   private readonly edgeLimits = edgeBounds(this.edgeTiles.target.texture);
   private readonly edgePasses = [this.edgeTiles, this.edgeLimits];
+  private readonly nearField = new NearFieldGL(this.out.textures[1], this.out.textures[2]);
   /** The uniforms the balls share with the field (and so with the clouds' shadows on the world). */
   private readonly shared: Record<string, THREE.IUniform>;
   /** The size and lighting of the clouds' picture. */
@@ -1209,7 +1351,7 @@ export class CloudsEffect extends Effect {
     const painting = (this.bandPalette.uniforms.bandCount.value === 0 || this.bandPalette.uniforms.awayBandCount.value === 0) && this.strokes > 0.25 && this.u('textureStrength').value > 0;
     this.u('tClouds').value = painting ? this.painted.texture : this.out.textures[0];
     this.u('tCloudDist').value = this.out.textures[1];
-    this.u('tCloudNear').value = this.out.textures[2];
+    this.u('tCloudNear').value = this.nearField.texture;
     this.u('cloudSize').value.set(cw, ch);
     this.u('ccProjInv').value.copy(cam.projectionMatrixInverse);
     this.u('ccViewInv').value.copy(cam.matrixWorld);
@@ -1248,6 +1390,7 @@ export class CloudsEffect extends Effect {
       r.setRenderTarget(pass.target);
       r.render(this.quadScene, this.quadCam);
     }
+    this.nearField.render(r, this.quad, this.quadScene, this.quadCam, cw, ch);
     if (painting) this.paintStrokes(r, cam, cw, ch, clearAlpha, brush);
     r.setRenderTarget(target);
     r.autoClear = autoClear;
@@ -1374,7 +1517,7 @@ const BALL_INPUTS = /* glsl */ `
 const FAR_BRUSH = 3;
 // Nearer than RIM_DISTANCE a rim keeps its width on the cloud, up to
 // RIM_MOST times its page width (rimScale, cloud.wgsl).
-const RIM_DISTANCE = 400, RIM_MOST = 6, RIM_INNER = 0.35;
+const RIM_DISTANCE = 400, RIM_MOST = 6;
 const FAR_SOFT = 4;
 // The softest stretch of a rim reaches twice the bleed width up close.
 const SOFT_REACH = 2;
@@ -2730,25 +2873,37 @@ const COMPOSITE_GLSL = /* glsl */ `
 
   // Soften only the cloud's own silhouette. Apply the same weights to its depth so a blurred rim still
   // belongs to the cloud. Buildings enter the picture later, so none can get caught in this blur.
-  // How many times its page width a rim here takes (rimScale). Open sky
-  // has no depth of its own, and a near bank's wider rim reaches out over it
-  // (and over a farther bank). Look for banks on two rings of four, and count one
-  // only if its rim could reach this far: the outer ring only for the
-  // nearest banks. Match composite.wgsl.
+  // The nearest edge of a bank nearer than RIM_DISTANCE, flooded out from
+  // the edges at half resolution (NearFieldGL). The edge is where the bank
+  // covers half a pixel, and the distance is in pixels. Match composite.wgsl.
+  struct NearEdge { vec2 uv; float pixels; bool found; float metres; };
+  // NearFieldGL keeps the nearest edge beside the near layer, as an offset
+  // from each pixel's centre.
+  NearEdge nearEdge(vec2 uv) {
+    vec2 here = uv * cloudSize;
+    ivec2 texel = clamp(ivec2(here), ivec2(0), ivec2(cloudSize) - 1);
+    vec2 offset = texelFetch(tCloudNear, texel, 0).ba;
+    if (offset.x >= ${(NO_NEAR_EDGE / 2).toFixed(1)}) return NearEdge(vec2(0.0), 1e9, false, 6e4);
+    vec2 best = vec2(texel) + 0.5 + offset;
+    float closest = dot(here - best, here - best);
+    // The edge pixel is half sky or half the bank behind. Its bank is the
+    // nearer of the pixels either side of it.
+    vec2 across = 2.0 * normalize(here - best + vec2(1e-4, 0.0)) / cloudSize;
+    vec2 at = best / cloudSize;
+    float metres = min(cloudFront(textureLod(tCloudDist, at + across, 0.0)), cloudFront(textureLod(tCloudDist, at - across, 0.0)));
+    return NearEdge(at, sqrt(closest) / (cloudSize.y * texelSize.y), true, metres);
+  }
+  // A nearer bank's rim reaches over this pixel as far as its own scale
+  // allows (rimScale). Grow to that scale near its edge and back to this
+  // pixel's own across the outer part of the reach. The distance changes
+  // smoothly as the view moves, so the reach does too.
   float rimGrowAround(vec2 uv, float centre) {
     float grow = rimScale(centre);
-    if (grow < ${RIM_MOST.toFixed(1)}) {
-      vec2 most = edgeWash.y * ${(SOFT_REACH * (1 + FAR_BRUSH) * RIM_MOST).toFixed(1)} * olRatio * texelSize;
-      for (int k = 0; k < 4; k++) {
-        float ang = float(k) * 1.570796;
-        vec4 inner = texture(tCloudDist, uv + vec2(cos(ang + 0.785), sin(ang + 0.785)) * most * ${RIM_INNER.toFixed(2)});
-        vec4 outer = texture(tCloudDist, uv + vec2(cos(ang), sin(ang)) * most);
-        float i = rimScale(cloudFront(inner)), o = rimScale(cloudFront(outer));
-        if (inner.a > 0.5 && i >= ${(RIM_INNER * RIM_MOST).toFixed(2)}) grow = max(grow, i);
-        if (outer.a > 0.5 && o >= ${RIM_MOST.toFixed(1)}) grow = max(grow, o);
-      }
-    }
-    return grow;
+    NearEdge edge = nearEdge(uv);
+    if (!edge.found || edge.metres * 1.5 > centre) return grow;
+    float scale = rimScale(edge.metres);
+    float most = edgeWash.y * olRatio * ${(SOFT_REACH * (1 + FAR_BRUSH)).toFixed(1)} * scale;
+    return max(grow, mix(grow, scale, 1.0 - smoothstep(0.6 * most, most, edge.pixels)));
   }
   void softenCloud(vec2 uv, float grow, inout vec4 cl, inout vec4 data) {
     vec2 radius = softEdge * grow * olRatio * texelSize;
@@ -2897,6 +3052,8 @@ const COMPOSITE_GLSL = /* glsl */ `
     cl.rgb = rgb * (data.a / max(cover, 1e-5));
   }
 
+  void laidStroke(vec2 uv, vec2 n, vec2 radius, float reachScale, float dist, bool layered, float back, float centre,
+                  float nearest, float span, float limit, inout float wash, inout vec4 cl, inout vec4 data, inout vec3 overlap);
   // Trace the silhouette and overlapping banks. The outer taps find the
   // direction and nearest surface without averaging the cloud into the sky.
   void paintFringe(vec2 uv, float grow, float limit, inout float wash, inout vec4 cl, inout vec4 data, out vec3 overlap) {
@@ -2951,6 +3108,15 @@ const COMPOSITE_GLSL = /* glsl */ `
       fine += fringeAt(uv + normal * (dist + (float(k) - 2.5) * 0.052), back);
     }
     dist += (3.0 - fine) * 0.052;
+    laidStroke(uv, n, radius, reachScale, dist, layered, back, centre, nearest, span, limit, wash, cl, data, overlap);
+  }
+
+  // Lay the stroke a contour was found for: n points from the pixel into
+  // the bank, radius is the reach on the page, dist is how far the contour
+  // lies along n in that reach.
+  void laidStroke(vec2 uv, vec2 n, vec2 radius, float reachScale, float dist, bool layered, float back, float centre,
+                  float nearest, float span, float limit, inout float wash, inout vec4 cl, inout vec4 data, inout vec3 overlap) {
+    vec2 normal = n * radius;
     vec2 root = uv + normal * (dist + 0.24);
     vec4 front = textureLod(tCloudDist, root, 0.0);
     float metres = cloudFront(front);
@@ -3039,6 +3205,38 @@ const COMPOSITE_GLSL = /* glsl */ `
     if (lay > 0.001) smudge(root, carried, front);
     cl = cl * keep + carried * lay;
     data = data * keep + front * lay;
+  }
+
+  // The inner side of a near bank's own rim, from the flooded edge. A
+  // search this wide from each pixel would flip as the view moves.
+  void ownNearRim(vec2 uv, float centre, inout float wash, inout vec4 cl, inout vec4 data) {
+    NearEdge edge = nearEdge(uv);
+    // Only this pixel's own bank, not one beside it at another depth.
+    if (!edge.found || abs(log2(edge.metres / centre)) > 0.6) return;
+    float scale = ${(SOFT_REACH * (1 + FAR_BRUSH)).toFixed(1)} * rimScale(edge.metres);
+    float reach = edgeWash.y * olRatio * scale;
+    if (edge.pixels >= reach) return;
+    // Into the bank, away from its edge.
+    vec2 n = normalize((uv - edge.uv) / texelSize + vec2(1e-4, 0.0));
+    vec3 overlap = vec3(0.0);
+    laidStroke(uv, n, reach * texelSize, scale, -edge.pixels / reach, false, 1e6, centre, edge.metres, 3.2, 6e4, wash, cl, data, overlap);
+  }
+  // A nearer bank's rim reaches out over this pixel, from the flooded edge.
+  // Lay it over this pixel's own stroke. Over a farther bank, lay it only
+  // where the sky shows behind; the stroke itself goes on later (overlap).
+  void nearRim(vec2 uv, float centre, bool sky, float wash, inout vec4 cl, inout vec4 data, inout vec3 overlap) {
+    NearEdge edge = nearEdge(uv);
+    if (!edge.found || edge.metres * 1.5 > centre) return;
+    float scale = ${(SOFT_REACH * (1 + FAR_BRUSH)).toFixed(1)} * rimScale(edge.metres);
+    float reach = edgeWash.y * olRatio * scale;
+    if (edge.pixels >= reach) return;
+    bool layered = data.a > 0.5;
+    if (layered && !sky) return;
+    if (layered) wash *= smoothstep(0.75, 1.0, data.a);
+    vec2 n = normalize((edge.uv - uv) / texelSize + vec2(1e-4, 0.0));
+    vec3 wide = vec3(0.0);
+    laidStroke(uv, n, reach * texelSize, scale, edge.pixels / reach, layered, layered ? centre : 1e6, centre, edge.metres, 3.2, 6e4, wash, cl, data, wide);
+    if (wide.z > overlap.z) overlap = wide;
   }
 
   float distanceFade(float d) {
@@ -3502,19 +3700,11 @@ const COMPOSITE_GLSL = /* glsl */ `
       // Keep the layered wash on the sky samples of a partial wall pixel.
       bool wet = solid && coverage < 1.0 && dc.x - bounds.z > 0.075 * min(dc.x, 520.0);
       if (wash > 0.0 && (silhouette || wet || farReach * ratio > margin)) {
-        paintFringe(uv, rimScale(own), 6e4, wash, cl, data, overlap);
-        // A nearer bank's wider rim reaches out over this pixel. Lay it over
-        // this pixel's own stroke, and only from that nearer bank, so a
-        // farther outline is never judged at the wider reach.
-        if (grow > rimScale(own) * 1.01) {
-          float nearWash = min(1.0, edgeWash.x * textureStrength);
-          vec3 nearOverlap;
-          // Only a bank whose own rim is at least half this wide, and well in
-          // front of this pixel's own, takes this pass.
-          paintFringe(uv, grow, min(${(2 * RIM_DISTANCE).toFixed(1)} / grow, own / 1.5), nearWash, cl, data, nearOverlap);
-          // Over a farther bank the stroke is laid later (overlap). Keep the stronger.
-          if (nearOverlap.z > overlap.z) overlap = nearOverlap;
-        }
+        float nearWash = wash;
+        // A near bank's rim is laid from the flooded edge, on both sides.
+        if (own < ${RIM_DISTANCE.toFixed(1)}) ownNearRim(uv, own, wash, cl, data);
+        else paintFringe(uv, rimScale(own), 6e4, wash, cl, data, overlap);
+        nearRim(uv, own, coverage < 1.0, nearWash, cl, data, overlap);
       }
       if (coverage < 1.0 && dc.a > 0.75) brushJoin(uv, dc, overlap);
       #endif

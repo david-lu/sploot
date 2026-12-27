@@ -265,6 +265,7 @@ struct PuffVertex {
   @location(5) @interpolate(flat) centre: vec4f,
   @location(6) lighting: vec4f,
   @location(7) pressure: vec4f,
+  @location(8) @interpolate(flat) ball: vec4f,
 }
 // Broad joins remain visible beyond the reach of the fine fold texture.
 fn puffJoin(metres: f32) -> f32 {
@@ -427,7 +428,7 @@ fn curvedPuff(b: Ball, first: vec4f, last: vec4f, scale: vec3f, r: f32) -> PuffP
     facing = mix(.5*(fa+fb),facing,t);
   }
   let bank = vec4f(b.form.y,b.radii.w,r,r/max(b.extent.x,b.extent.z));
-  var result = PuffVertex(f.vp*vec4f(p,1),p,n,(p-b.form.xyz)/b.extent.xyz,facing,bank,b.form,vec4f(0),vec4f(0));
+  var result = PuffVertex(f.vp*vec4f(p,1),p,n,(p-b.form.xyz)/b.extent.xyz,facing,bank,b.form,vec4f(0),vec4f(0),vec4f(b.centre.xyz,r));
   if fastLighting {
     let eye = p-f.eye.xyz;
     let colour = cloudPaint(result,normalize(eye),length(eye),length(eye)/f.eye.w);
@@ -962,12 +963,63 @@ fn strokePressure(v: PuffVertex, n: vec3f, dist: f32, foot: f32, deck: f32, sun:
   drag += 4.*f.material.x*sheenDabs*sheen*(1.-sheen);
   drag *= boundaryPaint(dist);
   let pressure = clamp(drag*1.65*f.pigment.x,-1.,1.);
-  return mix(neutral,vec4f((128.+127.*pressure)/255.,pigment,moisture,breadth),quality);
+  var marks = vec4f((128.+127.*pressure)/255.,pigment,moisture,breadth);
+  if f.edgeWash.x>0. || f.folds.z>0. {
+    let size = textureSampleLevel(water,repeatLinear,v.centre.xyz/815.,1).r;
+    let unit = .009*(1.+(size-.5)*1.25*f.edgeBrush.z)/(f.pigment.y*f.edgeBrush.x);
+    marks = rimMarks(marks,v.p,v.ball,v.facing,unit,foot,dist,v.centre.w);
+  }
+  return mix(neutral,marks,quality);
+}
+
+// A puff's silhouette is wherever the line of sight grazes it, so its point
+// on the surface slides as the camera moves, and paint seeded there would
+// re-form every frame. Seed the rim by the puff and the angle around it
+// instead, measured across the view from world up. Flying in leaves the
+// angle unchanged and a sideways move turns it slightly. Count it in metres
+// along the rim from the top, so the seam where it wraps is underneath,
+// and offset each puff. The composite seeds its rim strokes from the same
+// length (rimOutput). WebGL keeps seeding at the grazing point
+// (contourPoint): its near layer has no channel to spare for the length.
+fn rimLength(p: vec3f, ball: vec4f) -> f32 {
+  let view = normalize(ball.xyz-f.eye.xyz);
+  // Tilt the reference so a puff straight below still has a direction.
+  let lean = vec3f(.05,.9988,0);
+  let up = normalize(lean-view*dot(view,lean));
+  let q = p-ball.xyz;
+  var h = fract(ball.xyz*vec3f(.1031,.103,.0973));
+  h += dot(h,h.yxz+33.33);
+  return ball.w*atan2(dot(q,cross(up,view)),dot(q,up))+3e4*fract((h.x+h.y)*h.z);
+}
+// The rim functions take a point. Run the length along one axis.
+fn rimPoint(p: vec3f, ball: vec4f) -> vec3f {
+  return vec3f(rimLength(p,ball),0,0);
+}
+// How much of the paint near the silhouette comes from the rim point.
+fn rimShare(facing: f32) -> f32 {
+  return 1.-smoothstep(.06,.32,facing);
+}
+// A half float holds whole multiples of 64 m exactly and the rest to 3 cm.
+// Both parts survive the multisample resolve, which averages each.
+fn rimOutput(p: vec3f, ball: vec4f) -> vec2f {
+  let along = rimLength(p,ball);
+  let coarse = 64.*floor(along/64.);
+  return vec2f(coarse,along-coarse);
+}
+// The pigment, wetness and width a rim reads, seeded at the rim point.
+fn rimMarks(marks: vec4f, p: vec3f, ball: vec4f, facing: f32, unit: f32, foot: f32, dist: f32, softness: f32) -> vec4f {
+  let share = rimShare(facing);
+  if share<=0. { return marks; }
+  let at = rimPoint(p,ball);
+  let moisture = wetness(at,f.edgeWash.w);
+  let soft = f.edgeWash.w*(1.-smoothstep(.51,.76,moisture));
+  let rim = vec3f(puffPigment(at,unit,foot,soft,dist,softness),moisture,bleedScale(at)*mix(.45,1.,softness));
+  return vec4f(marks.r,mix(marks.gba,rim,share));
 }
 
 // Cache the lighting at vertices, but sample paint on each puff before
 // MSAA combines it with another bank. Mixed depth has no stable world point.
-fn cachedMarks(p: vec3f, dist: f32, signal: vec4f, softness: f32) -> vec4f {
+fn cachedMarks(p: vec3f, dist: f32, signal: vec4f, softness: f32, ball: vec4f, facing: f32) -> vec4f {
   let neutral = vec4f(128./255.,.5,.5,1);
   if f.pigment.x<=0. || max(f.cloud.z,nearby(dist))<=0. { return neutral; }
   let foot = dist/f.eye.w;
@@ -992,7 +1044,7 @@ fn cachedMarks(p: vec3f, dist: f32, signal: vec4f, softness: f32) -> vec4f {
   let band = (signal.x*255.-128.)/127.;
   let drag = (broad-.5)*signal.z*4.+drops*stain*signal.w+band;
   let pressure = clamp(drag*1.65*f.pigment.x*boundaryPaint(dist),-1.,1.);
-  return vec4f((128.+127.*pressure)/255.,pigment,moisture,breadth);
+  return rimMarks(vec4f((128.+127.*pressure)/255.,pigment,moisture,breadth),p,ball,facing,unit,foot,dist,softness);
 }
 
 // Work soft strokes over the whole surface of a nearby cloud, as if the
@@ -1026,7 +1078,7 @@ struct CloudOutput {
   @location(0) colour: vec4f,
   @location(1) data: vec4f,
   @location(2) marks: vec4f,
-  @location(3) near: vec2f,
+  @location(3) near: vec4f,
 }
 @fragment fn cloudColour(v: PuffVertex) -> CloudOutput {
   let ray = normalize(v.p-f.eye.xyz);
@@ -1037,10 +1089,10 @@ struct CloudOutput {
   var colour = CloudPigment(v.lighting,v.pressure);
   if fastLighting {
     colour.paint = vec4f(v.lighting.rgb*v.lighting.rgb,v.lighting.a);
-    colour.marks = cachedMarks(v.p,dist,v.pressure,v.centre.w);
+    colour.marks = cachedMarks(v.p,dist,v.pressure,v.centre.w,v.ball,v.facing);
   } else { colour = cloudPaint(v,ray,dist,foot); }
   colour.paint = vec4f(blendedPaint(colour.paint.rgb,v.p,foot,dist),colour.paint.a);
   let span = max(clamp(v.bank.z*.3,8.,60.),dist*.035);
   return CloudOutput(vec4f(colour.paint.rgb,alpha),vec4f(dist,span,colour.paint.a,1),colour.marks,
-                     vec2f(dist,1)*(1.-smoothstep(CLOUD_FADE_END,NEAR_LAYER_END,dist)));
+                     vec4f(vec2f(dist,1)*(1.-smoothstep(CLOUD_FADE_END,NEAR_LAYER_END,dist)),rimOutput(v.p,v.ball)));
 }

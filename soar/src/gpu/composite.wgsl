@@ -6,6 +6,12 @@
 @group(1) @binding(3) var opaque: texture_2d<f32>;
 @group(1) @binding(4) var worldDepth: texture_depth_multisampled_2d;
 @group(3) @binding(3) var cloudDist: texture_2d<f32>;
+// The metres along each puff's rim, premultiplied by coverage like the
+// depths (rimOutput in cloud.wgsl), as a point for the rim functions.
+fn rimWorld(uv: vec2f, coverage: f32) -> vec3f {
+  let r = textureSampleLevel(cloudNear,clampLinear,uv,0).ba/max(coverage,.001);
+  return vec3f(r.x+r.y,0,0);
+}
 
 struct Paint { rgb: vec3f, data: vec4f }
 fn depthAt(uv: vec2f) -> vec4f { return textureSampleLevel(cloudDist,clampLinear,uv,0); }
@@ -50,13 +56,13 @@ fn colourBoundary(uv: vec2f, paint: Paint, direction: f32, radius: f32) -> Pull 
 struct Resolved {
   @location(0) colour: vec4f,
   @location(1) data: vec4f,
-  @location(2) near: vec2f,
+  @location(2) near: vec4f,
 }
 @fragment fn resolveCloud(@builtin(position) pixel: vec4f) -> Resolved {
   let uv = pixel.xy/f.screen.xy;
   let px = vec2i(pixel.xy);
   var c = Paint(textureLoad(cloudRGB,px,0).rgb,textureLoad(rawDist,px,0));
-  var near = textureLoad(cloudNear,px,0).rg;
+  var near = textureLoad(cloudNear,px,0);
   let original = c;
   let press = textureSampleLevel(cloudDrag,clampLinear,uv,0);
   let drag = (press.r*255.-128.*c.data.a)/127.;
@@ -81,14 +87,14 @@ struct Resolved {
   }
   // Fill pinholes inside a bank with the same 3x3 box as the reference.
   {
-    var nearSum = vec2f(0);
+    var nearSum = vec4f(0);
     var outer = vec4f(0);
     var next = vec4f(0);
     for (var y=-1;y<=1;y+=2) { for (var x=-1;x<=1;x+=2) {
       let q = uv+vec2f(f32(x),f32(y))*(2./3.)/f.screen.xy;
       outer += textureSampleLevel(cloudRGB,clampLinear,q,0)*.25;
       next += textureSampleLevel(rawDist,clampLinear,q,0)*.25;
-      nearSum += textureSampleLevel(cloudNear,clampLinear,q,0).rg*.25;
+      nearSum += textureSampleLevel(cloudNear,clampLinear,q,0)*.25;
     }}
     if c.data.a>=.999 && next.a>=.999 {
       let blend = f.transition.w*max(f.cloud.z,nearby(c.data.x))*smoothstep(28.,74.,c.data.x)
@@ -111,26 +117,47 @@ struct Resolved {
   return Resolved(vec4f(c.rgb,c.data.a),c.data,near);
 }
 
-// How many times its page width a rim here takes (rimScale). Open sky has
-// no depth of its own, and a near bank's wider rim reaches out over it (and
-// over a farther bank). Look for banks on two rings of four, and count one only if
-// its rim could reach this far: the outer ring only for the nearest banks.
-const RIM_INNER = .35;
-fn rimGrowAround(uv: vec2f, centre: f32) -> f32 {
-  var grow = rimScale(centre);
-  if grow<RIM_MOST {
-    let most = f.edgeWash.y*f.layers.y*SOFT_REACH*(1.+FAR_BRUSH)*RIM_MOST/f.screen.xy;
-    for (var k=0;k<4;k++) {
-      let a = f32(k)*1.570796;
-      let inner = depthAt(uv+vec2f(cos(a+.785),sin(a+.785))*most*RIM_INNER);
-      let outer = depthAt(uv+vec2f(cos(a),sin(a))*most);
-      let i = rimScale(frontOf(inner));
-      let o = rimScale(frontOf(outer));
-      if inner.a>.5 && i>=RIM_INNER*RIM_MOST { grow = max(grow,i); }
-      if outer.a>.5 && o>=RIM_MOST { grow = max(grow,o); }
-    }
+// The nearest edge of a bank nearer than RIM_DISTANCE, flooded out from
+// the edges at half resolution (nearField.ts). The edge is where the bank
+// covers half a pixel, and the distance is in pixels.
+@group(1) @binding(8) var<storage, read> nearEdges: array<vec2f>;
+struct NearEdge { uv: vec2f, pixels: f32, found: bool, metres: f32 }
+fn nearEdge(uv: vec2f) -> NearEdge {
+  let full = nearEdges[0];
+  let size = vec2i(nearEdges[1]);
+  let here = uv*full;
+  // Check the four cells around this pixel, so the answer does not step
+  // from one cell to the next.
+  let base = vec2i(floor(here*.5-.5));
+  var best = vec2f(-1);
+  var closest = 1e30;
+  for (var k=0;k<4;k++) {
+    let cell = clamp(base+vec2i(k%2,k/2),vec2i(0),size-1);
+    let seed = nearEdges[2+cell.y*size.x+cell.x];
+    let d = here-seed;
+    if seed.x>=0. && dot(d,d)<closest { closest = dot(d,d); best = seed; }
   }
-  return grow;
+  if best.x<0. { return NearEdge(vec2f(0),1e9,false,6e4); }
+  // The edge pixel is half sky or half the bank behind. Its bank is the
+  // nearer of the pixels either side of it.
+  let across = 2.*normalize(here-best+vec2f(1e-4,0))/full;
+  let at = best/full;
+  let metres = min(frontOf(depthAt(at+across)),frontOf(depthAt(at-across)));
+  return NearEdge(at,sqrt(closest)*f.screen.y/full.y,true,metres);
+}
+// A nearer bank's rim reaches over this pixel as far as its own scale
+// allows (rimScale). Grow to that scale near its edge and back to this
+// pixel's own across the outer part of the reach. The distance changes
+// smoothly as the view moves, so the reach does too.
+fn rimGrowAround(uv: vec2f, centre: f32) -> f32 {
+  let grow = rimScale(centre);
+  let edge = nearEdge(uv);
+  if !edge.found { return grow; }
+  let bank = edge.metres;
+  if bank*1.5>centre { return grow; }
+  let scale = rimScale(bank);
+  let most = f.edgeWash.y*f.layers.y*SOFT_REACH*(1.+FAR_BRUSH)*scale;
+  return max(grow,mix(grow,scale,1.-smoothstep(.6*most,most,edge.pixels)));
 }
 fn soften(uv: vec2f, c: Paint, grow: f32) -> Paint {
   let radius = f.folds.w*f.layers.y*grow/f.screen.xy;
@@ -278,27 +305,60 @@ fn paintedEdges(uv: vec2f, c: Paint, unsmudged: vec3f, alpha: f32, wash: f32, sk
       split = max(split,smoothstep(.5,1.5,gap/max(reach,.001)));
     }
   }
-  if wash>0. && (change>0. || (sky && split>.001)) {
+  if wash>0. && centre<RIM_DISTANCE {
+    let fringe = ownNearRim(uv,result.paint,wash,centre);
+    result.paint = fringe.paint;
+    result.wash = fringe.wash;
+  } else if wash>0. && (change>0. || (sky && split>.001)) {
     let fringe = paintFringe(uv,result.paint,wash,sky,rimScale(centre),6e4);
     result.paint = fringe.paint;
     result.wash = fringe.wash;
     result.overlap = fringe.overlap;
   }
-  if wash>0. { result = nearRim(uv,result,wash,sky,centre,grow); }
+  if wash>0. { result = nearRim(uv,result,wash,sky,centre); }
   return result;
 }
 // A nearer bank's wider rim reaches out over this pixel. Lay it over the
 // stroke this pixel's own bank left, and only from that nearer bank, so a
-// farther outline is never judged at the wider reach.
+// farther outline is never judged at the wider reach. The flooded edge
+// gives the direction and distance to it exactly, so the stroke stays put
+// as the view moves.
 // Over a farther bank the stroke is laid in compose (overlap). Keep the
 // stronger of the two.
-fn nearRim(uv: vec2f, own: Fringe, wash: f32, sky: bool, centre: f32, grow: f32) -> Fringe {
-  if grow<=rimScale(centre)*1.01 { return own; }
+// The inner side of a near bank's own rim, from the same flooded edge. A
+// search this wide from each pixel would flip as the view moves.
+fn ownNearRim(uv: vec2f, c: Paint, wash: f32, centre: f32) -> Fringe {
+  let result = Fringe(c,wash,vec3f(0));
+  let edge = nearEdge(uv);
+  if !edge.found { return result; }
+  let metres = edge.metres;
+  // Only this pixel's own bank, not one beside it at another depth.
+  if abs(log2(metres/centre))>.6 { return result; }
+  let scale = SOFT_REACH*(1.+FAR_BRUSH)*rimScale(metres);
+  let reach = f.edgeWash.y*f.layers.y*scale;
+  if edge.pixels>=reach { return result; }
+  // Into the bank, away from its edge.
+  let n = normalize((uv-edge.uv)*f.screen.xy+vec2f(1e-4,0));
+  return laidStroke(uv,result,n,reach/f.screen.xy,scale,-edge.pixels/reach,false,1e6,centre,metres,3.2,6e4);
+}
+fn nearRim(uv: vec2f, own: Fringe, wash: f32, sky: bool, centre: f32) -> Fringe {
+  let edge = nearEdge(uv);
+  if !edge.found { return own; }
+  let metres = edge.metres;
+  if metres*1.5>centre { return own; }
+  let scale = SOFT_REACH*(1.+FAR_BRUSH)*rimScale(metres);
+  let radius = f.edgeWash.y*f.layers.y*scale/f.screen.xy;
+  let reach = f.edgeWash.y*f.layers.y*scale;
+  if edge.pixels>=reach { return own; }
+  let n = normalize((edge.uv-uv)*f.screen.xy+vec2f(1e-4,0));
+  let dist = edge.pixels/reach;
+  let layered = own.paint.data.a>.5;
+  // Over a farther bank, lay it only where the sky shows behind.
+  if layered && !sky { return own; }
+  var start = Fringe(own.paint,wash,vec3f(0));
+  if layered { start.wash *= smoothstep(.75,1.,own.paint.data.a); }
+  let wide = laidStroke(uv,start,n,radius,scale,dist,layered,select(1e6,centre,layered),centre,metres,3.2,6e4);
   var result = own;
-  // Only a bank whose own rim is at least half this wide, and well in front
-  // of this pixel's own, takes this pass. A farther outline judged at the
-  // wider reach would land in the wrong place.
-  let wide = paintFringe(uv,own.paint,wash,sky,grow,min(2.*RIM_DISTANCE/grow,centre/1.5));
   result.paint = wide.paint;
   if wide.overlap.z>own.overlap.z { result.overlap = wide.overlap; }
   return result;
@@ -352,6 +412,14 @@ fn paintFringe(uv: vec2f, c: Paint, wash: f32, sky: bool, grow: f32, limit: f32)
     fine += fringeCoverage(depthAt(uv+stroke*(dist+(f32(k)-2.5)*.052)),back);
   }
   dist += (3.-fine)*.052;
+  return laidStroke(uv,result,n,radius,scale,dist,layered,back,centre,nearest,span,limit);
+}
+// Lay the rim stroke for a contour `dist` strokes away along n.
+fn laidStroke(uv: vec2f, start: Fringe, n: vec2f, radius: vec2f, scale: f32, dist: f32, layered: bool,
+              back: f32, centre: f32, nearest: f32, span: f32, limit: f32) -> Fringe {
+  var result = start;
+  let c = start.paint;
+  let stroke = n*radius;
   let root = uv+stroke*(dist+.24);
   let tap = depthAt(root);
   let metres = frontOf(tap);
@@ -363,7 +431,8 @@ fn paintFringe(uv: vec2f, c: Paint, wash: f32, sky: bool, grow: f32, limit: f32)
   if layered { width = mix(min(.5,5./f.edgeWash.y),1.,width); }
   // Leave some stretches of the rim nearly crisp and pull long flicks from
   // others. The dry stretches keep a lighter touch.
-  let world = f.eye.xyz+rayAt(root*f.screen.xy)*metres;
+  // Seed the stroke from the puff, not the point where the view grazes it.
+  let world = rimWorld(root,tap.a);
   let ragged = raggedRim(world);
   // A distant rim is a soft wash where the paint was wet. A dry stretch
   // keeps a shorter stroke and its bristles.
@@ -383,7 +452,7 @@ fn paintFringe(uv: vec2f, c: Paint, wash: f32, sky: bool, grow: f32, limit: f32)
   let weight = .45*fringeCoverage(other,back)/max(other.a,.001);
   let pigment = (textureSampleLevel(cloudDrag,clampLinear,root,0).g
                 +weight*textureSampleLevel(cloudDrag,clampLinear,pool,0).g)/max(tap.a+weight*other.a,.001);
-  let ink = rimInk(root,metres,nearest,dist,pigment,wet,soft);
+  let ink = rimInk(world,metres,nearest,dist,pigment,wet,soft);
   let pressure = result.wash*smoothstep(.1,3.2,span)*tap.a;
   // Up close the rim is a loaded stroke laid over the sky. A soft rim
   // thins on both sides of the contour, so the bank fades into the sky.
@@ -582,7 +651,7 @@ fn contourWeight(metres: f32, nearest: f32) -> f32 {
   return 1.-smoothstep(4.,40.,offset);
 }
 
-fn rimInk(root: vec2f, metres: f32, nearest: f32, dist: f32, pigment: f32, wet: f32, wash: f32) -> f32 {
+fn rimInk(world: vec3f, metres: f32, nearest: f32, dist: f32, pigment: f32, wet: f32, wash: f32) -> f32 {
   let base = .66+.76*(pigment-.5);
   // Double the brush with each doubling of distance from 320 m, and halve
   // it with each halving nearer. Each size stays fixed on the cloud and the
@@ -592,7 +661,6 @@ fn rimInk(root: vec2f, metres: f32, nearest: f32, dist: f32, pigment: f32, wet: 
   let size = exp2(floor(octave));
   let detail = 1.-smoothstep(4.,40.,(metres-nearest)/(size*f.pigment.y*f.edgeBrush.x));
   if detail<=0. { return saturate(base); }
-  let world = f.eye.xyz+rayAt(root*f.screen.xy)*metres;
   let scale = f.pigment.y*f.edgeBrush.x*size;
   let foot = metres/(f.eye.w*scale);
   let soft = f.edgeWash.w*(1.-smoothstep(.51,.76,wet));
@@ -779,8 +847,9 @@ fn brushColour(uv: vec2f, colour: vec3f, base: Paint, depths: texture_2d<f32>) -
   if (wash>0. || (fastLighting && f.pigment.x>0.)) && (f.cloud.z>0. || f.transition.y>0.) {
     if fastLighting { fringe = paintedEdges(uv,c,raw.rgb,cloud.a,wash,surface.a<1.,grow); }
     else {
-      fringe = paintFringe(uv,c,wash,surface.a<1.,rimScale(own),6e4);
-      if wash>0. { fringe = nearRim(uv,fringe,wash,surface.a<1.,own,grow); }
+      if own<RIM_DISTANCE { fringe = ownNearRim(uv,c,wash,own); }
+      else { fringe = paintFringe(uv,c,wash,surface.a<1.,rimScale(own),6e4); }
+      if wash>0. { fringe = nearRim(uv,fringe,wash,surface.a<1.,own); }
     }
     if surface.a<1. && raw.data.a>.75 && wash>0. {
       fringe.overlap = brushJoin(uv,raw.data,fringe.overlap);
