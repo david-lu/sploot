@@ -1844,16 +1844,19 @@ export class Gunners {
       s.vel = [s.vel[0], s.vel[1] - SHELL_GRAVITY * dt, s.vel[2]];
       const next: Vec3 = [from[0] + s.vel[0] * step, from[1] + s.vel[1] * step, from[2] + s.vel[2] * step];
       s.fuse -= dt;
+      // (Only the part of the step short of a wall counts: nothing beyond it is met.)
+      const wall = this.wallAt(from, next), reach = wall ?? 1;
       let at: Vec3 | null = null, direct = false;
       if (fair) {
         const rel = sub(from, target.pos), rv = sub(s.vel, target.vel);
         const vv = rv[0] * rv[0] + rv[1] * rv[1] + rv[2] * rv[2];
-        const t = Math.max(0, Math.min(step, vv > 1e-9 ? -(rel[0] * rv[0] + rel[1] * rv[1] + rel[2] * rv[2]) / vv : 0));
-        if (len([rel[0] + rv[0] * t, rel[1] + rv[1] * t, rel[2] + rv[2] * t]) < (target.executing ? EXECUTE_HIT_RADIUS : MISSILE_HIT)) { at = [from[0] + s.vel[0] * t, from[1] + s.vel[1] * t, from[2] + s.vel[2] * t]; direct = true; }
+        const t = Math.max(0, Math.min(step * reach, vv > 1e-9 ? -(rel[0] * rv[0] + rel[1] * rv[1] + rel[2] * rv[2]) / vv : 0));
+        const p: Vec3 = [from[0] + s.vel[0] * t, from[1] + s.vel[1] * t, from[2] + s.vel[2] * t];
+        if (len([rel[0] + rv[0] * t, rel[1] + rv[1] * t, rel[2] + rv[2] * t]) < (target.executing ? EXECUTE_HIT_RADIUS : MISSILE_HIT) && !blocked(this.world, p, target.pos)) { at = p; direct = true; }
       }
       const friend = at ? null : this.inTheWay(s.by, from, next);
-      if (friend) at = [from[0] + (next[0] - from[0]) * friend.t, from[1] + (next[1] - from[1]) * friend.t, from[2] + (next[2] - from[2]) * friend.t];
-      if (!at && blocked(this.world, from, next)) at = from;
+      if (friend && friend.t <= reach) at = [from[0] + (next[0] - from[0]) * friend.t, from[1] + (next[1] - from[1]) * friend.t, from[2] + (next[2] - from[2]) * friend.t];
+      if (!at && wall !== null) at = from;
       if (!at && s.fuse <= 0) at = next;
       s.pos = next;
       if (!at) continue;
@@ -1902,24 +1905,22 @@ export class Gunners {
       }
       m.vel = [dir[0] * speed, dir[1] * speed, dir[2] * speed];
       const from = m.pos, next: Vec3 = [from[0] + m.vel[0] * dt, from[1] + m.vel[1] * dt, from[2] + m.vel[2] * dt];
+      // (Only the part of the step short of a wall counts: it doesn't find her, or one of theirs, beyond it.)
+      const wall = this.wallAt(from, next), reach = wall ?? 1;
       let at: Vec3 | null = null, direct = false;
       if (fair) {
-        // (How near her it passes this step, as a bolt.)
+        // (How near her it passes this step, as a bolt; and only on her if no wall stands between them.)
         const rel = sub(from, target.pos), rv = sub(m.vel, target.vel);
         const vv = rv[0] * rv[0] + rv[1] * rv[1] + rv[2] * rv[2];
-        const t = Math.max(0, Math.min(dt, vv > 1e-9 ? -(rel[0] * rv[0] + rel[1] * rv[1] + rel[2] * rv[2]) / vv : 0));
+        const t = Math.max(0, Math.min(dt * reach, vv > 1e-9 ? -(rel[0] * rv[0] + rel[1] * rv[1] + rel[2] * rv[2]) / vv : 0));
         const radius = target.executing ? EXECUTE_HIT_RADIUS : MISSILE_HIT;
-        if (len([rel[0] + rv[0] * t, rel[1] + rv[1] * t, rel[2] + rv[2] * t]) < radius) { at = [from[0] + m.vel[0] * t, from[1] + m.vel[1] * t, from[2] + m.vel[2] * t]; direct = true; }
+        const p: Vec3 = [from[0] + m.vel[0] * t, from[1] + m.vel[1] * t, from[2] + m.vel[2] * t];
+        if (len([rel[0] + rv[0] * t, rel[1] + rv[1] * t, rel[2] + rv[2] * t]) < radius && !blocked(this.world, p, target.pos)) { at = p; direct = true; }
       }
       // (One of their own in its way sets it off as a wall would.)
       const friend = at ? null : this.inTheWay(m.owner, from, next);
-      if (friend) at = [from[0] + (next[0] - from[0]) * friend.t, from[1] + (next[1] - from[1]) * friend.t, from[2] + (next[2] - from[2]) * friend.t];
-      if (!at && blocked(this.world, from, next)) {
-        // (Where it met the surface: the step halved down to a few centimetres.)
-        let lo = 0, hi = 1;
-        for (let k = 0; k < 6; k++) { const mid = (lo + hi) / 2; if (blocked(this.world, from, [from[0] + (next[0] - from[0]) * mid, from[1] + (next[1] - from[1]) * mid, from[2] + (next[2] - from[2]) * mid])) hi = mid; else lo = mid; }
-        at = [from[0] + (next[0] - from[0]) * lo, from[1] + (next[1] - from[1]) * lo, from[2] + (next[2] - from[2]) * lo];
-      }
+      if (friend && friend.t <= reach) at = [from[0] + (next[0] - from[0]) * friend.t, from[1] + (next[1] - from[1]) * friend.t, from[2] + (next[2] - from[2]) * friend.t];
+      if (!at && wall !== null) at = [from[0] + (next[0] - from[0]) * wall, from[1] + (next[1] - from[1]) * wall, from[2] + (next[2] - from[2]) * wall];
       if (!at && m.age > MISSILE_FUEL) at = next;
       m.pos = next;
       if (!at) continue;
@@ -1929,6 +1930,14 @@ export class Gunners {
       if (!direct) { const l = len(m.vel) || 1; at = [at[0] - (m.vel[0] / l) * 0.8, at[1] - (m.vel[1] / l) * 0.8, at[2] - (m.vel[2] / l) * 0.8]; }
       this.blasts.push(this.blast(at, direct, m.vel, target, fair, kind?.blast, kind?.cost, kind?.beside));
     }
+  }
+
+  /** How far along a round's step (0 to 1) it meets something solid, the step halved down to a few centimetres; null if nothing's in the way. */
+  private wallAt(from: Vec3, to: Vec3): number | null {
+    if (!blocked(this.world, from, to)) return null;
+    let lo = 0, hi = 1;
+    for (let k = 0; k < 6; k++) { const mid = (lo + hi) / 2; if (blocked(this.world, from, [from[0] + (to[0] - from[0]) * mid, from[1] + (to[1] - from[1]) * mid, from[2] + (to[2] - from[2]) * mid])) hi = mid; else lo = mid; }
+    return lo;
   }
 
   /** What a missile going off at `at` does to her: all of MISSILE_COST on her, less the further off out to BLAST_RADIUS, and a shove away from it (a wall between them shields her). */

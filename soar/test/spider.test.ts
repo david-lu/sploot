@@ -413,6 +413,19 @@ describe('the spider tank as an enemy', () => {
     tick(nowhere, 0.1);
   });
 
+  it('is shielded from a blast by a wall between them', () => {
+    // (The same blast a few metres off: it tells without the wall, and not with one in between.)
+    const blast = { pos: [0, 61.5, 4.5] as Vec3, direct: false, hurt: 0, push: [0, 0, 0] as Vec3 };
+    const open = posted();
+    open.g.blasts.push({ ...blast });
+    open.spiders.step(nowhere, DT);
+    expect(open.s.parts.hull.hp + open.s.parts.turret.hp).toBe(PART_HP.hull + PART_HP.turret - 1);
+    const walled = posted(town({ kind: 'rock', min: [-10, 60, 3.6], max: [10, 70, 3.9] }));
+    walled.g.blasts.push({ ...blast });
+    walled.spiders.step(nowhere, DT);
+    expect(walled.s.parts.hull.hp + walled.s.parts.turret.hp).toBe(PART_HP.hull + PART_HP.turret);
+  });
+
   it('waits at a fold for her to show again, where crossing it would only send it back', () => {
     // She was seen out past the roof's edge and level with it, and has gone. It goes to the edge and no further.
     const { s, tick } = posted(town(), [0, 60, 0]);

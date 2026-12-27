@@ -296,6 +296,7 @@ export class Mechs {
   /**
    * Blasts are no kinder to it than to anyone: one that goes off against a part (within the share of its reach
    * that kills a soldier) costs that part one health, whoever fired it. Its own included, if she brings one home.
+   * A wall between the blast and the part shields it, as it does her and the soldiers.
    */
   private shaken() {
     const c: Vec3 = [0, 0, 0];
@@ -307,8 +308,12 @@ export class Mechs {
         for (const part of PARTS) {
           if (!m.parts[part].hp || (part === 'head' && armoured(m))) continue;
           partCentre(m, part, c);
-          const d = Math.hypot(c[0] - b.pos[0], c[1] - b.pos[1], c[2] - b.pos[2]) - Math.max(...BOXES[part].half);
-          if (d < reach && d < gap) { gap = d; best = part; }
+          const r = Math.max(...BOXES[part].half), l = Math.hypot(c[0] - b.pos[0], c[1] - b.pos[1], c[2] - b.pos[2]), d = l - r;
+          if (d >= reach || d >= gap) continue;
+          // (Seen from the blast: the near side of the part, which isn't buried in a wall it stands against.)
+          const k = l > r ? r / l : 1;
+          if (blocked(this.crew.world, b.pos, [c[0] + (b.pos[0] - c[0]) * k, c[1] + (b.pos[1] - c[1]) * k, c[2] + (b.pos[2] - c[2]) * k])) continue;
+          gap = d; best = part;
         }
         if (best) this.damage(m, best, b.pos);
       }

@@ -546,7 +546,7 @@ export class Spiders {
   /** The one whose way is being felt for, to tell the others it shares a building with from itself (see `ahead`). */
   private mover: Spider | null = null;
 
-  /** Blasts are no kinder to it than to anyone: one that goes off against a part costs that part one health, whoever fired it. */
+  /** Blasts are no kinder to it than to anyone: one that goes off against a part costs that part one health, whoever fired it. A wall between them shields it. */
   private shaken() {
     for (const b of this.crew.blasts) {
       const reach = (b.size ?? 1) * BLAST_RADIUS * BLAST_LETHAL;
@@ -555,8 +555,12 @@ export class Spiders {
         let best: PartName | null = null, gap = Infinity;
         for (const part of PARTS) {
           if (!s.parts[part].hp) continue;
-          const d = len(sub(partCentre(s, part), b.pos)) - Math.max(...BOXES[part].half);
-          if (d < reach && d < gap) { gap = d; best = part; }
+          const c = partCentre(s, part), r = Math.max(...BOXES[part].half), l = len(sub(c, b.pos)), d = l - r;
+          if (d >= reach || d >= gap) continue;
+          // (Seen from the blast: the near side of the part, not its middle, which can be up against the wall it clings to.)
+          const k = l > r ? r / l : 1;
+          if (blocked(this.crew.world, b.pos, [c[0] + (b.pos[0] - c[0]) * k, c[1] + (b.pos[1] - c[1]) * k, c[2] + (b.pos[2] - c[2]) * k])) continue;
+          gap = d; best = part;
         }
         if (best) this.damage(s, best, b.pos);
       }

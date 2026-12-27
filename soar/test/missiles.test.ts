@@ -166,4 +166,19 @@ describe('the missile soldiers', () => {
     if (blast!.direct) expect(blast!.hurt).toBe(MISSILE_COST);
     else { expect(blast!.hurt > 0).toBe(d < BLAST_RADIUS); expect(blast!.hurt).toBeLessThan(MISSILE_COST); }
   });
+
+  it('a wall between shields her, even when it goes off on the wall right in front of her', () => {
+    // (A thin wall well away from the building, her just behind it, and a missile flying straight into it.)
+    const wall: Block = { kind: 'rock', min: [500, 0, -20], max: [500.3, 40, 20] };
+    const g = new Gunners({ ...town, blocks: [roof, wall] });
+    const t: Target = { pos: [501.2, 10, 0], vel: [0, 0, 0], mode: 'flying' };
+    const owner = { missile: null, cool: 0 };
+    g.missiles.push({ pos: [494, 10, 0], vel: [15, 0, 0], turn: [0, 0, 0], age: MISSILE_TRACK_TIME + 0.1, owner });
+    let blast = null;
+    for (let k = 0; k < Math.round(2 / DT) && !blast; k++) { g.step(t, DT); blast = g.blasts[0] ?? null; }
+    expect(blast).not.toBeNull();
+    expect(blast!.pos[0]).toBeLessThan(wall.min[0]);
+    expect(blast!.direct).toBe(false);
+    expect(blast!.hurt).toBe(0);
+  });
 });
