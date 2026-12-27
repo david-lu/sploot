@@ -6,6 +6,7 @@ import { Effects } from '../src/effects';
 import { GUNNER_HEIGHT, HERO_HEIGHT } from '../src/figureSize';
 import { REACH } from '../src/flight';
 import { GunnerBodies } from '../src/gunnerBody';
+import { walkOf } from '../src/gunnerMotion';
 import { takeOff } from '../src/jetpack';
 import { BACK_OFF, DOWN, Gunners, MISSILE_RELOAD, MUZZLE, RELOAD, RUN, WALK, comeRound } from '../src/npcs';
 import { GunnersView } from '../src/npcsView';
@@ -309,7 +310,8 @@ describe('the rooftop soldiers', () => {
         longest = Math.max(longest, planted);
         last = foot;
       }
-      expect(longest * DT).toBeGreaterThan(speed === RUN ? 0.05 : 0.12);
+      // (Down for a share of the stride: a short-striding soldier's boots come up and down that much quicker.)
+      expect(longest * DT).toBeGreaterThan((speed === RUN ? 0.05 : 0.12) * Math.min(1, walkOf(g.roofStart).stride));
       expect(highest).toBeGreaterThan(speed === RUN ? 0.45 : 0.23);
     }
   });
