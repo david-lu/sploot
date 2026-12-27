@@ -35,7 +35,7 @@
  * lets go and falls. It hears the crews' radio and puts its own sightings on it, and its shells fly with the
  * grenadiers' (npcs.ts), so they hit, sound and draw the same way.
  */
-import { BLAST_LETHAL, BLAST_RADIUS, GUNNER_RANGE, SHELL_BLAST, SHELL_GRAVITY, blocked, detectionTime, type Gunners, type Target } from './npcs';
+import { BLAST_LETHAL, BLAST_RADIUS, GUNNER_RANGE, SHELL_BLAST, SHELL_GRAVITY, blocked, noticeRate, type Gunners, type Target } from './npcs';
 import { SPACING, SurfaceNav, type Climber } from './spiderNav';
 import type { Block, Vec3, World } from './world';
 
@@ -571,9 +571,11 @@ export class Spiders {
 
   private observe(s: Spider, target: Target, fair: boolean, dt: number) {
     const eye = this.eye(s), d = len(sub(target.pos, eye));
-    s.sees = fair && d < GUNNER_RANGE && !blocked(this.crew.world, eye, target.pos);
+    // (It looks the way its turret faces, across its own up. Once it knows her it keeps track of her all the way round.)
+    const rate = s.hostile ? Infinity : noticeRate(eye, gunOf(s).ahead, s.up, target, d);
+    s.sees = fair && d < GUNNER_RANGE && rate > 0 && !blocked(this.crew.world, eye, target.pos);
     if (s.sees) {
-      s.detection = Math.min(1, s.detection + dt / detectionTime(d));
+      s.detection = Math.min(1, s.detection + rate * dt);
       if (s.detection >= 1) s.hostile = true;
       s.at = [...target.pos];
       if (s.hostile) { s.lastSeen = { pos: [...target.pos], age: 0 }; s.searched.length = 0; this.crew.call(eye, s.block, target); }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AIM_TIME, BOLT_SPEED, BURST, DETECTION_TIME, DOWN, FORGET_TIME, GIRTH, GUNNER_HP, GUNNER_RANGE, Gunners, LUNGE_RANGE, MELEE_RANGE, MUZZLE, RUN, SEARCH_TIME, STEP_OFF, TURN_CALM, TURN_SPEED, TURN_TIME, WALK, blocked, detectionTime, meantYaw, striding, turningYaw, type Target } from '../src/npcs';
+import { AIM_TIME, BOLT_SPEED, BURST, CROUCHED, DETECTION_TIME, DOWN, FORGET_TIME, GIRTH, GUNNER_HP, GUNNER_RANGE, Gunners, LUNGE_RANGE, MELEE_RANGE, MUZZLE, RUN, SEARCH_TIME, SIGHT, STEP_OFF, TURN_CALM, TURN_SPEED, TURN_TIME, WALK, blocked, detectionTime, meantYaw, noticeRate, striding, turningYaw, type Gunner, type Target } from '../src/npcs';
 import type { Block, Vec3, World } from '../src/world';
 import { AERIAL_ATTACKS, ATTACKS, Flyer, HEAL_AFTER, HEAL_TIME, HIT_COST, REACH } from '../src/flight';
 
@@ -21,6 +21,8 @@ const steps = (g: Gunners, t: Target, seconds: number, move = true) => {
 };
 const still = (pos: Vec3, mode = 'flying'): Target => ({ pos, vel: [0, 0, 0], mode });
 const ahead = (metres: number) => still([0, 60 + MUZZLE, metres]);
+/** Turn soldiers to look at a place: they only notice her in front of them. */
+const face = (at: Vec3, ...ns: Gunner[]) => { for (const n of ns) { n.yaw = n.face = Math.atan2(at[0] - n.pos[0], at[2] - n.pos[2]); n.turn = 0; } };
 
 describe('the gunners', () => {
   it('restores the same crew and patrol on reset, including downed and pinned soldiers', () => {
@@ -156,6 +158,7 @@ describe('the gunners', () => {
 
   it('search along the last visible edge without piling up, then stay close when they return to patrol', () => {
     const g = new Gunners(broadRoof), below = still([65, 10, 0], 'air'), far = still([GUNNER_RANGE + 80, 100, 0], 'air');
+    face([65, 80, 0], ...g.gunners);
     steps(g, still([65, 80, 0], 'air'), 3);
     for (const n of g.gunners) expect(n.hostile).toBe(true);
     let closest = Infinity, widest = 0;
@@ -175,6 +178,7 @@ describe('the gunners', () => {
   it('runs to the edge where she disappeared and finds her again below it', () => {
     const g = new Gunners(town), n = g.gunners[0];
     n.look = 0;
+    face([60, 80, 0], n);
     steps(g, still([60, 80, 0]), 2.5);
     expect(n.hostile).toBe(true);
     // (Low, beside the building: under the roof's edge from its middle.)
@@ -196,10 +200,13 @@ describe('the gunners', () => {
 
   it('patrols normally if she has been hidden the whole time', () => {
     const g = new Gunners(town), other = new Gunners(town);
+    // (Both looking the same way: toward her, for the first, so only the roof's edge is between them.)
+    face([60, 5, 0], g.gunners[0], other.gunners[0]);
     steps(g, still([60, 5, 0]), SEARCH_TIME);
     steps(other, still([-60, 5, 0]), SEARCH_TIME);
     expect(g.gunners[0]).toMatchObject({ lastSeen: null, detection: 0, hostile: false });
-    expect(g.gunners[0]).toEqual(other.gunners[0]);
+    // (All but when it next glances: that waits while she's out of view.)
+    expect({ ...g.gunners[0], look: 0 }).toEqual({ ...other.gunners[0], look: 0 });
   });
 
   it('follows the horizontal bearing of a high flyby from its actual position', () => {
@@ -207,6 +214,7 @@ describe('the gunners', () => {
     n.pos = [-4, 60, -6];
     n.look = 0;
     const t = still([116, 200, 34]);
+    face(t.pos, n);
     steps(g, t, 4.3);
     expect(n.hostile).toBe(true);
     // She was three times as far east as north. Clamping each coordinate
@@ -224,6 +232,7 @@ describe('the gunners', () => {
   it('closes the distance between attacks while she is still overhead', () => {
     const g = new Gunners(town), n = g.gunners[0], t = still([6, 150, -8]);
     n.look = 0;
+    face(t.pos, n);
     steps(g, t, 6);
     expect(n).toMatchObject({ sees: true, hostile: true });
     expect(n.pos[0]).toBeGreaterThan(1);
@@ -259,6 +268,7 @@ describe('the gunners', () => {
     lookout.pos = [0, 60, 28];
     lookout.detection = 1;
     const t = still([100, 150, 0], 'air');
+    face(t.pos, lookout);
     t.vel[2] = 20;
     g.step(t, DT);
     expect(lookout).toMatchObject({ sees: true, hostile: true });
@@ -292,6 +302,7 @@ describe('the gunners', () => {
     const g = new Gunners(town), n = g.gunners[0];
     const t = still([60, 80, 0]);
     n.look = 0;
+    face(t.pos, n);
     steps(g, t, 2.5);
     t.vel[2] = 16;
     n.look = 0;
@@ -339,6 +350,45 @@ describe('the gunners', () => {
     expect(n).toMatchObject({ sees: true, hostile: true, detection: 1 });
   });
 
+  it('only builds suspicion with her in front of it: slower to the side, never behind, slower crouched', () => {
+    const eye: Vec3 = [0, 0, 0], ahead: Vec3 = [0, 0, 1], up: Vec3 = [0, 1, 0];
+    const at = (deg: number, d = 50, t: Partial<Target> = {}): Target => {
+      const a = deg * Math.PI / 180;
+      return { ...still([d * Math.sin(a), 0, d * Math.cos(a)]), ...t };
+    };
+    const full = 1 / detectionTime(50);
+    expect(noticeRate(eye, ahead, up, at(0))).toBeCloseTo(full);
+    expect(noticeRate(eye, ahead, up, at(SIGHT[0] * 180 / Math.PI - 1))).toBeCloseTo(full);
+    // Halfway out to the edge of its eye, half as fast; none at the edge or behind it.
+    const half = (SIGHT[0] + SIGHT[1]) / 2 * 180 / Math.PI;
+    expect(noticeRate(eye, ahead, up, at(half))).toBeCloseTo(full / 2);
+    expect(noticeRate(eye, ahead, up, at(-half))).toBeCloseTo(full / 2);
+    for (const deg of [SIGHT[1] * 180 / Math.PI, 120, 180, -100]) {
+      expect(noticeRate(eye, ahead, up, at(deg))).toBe(0);
+      // (Not even up close, where in front it would know her at once.)
+      expect(noticeRate(eye, ahead, up, at(deg, 2))).toBe(0);
+    }
+    expect(noticeRate(eye, ahead, up, at(0, 2))).toBe(Infinity);
+    // Height doesn't hide her: it looks up. Crouched on the ground she's slower to notice; in the air there's no crouch.
+    expect(noticeRate(eye, ahead, up, still([0, 40, 30]))).toBeCloseTo(1 / detectionTime(50));
+    expect(noticeRate(eye, ahead, up, at(0, 50, { mode: 'ground', crouch: 1 }))).toBeCloseTo(full * CROUCHED);
+    expect(noticeRate(eye, ahead, up, at(0, 50, { mode: 'flying', crouch: 1 }))).toBeCloseTo(full);
+  });
+
+  it('never notices her behind it, however near or long she stays, until it turns', () => {
+    const g = new Gunners(town), n = g.gunners[0];
+    n.yaw = n.face = 0; n.turn = 0; n.wait = 99; n.look = 0;
+    for (const d of [100, 30, 3]) {
+      steps(g, still([0, 60 + MUZZLE, -d], 'ground'), 3);
+      expect(n).toMatchObject({ sees: false, hostile: false, detection: 0, lastSeen: null });
+    }
+    expect(g.fired).toBe(0);
+    // Facing her, it knows her at once at that range.
+    n.yaw = n.face = Math.PI;
+    g.step(still([0, 60 + MUZZLE, -3], 'ground'), DT);
+    expect(n).toMatchObject({ sees: true, hostile: true });
+  });
+
   it('changes the detection rate as she approaches or leaves without losing progress', () => {
     const g = new Gunners(town), n = g.gunners[0];
     n.look = 0;
@@ -357,13 +407,16 @@ describe('the gunners', () => {
     const g = new Gunners(broadRoof), [first, second] = g.gunners;
     const t = ahead(100);
     first.look = 0;
-    first.yaw = Math.PI;
-    second.reel = DETECTION_TIME / 2;
+    // (Turned away from her as far as it can be and still see her clearly.)
+    first.yaw = first.face = SIGHT[0] - 1e-6; first.turn = 0;
+    face(t.pos, second);
+    second.reel = DETECTION_TIME / 2; second.wait = 10;
     steps(g, t, DETECTION_TIME / 2);
     expect(first.detection).toBeCloseTo(0.5);
     expect(first).toMatchObject({ sees: true, hostile: false, aim: 0, speed: 0 });
-    expect(first.yaw).toBeGreaterThan(0);
-    expect(first.yaw).toBeLessThan(Math.PI);
+    // (Turning her way to look, without overshooting.)
+    expect(first.yaw).toBeGreaterThan(-1e-6);
+    expect(first.yaw).toBeLessThan(SIGHT[0] / 2);
     expect(second.detection).toBe(0);
     steps(g, t, DETECTION_TIME / 2 - DT);
     expect(first.hostile).toBe(false);
@@ -402,6 +455,7 @@ describe('the gunners', () => {
   it('stays hostile across a short break in sight but needs to detect her again after losing her', () => {
     const g = new Gunners(town), n = g.gunners[0];
     const open = ahead(100), far = still([GUNNER_RANGE + 10, 100, 0]);
+    face(open.pos, n);
     steps(g, open, DETECTION_TIME + 0.5);
     expect(n.hostile).toBe(true);
     steps(g, far, FORGET_TIME / 2);
@@ -416,6 +470,7 @@ describe('the gunners', () => {
     expect(n).toMatchObject({ hostile: false, detection: 0 });
     expect(n.goal?.[0]).toBeCloseTo(-13.8);
     expect(n.goal?.[1]).toBeCloseTo(z * (1 - 13.8 / 80));
+    face(open.pos, n);
     steps(g, open, 0.5);
     expect(n.detection).toBeGreaterThan(0);
     expect(n).toMatchObject({ hostile: false, aim: 0 });
@@ -424,6 +479,7 @@ describe('the gunners', () => {
   it('clears detection when she crashes or leaves the active grid', () => {
     const g = new Gunners(town), n = g.gunners[0], open = still([80, 100, 0]);
     for (const gone of [still(open.pos, 'crashed'), still([5000, 100, 0])]) {
+      face(open.pos, n);
       steps(g, open, DETECTION_TIME + 0.5);
       expect(n.hostile).toBe(true);
       g.step(gone, DT);
@@ -445,6 +501,7 @@ describe('the gunners', () => {
     const g = new Gunners(town), n = g.gunners[0];
     n.pos = [13.8, 60, 0]; n.cool = 0;
     const t = still([213.8, 60 + MUZZLE, 0]);
+    face(t.pos, n);
     steps(g, t, detectionTime(200) + AIM_TIME * 0.8, false);
     expect(g.fired).toBe(0);
     expect(n.aim).toBeGreaterThan(0.5);
@@ -460,6 +517,7 @@ describe('the gunners', () => {
     const g = new Gunners(town);
     // (Flying past and round, never far: long enough for a few bursts.)
     const t: Target = { pos: [120, 110, -160], vel: [0, 0, 45], mode: 'flying' };
+    face(t.pos, g.gunners[0]);
     let hit: Vec3 | null = null;
     for (let k = 0; k < 120 * 40 && !hit; k++) {
       hit = g.step(t, DT);
@@ -524,11 +582,13 @@ describe('the gunners', () => {
   it('shoot at her on her feet too, but not while she is down', () => {
     const onFoot = new Gunners(town);
     onFoot.gunners[0].pos[0] = 13.8; // A clear view of the ground from the edge.
+    face([120, 1, 0], onFoot.gunners[0]);
     const hit = steps(onFoot, still([120, 1, 0], 'ground'), DETECTION_TIME + 6, false);
     expect(onFoot.fired).toBeGreaterThan(0);
     expect(hit).not.toBeNull();
     const down = new Gunners(town);
     down.gunners[0].pos[0] = 13.8;
+    face([120, 1, 0], down.gunners[0]);
     steps(down, still([120, 1, 0], 'crashed'), DETECTION_TIME + 6, false);
     expect(down.fired).toBe(0);
   });
@@ -1127,6 +1187,7 @@ describe('her melee', () => {
   it('a blow staggers it out of its aim', () => {
     const g = new Gunners(town), n = g.gunners[0];
     n.pos = [13.8, 60, 0];
+    face([200, 90, 0], n);
     steps(g, still([200, 90, 0]), detectionTime(Math.hypot(200 - n.pos[0], 30 - MUZZLE)) + 0.6, false);
     expect(n.aim).toBeGreaterThan(0.3);
     g.hit([n.pos[0], n.pos[1] + 1, n.pos[2] - 1], [0, 0, 1], REACH);

@@ -1,7 +1,7 @@
 import { Box3, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
 import { Flyer, REACH, SNEAK_SPEED, STAMINA } from '../src/flight';
-import { GUNNER_HP, Gunners } from '../src/npcs';
+import { GUNNER_HP, Gunners, SIGHT } from '../src/npcs';
 import { useCharacter } from './character';
 import { DT, empty, keys, len, run } from './helpers';
 
@@ -120,7 +120,8 @@ describe('sneak attacks', () => {
     expect(f.canChain).toBe(false);
   });
 
-  it.each([Math.PI / 2, Math.PI])('still recognises her from the side or front (guard yaw %s)', yaw => {
+  // (She's behind it, at -z: turned to face her, or as far from that as it still sees her clearly.)
+  it.each([Math.PI - SIGHT[0], Math.PI])('still recognises her from the side or front (guard yaw %s)', yaw => {
     const { f, g, step } = approach();
     g.yaw = g.face = yaw;
     step();
@@ -128,6 +129,14 @@ describe('sneak attacks', () => {
     expect(f.sneakTarget(keys())).toBeNull();
     step(keys({ melee: true }));
     expect(f.attack?.sneak).toBe(false);
+  });
+
+  it('is not noticed behind a guard even standing, right at its back', () => {
+    const { f, g, step } = approach();
+    f.toggleCrouch();
+    for (let i = 0; i < 60; i++) step();
+    expect(f.crouch).toBe(0);
+    expect(g).toMatchObject({ hostile: false, detection: 0, sees: false });
   });
 
   it('cannot hide behind a guard that already recognises her', () => {

@@ -9,10 +9,12 @@ const low: Block = { kind: 'rock', min: [37, 0, -20], max: [70, 52, 20] };
 const wall: Block = { kind: 'rock', min: [50, 52, -6], max: [51, 56, 6] };
 const town: World = { ...empty, blocks: [high, low, wall], spawn: { pos: [5000, 0, 5000], yaw: 0 } };
 const onHigh = (g: Gunner) => g.pos[1] === 60, onLow = (g: Gunner) => g.pos[1] === 52;
+/** The crew, each turned to where she first shows herself: they only notice her in front of them. */
+const crew = () => { const g = new Gunners(town); for (const n of g.gunners) n.yaw = n.face = Math.atan2(28 - n.pos[0], -n.pos[2]); return g; };
 
 /** She's seen on their roof, runs off its edge onto the lower one, and later ducks behind the wall. */
 function chase(seconds: number, hideAt = 22, goneAt = Infinity) {
-  const g = new Gunners(town);
+  const g = crew();
   const t: Target = { pos: [28, 60.9, 0], vel: [0, 0, 0], mode: 'ground' };
   const leapt = new Set<Gunner>();
   for (let k = 0; k < Math.round(seconds / DT); k++) {
@@ -47,7 +49,7 @@ describe('hunting on foot', () => {
   });
 
   it('lands with both feet before it fires and takes longer over a deeper drop', () => {
-    const g = new Gunners(town);
+    const g = crew();
     const t: Target = { pos: [28, 60.9, 0], vel: [0, 0, 0], mode: 'ground' };
     let aired = 0, landed = 0;
     for (let k = 0; k < 20 * 120; k++) {
@@ -96,7 +98,7 @@ describe('hunting on foot', () => {
   it('combs the roof she vanished from for half a minute, then keeps guard below with no way home', () => {
     // She hides at 22 s and is gone altogether a second later.
     const places = new Map<Gunner, Set<string>>();
-    const g = new Gunners(town);
+    const g = crew();
     const t: Target = { pos: [28, 60.9, 0], vel: [0, 0, 0], mode: 'ground' };
     const leapt = new Set<Gunner>();
     let searched = 0;

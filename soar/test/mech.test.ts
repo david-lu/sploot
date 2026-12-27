@@ -178,6 +178,16 @@ describe('its weapons', () => {
     expect(m.sees && m.hostile).toBe(true);
   });
 
+  it('only makes her out in front of where its hull is turned', () => {
+    const { m, tick } = alone();
+    // (Kept 20 m off its back, or its front, however it turns on its rounds.)
+    const off = (d: number): Target => ({ pos: [m.pos[0] + Math.sin(m.aim) * d, 70, m.pos[2] + Math.cos(m.aim) * d], vel: [0, 0, 0], mode: 'flying' });
+    for (let k = 0; k < 5 * 120; k++) tick(off(-20));
+    expect(m).toMatchObject({ sees: false, hostile: false, detection: 0 });
+    for (let k = 0; k < 3 * 120 && !m.hostile; k++) tick(off(20));
+    expect(m.hostile).toBe(true);
+  });
+
   it('takes time to make her out, and tells the other crews when it has', () => {
     const other: Block = { kind: 'rock', min: [110, 0, -30], max: [170, 60, 30] };
     const screen: Block = { kind: 'rock', min: [100, 0, -40], max: [102, 90, 40] };

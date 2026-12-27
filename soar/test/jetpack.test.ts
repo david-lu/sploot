@@ -1,7 +1,7 @@
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { Flyer, REACH } from '../src/flight';
 import { JET_ACCEL, JET_SPEED } from '../src/jetpack';
-import { GUNNER_HP, Gunners, HOVER, JET_HOP, LAND_OFF, PILOT_SEARCH, REEL, SORTIE, type Target } from '../src/npcs';
+import { GUNNER_HP, Gunners, HOVER, JET_HOP, LAND_OFF, PILOT_SEARCH, REEL, SORTIE, turningYaw, type Target } from '../src/npcs';
 import { CitySolid } from '../src/solid';
 import type { Block, Vec3, World } from '../src/world';
 import { DT, empty, flying, keys, len } from './helpers';
@@ -219,13 +219,15 @@ describe('base jetpack soldiers', () => {
     for (let i = 0; i < 120 * 30 && pilot.jet?.phase !== phase; i++) run(DT);
     expect(pilot.jet?.phase).toBe(phase);
     target.mode = 'ground';
-    target.pos = [0, 61, 15];
+    // (On its roof ahead of it, the way it faces as it comes home: it doesn't notice her behind it.)
+    const yaw = turningYaw(pilot), on = (v: number) => Math.max(-30, Math.min(30, v));
+    target.pos = [on(pilot.pos[0] + 15 * Math.sin(yaw)), 61, on(pilot.pos[2] + 15 * Math.cos(yaw))];
     run(3);
     expect(pilot).toMatchObject({ hostile: true, sees: true, jet: { phase: expect.stringMatching(/chase|settle/) } });
     // And down beside her there, not back at its post.
     for (let i = 0; i < 120 * 12 && pilot.jet; i++) run(DT);
     expect(pilot.jet).toBeNull();
-    expect(Math.hypot(pilot.pos[0], pilot.pos[2] - 15)).toBeLessThan(LAND_OFF + 2);
+    expect(Math.hypot(pilot.pos[0] - target.pos[0], pilot.pos[2] - target.pos[2])).toBeLessThan(LAND_OFF + 2);
     expect(pilot.sees && pilot.hostile).toBe(true);
   });
 

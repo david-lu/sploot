@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { GAP, HUB, KEEP, RAMP, RISE, ROOF, ROOM, SLAB, SPAWNS, SPIRE, START, galleryCast, galleryWorld, hub, mechSpots, slabMesh, slabs, spiderSpots, stations } from '../src/gallery';
 import { MECH_APART, Mechs } from '../src/mech';
 import { SPIDER_APART, Spiders } from '../src/spider';
-import { Gunners, type Kind, type Target } from '../src/npcs';
+import { Gunners, type Gunner, type Kind, type Target } from '../src/npcs';
 import { WALKABLE_Y, type World } from '../src/world';
 
 const DT = 1 / 120;
@@ -14,6 +14,8 @@ describe('the rogues’ gallery', () => {
   const towered: World = { ...world, bottom: undefined, blocks: [...world.blocks, SPIRE, KEEP] };
   /** Her, standing this far out from the middle of the middle platform toward a station. */
   const stood = (s: (typeof at)[number], out: number): Target => ({ pos: [s.out[0] * out, middle.max[1] + 1, s.out[1] * out], vel: [0, 0, 0], mode: 'ground' });
+  /** Turn soldiers her way: they only notice her in front of them. */
+  const face = (t: Target, ns: readonly Gunner[]) => { for (const n of ns) { n.yaw = n.face = Math.atan2(t.pos[0] - n.pos[0], t.pos[2] - n.pos[2]); n.turn = 0; n.wait = 10; } };
 
   it('puts a different kind of enemy on each side of her: the mech, the marksmen, the soldiers and the jetpack pair', () => {
     expect(at.map(s => s.side).sort()).toEqual(['Ahead', 'Behind', 'Left', 'Right']);
@@ -163,6 +165,7 @@ describe('the rogues’ gallery', () => {
     expect(m.mechs.some(x => x.hostile)).toBe(false);
     // At the marksmen's edge they take her on, and charge.
     const snipers = at.find(s => s.kinds[0] === 'marksman')!, there = stood(snipers, HUB / 2 - 1), team = g.rooftops.get(snipers.roof)!;
+    face(there, team);
     for (let k = 0; k < 6 * 120; k++) g.step(there, DT);
     expect(team.some(x => x.hostile && x.aim > 0.3)).toBe(true);
     // At the mech's edge, the mech does.
@@ -217,6 +220,7 @@ describe('the rogues’ gallery', () => {
     expect(g.post({ kind: 'rock', min: [500, 0, 500], max: [530, 100, 530] }, 'rifle')).toBeNull();
     // It takes its part with the rest: she shows herself at their edge, and it comes for her.
     const there = stood(soldiers, HUB / 2 - 1);
+    face(there, [one]);
     for (let k = 0; k < 6 * 120; k++) g.step(there, DT);
     expect(one.hostile).toBe(true);
     // Filled: every one on the deck, clear of every other as they were stood, and then no more.

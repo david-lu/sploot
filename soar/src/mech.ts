@@ -17,7 +17,7 @@
  * with the soldiers' (npcs.ts), so they hit, sound and draw the same way.
  */
 import { NavGrid, blockProbe, solidProbe, type NavAgent, type Route, type Search } from './nav';
-import { BLAST_LETHAL, BLAST_RADIUS, GUNNER_RANGE, blocked, detectionTime, type Gunners, type Missile, type Target, type Warhead } from './npcs';
+import { BLAST_LETHAL, BLAST_RADIUS, GUNNER_RANGE, blocked, noticeRate, UP, type Gunners, type Missile, type Target, type Warhead } from './npcs';
 import type { Block, Vec3 } from './world';
 
 /**
@@ -334,9 +334,11 @@ export class Mechs {
 
   private observe(m: Mech, target: Target, fair: boolean, dt: number) {
     const eye = this.eye(m), d = Math.hypot(target.pos[0] - eye[0], target.pos[1] - eye[1], target.pos[2] - eye[2]);
-    m.sees = fair && d < GUNNER_RANGE && !blocked(this.crew.world, eye, target.pos);
+    // (It looks the way its hull is turned. Once it knows her it keeps track of her all the way round.)
+    const rate = m.hostile ? Infinity : noticeRate(eye, [Math.sin(m.aim), 0, Math.cos(m.aim)], UP, target, d);
+    m.sees = fair && d < GUNNER_RANGE && rate > 0 && !blocked(this.crew.world, eye, target.pos);
     if (m.sees) {
-      m.detection = Math.min(1, m.detection + dt / detectionTime(d));
+      m.detection = Math.min(1, m.detection + rate * dt);
       if (m.detection >= 1) m.hostile = true;
       m.at = [...target.pos];
       if (m.hostile) { m.lastSeen = { pos: [...target.pos], age: 0 }; this.crew.call(eye, m.block, target); }

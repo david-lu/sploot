@@ -3,7 +3,8 @@
  * lift off with a jetpack and keep attacking from above after she lands.
  * It returns to its post when it loses her or she crashes.
  *
- * They recognise her more quickly up close. Each investigates a glimpse,
+ * They only notice her in front of them, and recognise her more quickly up close and slower while she's crouched
+ * (noticeRate). Each investigates a glimpse,
  * and shares a confirmed sighting with its crew. They search their roof
  * along her last visible bearing and course. With her in sight a gunner fires a burst of
  * bolts, each roughly at where she'll be if she holds her course. A bolt takes a
@@ -53,11 +54,45 @@ export const DETECTION_TIME = 3, FORGET_TIME = 2;
 /** Metres for immediate recognition, and seconds to search after losing sight. */
 export const INSTANT_RANGE = 4, SEARCH_TIME = 30;
 
-/** Seconds of clear sight from a cold start. Re-evaluate the rate as she moves. */
+/** Seconds of clear sight from a cold start, standing in plain view. Re-evaluate the rate as she moves. */
 export function detectionTime(distance: number): number {
   if (distance <= INSTANT_RANGE) return 0;
   return DETECTION_TIME * Math.sqrt((distance - INSTANT_RANGE) / (100 - INSTANT_RANGE));
 }
+
+/**
+ * Where an enemy can notice her: anywhere within SIGHT[0] (rad) either side of the way it faces, and more slowly
+ * out toward SIGHT[1], the edge of its eye. Beyond that she's behind it, and its suspicion doesn't build at all,
+ * however close she is or however she stands.
+ */
+export const SIGHT = [Math.PI / 3, Math.PI / 2] as const;
+/** Crouched on the ground she's noticed at this share of the rate she is standing. */
+export const CROUCHED = 0.5;
+
+/**
+ * How much of a full meter of suspicion an enemy builds a second with her in sight (Infinity: at once; 0: never).
+ * The rate falls with her distance (see detectionTime), with how far she is to the side of where it faces (nothing
+ * behind it: see SIGHT), and while she crouches (CROUCHED). Bearing is taken across `up` (it can look up or down
+ * without turning). `ahead` is the way it faces, square to `up`.
+ */
+export function noticeRate(eye: Vec3, ahead: Vec3, up: Vec3, target: Target, distance = Math.hypot(target.pos[0] - eye[0], target.pos[1] - eye[1], target.pos[2] - eye[2])): number {
+  const to: Vec3 = [target.pos[0] - eye[0], target.pos[1] - eye[1], target.pos[2] - eye[2]];
+  const lift = to[0] * up[0] + to[1] * up[1] + to[2] * up[2];
+  const flat: Vec3 = [to[0] - up[0] * lift, to[1] - up[1] * lift, to[2] - up[2] * lift], across = Math.hypot(...flat);
+  // (Straight over or under it, she's in view.)
+  const cos = across < 1e-3 ? 1 : (flat[0] * ahead[0] + flat[1] * ahead[1] + flat[2] * ahead[2]) / across;
+  const off = Math.acos(Math.max(-1, Math.min(1, cos)));
+  if (off >= SIGHT[1]) return 0;
+  const view = off <= SIGHT[0] ? 1 : 1 - (off - SIGHT[0]) / (SIGHT[1] - SIGHT[0]);
+  const crouch = target.mode === 'ground' ? target.crouch ?? 0 : 0;
+  const stance = 1 - (1 - CROUCHED) * crouch;
+  const time = detectionTime(distance);
+  return time === 0 ? Infinity : view * stance / time;
+}
+
+/** The way a soldier faces, flat, for noticeRate. */
+export const gunnerAhead = (g: Gunner): Vec3 => { const yaw = turningYaw(g); return [Math.sin(yaw), 0, Math.cos(yaw)]; };
+export const UP: Vec3 = [0, 1, 0];
 
 /** How long (s) a burst takes to charge, with her in sight the whole time. */
 export const AIM_TIME = 0.9;
@@ -368,7 +403,7 @@ function turnTarget(g: Gunner) {
   return to - Math.atan2(Math.sin(by), Math.cos(by)) * (1 - u * u * (3 - 2 * u));
 }
 
-/** A quiet approach within 60° of a roof guard's back escapes its first look.
+/** Within 60° of a roof guard's back she can take it unawares (she's out of its sight there anyway: see SIGHT).
  * A guard that has already recognised her keeps tracking her. */
 function inBlindSpot(g: Gunner, from: Vec3) {
   if (g.jet || g.hostile) return false;
@@ -404,7 +439,7 @@ export interface Warhead { launch: number; slowest: number; fastest: number; rad
  */
 export interface Blast { pos: Vec3; direct: boolean; hurt: number; push: Vec3; size?: number }
 /** A crash clears contact. During the protected part of a landing, pilots can still track her. */
-export interface Target { pos: Vec3; vel: Vec3; mode: string; landing?: boolean; executing?: boolean; crouch?: number; sneakAttack?: boolean }
+export interface Target { pos: Vec3; vel: Vec3; mode: string; landing?: boolean; executing?: boolean; crouch?: number }
 
 const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const len = (a: Vec3) => Math.hypot(a[0], a[1], a[2]);
@@ -1065,6 +1100,12 @@ export class Gunners {
       }
       break;
     }
+    // (Round one crewmate, never into another: it waits rather than step inside anyone's personal space.)
+    for (const other of crew) {
+      if (other === g || other.jet || other.down > 0 || !this.grounded(other) || Math.abs(other.pos[1] - g.pos[1]) > GUNNER_HEIGHT) continue;
+      const d = Math.hypot(other.pos[0] - g.pos[0], other.pos[2] - g.pos[2]);
+      if (Math.hypot(other.pos[0] - x, other.pos[2] - z) < Math.min(d, PERSONAL_SPACE) - 1e-9) return;
+    }
     // Even a sidestep needs level footing and a clear path.
     const solid = this.world.solid;
     if (solid && !this.clearStep(g, solid, ux, uz)) {
@@ -1077,19 +1118,16 @@ export class Gunners {
   }
 
   /** Look at 5 Hz until recognition. Check immediately up close and on every
-   * step of confirmed contact so a turn behind cover stays hidden. */
+   * step of confirmed contact so a turn behind cover stays hidden. Suspicion
+   * only builds with her in front of it (see noticeRate); once it has
+   * recognised her it keeps track of her all the way round. */
   private observe(g: Gunner, m: Vec3, target: Target, d: number, dt: number) {
-    // She rises into the elbow. Keep the approach quiet through contact,
-    // but check the guard's facing every tick in case the patrol turns.
-    const quiet = target.mode === 'ground' && (target.crouch || target.sneakAttack);
-    if (d > GUNNER_RANGE || g.reel > 0 || (quiet && inBlindSpot(g, target.pos))) {
+    const rate = g.hostile ? Infinity : noticeRate(m, gunnerAhead(g), UP, target, d);
+    if (d > GUNNER_RANGE || g.reel > 0 || rate === 0) {
       g.sees = false;
     } else {
       const close = d <= INSTANT_RANGE;
-      // A low silhouette builds suspicion at half speed. A clear view up
-      // close or a robot that already recognises her still overrides it.
-      const visibility = 1 - 0.5 * (target.crouch ?? 0);
-      const next = close || g.hostile ? 1 : g.detection + visibility * dt / detectionTime(d);
+      const next = g.detection + rate * dt;
       const recognise = next >= 1 - 1e-9;
       const check = close || (g.sees && recognise) || (g.look -= dt) <= 0;
       if (check) {

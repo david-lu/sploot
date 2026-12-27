@@ -8,6 +8,8 @@ import { DT, empty, world } from './helpers';
 const roof: Block = { kind: 'rock', min: [-15, 0, -15], max: [15, 60, 15] };
 const town: World = { ...empty, blocks: [roof], spawn: { pos: [5000, 0, 5000], yaw: 0 } };
 const rocket = () => { const g = new Gunners(town); g.gunners[0].kind = 'rocket'; return g; };
+/** Turn it to look at her: it only notices her in front of it. */
+const face = (g: Gunners, at: readonly number[]) => { const n = g.gunners[0]; n.yaw = n.face = Math.atan2(at[0] - n.pos[0], at[2] - n.pos[2]); n.turn = 0; n.wait = 10; };
 
 describe('the missile soldiers', () => {
   it('are one in every few of them, by turns with the grenadiers', () => {
@@ -21,6 +23,7 @@ describe('the missile soldiers', () => {
     const g = rocket(), c = g.gunners[0].pos;
     // (Standing off, high, in sight, far enough that the missile takes a while to get there.)
     const t: Target = { pos: [c[0] + 200, c[1] + 60, c[2]], vel: [0, 0, 0], mode: 'flying' };
+    face(g, t.pos);
     const distance = new Vector3(...t.pos).distanceTo(new Vector3(...g.muzzle(g.gunners[0])));
     for (let k = 0; k < Math.ceil(detectionTime(distance) / DT) - 1; k++) g.step(t, DT);
     expect(g.gunners[0]).toMatchObject({ hostile: false, aim: 0 });
@@ -51,6 +54,7 @@ describe('the missile soldiers', () => {
     const g = rocket(), c = g.gunners[0].pos;
     // (Flying past, level, a long way off, slowly: in a straight line, it gets her.)
     const t: Target = { pos: [c[0] + 150, c[1] + 50, c[2] - 100], vel: [0, 0, 15], mode: 'flying' };
+    face(g, t.pos);
     let blast = null;
     for (let k = 0; k < Math.round(18 / DT) && !blast; k++) {
       g.step(t, DT);

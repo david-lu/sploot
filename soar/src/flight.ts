@@ -641,9 +641,8 @@ export class Flyer {
     const mode = this.noclip || (busy && this.landing === 'getup') ? 'crashed' : this.mode === 'mounted' ? 'flying' : this.mode;
     const crouch = mode === 'ground' ? this.crouch : 0;
     const pos: Vec3 = crouch ? [this.pos[0], this.pos[1] - CROUCH_DROP * crouch, this.pos[2]] : this.pos;
-    const sneakAttack = this.strike?.sneak || (this.attack?.sneak && !this.attack.landed);
     // Sliding lowers the target without granting the stealth of a quiet step.
-    return { pos, vel: this.vel, mode, landing: busy && mode === 'ground', crouch: this.sliding ? 0 : crouch, executing: this.executing, sneakAttack };
+    return { pos, vel: this.vel, mode, landing: busy && mode === 'ground', crouch: this.sliding ? 0 : crouch, executing: this.executing };
   }
 
   /**
