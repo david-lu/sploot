@@ -39,6 +39,21 @@ it('uploads rooftop fades and their anchors even when the same mesh casts shadow
   expect(writeBuffer.mock.calls[0][2][20]).toBe(0.5);
 });
 
+it('distinguishes exposed crowns from joined floors and offset podiums', () => {
+  const { gpu, writeBuffer } = recorder();
+  const geometry = new THREE.BoxGeometry();
+  geometry.setAttribute('slabAbove', new THREE.InstancedBufferAttribute(new Float32Array([
+    0, 0,  0.75, 0.5,  1, 0,
+  ]), 2));
+  const mesh = new THREE.InstancedMesh(geometry, new THREE.MeshLambertMaterial(), 3);
+  gpu.instance(mesh, 3, Kind.Solid);
+  const data = writeBuffer.mock.lastCall![2];
+  expect(data[15]).toBe(1);
+  expect(data[24 + 15]).toBe(-0.5);
+  expect(data[24 + 19]).toBe(0.75);
+  expect(Math.abs(data[48 + 15])).toBe(0);
+});
+
 it('uploads changed pencil instances without repacking their static vertices', () => {
   const { gpu, writeBuffer } = recorder();
   const geometry = new THREE.InstancedBufferGeometry();

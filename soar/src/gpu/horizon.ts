@@ -69,11 +69,15 @@ export class Horizon {
     private device: GPUDevice,
     code: string,
     frame: GPUBindGroupLayout,
-    lighting: GPUBindGroupLayout
+    lighting: GPUBindGroupLayout,
+    private plaster: GPUTextureView
   ) {
     const module = device.createShaderModule({ label: 'Skyline', code });
     this.layout = device.createBindGroupLayout({
-      entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '2d-array' } }],
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '2d-array' } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+      ],
     });
     const layout = device.createPipelineLayout({ bindGroupLayouts: [frame, this.layout, lighting] });
     function pipeline(name: string, buffers: GPUVertexBufferLayout[]) {
@@ -127,7 +131,7 @@ export class Horizon {
     if (!this.group || (towers && !this.city)) {
       this.atlas?.destroy();
       this.atlas = facades(this.device, towers?.material.uniforms.tFacades.value);
-      this.group = bind(this.device, this.layout, this.atlas.createView({ dimension: '2d-array' }));
+      this.group = bind(this.device, this.layout, this.atlas.createView({ dimension: '2d-array' }), this.plaster);
       if (towers) {
         this.city = this.batch(towers.geometry, ['position', 'normal', 'profile'], towers.count);
         this.city.vertices.push(

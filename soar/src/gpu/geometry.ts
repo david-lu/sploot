@@ -299,9 +299,9 @@ export class Geometry {
         data[j + 19] = flowB.getX(i);
         data[j + 23] = flowA.getZ(i);
       }
-      // A negative affine w marks a stacked storey. Carry the half-width
-      // there and the seat height in its otherwise opaque tint.
-      if (slabAbove && slabAbove.getY(i) > 0) {
+      // A positive affine w marks the crown. Otherwise carry the negated
+      // half-width (zero for a podium) and the seat in the opaque tint.
+      if (slabAbove && slabAbove.getX(i) > 0) {
         data[j + 15] = -slabAbove.getY(i);
         data[j + 19] = slabAbove.getX(i);
       }

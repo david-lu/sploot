@@ -1502,7 +1502,7 @@ let mouseLook: HTMLInputElement;
 
   cloudGeneratorPanel(panel, world, mapClouds);
   const picture = panel.section('Picture');
-  panel.toggle(picture, { label: SKY_KNOBS.paintedWalls, tip: 'Paint broad washes on the walls, worn plaster up close and brush strokes on distant façades.', value: options.paintedWalls, set: (v) => { options.paintedWalls = v; applyOptions(); } });
+  panel.toggle(picture, { label: SKY_KNOBS.paintedWalls, tip: 'Paint broad washes on the walls, worn plaster up close and broken brush strokes across distant façades and rooflines.', value: options.paintedWalls, set: (v) => { options.paintedWalls = v; applyOptions(); } });
   panel.toggle(picture, { label: SKY_KNOBS.gardens, tip: 'Let moss spill over the ruined walls and grow patches of wildflowers on exposed roofs.', value: options.gardens, set: (v) => { options.gardens = v; applyOptions(); } });
   panel.toggle(picture, { label: SKY_KNOBS.plantShadows, tip: 'Blend a soft shadow from the moss up each stem and along the bases of the leaves.', value: options.plantShadows, set: (v) => { options.plantShadows = v; applyOptions(); } });
   panel.number(picture, {
@@ -1518,7 +1518,7 @@ let mouseLook: HTMLInputElement;
   });
   panel.percentSlider(picture, {
     label: SKY_KNOBS.brushwork, value: options.brushwork,
-    tip: 'Adjust the strokes in building reflections, dabs in other highlights and brush marks on Fey’s hair, moss, plaster, baked façades, rooftop equipment, the sky, the whale, the walrus, shadow edges and cloud transitions. Bounce texture controls cloud bounce separately.',
+    tip: 'Adjust the strokes in building reflections, dabs in other highlights and brush marks on Fey’s hair, moss, plaster, distant façades and silhouettes, rooftop equipment, the sky, the whale, the walrus, shadow edges and cloud transitions. Bounce texture controls cloud bounce separately.',
     set: (v) => { options.brushwork = v; applyOptions(); },
   });
   panel.number(picture, { label: SKY_KNOBS.paintFilter, tip: 'Width of the paint filter in pixels. Choose the filter in Quality. Set to zero to skip the pass.', value: options.paintFilter, min: 0, max: 8, step: 0.5, reset: CLEAR.paintFilter, format: (v) => `${v.toFixed(1)} px`, set: (v) => { options.paintFilter = v; applyOptions(); } });

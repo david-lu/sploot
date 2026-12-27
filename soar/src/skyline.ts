@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { CELL_STEPS, type Shelter } from './shelter';
 import { puffsOf, type PuffMeta } from './puffs';
 import { FACADE_LIGHT_GLSL, SHADOW_UNIFORMS } from './shadowColour';
+import { BRUSHWORK } from './brushstroke';
+import { DISTANT_PAINT, plasterTexture } from './plaster';
 import { random, SEA_BASE, SEA_SIZE, type Cloud } from './world';
 
 // A repeating patch, wide enough that the wrap is always out of sight.
@@ -15,6 +17,7 @@ export interface SkylineSource {
   tops?: number[];
   profiles: { shelter: Shelter; seat: number }[];
   tone: THREE.Color;
+  paintConcrete: THREE.IUniform<boolean>;
 }
 
 /** Scatter the horizon stacks, keeping adjacent rooflines staggered. */
@@ -134,8 +137,9 @@ const VERT = /* glsl */ `
     flat out vec2 vForm;
     flat out vec3 vEye, vRadius;
   #else
-    in vec4 profile; // model, roof seat, shared tower centre (x,z)
-    out vec3 vUv;
+    in vec4 profile; // model, roof seat (positive at crown), shared tower centre (x,z)
+    out vec3 vUv, vPaint, vOffset;
+    flat out vec4 vBox;
     flat out vec3 vNormal;
     flat out int vSide;
   #endif
@@ -165,6 +169,7 @@ const VERT = /* glsl */ `
       vec3 plane = position.x * side + position.y * cross(n, side);
       vec3 world = c + vRadius * plane * 1.12 * inversesqrt(1.0 - 1.0 / dot(vEye, vEye));
       vForm = vec2(mix(${SEA_BASE.toFixed(1)}, form.x, rise), form.y * rise);
+      vRay = world - cameraPosition;
     #else
       vec3 p = position + 0.5;
       vNormal = normalize(mat3(instanceMatrix) * normal);
@@ -172,12 +177,19 @@ const VERT = /* glsl */ `
       vUv = vec3(abs(normal.x) > 0.5 ? p.z : p.x, p.y, profile.x);
       // Tuck the roof down inside the broken parapet at the same height
       // where the next model sits in the playable tower.
-      if (normal.y > 0.5) p.y = profile.y;
+      if (normal.y > 0.5) p.y = abs(profile.y);
       vec3 world = (instanceMatrix * vec4(p, 1.0)).xyz;
+      // Keep the pigment on the original tower as it wraps and sinks.
+      vPaint = world;
+      mat3 axes = mat3(instanceMatrix);
+      vec3 size = vec3(length(axes[0]), length(axes[1]), length(axes[2]));
+      vOffset = size * (p - 0.5);
+      vBox = vec4(0.5 * size, profile.y);
       world.xz += c.xz - profile.zw;
       world.y -= (1.0 - rise) * 1500.0;
+      // Rotate into the box's axes. Height and range are unchanged.
+      vRay = ((world - cameraPosition) * axes) / size;
     #endif
-    vRay = world - cameraPosition;
     gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.0);
     // The backdrop has its own linear depth buffer, beyond camera.far.
     gl_Position.z = 0.0;
@@ -192,8 +204,13 @@ const FRAG = /* glsl */ `
     flat in vec3 vEye, vRadius;
   #else
     uniform highp sampler2DArray tFacades;
+    uniform sampler2D plaster;
+    uniform bool paintConcrete;
+    uniform float brushwork;
+    ${DISTANT_PAINT}
     ${FACADE_LIGHT_GLSL}
-    in vec3 vUv;
+    in vec3 vUv, vPaint, vOffset;
+    flat in vec4 vBox;
     flat in vec3 vNormal;
     flat in int vSide;
   #endif
@@ -219,24 +236,29 @@ const FRAG = /* glsl */ `
       sampleData = vec4(dist, light, 1.0, 1.0);
     #else
       float wall = abs(vNormal.y) > 0.5 ? 1.0 : texture(tFacades, vUv, -0.8)[vSide];
+      vec2 dab = distantPaint(vPaint, vOffset, vBox.xyz, -vRay, vBox.w > 0.0, paintConcrete ? brushwork : 0.0);
       if (wall < 0.16) discard;
       float facing = dot(vNormal, sun);
       float light = (0.32 + 0.28 * facing + 0.66 * max(facing, 0.0)) * wall * wall;
       // Keep the sunlight threshold independent of the wall's value.
       float value = abs(vNormal.y) > 0.5 ? 1.0 : facadeValue(vNormal.xz, sun.xz);
-      sampleData = vec4(dist, light, value - 1.0, 1.0);
+      // The composite reserves positive values in this channel for clouds.
+      sampleData = vec4(dist, light, min(value * (1.0 + dab.x) - 1.0, 0.0), 1.0);
     #endif
     // Submerged fragments must not erase the ridge behind them.
     if (cameraPosition.y + vRay.y * dist / length(vRay) < -65.0) discard;
     gl_FragDepth = dist / ${SKYLINE_END}.0;
   }`;
 
-export function skylineTowers({ towers, profiles, tops }: SkylineSource, sun: THREE.IUniform) {
+export function skylineTowers({ towers, profiles, tops, paintConcrete }: SkylineSource, sun: THREE.IUniform) {
   const layout = skylineLayout(towers, tops);
   if (!layout.length) return;
   const material = new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3, vertexShader: VERT, fragmentShader: FRAG,
-    uniforms: { sun, facadeContrast: SHADOW_UNIFORMS.facadeContrast, tFacades: { value: facades(profiles) } },
+    uniforms: {
+      sun, facadeContrast: SHADOW_UNIFORMS.facadeContrast, tFacades: { value: facades(profiles) },
+      paintConcrete, brushwork: BRUSHWORK, plaster: { value: plasterTexture() },
+    },
   });
   const count = layout.reduce((n, t) => n + t.stack.length, 0);
   const profile = new THREE.InstancedBufferAttribute(new Float32Array(count * 4), 4);
@@ -246,10 +268,11 @@ export function skylineTowers({ towers, profiles, tops }: SkylineSource, sun: TH
   const m = new THREE.Matrix4();
   let i = 0;
   for (const { x, z, stack } of layout) {
-    for (const { kind, matrix } of stack) {
+    for (const [level, { kind, matrix }] of stack.entries()) {
       m.copy(matrix).setPosition(x, matrix.elements[13], z).multiply(unpack[kind]);
       mesh.setMatrixAt(i, m);
-      profile.setXYZW(i++, kind, profiles[kind].seat, x, z);
+      const seat = profiles[kind].seat;
+      profile.setXYZW(i++, kind, level === stack.length - 1 ? seat : -seat, x, z);
     }
   }
   mesh.frustumCulled = false;

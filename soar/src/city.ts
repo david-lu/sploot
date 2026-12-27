@@ -78,7 +78,8 @@ interface Storey {
   /** The ruin it's part of, and whether it's in that tower's own column (not a bridge or a ring). */
   building?: number;
   column?: boolean;
-  /** Bottom of the next section and half its footprint, in this section's shelter coordinates. */
+  /** Bottom of the next section and half its footprint in shelter coordinates.
+   * A zero width marks a lower tier without a single centred slab above it. */
   slabAbove?: THREE.Vector2;
   garden?: { matrix: THREE.Matrix4; bounds: THREE.Box3; moss: Shelter['garden'] };
   /** One scale for the whole stack, including its turned and inset storeys. */
@@ -487,6 +488,10 @@ export class City {
         const nextSpec = plan.kinds[next.kind];
         const share = Math.min(nextSpec.size[0] * next.scale[0] / fw, nextSpec.size[2] * next.scale[2] / fd, 1);
         storey.slabAbove = new THREE.Vector2((spec.size[1] - k.box.min.y) / k.size.y, 0.5 * share);
+      } else if (sec.column && building && sec.pos[1] + spec.size[1] * sec.scale[1] < building.top - 0.1) {
+        // A podium can carry several offset towers. Keep their joins closed
+        // without casting a fictitious centred shadow across the podium.
+        storey.slabAbove = new THREE.Vector2(1, 0);
       }
       this.storeys.push(storey);
     });
@@ -612,10 +617,11 @@ export class City {
 
   /** Use the separate skyline where available. Legacy maps supply their own stacks. */
   skylineSource(): SkylineSource {
+    const common = { profiles: this.kinds, tone: this.tone, paintConcrete: this.paint.paintConcrete };
     const towers: Storey[][] = [];
     if (this.horizon && this.ruins?.horizon) {
       const tops = this.ruins.horizon.map(stack => this.ruins!.buildings[stack[0].building].top);
-      return { towers: this.horizon, tops, profiles: this.kinds, tone: this.tone };
+      return { ...common, towers: this.horizon, tops };
     }
     if (this.ruins) {
       // Each tower's column, whole: those standing up out of the banks and tall enough to be seen over them.
@@ -624,7 +630,7 @@ export class City {
         const b = this.ruins.buildings[s.building];
         if (b.base <= 0 && b.top >= 150) (columns.get(s.building) ?? columns.set(s.building, []).get(s.building)!).push(s);
       }
-      return { towers: [...columns.values()], profiles: this.kinds, tone: this.tone };
+      return { ...common, towers: [...columns.values()] };
     }
     let stack: Storey[] = [];
     for (const s of this.storeys) {
@@ -634,7 +640,7 @@ export class City {
       if (s.roof.min[1] <= 0 && s.roof.max[1] >= 150) towers.push(stack);
       stack = [];
     }
-    return { towers, profiles: this.kinds, tone: this.tone };
+    return { ...common, towers };
   }
 
   /** Every storey's walls, for the physics: where it is and how far it reaches, and its triangles when asked for. */

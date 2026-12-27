@@ -91,6 +91,8 @@ export class SceneDraw {
   mask = false;
   private players: THREE.Object3D[] = [];
 
+  get plaster() { return this.textures.view(plasterTexture()); }
+
   constructor(
     private device: GPUDevice,
     private module: GPUShaderModule,

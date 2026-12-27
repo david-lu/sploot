@@ -1,4 +1,5 @@
 @group(1) @binding(0) var facades: texture_2d_array<f32>;
+@group(1) @binding(1) var plaster: texture_2d<f32>;
 
 fn tile(p: vec2f) -> vec2f {
   return p-40000.*round((p-f.eye.xz)/40000.);
@@ -66,6 +67,9 @@ struct Tower {
   @location(1) uv: vec3f,
   @location(2) @interpolate(flat) normal: vec3f,
   @location(3) @interpolate(flat) side: u32,
+  @location(4) paint: vec3f,
+  @location(5) offset: vec3f,
+  @location(6) @interpolate(flat) box: vec4f,
 }
 @vertex fn towerVertex(@location(0) pos: vec3f, @location(1) n: vec3f, @location(2) profile: vec4f,
                        @location(3) a: vec4f, @location(4) b: vec4f, @location(5) c: vec4f, @location(6) d: vec4f) -> Tower {
@@ -74,21 +78,30 @@ struct Tower {
   let rise = riseAt(xz);
   if rise==0. { v.clip = vec4f(2,0,0,1); return v; }
   var p = pos+.5;
-  v.normal = normalize(mat3x3f(a.xyz,b.xyz,c.xyz)*n);
+  let axes = mat3x3f(a.xyz,b.xyz,c.xyz);
+  v.normal = normalize(axes*n);
   v.side = select(select(2u,3u,n.z>0.),select(0u,1u,n.x>0.),abs(n.x)>.5);
   v.uv = vec3f(select(p.x,p.z,abs(n.x)>.5),p.y,profile.x);
-  if n.y>.5 { p.y = profile.y; }
-  let world = (mat4x4f(a,b,c,d)*vec4f(p,1)).xyz+vec3f(xz.x-profile.z,(rise-1.)*1500.,xz.y-profile.w);
-  v.ray = world-f.eye.xyz;
+  if n.y>.5 { p.y = abs(profile.y); }
+  // Sample on the original tower, before wrapping or sinking into the clouds.
+  v.paint = axes*p+d.xyz;
+  let size = vec3f(length(a.xyz),length(b.xyz),length(c.xyz));
+  v.offset = size*(p-.5);
+  v.box = vec4f(.5*size,profile.y);
+  let world = v.paint+vec3f(xz.x-profile.z,(rise-1.)*1500.,xz.y-profile.w);
+  // Rotate into the box's axes. Height and range are unchanged.
+  v.ray = ((world-f.eye.xyz)*axes)/size;
   v.clip = projectRidge(world);
   return v;
 }
 @fragment fn towerColour(v: Tower) -> Ridge {
   let top = abs(v.normal.y)>.5;
   let wall = select(textureSampleBias(facades,clampLinear,v.uv.xy,i32(round(v.uv.z)),-.8)[v.side],1.,top);
-  if wall<.16 { discard; }
+  let dab = distantPaint(v.paint,v.offset,v.box.xyz,-v.ray,v.box.w>0.);
+  if wall<.16 || dab.coverage==0. { discard; }
   let facing = dot(v.normal,f.sun.xyz);
   let light = (.32+.28*facing+.66*max(facing,0.))*wall*wall;
   let value = select(facadeValue(v.normal.xz,f.sun.xz),1.,top);
-  return ridgeAt(v.ray,length(v.ray),light,value-1.);
+  // Positive values identify cloud banks in the composite.
+  return ridgeAt(v.ray,length(v.ray),light,min(value*dab.value-1.,0.));
 }

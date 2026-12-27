@@ -652,7 +652,9 @@ Select a preset to adopt the new lighting and mist.
   preset’s layer and leaves the distance curve alone.
 - **Picture → Brushwork** controls the strokes in Fey’s hair, the fine plaster texture on nearby walls and roofs, the paint
   on rooftop equipment, the sky wash, watercolour shadow edges and strokes on nearby cloud contours.
-  The broad building colours have their own controls.
+  With **Painted buildings** on, it also controls broad strokes across distant façades and
+  the roughness of their silhouettes. The marks stay on each tower as you fly past and
+  fade into finer plaster up close. The broad building colours have their own controls.
   Morning mist uses 40%, Clear day uses 75% and Storm light uses 80%. **Clouds → Bounce texture**
   controls the reflected light separately. **Brush strokes**, **Bounce texture** and **Transition noise**
   start at zero. When enabled, they follow colour boundaries and leave broad patches smooth.

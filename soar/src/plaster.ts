@@ -194,6 +194,54 @@ export function bindPlaster(shader: THREE.WebGLProgramParametersWithUniforms) {
   shader.fragmentShader = '#define CITY_PLASTER\nuniform sampler2D plaster;\n' + shader.fragmentShader;
 }
 
+// A flat wall has no change in facing at its outline. Instead measure the
+// gap to the supporting line of the storey's box, perpendicular to the
+// view ray. The same cut goes through the front, side and recessed floors.
+export const DISTANT_PAINT = /* glsl */ `
+  uniform mat4 projectionMatrix;
+  float roofGap(vec2 at, vec2 radius, vec2 eye) {
+    if (dot(eye, eye) < 1e-8) return 1e6;
+    vec2 n = vec2(-eye.y, eye.x);
+    if (n.y < 0.0) n = -n;
+    return (dot(abs(n), radius) - dot(n, at)) / length(n);
+  }
+
+  // Return a change in value and warmth. Both brushes stay fixed to the
+  // tower as the camera approaches.
+  vec2 distantPaint(vec3 p, vec3 at, vec3 radius, vec3 eye, bool crown, float strength) {
+    // Metres across a frame at this range. Turning the camera alone
+    // shouldn't change the mix or open a new notch in the silhouette.
+    float span = 2.0 * (isOrthographic ? 1.0 : length(eye)) / projectionMatrix[1][1];
+    float amount = strength * smoothstep(145.0, 395.0, span);
+    vec2 uv = vec2(p.x - p.z, p.y + dot(p.xz, vec2(0.13, 0.21)));
+    vec2 dx = dFdx(uv), dy = dFdy(uv);
+    if (amount <= 0.0) return vec2(0.0);
+    vec4 broad = textureGrad(plaster, uv / 472.0, dx / 236.0, dy / 236.0) - 0.5;
+
+    // Only fray the outer contour. A shared floor must stay closed, and
+    // even a thin spire should retain most of its projected width.
+    vec2 side = vec2(-eye.z, eye.x) / max(length(eye.xz), 1e-5);
+    float halfWidth = max(dot(abs(side), radius.xz), min(radius.x, radius.z));
+    float gap = halfWidth - abs(dot(side, at.xz));
+    if (crown) {
+      gap = min(gap, roofGap(at.xy, radius.xy, eye.xy));
+      gap = min(gap, roofGap(at.zy, radius.zy, eye.zy));
+    }
+    float band = amount * min(0.0068 * span, 0.25 * halfWidth);
+    if (gap < band) {
+      // Soften isolated bristles as the tower recedes.
+      vec4 fine = textureGrad(plaster, uv / 142.0, dx / 96.0, dy / 96.0) - 0.5;
+      float bite = smoothstep(-0.11, 0.18, fine.b + 0.45 * broad.b + 0.19 * fine.r - 0.18 * broad.a);
+      if (max(gap, 0.0) < band * bite) discard;
+    }
+
+    // Only the loaded part of a long stroke tints the wall. Keep the
+    // short, dry marks on the rim out of the wash.
+    float stroke = sign(broad.a) * smoothstep(0.09, 0.31, abs(broad.a));
+    return amount * stroke * vec2(0.22, 0.085);
+  }
+`;
+
 // Use the same position on the wall and on its pencil line, before lighting.
 export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, painted: BuildingPaint, garden: THREE.Texture) {
   const { occlusion, plantShadows: _rootMarks, ...uniforms } = painted;
@@ -219,6 +267,7 @@ export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, p
     uniform vec2 rain;
     uniform bool paintConcrete, gardens;
     uniform float washStrength;
+    ${DISTANT_PAINT}
     // Alpha is the fraction of the filter footprint on solid roof. Recover
     // its height without averaging in air. Ease the moss density to zero
     // at the rim while keeping full patches lush over the lip.
@@ -247,6 +296,13 @@ export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, p
   ` + shader.fragmentShader
     .replace('#include <common>', '#include <common>\n' + WALL_AO_GLSL)
     .replace('#include <color_fragment>', CONCRETE_PAINT + '\n#include <color_fragment>')
+    .replace('#include <opaque_fragment>', `
+      #ifndef CITY_EDGE
+        // Tint the whole lit surface together, including the sky fill
+        // on shaded walls. The air in front keeps its own colour.
+        outgoingLight *= (1.0 + dab.x) * (1.0 + vec3(0.85, -0.09, -1.05) * dab.y * saturation);
+      #endif
+      #include <opaque_fragment>`)
     .replace('#include <normal_fragment_maps>', `
       #ifdef USE_NORMALMAP
         vec3 flatNormal = normal;
@@ -397,4 +453,12 @@ const CONCRETE_PAINT = /* glsl */ `
         }
       }
     }
-  }`;
+  }
+  #ifndef CITY_EDGE
+    vec2 dab = vec2(0.0);
+    if (paintConcrete && brushwork > 0.0 && !wallMask) {
+      vec3 eye = wallNormal(isOrthographic ? vec3(0.0, 0.0, 1.0) : vViewPosition);
+      dab = distantPaint(vConcrete.xyz, (vShelter - 0.5) * vWallExtent, 0.5 * vWallExtent,
+        eye, vSlabAbove.x == 0.0, brushwork);
+    }
+  #endif`;

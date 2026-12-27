@@ -22,6 +22,7 @@ import trace from './trace.wgsl?raw';
 import { GpuRenderer, buffer } from './device';
 import { Horizon } from '../src/gpu/horizon';
 import ridge from '../src/gpu/horizon.wgsl?raw';
+import distantPaint from '../src/gpu/distantPaint.wgsl?raw';
 import { Clouds } from '../src/gpu/clouds';
 import { SceneDraw } from '../src/gpu/scene';
 import frame from '../src/gpu/frame.wgsl?raw';
@@ -203,7 +204,6 @@ export class GameRenderer extends Lighting {
       { binding: 4, visibility: fragment, texture: { viewDimension: '3d' } },
     ]);
     const air = `const cityBlend = ${SHADOW_BLEND.toFixed(1)};\n` + airSource;
-    this.horizon = new Horizon(device, frame + medium + air + ridge, uniform, lighting);
     const city = shadowTexture(device, shadowSize, 3),
       actor = shadowTexture(device, actorTile, 4);
     this.shadows = [0, 1].map((baseArrayLayer) =>
@@ -214,10 +214,11 @@ export class GameRenderer extends Lighting {
     this.shadows.push(city.createView({ baseArrayLayer: 2, arrayLayerCount: 1, dimension: '2d' }));
     const module = device.createShaderModule({
       label: 'Sky, air and surfaces',
-      code: frame + medium + air + trace + field + cloud + composite + SHADE_RESPONSE_WGSL + materials + mesh + pencil + schools,
+      code: frame + medium + air + trace + field + cloud + composite + SHADE_RESPONSE_WGSL + materials + distantPaint + mesh + pencil + schools,
     });
     this.transport.prepare(module, lighting);
     this.sceneDraw = new SceneDraw(device, module, uniform, lighting, this.input);
+    this.horizon = new Horizon(device, frame + medium + air + distantPaint + ridge, uniform, lighting, this.sceneDraw.plaster);
     this.cloudDraw = new Clouds(
       device,
       this.clouds,

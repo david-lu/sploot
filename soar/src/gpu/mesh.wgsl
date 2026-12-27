@@ -107,7 +107,7 @@ fn dissolvePixel(centre: vec3f) -> vec2f {
     p += axes*vec3f(.29*tail*tail*wave,max(0.,abs(v.pos.x)-.084)*.32*sin(.5*beat),0);
   }
   var tint = v.tint;
-  if kind==0 && v.m3.w<0. { tint.a = 1.; }
+  if kind==0 && v.m3.w<=0. { tint.a = 1.; }
   var colour = draw.base*tint*select(vec4f(1),v.colour,draw.features.z>0.);
   var paper = v.pos;
   var projection = abs(v.normal);
@@ -404,15 +404,23 @@ fn checkCoverage(v: Surface, alpha: f32) {
   }
 }
 
+fn wallDab(v: Surface) -> TowerDab {
+  if !wallDraw() || f.wall.x<=0. || f.wallAO.w>0. { return unpainted; }
+  let eye = f.eye.xyz-v.p;
+  let local = vec3f(dot(eye.xz,v.axis),eye.y,dot(eye.xz,vec2f(-v.axis.y,v.axis.x)));
+  return distantPaint(v.p,(v.volume-.5)*v.extent,.5*v.extent,local,v.slab.y<0.);
+}
+
 fn facadeAlpha(maskValue: vec3f) -> f32 {
   return mix(maskValue.g,maskValue.b,f.wall.x);
 }
 
 @fragment fn buildingDepth(v: Surface) {
+  let dab = wallDab(v);
   var alpha = v.colour.a;
   if draw.features.w>0. { alpha *= textureSample(albedo,filtering,v.uv).a; }
   if draw.uv0.w>0. { alpha *= facadeAlpha(textureSample(mask,clampLinear,v.uv1).rgb); }
-  checkCoverage(v,alpha);
+  checkCoverage(v,alpha*dab.coverage);
 }
 
 @group(3) @binding(4) var sunGrid: texture_3d<f32>;
@@ -462,6 +470,15 @@ fn rubblePaint(v: Surface, paint: vec3f) -> vec3f {
   let grain = max(.08,1.+dot(v.uv1,(grit-vec2f(.43,.52))*vec2f(2.45,2.05)));
   return grain*paint;
 }
+// Apply the distant wash after lighting, before the haze. Keep the paint
+// and coverage calculation together at the end of both lighting paths.
+fn finishMesh(v: Surface, colour: vec3f, alpha: f32) -> vec4f {
+  let dab = wallDab(v);
+  let tint = dab.value*(1.+vec3f(.85,-.09,-1.05)*dab.warmth*f.wall.y);
+  checkCoverage(v,alpha*dab.coverage);
+  return vec4f(colour*tint,select(1.,alpha,translucent));
+}
+
 fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
   let kind = i32(draw.flags.x);
   var base = v.colour;
@@ -485,7 +502,14 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
   // The paint's keepHue (shadeResponse.ts). Unlisted paint keeps none.
   var keep = 0.;
   var surfaceNormal = v.normal;
-  if wallDraw() && fastLighting && f.wallAO.w==0. {
+  // Keep the wall inspection independent of brushwork. Resolving it
+  // here also keeps full lighting out of the specialised fast pipeline.
+  if f.wallAO.w>0. {
+    if wallDraw() { joint = wallJoint(v,d); }
+    checkCoverage(v,base.a);
+    return vec4f(joint,1);
+  }
+  if wallDraw() && fastLighting {
     let n = normalize(select(-v.normal,v.normal,front));
     let ray = normalize(v.p-f.eye.xyz);
     let recess = skyCover(v.volume,n);
@@ -513,8 +537,7 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
     }
     let blocked = (1.-sun)*smoothstep(0.,.1,dot(n,f.sun.xyz));
     let colour = paintedSurface(v,n,n,paint,d,ray,blocked,recess,vec3f(1),.5,1.,wallStroke(v),keep);
-    checkCoverage(v,base.a);
-    return vec4f(colour,select(1.,base.a,translucent));
+    return finishMesh(v,colour,base.a);
   }
   var stroke = 0.;
   if wallDraw() {
@@ -595,9 +618,7 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
       } else { colour = shadow; }
     }
   }
-  checkCoverage(v,base.a);
-  if f.wallAO.w > 0 { return vec4f(joint,1); }
-  return vec4f(colour,select(1.,base.a,translucent));
+  return finishMesh(v,colour,base.a);
 }
 @fragment fn meshColour(v: Surface, @builtin(front_facing) front: bool) -> @location(0) vec4f {
   let d = distance(v.p,f.eye.xyz);

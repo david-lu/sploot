@@ -1554,6 +1554,41 @@
     const buildings = new City(lights);
     const blocks = [0, 300].map(x => ({ kind: 'tower', min: [x - 12, 0, 88], max: [x + 12, 160, 112] }));
     await buildings.load('/city/buildings.glb', { blocks });
+    // Frame one tower at the same scale in the city and beyond it. Count
+    // lost coverage separately from changes in the remaining paint.
+    function checkTowerPaint(label, scene, camera, channel) {
+      const target = new THREE.WebGLRenderTarget(128, 512, { type: THREE.FloatType });
+      const alpha = renderer.getClearAlpha(), brush = BRUSHWORK.value;
+      renderer.setClearAlpha(0);
+      renderer.setRenderTarget(target);
+      function sample(amount) {
+        BRUSHWORK.value = amount;
+        renderer.clear();
+        renderer.render(scene, camera);
+        const pixels = new Float32Array(128 * 512 * 4);
+        renderer.readRenderTargetPixels(target, 0, 0, 128, 512, pixels);
+        return pixels;
+      }
+      const plain = sample(0), paint = sample(1);
+      // A four-pixel pan should carry the same broken contour with it.
+      camera.setViewOffset(128, 512, 4, 0, 128, 512);
+      const pan = sample(1);
+      camera.clearViewOffset();
+      let area = 0, lost = 0, marks = 0, drift = 0;
+      for (let i = 0; i < plain.length; i += 4) {
+        if (plain[i + 3] === 0) continue;
+        area++;
+        if (paint[i + 3] === 0) lost++;
+        else if (Math.abs(plain[i + channel] - paint[i + channel]) > 0.015) marks++;
+        if (paint[i + 3] !== pan[i - 16 + 3] || Math.abs(paint[i + channel] - pan[i - 16 + channel]) > 0.015) drift++;
+      }
+      const ok = lost > 0.03 * area && lost < 0.25 * area && marks > 0.08 * area && drift < 0.01 * area;
+      output.textContent += `${ok ? 'PASS' : 'FAIL'}  ${label} edge losses, dabs and drift  ${lost}, ${marks}, ${drift} of ${area}\n`;
+      BRUSHWORK.value = brush;
+      renderer.setClearAlpha(alpha);
+      renderer.setRenderTarget(null);
+      target.dispose();
+    }
     // The skyline may only translate a whole tower. Compare every storey's
     // model-to-world transform, undoing the unit box used for its facades.
     {
@@ -1572,6 +1607,10 @@
           && transform.elements.every((v, j) => Math.abs(v - (j === 12 ? x : j === 14 ? z : matrix.elements[j])) < 0.003);
       }
       output.textContent += `${same ? 'PASS' : 'FAIL'}  skyline matches city dimensions and stacking across ${copies.count} storeys\n`;
+      copies.count = original.length;
+      const ridge = new THREE.PerspectiveCamera(6.6, 0.25, 1, 18000);
+      ridge.position.set(profile.getZ(0), 80, profile.getW(0) + 5000);
+      checkTowerPaint('Skyline', new THREE.Scene().add(copies), ridge, 2);
       copies.material.uniforms.tFacades.value.dispose();
       copies.material.dispose();
       copies.geometry.dispose();
@@ -1643,6 +1682,17 @@
     world.remove(...lights);
     const flatLight = new THREE.AmbientLight(0xffffff, Math.PI);
     world.add(flatLight);
+    const towerView = new THREE.PerspectiveCamera(60, 0.25, 1, 1000);
+    towerView.position.set(0, 80, 600);
+    towerView.updateMatrixWorld();
+    buildings.update(towerView.position, 7000, 1, 1, towerView, 0);
+    checkTowerPaint('Distant mesh', world, towerView, 0);
+    await buildings.facades.setEnabled(true);
+    buildings.update(towerView.position, 7000, 1, buildingLevels(1, 35, {
+      buildingReduction: '80%', simplifyAt: 100, lowPolyAt: 0,
+    }), towerView, 0);
+    checkTowerPaint('Baked façade', world, towerView, 0);
+    await buildings.facades.setEnabled(false);
     const view = new THREE.OrthographicCamera(-12, 12, 12, -12, 0.1, 800);
     // The nearest wall is 60 m away. A tall storey's sphere extends
     // closer, but none of its pencil marks can survive the distance fade.
