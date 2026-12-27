@@ -6,7 +6,7 @@
  */
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { kindGeometry, loadKitTextures, loadKitTowers } from '../src/ruinMeshes';
+import { kindGeometry, loadKitTextures } from '../src/ruinMeshes';
 import { OUTPOST_MODELS, outpostMesh } from '../src/outpostMesh';
 import type { PropKind } from '../src/outpost';
 import { buildMap, districtMap, parseMap, sampleMap, type RuinMap } from '../src/ruinMap';
@@ -27,21 +27,35 @@ const canvas = $<HTMLCanvasElement>('view');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.05;
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0xe9c3b4);
-scene.fog = new THREE.Fog(0xe9c3b4, 900, 3200);
-const camera = new THREE.PerspectiveCamera(45, 1, 1, 12000);
+// The sky lightens toward the same horizon as the ground fog, even
+// while orbiting a selection. It stays centred on the camera.
+const horizon = new THREE.Color(0xe3e5df), zenith = new THREE.Color(0x7895ac);
+const dome = new THREE.SphereGeometry(7500, 48, 64), skyColors: number[] = [];
+const positions = dome.getAttribute('position');
+for (let i = 0; i < positions.count; i++) {
+  const t = THREE.MathUtils.clamp(positions.getY(i) / 1300, 0, 1);
+  skyColors.push(...horizon.clone().lerp(zenith, t).toArray());
+}
+dome.setAttribute('color', new THREE.Float32BufferAttribute(skyColors, 3));
+const sky = new THREE.Mesh(dome, new THREE.MeshBasicMaterial({
+  vertexColors: true, side: THREE.BackSide, fog: false, toneMapped: false, depthWrite: false,
+}));
+scene.add(sky);
+const fog = new THREE.Fog(horizon, 420, 1550);
+scene.fog = fog;
+const camera = new THREE.PerspectiveCamera(34, 1, 0.7, 12000);
 camera.position.set(-250, 400, -600);
 const controls = new OrbitControls(camera, canvas);
 controls.target.set(0, 120, 20);
 controls.maxPolarAngle = Math.PI * 0.495;
 // (Sky from above, warm bounce from the cloud below.)
-scene.add(new THREE.HemisphereLight(0xc9d6f2, 0xf0b9a0, 1.1));
-const sun = new THREE.DirectionalLight(0xffe2c4, 3.2);
-sun.position.set(-520, 560, -300);
+scene.add(new THREE.HemisphereLight(0xc0dbff, 0xd8c6b4, 1.36));
+const sun = new THREE.DirectionalLight(0xffe8c9, 3.45);
+sun.position.set(-560, 530, 320);
 sun.castShadow = true;
 sun.shadow.mapSize.set(4096, 4096);
 sun.shadow.camera.left = sun.shadow.camera.bottom = -700;
@@ -51,12 +65,12 @@ sun.shadow.camera.far = 2400;
 sun.shadow.bias = -0.0004;
 sun.shadow.normalBias = 0.6;
 scene.add(sun, sun.target);
-const ground = new THREE.Mesh(new THREE.PlaneGeometry(8000, 8000), new THREE.MeshStandardMaterial({ color: 0xf3dcd2, roughness: 1 }));
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(8000, 8000), new THREE.MeshStandardMaterial({ color: 0xc9cbd1, roughness: 1 }));
 ground.rotation.x = -Math.PI / 2;
 ground.receiveShadow = true;
 scene.add(ground);
-const grid = new THREE.GridHelper(2000, 100, 0xc79c90, 0xe3c2b6);
-grid.position.y = 0.2;
+const grid = new THREE.GridHelper(2000, 100, 0x9fa9ae, 0xbac1c4);
+grid.position.y = 0.025;
 scene.add(grid);
 
 const buildings = new THREE.Group(), blockWires = new THREE.Group(), cutWires = new THREE.Group(), landingWires = new THREE.Group(), points = new THREE.Group();
@@ -65,13 +79,12 @@ scene.add(buildings, landingWires, blockWires, cutWires, points);
 // --- The generated buildings: each section a mesh of its kind's geometry, kept between builds. ---
 let concrete: THREE.Material | undefined;
 const geometries = new Map<string, THREE.BufferGeometry>();
-const keyOf = (k: KindSpec) => [k.role, k.style, k.plan, k.system, k.family, k.crown, k.model, k.gap, k.seed, k.roofed, k.cuts ? JSON.stringify(k.cuts) : ''].join('|');
-function geometryOf(k: KindSpec) {
+const keyOf = (k: KindSpec) => [k.role, k.style, k.plan, k.system, k.family, k.crown, k.size, k.blocks && JSON.stringify(k.blocks), k.gap, k.seed, k.roofed, k.cuts ? JSON.stringify(k.cuts) : ''].join('|');
+function geometryOf(k: KindSpec, used: Set<string>) {
   const key = keyOf(k);
+  used.add(key);
   let g = geometries.get(key);
   if (!g) {
-    // (Cut bodies come and go as the cutters move: not kept for ever.)
-    if (geometries.size > 600) { for (const old of geometries.values()) old.dispose(); geometries.clear(); }
     g = kindGeometry(k, 0).building;
     geometries.set(key, g);
   }
@@ -83,17 +96,18 @@ const boxPrism = (b: RuinBox): RuinPrism => ({ poly: [[b.min[0], b.min[2]], [b.m
 /** A polygon between two heights as lines (seen through everything), with a faint solid to click on. */
 function wire(shape: RuinPrism, color: number, pick?: Pick) {
   const g = new THREE.Group(), n = shape.poly.length, line: number[] = [], solid: number[] = [];
+  const [dx, dz] = shape.offset ?? [0, 0];
   shape.poly.forEach(([x, z], i) => {
     const [nx, nz] = shape.poly[(i + 1) % n];
-    line.push(x, shape.y0, z, nx, shape.y0, nz, x, shape.y1, z, nx, shape.y1, nz, x, shape.y0, z, x, shape.y1, z);
-    solid.push(x, shape.y0, z, nx, shape.y0, nz, nx, shape.y1, nz, x, shape.y0, z, nx, shape.y1, nz, x, shape.y1, z);
+    line.push(x, shape.y0, z, nx, shape.y0, nz, x + dx, shape.y1, z + dz, nx + dx, shape.y1, nz + dz, x, shape.y0, z, x + dx, shape.y1, z + dz);
+    solid.push(x, shape.y0, z, nx, shape.y0, nz, nx + dx, shape.y1, nz + dz, x, shape.y0, z, nx + dx, shape.y1, nz + dz, x + dx, shape.y1, z + dz);
   });
   const lines = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(line, 3)), new THREE.LineBasicMaterial({ color, depthTest: false, transparent: true }));
   lines.renderOrder = 10;
   g.add(lines);
   if (pick) {
     // (Its sides, and its top and foot.)
-    for (const tri of THREE.ShapeUtils.triangulateShape(shape.poly.map(([x, z]) => new THREE.Vector2(x, z)), [])) for (const y of [shape.y0, shape.y1]) for (const i of tri) solid.push(shape.poly[i][0], y, shape.poly[i][1]);
+    for (const tri of THREE.ShapeUtils.triangulateShape(shape.poly.map(([x, z]) => new THREE.Vector2(x, z)), [])) for (const y of [shape.y0, shape.y1]) for (const i of tri) solid.push(shape.poly[i][0] + (y === shape.y1 ? dx : 0), y, shape.poly[i][1] + (y === shape.y1 ? dz : 0));
     const mesh = new THREE.Mesh(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(solid, 3)), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.05, depthWrite: false, side: THREE.DoubleSide }));
     mesh.userData.pick = pick;
     g.add(mesh);
@@ -117,7 +131,7 @@ function drawPoints() {
   const c = map.cuts[selected.index], index = selected.index, chosen = selected.point;
   c.poly.forEach(([x, z], point) => {
     const m = new THREE.Mesh(knob, new THREE.MeshBasicMaterial({ color: point === chosen ? COLOR.pick : COLOR.point, depthTest: false, transparent: true }));
-    m.position.set(x, Math.max(c.y0, c.y1), z);
+    m.position.set(x + (c.offset?.[0] ?? 0), Math.max(c.y0, c.y1), z + (c.offset?.[1] ?? 0));
     m.renderOrder = 11;
     m.userData.pick = { list: 'cuts', index, point } satisfies Pick;
     points.add(m);
@@ -157,14 +171,26 @@ function generate() {
   try {
     const { plan, blocks } = buildMap(map);
     buildings.clear();
+    const used = new Set<string>();
     const q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
     for (const s of plan.sections) {
-      const mesh = new THREE.Mesh(geometryOf(plan.kinds[s.kind]), concrete);
+      const mesh = new THREE.Mesh(geometryOf(plan.kinds[s.kind], used), concrete);
+      if (s.column) {
+        const index = map.blocks.findIndex(b => Math.abs(b.min[0] + b.max[0] - 2 * s.pos[0]) < 0.01
+          && Math.abs(b.min[2] + b.max[2] - 2 * s.pos[2]) < 0.01 && Math.abs(Math.max(0, b.min[1]) - s.pos[1]) < 1.51);
+        if (index !== -1) mesh.userData.pick = { list: 'blocks', index };
+      }
       mesh.castShadow = mesh.receiveShadow = true;
       q.setFromAxisAngle(up, (s.turn * Math.PI) / 2);
       mesh.matrix.compose(new THREE.Vector3(...s.pos), q, new THREE.Vector3(...s.scale));
       mesh.matrixAutoUpdate = false;
       buildings.add(mesh);
+    }
+    // Reuse untouched neighbours. Release old designs on every seed
+    // change so scrubbing the slider never retains hundreds of meshes.
+    for (const [key, g] of geometries) if (!used.has(key)) {
+      g.dispose();
+      geometries.delete(key);
     }
     // (The roofs' equipment, the enemy camps' own, painted as it's modelled.)
     for (const site of plan.roofSites ?? []) for (const p of site.props) {
@@ -206,7 +232,7 @@ function boundsOf(p: Pick): Bounds {
 function setBounds(p: Pick, v: Bounds, was = boundsOf(p), from = p.list === 'cuts' ? map.cuts[p.index].poly : undefined) {
   const w = Math.max(6, v.w), d = Math.max(6, v.d), y1 = Math.max(v.y0 + (p.list === 'blocks' ? 6 : 4), v.y1);
   if (p.list === 'blocks') {
-    map.blocks[p.index] = { min: [v.x - w / 2, v.y0, v.z - d / 2], max: [v.x + w / 2, y1, v.z + d / 2] };
+    map.blocks[p.index] = { ...map.blocks[p.index], min: [v.x - w / 2, v.y0, v.z - d / 2], max: [v.x + w / 2, y1, v.z + d / 2] };
     return;
   }
   const c = map.cuts[p.index];
@@ -218,7 +244,12 @@ function showSelected() {
   const b = selected && boundsOf(selected);
   $('block-style').classList.toggle('inactive', selected?.list !== 'blocks');
   $<HTMLSelectElement>('f-style').value = selected?.list === 'blocks' ? map.blocks[selected.index].style ?? '' : '';
+  $<HTMLButtonElement>('focus').disabled = !selected;
   $('selected').classList.toggle('inactive', !b);
+  const cut = selected?.list === 'cuts' ? map.cuts[selected.index] : undefined;
+  $('offset').hidden = !cut;
+  $<HTMLInputElement>('offset-x').value = String(cut?.offset?.[0] ?? 0);
+  $<HTMLInputElement>('offset-z').value = String(cut?.offset?.[1] ?? 0);
   $('points').classList.toggle('inactive', selected?.list !== 'cuts');
   $('selected-title').textContent = !selected ? 'Nothing selected' : selected.list === 'blocks' ? `Block ${selected.index + 1}`
     : `Destruction ${selected.index + 1}${selected.point === undefined ? '' : `, corner ${selected.point + 1}`}`;
@@ -234,6 +265,13 @@ for (const f of FIELDS) $<HTMLInputElement>(`f-${f}`).addEventListener('change',
   const v = Object.fromEntries(FIELDS.map(k => [k, +$<HTMLInputElement>(`f-${k}`).value])) as Bounds;
   if (FIELDS.every(k => Number.isFinite(v[k]))) { setBounds(selected, v); changed(); }
   showSelected();
+});
+
+for (const axis of ['x', 'z']) $(`offset-${axis}`).addEventListener('change', () => {
+  if (selected?.list !== 'cuts') return;
+  const cut = map.cuts[selected.index];
+  cut.offset = [+$<HTMLInputElement>('offset-x').value, +$<HTMLInputElement>('offset-z').value];
+  changed();
 });
 
 $('f-style').addEventListener('change', (e) => {
@@ -253,7 +291,7 @@ $('plan').addEventListener('click', () => {
   $('undo').classList.remove('inactive');
   const next = districtMap(+planSeed.value, SIZES[$<HTMLSelectElement>('plan-size').value as keyof typeof SIZES]);
   // (The generator's own options stay as they were.)
-  replace({ ...next, seed: map.seed, kitTowers: map.kitTowers, bridges: map.bridges, style: map.style }, true);
+  replace({ ...next, seed: map.seed, bridges: map.bridges, style: map.style }, true);
 });
 $('undo').addEventListener('click', () => {
   if (!before) return;
@@ -261,16 +299,30 @@ $('undo').addEventListener('click', () => {
   before = undefined;
   $('undo').classList.add('inactive');
 });
-/** Points the camera at the whole map, from over the avenue's foot, a little off its axis. */
-function frame() {
-  if (!map.blocks.length) return;
-  const xs = map.blocks.flatMap(b => [b.min[0], b.max[0]]), zs = map.blocks.flatMap(b => [b.min[2], b.max[2]]);
-  const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cz = (Math.min(...zs) + Math.max(...zs)) / 2;
-  const r = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...zs) - Math.min(...zs), ...map.blocks.map(b => b.max[1]));
-  controls.target.set(cx, Math.max(...map.blocks.map(b => b.max[1])) * 0.35, cz);
-  camera.position.set(cx - r * 0.55, r * 0.75, cz - r * 1.15);
+/** Fit every corner, including the closest one, in the visible area
+ * alongside the inspector. Keep a selection centred while orbiting. */
+function frame(pick?: Pick) {
+  const items = pick ? [shapeOf(pick)] : map.blocks.map(boxPrism);
+  if (!items.length) return;
+  const pts = items.flatMap(c => c.poly.flatMap(([x, z]) => [
+    new THREE.Vector3(x, c.y0, z),
+    new THREE.Vector3(x + (c.offset?.[0] ?? 0), c.y1, z + (c.offset?.[1] ?? 0)),
+  ]));
+  const bounds = new THREE.Box3().setFromPoints(pts);
+  bounds.getCenter(controls.target);
+  const direction = new THREE.Vector3(-0.39, pick ? 0.34 : 0.235, 1).normalize();
+  const right = new THREE.Vector3().crossVectors(camera.up, direction).normalize();
+  const up = new THREE.Vector3().crossVectors(direction, right);
+  const v = Math.tan(camera.fov * Math.PI / 360), h = v * viewWidth() / innerHeight;
+  const distance = Math.max(...pts.map(pt => {
+    const d = pt.sub(controls.target);
+    return d.dot(direction) + 1.1 * Math.max(Math.abs(d.dot(right)) / h, Math.abs(d.dot(up)) / v);
+  }));
+  camera.position.copy(controls.target).addScaledVector(direction, distance);
   controls.update();
 }
+$('fit').addEventListener('click', () => frame());
+$('focus').addEventListener('click', () => frame(selected));
 
 // --- The generator's options. ---
 const seed = $<HTMLInputElement>('seed'), damage = $<HTMLInputElement>('damage');
@@ -279,14 +331,12 @@ function showOptions() {
   $('seed-value').textContent = String(map.seed);
   damage.value = String(map.damage);
   $('damage-value').textContent = `${Math.round(map.damage * 100)}%`;
-  $<HTMLInputElement>('kit-towers').checked = map.kitTowers;
   $<HTMLInputElement>('bridges').checked = map.bridges;
   $<HTMLSelectElement>('style').value = map.style;
 }
 seed.addEventListener('input', () => { map.seed = +seed.value; showOptions(); changed(false); });
 $('random').addEventListener('click', () => { map.seed = 1 + Math.floor(Math.random() * 999); showOptions(); changed(false); });
 damage.addEventListener('input', () => { map.damage = +damage.value; showOptions(); changed(false); });
-$('kit-towers').addEventListener('change', (e) => { map.kitTowers = (e.target as HTMLInputElement).checked; changed(false); });
 $('bridges').addEventListener('change', (e) => { map.bridges = (e.target as HTMLInputElement).checked; changed(false); });
 $('style').addEventListener('change', (e) => { map.style = (e.target as HTMLSelectElement).value as RuinMap['style']; changed(false); });
 
@@ -387,7 +437,7 @@ function replace(next: RuinMap, reframe = false) {
 $('copy').addEventListener('click', () => { void navigator.clipboard?.writeText($<HTMLTextAreaElement>('json').value); });
 $('load').addEventListener('click', () => {
   const next = parseMap($<HTMLTextAreaElement>('json').value);
-  if (next) replace(next); else $('status').textContent = 'That isn’t a map: it needs a seed, blocks and cuts.';
+  if (next) replace(next, true); else $('status').textContent = 'That isn’t a map: it needs a seed, blocks and cuts.';
 });
 $('reset').addEventListener('click', () => replace(sampleMap(), true));
 
@@ -436,34 +486,52 @@ canvas.addEventListener('pointermove', (e) => {
 canvas.addEventListener('pointerup', (e) => {
   const still = down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 4;
   if (drag) { if (drag.moved) changed(); drag = undefined; controls.enabled = true; }
-  else if (still && e.button === 0) select();
+  else if (still && e.button === 0) {
+    aim(e);
+    const hit = buildings.visible && ray.intersectObjects(buildings.children, false).find(h => h.object.userData.pick);
+    if (hit) {
+      blockWires.visible = $<HTMLInputElement>('show-blocks').checked = true;
+      select(hit.object.userData.pick);
+    } else select();
+  }
   down = undefined;
 });
 
 // --- Go. ---
+const viewWidth = () => Math.max(innerWidth * 0.5, innerWidth - $('panel').getBoundingClientRect().right);
 function resize() {
   renderer.setSize(innerWidth, innerHeight, false);
-  camera.aspect = innerWidth / innerHeight;
+  camera.setViewOffset(innerWidth, innerHeight, (viewWidth() - innerWidth) / 2, 0, innerWidth, innerHeight);
   camera.updateProjectionMatrix();
 }
 window.addEventListener('resize', resize);
 resize();
 renderer.setAnimationLoop(() => {
   controls.update();
+  sky.position.copy(camera.position);
+  const distance = camera.position.distanceTo(controls.target);
+  fog.near = distance * 1.1;
+  fog.far = distance * 2.5;
   // (A cutter's corners, the same size on screen however far off.)
   for (const p of points.children) p.scale.setScalar(Math.max(2, camera.position.distanceTo(p.position) * 0.012));
   // (The sun's shadow follows what's being looked at.)
-  sun.target.position.copy(controls.target).setY(0);
-  sun.position.copy(sun.target.position).add(new THREE.Vector3(-520, 560, -300));
+  sun.target.position.copy(controls.target);
+  const radius = THREE.MathUtils.clamp(distance * 0.58, 75, 1200);
+  const shadow = sun.shadow.camera;
+  shadow.left = shadow.bottom = -radius;
+  shadow.right = shadow.top = radius;
+  shadow.updateProjectionMatrix();
+  sun.shadow.normalBias = radius / 1300;
+  sun.position.copy(sun.target.position).add(new THREE.Vector3(-560, 530, 320));
   renderer.render(scene, camera);
 });
 
 async function start() {
   const base = import.meta.env.BASE_URL;
-  const [textures] = await Promise.all([loadKitTextures(`${base}city/kit/`), loadKitTowers(`${base}city/towers/towers.bin`)]);
+  const textures = await loadKitTextures(`${base}city/kit/`);
   // The pack's concrete is dark and olive: the game paints and grades it. Here it's made grey (its colour taken
   // out, only its light and dark kept) and lifted to a pale weathered concrete.
-  const grey = new THREE.MeshStandardMaterial({ map: textures.walls, color: new THREE.Color(0xd9d3cc), roughness: 0.95, metalness: 0 });
+  const grey = new THREE.MeshStandardMaterial({ vertexColors: true, map: textures.walls, color: new THREE.Color(0xd9d3cc), roughness: 0.95, metalness: 0 });
   grey.onBeforeCompile = (shader) => {
     shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', `
       vec4 texel = texture2D(map, vMapUv);

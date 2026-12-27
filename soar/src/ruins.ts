@@ -1,16 +1,8 @@
 /**
- * soar: the ruined towers, as plain data with no renderer in it. They're sci-fi megastructures, half of them heavy
- * monoliths (stacked slabs, sheer shafts, slabs split by a canyon) and half sleek (grooved octagons, drums, rings
- * round them). What each looks like comes from its massing, not its windows, and the massing is what she plays on:
- * ledges spiralling up a stack of slabs, a cantilevered head with a roof to land on and shelter under it, a saucer
- * deck, landing rings, storeys left open to fly through, a portal through the top, a canyon down the middle, a
- * sloped roof to slide down. The walls themselves are plain panels parted by a few deep slots.
- *
- * Each tower is built from a small kit of sections (`ruinKinds`): a body of twelve floors, repeated and stretched a
- * little to reach the height wanted; a cap where a narrower tier stands on a wider one; and on top either an intact
- * crown or a broken top whose bays have collapsed to different heights, each bay's floor a platform, rubble ramps
- * joining some of them. The kit's sections are shared by every tower (ruinMeshes.ts draws each once and city.ts
- * instances it), so the city costs only the kit.
+ * Soar's city plan. A block contains a coherent design all the way up
+ * (kitBlocks.ts). Its seed, local dimensions and cuts travel with the mesh
+ * through every LOD. Explicit family studies can still use the modular
+ * sections in ruinKinds, as can bridges and the launch tower.
  *
  * `RuinCity.add` is the generator: a seed and a few boxes placed together (the massing) make one ruined building
  * or a group of them. `layoutRuins` lays the city out in clusters of boxes: lone towers, bridged pairs, canyons of
@@ -24,16 +16,17 @@
  * turn about y and a scale per axis.
  */
 import type { Block, Vec3 } from './world';
-import { KIT_TOWERS } from './kitTowers';
 import { SIZE, type PropKind } from './outpost';
 import { planDistrict } from './cityPlan';
-import { designKit, blockOutline, KIT_RECIPES, type Foot, type KitBlock } from './kitBlocks';
+import { designKit, footprint, rng, type KitBlock } from './kitBlocks';
+import { coreOf } from './blockDetail';
+export { rng };
 
 export type Style = 'brutalist' | 'scifi';
 /** Footprints, all of them blocks: a rectangle, a long slab, a broad block, and a block with its corners cut. */
 export type Plan = 'rect' | 'slab' | 'wide' | 'chamfer';
 /** `breach`: a body with chunks cut out of it (see Cut). */
-export type Role = 'body' | 'breach' | 'lobby' | 'cap' | 'crown' | 'broken' | 'bridge' | 'ring' | 'span' | 'buttress' | 'corbel' | 'taper' | 'model' | 'launch' | 'block';
+export type Role = 'body' | 'breach' | 'lobby' | 'cap' | 'crown' | 'broken' | 'bridge' | 'ring' | 'span' | 'buttress' | 'corbel' | 'taper' | 'launch' | 'block';
 /**
  * A family: how its towers are massed, all the way up.
  *  - jenga: slabs of three storeys, each pushed out to the next side round from the last, so the ends they leave
@@ -262,8 +255,8 @@ export const RING = { outer: 26, inner: 14, height: 2.2, rim: 1, tower: 30, stri
  *  - tapered: one shaft battered in again and again as it climbs, plumb between: an obelisk, its top a fraction of
  *    its foot.
  */
-export type Form = 'shaft' | 'setback' | 'offset' | 'crossed' | 'twin' | 'hammer' | 'gate' | 'stilted' | 'clustered' | 'fins' | 'tapered' | 'model' | 'kit';
-export const FORMS: Form[] = ['shaft', 'setback', 'offset', 'crossed', 'twin', 'hammer', 'gate', 'stilted', 'clustered', 'fins', 'tapered', 'model', 'kit'];
+export type Form = 'shaft' | 'setback' | 'offset' | 'crossed' | 'twin' | 'hammer' | 'gate' | 'stilted' | 'clustered' | 'fins' | 'tapered' | 'kit';
+export const FORMS: Form[] = ['shaft', 'setback', 'offset', 'crossed', 'twin', 'hammer', 'gate', 'stilted', 'clustered', 'fins', 'tapered', 'kit'];
 
 /** The footprint each plan's sections are modelled at. */
 export const NOMINAL: Record<Plan, [number, number]> = { rect: [32, 28], slab: [60, 18], wide: [90, 80], chamfer: [30, 30] };
@@ -308,7 +301,7 @@ export interface Cut {
   planes?: Plane[];
 }
 /** A face of a convex block: what's inside it has n.p <= d. */
-export interface Plane { n: Vec3; d: number }
+export interface Plane { n: Vec3; d: number; internal?: boolean }
 
 /** A flat polygon in space cut by a plane: what's inside it. */
 export function clip3(poly: Vec3[], pl: Plane): Vec3[] {
@@ -458,8 +451,6 @@ export interface KindSpec {
   /** Modelled width, height (to stack the next on) and depth. */
   size: Vec3;
   seed: number;
-  /** One of the kit's own towers, whole (role 'model'): which of KIT_TOWERS. */
-  model?: number;
   /** A cap's or crown's roof: the tower's top is here. */
   roof?: number;
   decks: Deck[];
@@ -585,9 +576,6 @@ export const ROUND: ReadonlySet<System> = new Set<System>(['ringed']);
 /** How many sides a drum (a ringed tower's body) has: eight, its flats square to the axes. Blocky, as everything
  * is: nothing round is faked with many facets. */
 export const DRUM_SIDES = 8;
-/** The kit's towers that are cylinders (9, the saucer; 12, the drums): not stood in the city, since nothing else is
- * round, only where asked for by name (the lineup). */
-export const ROUND_MODELS: ReadonlySet<number> = new Set([8, 11]);
 /**
  * A body's outline: its plan's, but a ringed tower's is a drum (as the kit's round towers: a cylinder, its flats
  * square to the axes), inside its octagon, so its caps and crowns sit over it like the kit's hats.
@@ -610,19 +598,7 @@ export function outline(plan: Plan, w: number, d: number): [number, number][] {
   return [[x, -z], [-x, -z], [-x, z], [x, z]];
 }
 
-/** Mulberry32, as world.ts has it (kept here so this module has no dependency on that one). */
-export function rng(seed: number) {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-/** A convex polygon cut by the line x = v (axis 0) or z = v (axis 1), keeping the side above it or below. */
+/** Clip a polygon against one axis in plan. */
 export function cutBy(poly: P[], axis: 0 | 1, v: number, above: boolean): P[] {
   const out: P[] = [], side = (p: P) => (above ? p[axis] - v : v - p[axis]);
   poly.forEach((p, i) => {
@@ -897,47 +873,25 @@ export function shear(stage: 0 | 1, w: number, d: number, seed: number): Cut[] {
  * out a metre square at a time (the cuts' outlines are at any angle), then gathered into a few rectangles, each
  * well inside what's really there.
  */
-/** A block (kitBlocks.ts) whose top is its foot: no frustum. */
-export const plumbBlock = (b: KitBlock) => Math.abs(b.top.x - b.foot.x) < 1e-3 && Math.abs(b.top.z - b.foot.z) < 1e-3 && Math.abs(b.top.w - b.foot.w) < 1e-3 && Math.abs(b.top.d - b.foot.d) < 1e-3;
-/** How far in a storey of columns' core is set (kitBlocks.ts 'columns'). */
-export const blockRecess = (f: Foot) => Math.min(5.5, 0.13 * Math.min(f.w, f.d));
-/** A block's foot and top outlines. */
-export const blockOutlines = (b: KitBlock): { lower: P[]; upper: P[] } => ({ lower: blockOutline(b.shape, b.foot, b.corner), upper: blockOutline(b.shape, b.top, b.corner) });
-/** A tower of blocks' solids (as bodySolids): a frustum's is its hull (ruinMeshes.ts draws and cuts it as such). */
-export function blockSolids(k: KindSpec): { poly: P[]; y0: number; y1: number; bare?: boolean; hull?: boolean }[] {
-  return k.blocks!.map(b => {
-    const { lower } = blockOutlines(b);
-    if (!plumbBlock(b)) return { poly: lower, y0: b.y0, y1: b.y1, hull: true };
-    if (b.face === 'columns') return { poly: inset(lower, blockRecess(b.foot)), y0: b.y0, y1: b.y1, bare: true };
-    return { poly: lower, y0: b.y0, y1: b.y1, bare: b.face !== 'panels' };
-  });
-}
-/** A block's floors: its top, solid down to its foot (a frustum in pieces, each as broad as it is where it's narrower). */
-function blockDecks(b: KitBlock): Deck[] {
-  const H = b.y1 - b.y0;
-  // (A drum's square inside it; a storey of columns, its core.)
-  const shrink = b.shape === 'drum' ? 0.92 : 1;
-  const deck = (f: Foot, y: number, thick: number): Deck => ({ min: [f.x - (f.w * shrink) / 2, f.z - (f.d * shrink) / 2], max: [f.x + (f.w * shrink) / 2, f.z + (f.d * shrink) / 2], y, thick });
-  if (plumbBlock(b)) {
-    const r = b.face === 'columns' ? blockRecess(b.foot) : 0;
-    return [deck({ ...b.foot, w: b.foot.w - 2 * r, d: b.foot.d - 2 * r }, b.y1, H)];
-  }
-  const at = (t: number): Foot => ({ x: b.foot.x + (b.top.x - b.foot.x) * t, z: b.foot.z + (b.top.z - b.foot.z) * t, w: b.foot.w + (b.top.w - b.foot.w) * t, d: b.foot.d + (b.top.d - b.foot.d) * t });
-  const n = Math.max(1, Math.ceil(H / 6)), out: Deck[] = [];
-  for (let i = 0; i < n; i++) {
-    const a = at(i / n), c = at((i + 1) / n);
-    const x0 = Math.max(a.x - a.w / 2, c.x - c.w / 2), x1 = Math.min(a.x + a.w / 2, c.x + c.w / 2), z0 = Math.max(a.z - a.d / 2, c.z - c.d / 2), z1 = Math.min(a.z + a.d / 2, c.z + c.d / 2);
-    if (x1 - x0 > 0.5 && z1 - z0 > 0.5) out.push(deck({ x: (x0 + x1) / 2, z: (z0 + z1) / 2, w: x1 - x0, d: z1 - z0 }, b.y0 + (H * (i + 1)) / n, H / n));
-  }
-  return out;
-}
-
 export function decksLeft(own: Deck[], solids: { poly: P[]; y0: number; y1: number }[], H: number, cuts: Cut[], foot = false): Deck[] {
-  const rect = (c: Cut): Rect => ({ x0: c.x0, z0: c.z0, x1: c.x1, z1: c.z1 });
-  let decks = own;
-  for (const c of cuts) decks = decks.flatMap(dk => (dk.y > c.y0 + 0.1 && dk.y <= c.y1 + 0.1 ? holed([dk], [rect(c)]) : [dk]));
+  // Intersect each volume with the actual roof before boxing the hole.
+  // The bounding box of a leaning cut may sweep across the entire roof.
+  const decks = own.flatMap(dk => {
+    const [x0, z0] = dk.min, [x1, z1] = dk.max, y = dk.y;
+    const holes: Rect[] = [];
+    for (const c of cuts) {
+      if (y <= c.y0 + 1e-5 || y > c.y1 + 1e-5) continue;
+      if (!c.planes) { holes.push(c); continue; }
+      let poly: Vec3[] = [[x0, y, z0], [x1, y, z0], [x1, y, z1], [x0, y, z1]];
+      for (const plane of c.planes) poly = clip3(poly, plane);
+      if (poly.length < 3) continue;
+      const xs = poly.map(p => p[0]), zs = poly.map(p => p[2]);
+      holes.push({ x0: Math.min(...xs), x1: Math.max(...xs), z0: Math.min(...zs), z1: Math.max(...zs) });
+    }
+    return holes.length ? holed([dk], holes) : [dk];
+  });
   // (`foot`: a cut from the block's very foot leaves the top of what it stands on.)
-  const levels = [...new Set(cuts.map(c => Math.round(c.y0 * 10) / 10))].filter(y => (foot ? y > -0.05 : y > 0.05) && y < H - 0.05);
+  const levels = [...new Set(cuts.map(c => c.y0))].filter(y => (foot ? y > -0.05 : y > 0.05) && y < H - 0.05);
   for (const Y of levels) {
     const above = cuts.filter(c => c.y0 <= Y + 0.1 && c.y1 > Y + 0.1), below = cuts.filter(c => c.y0 < Y - 0.1 && c.y1 > Y - 0.1);
     for (const s of solids) {
@@ -1170,11 +1124,6 @@ export function ruinKinds(): KindSpec[] {
     add({ ...base, decks: decksLeft([deck], spanSolids(), SPAN.height, cuts).filter(roomy), cuts });
   }
   for (const gap of [undefined, 3]) add({ style: 'scifi', plan: 'chamfer', system: 'ringed', family: 1, role: 'ring', size: [RING.outer * 2, RING.height, RING.outer * 2], decks: ringDecks(gap), gap });
-  // The kit's own towers, whole: a kind each, its boxes the floors (the lowest one's block reaching down to the ground).
-  KIT_TOWERS.forEach((t, i) => add({
-    style: 'scifi', plan: 'rect', system: 'monolith', family: 0, role: 'model', model: i, size: t.size, roof: t.roof,
-    decks: t.boxes.map((b, j) => ({ min: b.min, max: b.max, y: b.y1, ...(j ? { thick: b.y1 - b.y0 } : {}) })),
-  }));
   return kinds;
 }
 
@@ -1208,7 +1157,13 @@ export interface RoofSite { centre: Vec3; props: { kind: PropKind; foot: Vec3; y
 /** A block of a building's massing: its two corners; and, if it's to be one, its style (else the seed's choice). */
 export interface RuinBox { min: Vec3; max: Vec3; style?: Style }
 /** A cutter drawn by hand: any simple polygon in plan (world x and z), taken out between two heights just as drawn. */
-export interface RuinPrism { poly: [number, number][]; y0: number; y1: number }
+export interface RuinPrism {
+  poly: [number, number][];
+  y0: number;
+  y1: number;
+  /** Horizontal translation of the upper ring relative to the lower. */
+  offset?: [number, number];
+}
 /** What's taken out of a building: a box (broken raggedly inside it, see shatter), or a polygon (exactly). */
 export type RuinCutter = RuinBox | RuinPrism;
 const isPrism = (c: RuinCutter): c is RuinPrism => 'poly' in c;
@@ -1227,7 +1182,10 @@ function inPoly(poly: readonly (readonly [number, number])[], x: number, z: numb
 const takenOf = (c: RuinCutter): Taken => {
   const b = cutterBox(c), box = { x0: b.min[0], z0: b.min[2], x1: b.max[0], z1: b.max[2] };
   return isPrism(c)
-    ? { y0: b.min[1], y1: b.max[1], box, inside: (x, y, z) => y >= b.min[1] && y <= b.max[1] && inPoly(c.poly, x, z) }
+    ? { y0: b.min[1], y1: b.max[1], box, inside: (x, y, z) => {
+        const t = (y - b.min[1]) / (b.max[1] - b.min[1]);
+        return t >= 0 && t <= 1 && inPoly(c.poly, x - t * (c.offset?.[0] ?? 0), z - t * (c.offset?.[1] ?? 0));
+      } }
     : { y0: b.min[1], y1: b.max[1], box, inside: (x, y, z) => y >= b.min[1] && y <= b.max[1] && x >= box.x0 && x <= box.x1 && z >= box.z0 && z <= box.z1 };
 };
 /** Where a storey's floor is sampled, a cell this wide. */
@@ -1290,9 +1248,15 @@ const moveCutter = (c: RuinCutter, dx: number, dz: number): RuinCutter => (isPri
   : { min: [c.min[0] + dx, c.min[1], c.min[2] + dz], max: [c.max[0] + dx, c.max[1], c.max[2] + dz] });
 
 /** The box round a cutter. */
-export const cutterBox = (c: RuinCutter): RuinBox => (isPrism(c)
-  ? { min: [Math.min(...c.poly.map(p => p[0])), Math.min(c.y0, c.y1), Math.min(...c.poly.map(p => p[1]))], max: [Math.max(...c.poly.map(p => p[0])), Math.max(c.y0, c.y1), Math.max(...c.poly.map(p => p[1]))] }
-  : c);
+export function cutterBox(c: RuinCutter): RuinBox {
+  if (!isPrism(c)) return c;
+  const [dx, dz] = c.offset ?? [0, 0];
+  const xs = c.poly.map(p => p[0]), zs = c.poly.map(p => p[1]);
+  return {
+    min: [Math.min(...xs) + Math.min(0, dx), Math.min(c.y0, c.y1), Math.min(...zs) + Math.min(0, dz)],
+    max: [Math.max(...xs) + Math.max(0, dx), Math.max(c.y0, c.y1), Math.max(...zs) + Math.max(0, dz)],
+  };
+}
 
 /**
  * A simple polygon as convex pieces: its ears cut off one at a time, then pieces joined back wherever two make a
@@ -1405,6 +1369,9 @@ function placeRect(min: [number, number], max: [number, number], sx: number, sz:
 }
 
 export interface RuinCityOptions {
+  /** A full game world instances a seed-specific palette of similar proportions.
+   * Small plans and the editor use individual seeds and exact dimensions. */
+  paletteSeed?: number;
   /** The cloud lies over everything below this: no section starts lower. */
   cloud: number;
   /** Where the blocks of a tower standing up out of the cloud start: below where she's lost. */
@@ -1416,14 +1383,8 @@ export interface RuinBuildOptions {
   setbacks?: boolean;
   /** Choose its form rather than leave it to the seed (see FORMS). */
   form?: Form;
-  /** The chance of a box with nothing on it being one of the kit's own towers, whole (the 'model' form; default 0.45). */
-  models?: number;
-  /** Which of the kit's towers the 'model' form is (default: whichever suits the box). */
-  tower?: number;
-  /** The chance of a generated tower (a box with nothing on it, not one of the kit's own) being built of blocks after
-   * the kit's towers (the 'kit' form, kitBlocks.ts; default 0.7), and which of them, as modelled (default: designed). */
+  /** Probability of the procedural block design for a free-form city. */
   kit?: number;
-  recipe?: number;
   /** How many bridges at most between each pair of towers close enough (default: 0-3, by chance). */
   bridges?: number;
   /** The chance of a megaspan between each pair of towers close enough, and of one being broken off. */
@@ -1444,17 +1405,12 @@ export interface RuinBuildOptions {
   lobby?: boolean;
   breaches?: number;
   /**
-   * Cutters laid over the building's blocks, everything of its columns inside them taken out (snapped to its
-   * storeys), the floors they leave at their feet somewhere to stand. Placed across several towers, they cut them
-   * all. A box is broken raggedly, somewhere inside itself; a polygon (RuinPrism) is taken out exactly as drawn.
-   * A top a cutter reaches is cut as well: what's left of it is a plain flat roof.
+   * The same volume cuts across every block it reaches. Authored prisms keep
+   * both heights and the offset of their top ring. Boxes shatter into facets.
    */
   cuts?: readonly RuinCutter[];
-  /**
-   * The blocks are the massing, as drawn (a map made by hand): each one a single sheer shaft that fills it, with a
-   * top that keeps inside it, nothing braced onto it or hung off it, no ring round it, and no bridge broken off
-   * short. (Otherwise a tall block is massed afresh as one of the FORMS, and the families with wings and pods are used.)
-   */
+  /** Keep the older modular families inside their authored boxes, too.
+   * Procedural designs always follow the block envelope. */
   asDrawn?: boolean;
   /** The chance of a top being a broken one (default: by the block's height, more where it's fused to another). */
   ruined?: number;
@@ -1477,8 +1433,8 @@ interface Mass {
 
 interface Tier extends Rect {
   building: number; y0: number; y1: number; mass: Mass;
-  /** One of the kit's own towers: its walls aren't at its rectangle, so nothing's bridged to it. */
-  model?: boolean;
+  /** Extra reach for a bridge to meet a recessed wall. */
+  recess?: number;
   /** Where its walls are plumb, at its rectangle: above a flared foot, below a necked shoulder. */
   plumb0?: number; plumb1?: number;
   /** A flared foot's rectangle, on the roof it stands on. */
@@ -1487,29 +1443,24 @@ interface Tier extends Rect {
 /** A floor of a section, placed: where it is, the section and tier it's part of, where its block reaches down to. */
 type Placed = { rect: Rect; y: number; section: number; tier: Tier; floor: number };
 
+// Immutable stock sections can be shared. Rebuilding a map only adds
+// its own designs to a private array.
+let stockKinds: KindSpec[] | undefined;
 const other = (s: Style): Style => (s === 'brutalist' ? 'scifi' : 'brutalist');
 
 /**
- * The city's sections and blocks, built up a building at a time. `add` is the generator: give it a seed and the
- * boxes of one building, or of a group that belongs together, and it makes them a ruin.
+ * Build the city one group of boxes at a time. Each box supplies one
+ * envelope. A box that carries another gets a broad walkable roof and the
+ * upper box inherits its style unless the map specifies one. Neighbouring
+ * towers can share bridges. Cuts are applied after the design is fixed.
  *
- *  - A box whose foot is on another's top stands on it: the lower one is capped with a roof to stand on round it
- *    (a setback, or a podium), the upper one's style usually taken from it.
- *  - Boxes that overlap or touch are fused, one driven into the other; what's left of the lower one's roof outside
- *    the taller one is still somewhere to stand, and the collapse they suggest makes broken tops likelier.
- *  - Boxes apart, with walls facing each other across a gap, get bridges at heights they both stand to.
- *  - A box far bigger than the kit's footprints is filled with several columns, each with its own top.
- *  - A tall box with nothing on it may step in once or twice as it rises.
- *
- * The seed picks the styles (half brutalist, half sleek, and sometimes a sleek top built onto a brutalist base),
- * which tops are broken and how, the setbacks, rings and bridges. The same seed and boxes give the same building.
+ * The launch tower and explicit family studies still use stock sections.
  */
 export class RuinCity {
-  readonly kinds = ruinKinds();
-  /** How many of the kinds are the kit's own: those after are bodies cut to order. */
+  readonly kinds = [...(stockKinds ??= ruinKinds())];
+  /** Designs and cut sections are appended after the stock kinds. */
   private readonly stock = this.kinds.length;
-  /** How many times each of the kit's own towers has been stood, so they're all used. */
-  private readonly stood: number[] = [];
+  private readonly designs = new Map<string, number>();
   readonly sections: RuinSection[] = [];
   readonly buildings: RuinBuilding[] = [];
   readonly blocks: Block[] = [];
@@ -1525,7 +1476,29 @@ export class RuinCity {
       if (!k.props?.length) continue;
       const a = (s.turn * Math.PI) / 2, cos = Math.cos(a), sin = Math.sin(a);
       const at = (x: number, y: number, z: number): Vec3 => { const u = x * s.scale[0], v = z * s.scale[2]; return [s.pos[0] + u * cos + v * sin, s.pos[1] + y * s.scale[1], s.pos[2] - u * sin + v * cos]; };
-      out.push({ centre: at(0, k.props[0].y, 0), props: k.props.map(p => ({ kind: p.kind, foot: at(p.x, p.y, p.z), yaw: p.yaw + a })) });
+      // Equipment stays at its real size when a tower is instanced.
+      // Check the feet in the tower's space so a roof cut only removes
+      // equipment that it reaches, and narrow crowns keep clear edges.
+      const roof = k.blocks?.find(b => b.y1 === k.roof);
+      const pad = roof && footprint(roof.pad ?? roof, roof.corner);
+      const props = k.props.filter(p => {
+        if (!pad) return true;
+        const [w, h, d] = SIZE[p.kind], c = Math.cos(p.yaw), t = Math.sin(p.yaw);
+        const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([u, v]) => [
+          p.x + (w * u * c + d * v * t) / (2 * s.scale[0]),
+          p.z + (d * v * c - w * u * t) / (2 * s.scale[2]),
+        ]);
+        if (!corners.every(([x, z]) => inPoly(pad, x, z))) return false;
+        return !k.cuts?.some(cut => {
+          if (cut.y1 < p.y) return false;
+          if (!cut.planes) return overlaps(cut, { x0: p.x - w / 2, x1: p.x + w / 2, z0: p.z - d / 2, z1: p.z + d / 2 });
+          return !cut.planes.some(({ n, d }) => {
+            const y = n[1] < 0 ? p.y + h / s.scale[1] : p.y;
+            return corners.every(([x, z]) => x * n[0] + y * n[1] + z * n[2] > d);
+          });
+        });
+      });
+      if (props.length) out.push({ centre: at(0, props[0].y, 0), props: props.map(p => ({ kind: p.kind, foot: at(p.x, p.y, p.z), yaw: p.yaw + a })) });
     }
     return out;
   }
@@ -1539,25 +1512,36 @@ export class RuinCity {
 
   /** The kinds made for cuts, by what they are (a body and its chunks). */
   private cutKinds = new Map<string, number>();
-  /**
-   * A kind for a tower built of blocks (kitBlocks.ts): one kind for the whole tower, its blocks about the middle of its
-   * foot; the floors of each, and on a roof 16 m across with nothing standing on it, the camps' equipment.
-   */
-  private towerKind(blocks: KitBlock[], style: Style): number {
-    const id = Math.max(...this.kinds.map(k => k.id)) + 1;
-    const x0 = Math.min(...blocks.map(b => Math.min(b.foot.x - b.foot.w / 2, b.top.x - b.top.w / 2))), x1 = Math.max(...blocks.map(b => Math.max(b.foot.x + b.foot.w / 2, b.top.x + b.top.w / 2)));
-    const z0 = Math.min(...blocks.map(b => Math.min(b.foot.z - b.foot.d / 2, b.top.z - b.top.d / 2))), z1 = Math.max(...blocks.map(b => Math.max(b.foot.z + b.foot.d / 2, b.top.z + b.top.d / 2)));
-    const under = (o: KitBlock, b: KitBlock) => Math.abs(o.y0 - b.y1) < 0.3 && Math.abs(o.foot.x - b.top.x) < (o.foot.w + b.top.w) / 2 && Math.abs(o.foot.z - b.top.z) < (o.foot.d + b.top.d) / 2;
-    const props = blocks.flatMap((b, i) => {
-      if (!plumbBlock(b) || b.face === 'columns' || Math.min(b.foot.w, b.foot.d) < 16 || blocks.some(o => o !== b && under(o, b))) return [];
-      return roofPlant(b.foot.w, b.foot.d, b.y1, id + i * 31, { poly: blockOutline(b.shape, { ...b.foot, x: 0, z: 0 }, b.corner) }).map(p => ({ ...p, x: p.x + b.foot.x, z: p.z + b.foot.z }));
+  /** One coherent design per box. Keep the placement transform separate so a
+   * cutter can be transformed into any instance without altering its design. */
+  private towerKind(seed: number, style: Style, w: number, d: number, h: number, podium: boolean) {
+    const palette = this.options.paletteSeed;
+    if (palette !== undefined) {
+      const ratio = w / d;
+      h = podium ? 40 : h / d < 4.5 ? 112 : 256;
+      d = 36;
+      w = ratio > 1.8 ? 88 : 42;
+      seed = (Math.imul(palette, 7919) + (seed % (podium ? 4 : 16)) * 104729) >>> 0;
+    }
+    const key = [seed, style, w, d, h, podium].join('/');
+    const found = this.designs.get(key);
+    if (found !== undefined) return found;
+    const blocks = designKit(seed, w, d, h, style, podium);
+    const decks = blocks.flatMap(b => {
+      if (b.face === 'plant' || b.face === 'stilts') return [];
+      const on = blocks.filter(o => o !== b && o.y0 <= b.y1 + 0.01 && o.y1 > b.y1 + 0.01)
+        .map(o => ({ x0: o.x - o.w / 2, z0: o.z - o.d / 2, x1: o.x + o.w / 2, z1: o.z + o.d / 2 }));
+      return holed(deckOf(fitRect(footprint(b.pad ?? b, b.corner)), b.y1), on).filter(roomy);
     });
-    this.kinds.push({
-      id, seed: id * 7919 + 17, style, plan: blocks[0].shape === 'rect' ? 'rect' : 'chamfer', role: 'block', system: 'monolith', family: 0,
-      size: [Math.max(x1 - x0, 2 * Math.max(-x0, x1)), Math.max(...blocks.map(b => b.y1)), Math.max(z1 - z0, 2 * Math.max(-z0, z1))],
-      decks: blocks.flatMap(blockDecks), blocks, ...(props.length ? { props } : {}),
-    });
-    return this.kinds.length - 1;
+    const highest = blocks.reduce((a, b) => a.y1 >= b.y1 ? a : b);
+    const top = { ...highest, ...highest.pad };
+    const props = podium ? [] : roofPlant(top.w, top.d, h, seed, { corner: top.corner, poly: footprint({ ...top, x: 0, z: 0 }, top.corner) })
+      .map(p => ({ ...p, x: p.x + top.x, z: p.z + top.z }));
+    const i = this.kinds.length;
+    this.kinds.push({ id: 100 + i, seed, style, family: 0, role: 'block', system: 'monolith', plan: 'rect',
+      size: [w, h, d], roof: h, blocks, decks, props });
+    this.designs.set(key, i);
+    return i;
   }
 
   /** The body `kind` with these chunks out of it (and any it already had): a kind of the kit, made if it's new. */
@@ -1567,15 +1551,17 @@ export class RuinCity {
     // (A block's cut from the block it was.)
     const body = k.role === 'body' ? kind : k.role === 'block' ? k.uncut ?? kind : (k.flush ? this.all(k.style, k.plan, 'body', k.family).find(i => this.kinds[i].flush) : undefined) ?? this.find(k.style, k.plan, 'body', k.family);
     const all = [...(k.cuts ?? []), ...cuts];
-    const key = `${body}:${roofed ? 'roofed' : ''}${foot ? 'foot' : ''}:${all.map(c => [c.x0, c.x1, c.y0, c.y1, c.z0, c.z1, ...(c.poly ?? []).flat(), ...(c.planes ?? []).flatMap(p => [...p.n, p.d])].join(',')).join(';')}`;
+    const key = `${body}:${roofed ? 'roofed' : ''}${foot ? 'foot' : ''}:${all.map(c => [c.x0, c.x1, c.y0, c.y1, c.z0, c.z1, ...(c.poly ?? []).flat(), ...(c.planes ?? []).flatMap(p => [...p.n, p.d, p.internal ? 1 : 0])].join(',')).join(';')}`;
     let i = this.cutKinds.get(key);
     if (i === undefined) {
       const b = this.kinds[body], [w, , d] = b.size;
       i = this.kinds.length;
       const id = Math.max(...this.kinds.map(q => q.id)) + 1;
       if (b.role === 'block') {
-        // (Its roof's equipment left off: what it stood on may be gone.)
-        this.kinds.push({ ...b, id, seed: id * 7919 + 17, cuts: all, uncut: body, props: undefined, decks: decksLeft(b.decks, blockSolids(b), b.size[1], all, foot) });
+        const solids = b.blocks!.filter(o => o.face !== 'plant').map(o => ({ poly: o.pad ? footprint(o.pad, o.corner) : coreOf(o), y0: o.y0, y1: o.y1 }));
+        const roofHit = all.some(c => c.y1 >= b.size[1]);
+        this.kinds.push({ ...b, id, cuts: all, uncut: body, roofed: roofHit,
+          decks: decksLeft(b.decks, solids, b.size[1], all) });
       } else {
         const own = [...bodyDecks(b.system, b.plan, w, d), ...(roofed ? roofDeck(b.plan, w, d, BODY_HEIGHT) : [])];
         this.kinds.push({ ...b, id, role: 'breach', cuts: all, ...(roofed ? { roofed } : {}), decks: decksLeft(own, bodySolids(b.system, b.plan, w, d), BODY_HEIGHT, all, foot) });
@@ -1586,40 +1572,35 @@ export class RuinCity {
   }
 
   /**
-   * Cut these out of the columns made since `first`, and lay out the floors they leave again. A section that isn't
-   * a body (a top, a sky lobby, a battered one) becomes one where a cutter reaches it, so it can be cut: a top, one
-   * with a flat roof.
+   * Transform world-space cutters into each column and rebuild its landing
+   * surfaces. Procedural designs retain their original solids and seed.
+   * Modular caps and lobbies use their family’s cuttable body.
    */
   private cut(cutters: readonly RuinCutter[], first: number, decks: Placed[], tierOf: Map<number, Tier>, drawn = false) {
-    const q = (v: number) => Math.round(v * 2) / 2, q2 = (v: number) => Math.round(v * 100) / 100, q3 = (v: number) => Math.round(v * 1000) / 1000;
+    const q = (v: number) => Math.round(v * 2) / 2, q3 = (v: number) => Math.round(v * 1000) / 1000;
     const storey = (v: number) => Math.round(v / FLOOR) * FLOOR;
-    /**
-     * A polygon's convex pieces, each with its sides as they break: plumb where two pieces meet, and along the
-     * polygon's own edges leaning back as they climb (so the hole opens upward) or a little over it, each about
-     * its foot, so the floor it leaves is the polygon drawn. In world space, so it's one break through every
-     * section it crosses.
-     */
-    const pieces = cutters.map((b, bi) => {
+    // Convex parts have the same shear. Their shared planes split the
+    // calculation, but must never produce concrete across the opening.
+    const pieces = cutters.map(b => {
       if (!isPrism(b)) return [];
-      const r = rng(9173 + bi * 7919 + b.poly.length * 131), foot = Math.min(b.y0, b.y1);
-      // (Plumb: a raked side runs out through a wall as a spike, or leaves a blade of it.)
-      const leans = b.poly.map(() => (r(), 0));
-      const at = (p: number[]) => b.poly.findIndex(o => Math.abs(o[0] - p[0]) < 1e-9 && Math.abs(o[1] - p[1]) < 1e-9);
-      return convexParts(b.poly).map(poly => {
-        const cx = poly.reduce((a, p) => a + p[0], 0) / poly.length, cz = poly.reduce((a, p) => a + p[1], 0) / poly.length;
-        const sides: Plane[] = [];
-        poly.forEach((p, i) => {
-          const e = poly[(i + 1) % poly.length], ex = e[0] - p[0], ez = e[1] - p[1], l = Math.hypot(ex, ez);
-          if (l < 1e-6) return;
-          let hx = ez / l, hz = -ex / l;
-          if (hx * (cx - p[0]) + hz * (cz - p[1]) > 0) { hx = -hx; hz = -hz; }
-          // (One of the polygon's own edges, or the join between two pieces of it?)
-          const i0 = at(p), i1 = at(e), n = b.poly.length, own = i0 >= 0 && i1 >= 0 && ((i0 + 1) % n === i1 || (i1 + 1) % n === i0);
-          const lean = own ? leans[Math.min(i0, i1) === 0 && Math.max(i0, i1) === n - 1 ? n - 1 : Math.min(i0, i1)] : 0;
-          sides.push({ n: [hx, -lean, hz], d: hx * p[0] + hz * p[1] - lean * foot });
-        });
-        return { poly, sides };
+      const [dx, dz] = b.offset ?? [0, 0], h = Math.abs(b.y1 - b.y0);
+      const poly = b.poly.filter((p, i) => {
+        const next = b.poly[(i + 1) % b.poly.length];
+        return Math.hypot(p[0] - next[0], p[1] - next[1]) > 1e-6;
       });
+      if (h < 1e-6) return [];
+      return convexParts(poly).map(part => {
+        const sides: Plane[] = [];
+        part.forEach((p, i) => {
+          const e = part[(i + 1) % part.length], ex = e[0] - p[0], ez = e[1] - p[1], l = Math.hypot(ex, ez);
+          if (l < 1e-6) return;
+          const nx = ez / l, nz = -ex / l, lean = (nx * dx + nz * dz) / h;
+          const diff = Math.abs(poly.indexOf(p) - poly.indexOf(e));
+          sides.push({ n: [nx, -lean, nz], d: nx * p[0] + nz * p[1] - lean * Math.min(b.y0, b.y1),
+            internal: diff !== 1 && diff !== poly.length - 1 });
+        });
+        return { poly: part, sides };
+      }).filter(piece => piece.sides.length >= 3);
     });
     for (let si = first; si < this.sections.length; si++) {
       const sec = this.sections[si];
@@ -1642,26 +1623,30 @@ export class RuinCity {
       const local = (wx: number, wz: number): P => { const dx = wx - x, dz = wz - z; return [(dx * c - dz * s) / sx, (dx * s + dz * c) / sz]; };
       const cuts: Cut[] = [];
       cutters.forEach((b, bi) => {
-        const bb = cutterBox(b), y0 = storey((bb.min[1] - y) / sy), y1 = storey((bb.max[1] - y) / sy);
-        if (y1 <= 0 || y0 >= H || y1 - y0 < FLOOR) return;
+        const at = (v: number) => k.blocks ? (v - y) / sy : storey((v - y) / sy);
+        const bb = cutterBox(b), y0 = at(bb.min[1]), y1 = at(bb.max[1]);
+        if (y1 <= 0 || y0 >= H || y1 <= y0) return;
         if (isPrism(b)) {
           for (const piece of pieces[bi]) {
             // (Only what reaches the body.)
-            let inside = piece.poly.map(([wx, wz]) => local(wx, wz));
+            const bounds = b.offset ? [[bb.min[0], bb.min[2]], [bb.min[0], bb.max[2]], [bb.max[0], bb.max[2]], [bb.max[0], bb.min[2]]] : piece.poly;
+            let inside = bounds.map(([wx, wz]) => local(wx, wz));
             for (const [axis, v, above] of [[0, -w * reach, true], [0, w * reach, false], [1, -d * reach, true], [1, d * reach, false]] as [0 | 1, number, boolean][]) inside = cutBy(inside, axis, v, above);
             if (inside.length < 3) continue;
-            // Its foot and its top level, at storeys of this body; its sides, the world's planes in the body's space.
+            // Transform each plane, accounting for nonuniform instance scale.
             const planes: Plane[] = [{ n: [0, -1, 0], d: -y0 }, { n: [0, 1, 0], d: y1 }];
             for (const pl of piece.sides) {
               const nu = sx * (pl.n[0] * c - pl.n[2] * s), ny = sy * pl.n[1], nv = sz * (pl.n[0] * s + pl.n[2] * c), l = Math.hypot(nu, ny, nv);
-              planes.push({ n: [q3(nu / l), q3(ny / l), q3(nv / l)], d: q2((pl.d - pl.n[0] * x - pl.n[1] * y - pl.n[2] * z) / l) });
+              const distance = (pl.d - pl.n[0] * x - pl.n[1] * y - pl.n[2] * z) / l;
+              planes.push(k.blocks ? { n: [nu / l, ny / l, nv / l], d: distance, internal: pl.internal }
+                : { n: [q3(nu / l), q3(ny / l), q3(nv / l)], d: Math.round(distance * 100) / 100 });
             }
             // (No blade or spike of wall left where a side runs nearly along it.)
-            for (let i = 2; i < planes.length; i++) planes[i] = sliver(planes[i], w, H, d, y0, y1, sx, sy, sz) ?? planes[i];
+            if (!k.blocks) for (let i = 2; i < planes.length; i++) planes[i] = sliver(planes[i], w, H, d, y0, y1, sx, sy, sz) ?? planes[i];
             const pts = hullFaces(planes).flat();
             if (pts.length < 4) continue;
             const of = (i: number) => pts.map(p => p[i]);
-            cuts.push({ x0: q2(Math.min(...of(0))), x1: q2(Math.max(...of(0))), z0: q2(Math.min(...of(2))), z1: q2(Math.max(...of(2))), y0, y1, planes });
+            cuts.push({ x0: Math.min(...of(0)), x1: Math.max(...of(0)), z0: Math.min(...of(2)), z1: Math.max(...of(2)), y0, y1, planes });
           }
           return;
         }
@@ -1685,8 +1670,7 @@ export class RuinCity {
         if (dk.next && !(above && above.system === k.system && (above.role === 'body' || above.role === 'breach'))) continue;
         // (A floor at its very foot is the top of the section under it: none, for one that stands on the ground.)
         if (dk.y < 0.05 && y - tier.mass.floor < 1) continue;
-        // (A block's floors are solid down to its own foot: it may stand out over nothing.)
-        decks.push({ rect: placeRect(dk.min, dk.max, sx, sz, sec.turn, x, z), y: y + dk.y * sy, section: si, tier, floor: k.blocks ? y : tier.mass.floor });
+        decks.push({ rect: placeRect(dk.min, dk.max, sx, sz, sec.turn, x, z), y: y + dk.y * sy, section: si, tier, floor: tier.mass.floor });
       }
     }
   }
@@ -1752,7 +1736,9 @@ export class RuinCity {
     const range = (a: number, b: number) => a + (b - a) * rnd();
     const { cloud, floor } = this.options;
     const sections = this.sections, kinds = this.kinds;
-    const drawn = !!options.asDrawn;
+    const generated = options.form === 'kit' || (!options.form && options.plan === undefined && options.family === undefined
+      && options.top === undefined && options.setbacks !== false && (options.kit === undefined || rnd() < options.kit));
+    const drawn = generated || !!options.asDrawn;
     /** As drawn, the chunks bitten out of tops that came down. */
     const bites: RuinPrism[] = [];
 
@@ -1993,8 +1979,36 @@ export class RuinCity {
       return foot + roofY * topScale;
     };
 
-    for (const m of masses) {
+    for (const [index, m] of masses.entries()) {
       const w = m.rect.x1 - m.rect.x0, d = m.rect.z1 - m.rect.z0;
+      if (generated) {
+        const height = m.y1 - m.y0, x = (m.rect.x0 + m.rect.x1) / 2, z = (m.rect.z0 + m.rect.z1) / 2;
+        // Architectural choices and destruction consume separate streams.
+        const design = Math.floor(rng(Math.imul(seed, 65537) + index * 104729)() * 0x100000000);
+        const damage = rng(design ^ 0x3be74541);
+        const turn = (w < d ? 1 : 0) + (design & 2);
+        const wide = Math.max(w, d), depth = Math.min(w, d);
+        const podium = !!m.carries.length || height < depth * 1.12;
+        const kind = this.towerKind(design, m.style, wide, depth, height, podium);
+        const k = kinds[kind], scale: Vec3 = [wide / k.size[0], height / k.size[1], depth / k.size[2]];
+        const tier: Tier = { ...m.rect, y0: m.y0, y1: m.y1, mass: m, building: m.building, recess: 0.35 * depth };
+        tiers.push(tier);
+        const at = sections.length;
+        tierOf.set(at, tier);
+        sections.push({ kind, pos: [x, m.y0, z], scale, turn, building: m.building, column: true });
+        for (const dk of k.decks) decks.push({ rect: placeRect(dk.min, dk.max, scale[0], scale[2], turn, x, z),
+          y: m.y0 + dk.y * scale[1], section: at, tier, floor: m.floor });
+        if (!podium && height >= 30) {
+          const top = damage() < (options.ruined ?? 0.11), side = damage() < (options.breaches ?? 0.13);
+          if (top || side) {
+            const level = top ? m.y1 : m.y0 + height * (0.44 + damage() * 0.32);
+            const cut = topBite(m.rect, level, Math.min(55, height * 0.32), damage);
+            cut.offset = [(damage() - 0.5) * depth * 0.45, (damage() - 0.5) * depth * 0.45];
+            bites.push(cut);
+          }
+        }
+        continue;
+      }
       const plan = options.plan && PLANS[m.style].includes(options.plan) ? options.plan : planOf(m.style, w, d);
       // Fused to a tower of another height, a top is likelier to have come down.
       const ruinChance = options.ruined ?? (m.y1 < 100 ? 0.7 : 0.55) + (touching(m) ? 0.2 : 0);
@@ -2034,15 +2048,7 @@ export class RuinCity {
       const pick = (): Form => {
         if (!free) return 'shaft';
         if (options.form) return options.form;
-        // (Not where a cutter reaches it: the kit's own towers aren't cut.)
-        const cut = [...(options.cuts ?? []), ...bites].map(cutterBox).some(c => c.max[1] > m.y0 && c.min[1] < m.y1 && overlaps(m.rect, { x0: c.min[0], z0: c.min[2], x1: c.max[0], z1: c.max[2] }));
-        // (The first box that suits one of the kit's towers not stood yet is that one: every one of them stands somewhere.)
-        const wanted = (options.models ?? 0.45) > 0 && this.kinds.some(k => k.role === 'model' && !this.stood[k.model!] && (options.tower === undefined ? !ROUND_MODELS.has(k.model!) : k.model === options.tower)
-          && [0, 1].some(turn => { const sc = Math.min((turn ? d : w) / k.size[0], (turn ? w : d) / k.size[2]); return sc >= 0.8 && sc <= 3.4; }));
-        if ((wanted || rnd() < (options.models ?? 0.45)) && !cut) return 'model';
         if (drawn) return 'shaft';
-        // (Most of the rest built of blocks after the kit's towers: those not too squat for any of them, nor too broad.)
-        if ((options.kit ?? 0.7) > 0 && rnd() < (options.kit ?? 0.7) && height >= 1.4 * Math.min(w, d) && Math.min(w, d) <= 80) return 'kit';
         if (height < 150) { const u = rnd(); return u < 0.35 ? 'shaft' : u < 0.7 ? 'hammer' : 'stilted'; }
         const weights: [Form, number][] = [
           // (Mostly shafts with a top worth looking at, stepping or tapering in: the stranger ones for relief.)
@@ -2074,64 +2080,7 @@ export class RuinCity {
         let acc = 0;
         return parts.map(p => m.y0 + height * (acc += p / sum));
       };
-      /**
-       * One of the kit's own towers, whole: the one whose proportions suit the box best, its top at the box's. On the
-       * ground one too tall for the box stands deeper in the cloud; one a little short is stretched; one far too
-       * short stands on a plain shaft. (False: none suits.)
-       */
-      const model = (): boolean => {
-        let best: { i: number; turn: number; s: number; score: number } | undefined;
-        this.kinds.forEach((k, i) => {
-          if (k.role !== 'model' || (options.tower !== undefined ? k.model !== options.tower : ROUND_MODELS.has(k.model!))) return;
-          for (const turn of [0, 1]) {
-            const [mw, , md] = k.size, s = Math.min((turn ? d : w) / mw, (turn ? w : d) / md);
-            if (s < 0.8 || s > 3.4) continue;
-            const fill = (s * s * mw * md) / (w * d);
-            // (How far off its proportions are, how much of the box it leaves empty, and how often it's stood already:
-            // one not stood yet first wherever it suits at all, so every one of them stands somewhere.)
-            const stood = this.stood[k.model!] ?? 0;
-            const score = 0.6 * Math.abs(Math.log(height / (k.roof! * s))) + (1 - fill) + (stood ? 0.12 * stood : -0.8) + rnd() * 0.8;
-            if (!best || score < best.score) best = { i, turn, s, score };
-          }
-        });
-        if (!best) return false;
-        const { i, turn, s } = best, k = this.kinds[i], [mw, , md] = k.size, roof = k.roof!;
-        this.stood[k.model!] = (this.stood[k.model!] ?? 0) + 1;
-        // (Filling the box where it nearly does.)
-        const sx = Math.min((turn ? d : w) / mw, s * 1.12), sz = Math.min((turn ? w : d) / md, s * 1.12);
-        const ratio = height / (roof * s), grounded = m.y0 <= this.options.cloud + 1;
-        let sy = s, foot = m.y0;
-        if (ratio <= 1) { if (grounded) foot = m.y1 - roof * s; else if (ratio >= 0.75) sy = s * ratio; else return false; }
-        else if (ratio <= 1.35) sy = s * ratio;
-        else if (ratio <= 2.6) { sy = s * 1.2; foot = m.y1 - roof * sy; }
-        else return false;
-        const hw = ((turn ? md * sz : mw * sx) / 2), hd = ((turn ? mw * sx : md * sz) / 2), rect: Rect = { x0: cx - hw, x1: cx + hw, z0: cz - hd, z1: cz + hd };
-        // (The shaft under one that doesn't reach down to the box's foot.)
-        if (foot > m.y0 + 1) column(m, rect, m.y0, foot, m.style, planOf(m.style, hw * 2, hd * 2), m.family, 'cap', false, 0);
-        const tier: Tier = { building: m.building, y0: Math.max(foot, m.y0), y1: foot + k.size[1] * sy, mass: m, model: true, ...rect };
-        tiers.push(tier);
-        const at = sections.length;
-        sections.push({ kind: i, pos: [cx, foot, cz], scale: [sx, sy, sz], turn, building: m.building, column: true });
-        for (const dk of k.decks) {
-          decks.push({ rect: placeRect(dk.min, dk.max, sx, sz, turn, cx, cz), y: foot + dk.y * sy, section: at, tier, floor: dk.thick ? foot + (dk.y - dk.thick) * sy : m.floor });
-        }
-        return true;
-      };
-      if (form === 'model' && model()) {
-        // (Stood whole.)
-      } else if (form === 'kit') {
-        // Built of blocks (kitBlocks.ts), filling the box: one kind, one section.
-        const blocks = designKit(Math.floor(rnd() * 1e9), w, d, height, { style: m.style, recipe: options.recipe });
-        const topY = Math.max(...blocks.map(b => b.y1));
-        const tier: Tier = { building: m.building, y0: m.y0, y1: m.y0 + topY, mass: m, model: true, ...m.rect };
-        tiers.push(tier);
-        const kind = this.towerKind(blocks, m.style), at = sections.length;
-        tierOf.set(at, tier);
-        sections.push({ kind, pos: [cx, m.y0, cz], scale: [1, 1, 1], turn: 0, building: m.building, column: true });
-        for (const dk of kinds[kind].decks) decks.push({ rect: placeRect(dk.min, dk.max, 1, 1, 0, cx, cz), y: m.y0 + dk.y, section: at, tier, floor: m.y0 + dk.y - (dk.thick ?? dk.y) });
-        // Ruined: a chunk bitten out of its top (cut as everything is), if its top's come down, and now and then besides.
-        if (options.recipe === undefined && (finalRole === 'broken' || rnd() < 0.3)) bites.push(topBite(m.rect, m.y0 + topY, Math.min(40, topY * 0.35), rnd));
-      } else if (form === 'offset') {
+      if (form === 'offset') {
         // Each block a little different in size, pushed off the middle the other way from the one below, a different
         // axis now and then: never so far it isn't mostly on the one below.
         const n = Math.max(3, Math.round(height / range(65, 95))), tops = splits(n, 0.6, 1.4);
@@ -2277,13 +2226,15 @@ export class RuinCity {
       } else stack([{ r: m.rect, top: m.y1, family: m.family, plan }]);
     }
 
-    // (Only what leaves the building standing: see bearable.)
-    const cutters = tiers.length ? bearable(tiers, [...(options.cuts ?? []), ...bites], takenOf, moveCutter) : [...(options.cuts ?? []), ...bites];
+    // Authored volumes must stay where drawn. The old modular families
+    // still balance their automatically broken sections with bearable().
+    const requested = [...(options.cuts ?? []), ...bites];
+    const cutters = generated || !tiers.length ? requested : bearable(tiers, requested, takenOf, moveCutter);
     if (cutters.length) this.cut(cutters, first, decks, tierOf, drawn);
 
     const made: Block[] = [];
     /** Where a tier's walls stand plumb at its rectangle, for whatever's slung from them. */
-    const within = (t: Tier, y: number) => !t.model && y > Math.max(t.y0 + 4, t.plumb0 ?? -Infinity) && y < Math.min(t.y1 - 5, (t.plumb1 ?? Infinity) - 1);
+    const within = (t: Tier, y: number) => y > Math.max(t.y0 + 4, t.plumb0 ?? -Infinity) && y < Math.min(t.y1 - 5, (t.plumb1 ?? Infinity) - 1);
     const tierAt = (m: Mass, y: number) => tiers.find(t => t.mass === m && within(t, y));
     /** Two tiers' walls facing each other across a gap: which way, the gap's two sides, and the stretch of wall they share. */
     const facing = (ta: Tier, tb: Tier, min: number) => {
@@ -2295,7 +2246,11 @@ export class RuinCity {
     const ringed = (a: Mass, b: Mass, y0: number, y1: number) => [...(rings.get(a.building) ?? []), ...(rings.get(b.building) ?? [])].some(h => h > y0 - 8 && h < y1 + 8);
     /** Whatever else is slung across in this stretch (megaspans, then bridges keep clear of them). */
     const slung: { rect: Rect; y0: number; y1: number }[] = [];
+    // Optional links need two solid anchors. Keep them away from the
+    // removed volumes, including the portions embedded in each tower.
+    const voids = generated ? cutters.map(takenOf) : [];
     const clear = (r: Rect, y0: number, y1: number, a: Mass, b: Mass) => !tiers.some(t => t.mass !== a && t.mass !== b && y1 > t.y0 && y0 < t.y1 && overlaps(t, r))
+      && !voids.some(o => y1 > o.y0 && y0 < o.y1 && overlaps(o.box, r, 3))
       && !slung.some(o => y1 > o.y0 - 3 && y0 < o.y1 + 3 && overlaps(o.rect, r, 2));
 
     // Buttresses and corbels: where a block stands on a broader roof, fins brace it down onto the roof; where it
@@ -2415,7 +2370,9 @@ export class RuinCity {
       const width = Math.min(room - 3, range(6, 9));
       mid += (rnd() - 0.5) * (room - width - 2) * 0.6;
       // A broken bridge: only a stub out from one side, a ledge over the drop.
-      let a0 = lo - 1.5, a1 = hi + 1.5;
+      const left = (along === 'x' ? ta.x1 : ta.z1) === lo ? ta : tb;
+      const right = left === ta ? tb : ta;
+      let a0 = lo - (left.recess ?? 1.5), a1 = hi + (right.recess ?? 1.5);
       if (rnd() < 0.28 && !drawn) {
         const keep = gap * range(0.3, 0.6);
         if (rnd() < 0.5) a1 = lo + keep; else a0 = hi - keep;
@@ -2471,7 +2428,7 @@ export class RuinCity {
 export interface RuinLayoutOptions extends RuinCityOptions {
   /** How far out from the middle the towers go (m). */
   half: number;
-  /** The chance of each generated tower being built of blocks after the kit's (see RuinBuildOptions.kit; default 0.7). */
+  /** Chance to use a procedural design. Defaults to 1. Set to 0 for the older modular families. */
   kit?: number;
   /** The tower she starts on, at the origin. */
   launch: { size: number; top: number };
@@ -2498,7 +2455,7 @@ const rectOf = (b: RuinBox): Rect => ({ x0: b.min[0], z0: b.min[2], x1: b.max[0]
 export function layoutRuins(seed: number, o: RuinLayoutOptions): { plan: RuinPlan; blocks: Block[] } {
   const rnd = rng(seed * 977 + 13);
   const range = (a: number, b: number) => a + (b - a) * rnd();
-  const city = new RuinCity(o);
+  const city = new RuinCity({ ...o, paletteSeed: seed });
   const F = o.floor;
 
   // The launch tower: the spire she starts on (see LAUNCH).
@@ -2521,7 +2478,7 @@ export function layoutRuins(seed: number, o: RuinLayoutOptions): { plan: RuinPla
       return { min: [Math.min(ax, bx), b.min[1] > 0 ? y(b.min[1]) : F, Math.min(az, bz)], max: [Math.max(ax, bx), y(b.max[1]), Math.max(az, bz)], ...(b.style ? { style: b.style } : {}) };
     });
     const cuts = d.cuts.map((c): RuinPrism => ({ poly: c.poly.map(([x, z]) => turn(x, z)), y0: y(c.y0), y1: y(c.y1) }));
-    city.add(seed * 7000 + i + 1, blocks, { asDrawn: true, cuts, breaches: 0.12, ruined: 0.1, spans: 0, bridges: 0, models: 0 });
+    city.add(seed * 7000 + i + 1, blocks, { asDrawn: true, cuts, breaches: 0.12, ruined: 0.1, spans: 0, bridges: 0 });
     const xs = blocks.flatMap(b => [b.min[0], b.max[0]]), zs = blocks.flatMap(b => [b.min[2], b.max[2]]);
     const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cz = (Math.min(...zs) + Math.max(...zs)) / 2;
     placed.push({ x: cx, z: cz, r: Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...zs) - Math.min(...zs)) / 2 });
@@ -2735,17 +2692,10 @@ export function layoutLineup(seed: number, o: RuinLayoutOptions): { plan: RuinPl
     const [w, d] = NOMINAL[plan];
     city.add(seed + n++, [box(-560 + si++ * 150, -1250, w * 1.4, d * 1.4, o.floor, 300 + (si % 3) * 40)], { style, plan, family, form: 'shaft', top: 'broken', sheared: 1, lobby: false, breaches: 0.3, spans: 0, bridges: 0 });
   });
-  // The kit's own towers, each one whole, half as big again as modelled: a row further south.
-  KIT_TOWERS.forEach((t, i) => {
-    const x = -780 + i * 130, w = t.size[0] * 1.5, d = t.size[2] * 1.5;
-    // (Each on a podium, clear of the cloud.)
-    city.add(seed + n++, [box(x, -1500, w + 16, d + 16, o.floor, 90), box(x, -1500, w, d, 90, 90 + t.roof * 1.5)], { form: 'model', tower: i, bridges: 0, spans: 0, setbacks: true });
-  });
-  // The same towers built of blocks (kitBlocks.ts KIT_RECIPES), the same size: a row in front of them.
-  KIT_TOWERS.forEach((t, i) => {
-    const x = -780 + i * 130, w = t.size[0] * 1.5, d = t.size[2] * 1.5, h = KIT_RECIPES[i].tiers.reduce((a, tr) => a + tr.h, 0) * 1.5;
-    city.add(seed + n++, [box(x, -1380, w + 16, d + 16, o.floor, 90), box(x, -1380, w, d, 90, 90 + h)], { form: 'kit', recipe: i, bridges: 0, spans: 0, setbacks: true });
-  });
+  // The same authored envelope, eight seeds.
+  for (let i = 0; i < 8; i++) {
+    city.add(seed + n++, [box(-490 + i * 140, -1500, 62, 48, o.floor, 280)], { form: 'kit', breaches: 0, ruined: 0 });
+  }
   // Each form, a row of brutalist and a row of sleek, south of the launch tower.
   (['brutalist', 'scifi'] as Style[]).forEach((style, row) => FORMS.forEach((form, i) => {
     city.add(seed + n++, [box(-520 + i * 190, -420 - row * 220, 46, 40, o.floor, 480)], { style, form, breaches: 0.25, batter: 1 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { BOTTOM, makeWorld } from '../src/world';
-import { ROUND_MODELS, RuinCity, inCut, inCut3, keepRuins, layoutRuins, ruinKinds, subtractRects, type RuinBox } from '../src/ruins';
+import { RuinCity, inCut, inCut3, keepRuins, layoutLineup, layoutRuins, ruinKinds, subtractRects, type RuinBox } from '../src/ruins';
 import { kindGeometry } from '../src/ruinMeshes';
 
 const CITY = { half: 2400, cloud: BOTTOM - 60, floor: BOTTOM - 200, launch: { size: 20, top: 600 } };
@@ -79,33 +79,29 @@ describe('ruined city layout', () => {
       expect(b.min[1]).toBeLessThan(b.max[1]);
       for (const v of [...b.min, ...b.max]) expect(Number.isFinite(v)).toBe(true);
     }
-    const broken = plan.sections.filter((s) => plan.kinds[s.kind].role === 'broken' && (s.roofs?.length ?? 0) > 1);
-    expect(broken.length).toBeGreaterThan(20);
+    const damaged = plan.sections.filter(s => plan.kinds[s.kind].blocks && plan.kinds[s.kind].cuts);
+    expect(damaged.length).toBeGreaterThan(20);
+    expect(damaged.filter(s => (s.roofs?.length ?? 0) > 1).length).toBeGreaterThan(10);
   });
 
   it('uses every role of the kit, and every crown', () => {
     const roles = new Set(families.sections.map((s) => families.kinds[s.kind].role));
     for (const r of ['body', 'breach', 'lobby', 'cap', 'crown', 'broken', 'bridge', 'ring']) expect(roles).toContain(r);
-    const crowns = new Set(families.sections.map((s) => families.kinds[s.kind].crown));
+    // The lineup explicitly requests each crown, independently of the distribution in a random city.
+    const lineup = layoutLineup(7, CITY).plan;
+    const crowns = new Set(lineup.sections.map(s => lineup.kinds[s.kind].crown));
     for (const c of ['head', 'frame', 'bunker', 'stepped', 'louvre', 'saucer', 'prongs', 'halo', 'spire', 'wedge', 'crest', 'mitre', 'horns', 'flare']) expect(crowns).toContain(c);
     const systems = new Set(families.sections.map((s) => families.kinds[s.kind].system));
     for (const f of ['jenga', 'monolith', 'outrigger', 'slot', 'obelisk', 'ringed', 'podded']) expect(systems).toContain(f);
   });
 
-  it('stands the kit\'s own towers whole among the generated ones, every one but the round ones, each with floors of its own', () => {
-    const towers = plan.sections.filter((s) => plan.kinds[s.kind].role === 'model');
-    expect(towers.length).toBeGreaterThan(plan.buildings.length * 0.2);
-    expect(towers.length).toBeLessThan(plan.buildings.length * 0.6);
-    const stood = new Set(towers.map((s) => plan.kinds[s.kind].model));
-    expect(stood.size).toBe(13 - ROUND_MODELS.size);
-    for (const i of ROUND_MODELS) expect(stood.has(i)).toBe(false);
-    for (const s of towers) {
-      expect(s.roofs?.length).toBeGreaterThan(0);
-      // (As modelled, or stretched a little: never squashed flat or pulled thin.)
-      const [sx, sy, sz] = s.scale;
-      expect(sy / Math.min(sx, sz)).toBeGreaterThan(0.7);
-      expect(sy / Math.min(sx, sz)).toBeLessThan(1.4);
-    }
+  it('instances procedural towers in the game and reserves unique kinds for cuts', () => {
+    const towers = plan.sections.filter(s => plan.kinds[s.kind].role === 'block');
+    expect(towers.length).toBeGreaterThan(plan.buildings.length * 0.9);
+    const intact = towers.filter(s => !plan.kinds[s.kind].cuts);
+    expect(new Set(intact.map(s => s.kind)).size).toBeLessThan(intact.length);
+    expect(intact.every(s => plan.kinds[s.kind].blocks!.length > 1)).toBe(true);
+    expect(intact.some(s => s.roofs && s.roofs.length > 1)).toBe(true);
   });
 
   it('gives landing rings decks of their own', () => {

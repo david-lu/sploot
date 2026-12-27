@@ -36,7 +36,7 @@ import type { Model } from '../engine/instances';
 import type { SolidPiece } from './solid';
 import type { SkylineSource } from './skyline';
 import { random, type Block, type World } from './world';
-import { buildRuinKit, loadKitTextures, loadKitTowers } from './ruinMeshes';
+import { buildRuinKit, loadKitTextures } from './ruinMeshes';
 import type { RuinPlan } from './ruins';
 
 // Hysteresis at the draw distance keeps storeys from flickering in and out.
@@ -207,8 +207,6 @@ export class City {
    * generated ruins, their kit is modelled here (ruinMeshes.ts) in place of the pack at `url`, and placed as planned. */
   async load(url: string, world: World) {
     this.ruins = world.ruins;
-    // (The kit's own towers, if any stand in this city, before their kinds are meshed.)
-    if (world.ruins && usedKinds(world.ruins).some((k) => k.role === 'model')) await loadKitTowers(url.replace(/[^/]+$/, '') + 'towers/towers.bin');
     const scene = world.ruins
       ? buildRuinKit(usedKinds(world.ruins), await loadKitTextures(url.replace(/[^/]+$/, '') + 'kit/'))
       : (await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync(url)).scene;
@@ -248,7 +246,7 @@ export class City {
         // (UNTILE, laying a map on without its repeat showing, is off: with it the walls came out lighter and flatter,
         // their darks gone, for a reason not yet found. Pass true here to try it.)
         const made = dissolving(new THREE.MeshLambertMaterial({
-          map: s.map, alphaMap: s.alphaMap, color: this.tone.clone(),
+          map: s.map, alphaMap: s.alphaMap, color: this.tone.clone(), vertexColors: s.vertexColors,
           alphaTest: s.alphaMap ? s.alphaTest : cut ? 0.5 : 0, side: cut ? THREE.DoubleSide : THREE.FrontSide,
         }), shelter, m.matrixWorld, this.paint, concrete);
         if (concrete) wallSurfaces.set(made, { shelter, uv: shelter.toUV.clone().multiply(m.matrixWorld) });
@@ -265,7 +263,7 @@ export class City {
     for (const [id, parts] of found) {
       // (What she can hit and stand on is the near version's walls: what she sees when she's close enough to touch.)
       const body = parts.building0, walls = parts.building0;
-      if (!body || !walls) continue;
+      if (!body || !walls || !body.geometry.getAttribute('position').count) continue;
       body.geometry.computeBoundingBox();
       const box = body.geometry.boundingBox!.clone().applyMatrix4(body.matrixWorld), size = box.getSize(new THREE.Vector3());
       // These are ruins, their tops broken off unevenly. How high the outer walls still stand: the highest point in

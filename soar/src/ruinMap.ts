@@ -1,6 +1,6 @@
 /**
  * soar: a map of ruins, as it's authored. Blocks (boxes) say where the buildings stand and how big they are: each
- * is built as drawn, one sheer shaft that fills it. Cutters (polygons in plan, between two heights) take a chunk
+ * defines the envelope of one seed-designed structure. Cutters (polygons in plan, between two heights) take a chunk
  * out of whatever of the buildings is inside them; a seed chooses everything else. The same map and seed always
  * build the same city. The map maker (maker/) edits one of these; `buildMap` turns it into the sections the city
  * draws and the blocks she lands on, with the ruin generator (ruins.ts).
@@ -15,8 +15,8 @@ export interface RuinMap {
   blocks: RuinBox[];
   /** The destruction laid over them: a chunk comes out of the buildings where each of these polygons is. */
   cuts: RuinPrism[];
-  /** Let a free-standing block be one of the kit's own towers, whole. */
-  kitTowers: boolean;
+  /** Pre-procedural maps may carry this flag. It no longer selects a model. */
+  kitTowers?: boolean;
   /** How ruined the towers are besides the cutters (0 to 1): the chance of each body being blasted open, and of a
    * top being a broken one. None: whole towers, cut only where the cutters are. */
   damage: number;
@@ -57,27 +57,23 @@ export function buildMap(map: RuinMap): { plan: RuinPlan; blocks: Block[] } {
       cuts: map.cuts.filter(cutting),
       breaches: map.damage, ruined: map.damage * 0.8,
       spans: 0, ...(map.bridges ? {} : { bridges: 0 }),
-      ...(map.kitTowers ? {} : { models: 0 }),
       ...(map.style === 'mixed' ? {} : { style: map.style }),
     });
   }
   return { plan: city.plan, blocks: city.blocks };
 }
 
-
 /** A map of a district laid out on purpose (see cityPlan.ts): its blocks and cutters, from a seed. */
 export function districtMap(seed: number, o: DistrictOptions = {}): RuinMap {
   const d = planDistrict(seed, o);
-  // (The damage is drawn by the plan, so little more is left to chance; and the kit's own towers, whole models
-  // narrowing inside one block, are there to switch on.)
-  return { seed, blocks: d.blocks, cuts: d.cuts, kitTowers: false, damage: 0.12, style: 'mixed', bridges: false };
+  return { seed, blocks: d.blocks, cuts: d.cuts, damage: 0.12, style: 'mixed', bridges: false };
 }
 
 /** A block `w` by `d` about (x, z), from y0 to y1. */
 const block = (x: number, z: number, w: number, d: number, y0: number, y1: number): RuinBox => ({ min: [x - w / 2, y0, z - d / 2], max: [x + w / 2, y1, z + d / 2] });
 
 /**
- * A row of single towers to look at one by one, after the shapes of the kit's: a plain shaft, a slab with a lower
+ * A row of single towers to look at one by one: a plain shaft, a slab with a lower
  * block against it, one stepping back three times, twin slabs on a base, a tall tower wrapped at its foot, one
  * standing on the corner of a podium, a square one. A chunk bitten out of a few.
  */
@@ -103,23 +99,47 @@ export function towersMap(seed = 3): RuinMap {
     prism([[at(6) + 22, -22], [at(6) + 2, -22], [at(6) - 2, -10], [at(6) + 8, -2], [at(6) + 22, -6]], 120, 152),
     prism([[at(0) - 17, 2], [at(0) - 4, 4], [at(0) - 1, 12], [at(0) - 6, 18], [at(0) - 17, 18]], 60, 84),
   ];
-  return { seed, blocks, cuts, kitTowers: false, damage: 0.25, style: 'mixed', bridges: false };
+  cuts[2].offset = [-10, 8];
+  cuts[4].offset = [8, -6];
+  return { seed, blocks, cuts, damage: 0.1, style: 'mixed', bridges: false };
 }
 
-/** A map to start from: the row of towers. */
-export const sampleMap = (): RuinMap => towersMap();
+/** A short street to inspect from the front. Keep a clear sightline to a
+ * sheared corner and a passage running through the opposite tower. */
+export function sampleMap(): RuinMap {
+  return {
+    seed: 6, style: 'mixed', bridges: false, damage: 0,
+    blocks: [
+      block(-135, -14, 58, 52, 0, 144),
+      block(-51, -26, 66, 54, 0, 198),
+      block(43, 6, 62, 46, 0, 42), block(45, 5, 46, 40, 42, 162),
+      block(126, -17, 52, 54, 0, 182),
+    ],
+    cuts: [
+      { poly: [[-91, -16], [-71, -20], [-53, -7], [-48, 10], [-90, 11]], y0: 94, y1: 137, offset: [-11, 5] },
+      { poly: [[102, -50], [121, -50], [121, 20], [102, 20]], y0: 55, y1: 83, offset: [9, 0] },
+    ],
+  };
+}
 
 /** A map read back from what the map maker saved (JSON): undefined if it isn't one. */
 export function parseMap(text: string): RuinMap | undefined {
   try {
     const m = JSON.parse(text) as Partial<RuinMap>;
     const isBox = (b: any): b is RuinBox => [b?.min, b?.max].every(p => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite));
-    const isPrism = (c: any): c is RuinPrism => Array.isArray(c?.poly) && c.poly.length >= 3 && c.poly.every((q: unknown) => Array.isArray(q) && q.length === 2 && q.every(Number.isFinite)) && Number.isFinite(c.y0) && Number.isFinite(c.y1);
+    const isPrism = (c: any): c is RuinPrism => Array.isArray(c?.poly) && c.poly.length >= 3 && c.poly.every((q: unknown) => Array.isArray(q) && q.length === 2 && q.every(Number.isFinite)) && Number.isFinite(c.y0) && Number.isFinite(c.y1)
+      && (c.offset === undefined || (Array.isArray(c.offset) && c.offset.length === 2 && c.offset.every(Number.isFinite)));
     if (!Number.isFinite(m.seed) || !Array.isArray(m.blocks) || !m.blocks.every(isBox) || !Array.isArray(m.cuts) || !(m.cuts as unknown[]).every(c => isBox(c) || isPrism(c))) return undefined;
     // (A cutter saved as a box, as they were at first: its four corners.)
-    const cuts = (m.cuts as unknown[]).map((c): RuinPrism => (isBox(c) ? { poly: [[c.min[0], c.min[2]], [c.max[0], c.min[2]], [c.max[0], c.max[2]], [c.min[0], c.max[2]]], y0: c.min[1], y1: c.max[1] } : { poly: (c as RuinPrism).poly.map(q => [q[0], q[1]]), y0: (c as RuinPrism).y0, y1: (c as RuinPrism).y1 }));
+    const cuts = (m.cuts as (RuinPrism | RuinBox)[]).map((c): RuinPrism => {
+      if (isBox(c)) {
+        const { min: a, max: b } = c;
+        return { poly: [[a[0], a[2]], [b[0], a[2]], [b[0], b[2]], [a[0], b[2]]], y0: a[1], y1: b[1] };
+      }
+      return { poly: c.poly, y0: Math.min(c.y0, c.y1), y1: Math.max(c.y0, c.y1), ...(c.offset ? { offset: c.offset } : {}) };
+    });
     return {
-      seed: m.seed!, blocks: m.blocks.map(b => ({ min: [b.min[0], b.min[1], b.min[2]], max: [b.max[0], b.max[1], b.max[2]], ...(b.style === 'brutalist' || b.style === 'scifi' ? { style: b.style } : {}) })), cuts, kitTowers: m.kitTowers !== false, bridges: m.bridges === true,
+      seed: m.seed!, blocks: m.blocks.map(b => ({ min: [b.min[0], b.min[1], b.min[2]], max: [b.max[0], b.max[1], b.max[2]], ...(b.style === 'brutalist' || b.style === 'scifi' ? { style: b.style } : {}) })), cuts, bridges: m.bridges === true,
       damage: Number.isFinite(m.damage) ? Math.min(1, Math.max(0, m.damage!)) : 0.3,
       style: m.style === 'brutalist' || m.style === 'scifi' ? m.style : 'mixed',
     };

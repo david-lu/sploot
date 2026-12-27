@@ -1,50 +1,144 @@
+import { DoubleSide, Mesh, MeshBasicMaterial, Raycaster, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
-import { designKit, KIT_RECIPES, type KitBlock } from '../src/kitBlocks';
-import { KIT_TOWERS } from '../src/kitTowers';
-import { layoutRuins } from '../src/ruins';
-import { BOTTOM } from '../src/world';
+import { detailBlock } from '../src/blockDetail';
+import { designKit } from '../src/kitBlocks';
+import { buildMap, parseMap, type RuinMap } from '../src/ruinMap';
+import { kindGeometry } from '../src/ruinMeshes';
+import { inCut3, type RuinPrism } from '../src/ruins';
 
-const CITY = { half: 2400, cloud: BOTTOM - 60, floor: BOTTOM - 200, launch: { size: 20, top: 600 } };
-const top = (bs: KitBlock[]) => Math.max(...bs.map(b => b.y1));
-/** The highest roof at least a fifth of the footprint: where the kit's own roof is (above it, masts and plant). */
-const roof = (bs: KitBlock[], w: number, d: number) => Math.max(...bs.filter(b => b.top.w * b.top.d >= 0.2 * w * d).map(b => b.y1));
+const map: RuinMap = {
+  seed: 7, blocks: [{ min: [-20, 0, -24], max: [20, 164, 24] }],
+  cuts: [], style: 'mixed', bridges: false, damage: 0,
+};
+const cut: RuinPrism = { poly: [[-30, -14], [30, -14], [30, 4], [-30, 4]], y0: 50.5, y1: 84, offset: [0, 9] };
+const kind = (m: RuinMap) => {
+  const { plan } = buildMap(m);
+  return plan.kinds[plan.sections[0].kind];
+};
 
-describe('towers built of blocks', () => {
-  it('builds each of the kit\'s thirteen towers of blocks: as broad and deep, its roof where the model\'s is', () => {
-    expect(KIT_RECIPES.length).toBe(KIT_TOWERS.length);
-    KIT_RECIPES.forEach((r, i) => {
-      const t = KIT_TOWERS[i], h = r.tiers.reduce((a, tr) => a + tr.h, 0), bs = designKit(0, r.W, r.D, h, { recipe: i });
-      expect(r.W).toBeCloseTo(t.size[0], 0);
-      expect(r.D).toBeCloseTo(t.size[2], 0);
-      expect(top(bs)).toBeCloseTo(h, 1);
-      expect(Math.abs(roof(bs, r.W, r.D) / t.roof - 1)).toBeLessThan(0.1);
-    });
-  });
-
-  it('fills any box it\'s given, to its top, never outside it', () => {
+describe('sci-fi brutalist blocks', () => {
+  it('fills the requested envelope, from small podiums to broad towers', () => {
     for (let seed = 1; seed <= 300; seed++) {
-      const w = 16 + (seed * 37) % 50, d = 16 + (seed * 53) % 50, h = Math.max(w, d) * (1.4 + (seed % 7) * 0.8);
-      const bs = designKit(seed, w, d, h, { style: seed % 2 ? 'scifi' : 'brutalist' });
+      const w = 6 + (seed * 37) % 90, d = 6 + (seed * 53) % 50, h = 6 + seed * 1.4;
+      const bs = designKit(seed, w, d, h, seed % 2 ? 'scifi' : 'brutalist', false);
       expect(bs.length).toBeGreaterThan(2);
-      expect(Math.abs(top(bs) - h)).toBeLessThan(0.01 * h + 0.1);
+      expect(Math.max(...bs.map(b => b.y1))).toBeCloseTo(h);
+      let outside = 0;
       for (const b of bs) {
+        detailBlock(b, seed, seed, 0, (lower, y0, y1, _color, upper = lower) => {
+          if (y0 < -1e-6 || y1 > h + 1e-6 || !Number.isFinite(y0 + y1)) outside++;
+          for (const [x, z] of [...lower, ...upper]) {
+            if (Math.abs(x) > w / 2 + 1e-6 || Math.abs(z) > d / 2 + 1e-6 || !Number.isFinite(x + z)) outside++;
+          }
+        });
         expect(b.y1).toBeGreaterThan(b.y0);
-        for (const f of [b.foot, b.top]) {
-          expect(Number.isFinite(f.x + f.z + f.w + f.d)).toBe(true);
-          expect(Math.abs(f.x) + f.w / 2).toBeLessThan(w * 0.53 + 0.5);
-          expect(Math.abs(f.z) + f.d / 2).toBeLessThan(d * 0.53 + 0.5);
-        }
+        expect(Math.abs(b.x) + b.w / 2).toBeLessThanOrEqual(w / 2 + 1e-6);
+        expect(Math.abs(b.z) + b.d / 2).toBeLessThanOrEqual(d / 2 + 1e-6);
       }
+      expect(outside, `seed ${seed}`).toBe(0);
     }
   });
 
-  it('makes most of the city the kit\'s shapes: its own towers, or built of blocks after them', () => {
-    const { plan } = layoutRuins(7, CITY as never);
-    const kit = new Set(plan.sections.filter(s => ['block', 'model'].includes(plan.kinds[s.kind].role)).map(s => s.building));
-    expect(kit.size / plan.buildings.length).toBeGreaterThan(0.6);
-    const built = plan.kinds.filter(k => k.role === 'block' && !k.cuts);
-    // (Each one kind, its floors somewhere to land.)
-    for (const k of built) expect(k.decks.length).toBeGreaterThan(0);
-    expect(plan.kinds.some(k => k.role === 'block' && k.cuts)).toBe(true);
+  it('keeps rooftop equipment away from damage without clearing the whole roof', () => {
+    const m = { ...map, blocks: [{ min: [-44, 0, -40], max: [44, 210, 40] }] as RuinMap['blocks'] };
+    const props = buildMap(m).plan.roofSites![0].props;
+    const [x, y, z] = props[0].foot;
+    const hit: RuinPrism = { poly: [[x - 2, z - 2], [x + 2, z - 2], [x + 2, z + 2], [x - 2, z + 2]], y0: y - 8, y1: y + 8 };
+    const remaining = buildMap({ ...m, cuts: [hit] }).plan.roofSites![0].props;
+    expect(remaining).not.toContainEqual(props[0]);
+    expect(remaining).toContainEqual(props.at(-1));
+  });
+
+  it('changes the structure with the seed and preserves the mesh at a fixed seed', () => {
+    const variants = Array.from({ length: 48 }, (_, i) => kind({ ...map, seed: i + 1 }).blocks!.map(b => b.face).join());
+    expect(new Set(variants).size).toBeGreaterThanOrEqual(6);
+    const mesh = () => kindGeometry(kind(map), 0).building;
+    const a = mesh(), b = mesh();
+    for (const attr of ['position', 'color']) expect(a.getAttribute(attr).array).toEqual(b.getAttribute(attr).array);
+  });
+
+  it('cuts obliquely through a rotated block, including trims, ribs and intermediate floors at every LOD', () => {
+    const m = { ...map, cuts: [cut] };
+    expect(parseMap(JSON.stringify(m))).toEqual(m);
+    expect(parseMap(JSON.stringify({ ...map, cuts: [{ ...cut, offset: [1] }] }))).toBeUndefined();
+    const { plan, blocks } = buildMap(m), k = plan.kinds[plan.sections[0].kind];
+    expect(blocks.some(b => Math.abs(b.max[1] - cut.y0) < 1e-5)).toBe(true);
+    const turn = plan.sections[0].turn;
+    expect(turn % 2).toBe(1);
+    let last = Infinity;
+    for (let lod = 0; lod < 3; lod++) {
+      const g = kindGeometry(k, lod).building, p = g.getAttribute('position');
+      expect(g.getAttribute('color').count).toBe(p.count);
+      expect(p.array.every(Number.isFinite)).toBe(true);
+      expect(p.count).toBeLessThan(last);
+      last = p.count;
+      expect(g.boundingBox!.max.toArray()).toEqual([24, 164, 20]);
+      expect(g.boundingBox!.min.toArray()).toEqual([-24, 0, -20]);
+      let interior = 0, section = 0;
+      for (let i = 0; i < p.count; i += 3) {
+        const x = (p.getX(i) + p.getX(i + 1) + p.getX(i + 2)) / 3;
+        const y = (p.getY(i) + p.getY(i + 1) + p.getY(i + 2)) / 3;
+        const dz = (turn === 1 ? -x : x) - 9 * (y - cut.y0) / (cut.y1 - cut.y0);
+        if (y > cut.y0 + 1e-4 && y < cut.y1 - 1e-4) {
+          if (dz > -14 + 1e-4 && dz < 4 - 1e-4) interior++;
+          if (Math.abs(dz - 4) < 1e-4) section++;
+        }
+      }
+      expect(interior).toBe(0);
+      expect(section).toBeGreaterThan(0);
+    }
+  });
+
+  it('opens a clear flight path and leaves the landing surface at the specified height', () => {
+    const { plan, blocks } = buildMap({ ...map, cuts: [cut] });
+    const sec = plan.sections[0], k = plan.kinds[sec.kind];
+    const floor = blocks.find(b => Math.abs(b.max[1] - cut.y0) < 1e-5)!;
+    const x = (floor.min[0] + floor.max[0]) / 2, z = (floor.min[2] + floor.max[2]) / 2;
+    for (const lod of [0, 1, 2]) {
+      const mesh = new Mesh(kindGeometry(k, lod).building, new MeshBasicMaterial({ side: DoubleSide }));
+      mesh.rotation.y = sec.turn * Math.PI / 2;
+      mesh.updateMatrixWorld();
+      const path = new Raycaster(new Vector3(-35, 60, -2), new Vector3(1, 0, 0));
+      expect(path.intersectObject(mesh)).toHaveLength(0);
+      const down = new Raycaster(new Vector3(x, cut.y0 + 2, z), new Vector3(0, -1, 0));
+      expect(down.intersectObject(mesh)[0]?.point.y).toBeCloseTo(cut.y0, 4);
+    }
+  });
+
+  it('keeps a roof at the lower end of a slanted cut that exits through the opposite edge', () => {
+    const blocks: RuinMap['blocks'] = [{ min: [-20, 0, -20], max: [20, 32, 20] }];
+    const slope: RuinPrism = { poly: [[-24, -25], [-8, -25], [-8, 25], [-24, 25]], y0: 8, y1: 40, offset: [40, 0] };
+    const built = buildMap({ ...map, blocks, cuts: [slope] });
+    const roofAt = (x: number) => built.blocks.some(b => b.max[1] === 32 && b.min[0] < x && b.max[0] > x);
+    expect(roofAt(-10)).toBe(true);
+    expect(roofAt(12)).toBe(false);
+  });
+
+  it('passes through both sides of a concave, multi-block opening without internal partitions', () => {
+    const blocks: RuinMap['blocks'] = [
+      { min: [-32, 0, -18], max: [0, 34, 18] },
+      { min: [0, 0, -18], max: [32, 34, 18] },
+    ];
+    const l: RuinPrism = { poly: [[-40, -14], [40, -14], [40, 0], [-7, 0], [-7, 25], [-40, 25]], y0: 8, y1: 28 };
+    const { plan } = buildMap({ ...map, blocks, cuts: [l] });
+    const meshes = plan.sections.map(sec => {
+      const mesh = new Mesh(kindGeometry(plan.kinds[sec.kind], 0).building, new MeshBasicMaterial({ side: DoubleSide }));
+      mesh.position.set(...sec.pos);
+      mesh.rotation.y = sec.turn * Math.PI / 2;
+      mesh.updateMatrixWorld();
+      return mesh;
+    });
+    const across = (y: number, z: number) => new Raycaster(new Vector3(-44, y, z), new Vector3(1, 0, 0)).intersectObjects(meshes);
+    expect(across(15, -5)).toHaveLength(0);
+    expect(across(15, 9)[0].point.x).toBeGreaterThanOrEqual(-7.0001);
+    expect(across(33.9, -5)[0].point.x).toBeLessThan(-24);
+  });
+
+  it('removes every part of a block when a cutter engulfs it', () => {
+    const m = { ...map, cuts: [{ ...cut, y0: -5, y1: 200, offset: undefined, poly: [[-30, -30], [30, -30], [30, 30], [-30, 30]] } as RuinPrism] };
+    const k = kind(m);
+    expect(inCut3(k.cuts![0], 0, 12, 0)).toBe(true);
+    expect(kindGeometry(k, 0).building.getAttribute('position').count).toBe(0);
+    expect(buildMap(m).blocks).toEqual([]);
   });
 });

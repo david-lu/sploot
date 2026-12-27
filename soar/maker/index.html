@@ -10,27 +10,9 @@
   <canvas id="view" aria-label="The map"></canvas>
   <aside id="panel">
     <h1>Map maker</h1>
+    <p class="subtitle">Sci-fi brutalist architecture</p>
 
     <section>
-      <h2>Layout</h2>
-      <p class="hint">A district laid out on purpose: an avenue rising to a landmark, street walls, setbacks, and damage along a path. It replaces the blocks and destruction.</p>
-      <label class="row" for="plan-seed">District <output id="plan-seed-value">3</output></label>
-      <input id="plan-seed" type="range" min="1" max="200" step="1" value="3" />
-      <label class="row">Size
-        <select id="plan-size">
-          <option value="small">Small: 3 blocks down the avenue</option>
-          <option value="district">District: 4 blocks, 2 rows</option>
-          <option value="large">Large: 6 blocks, 2 rows</option>
-        </select>
-      </label>
-      <div class="row">
-        <button id="plan" type="button" title="Lay out this district (replaces the blocks and destruction)">Lay out</button>
-        <button id="undo" type="button" class="inactive" title="Back to the map before the last layout">Undo layout</button>
-      </div>
-    </section>
-
-    <section>
-      <h2>Generator</h2>
       <label class="row" for="seed">Seed <output id="seed-value">7</output></label>
       <div class="row">
         <input id="seed" type="range" min="1" max="999" step="1" value="7" />
@@ -39,9 +21,14 @@
     </section>
 
     <section>
-      <h2>Show</h2>
-      <label><input id="show-blocks" type="checkbox" checked /> Blocks <i class="key blocks"></i></label>
-      <label><input id="show-cuts" type="checkbox" checked /> Destruction <i class="key cuts"></i></label>
+      <h2>View</h2>
+      <div class="row">
+        <button id="fit" type="button">Frame all</button>
+        <button id="focus" type="button" disabled>Focus selection</button>
+      </div>
+      <p class="hint">Drag to orbit. Scroll to zoom. Click a building to edit its block.</p>
+      <label><input id="show-blocks" type="checkbox" /> Blocks <i class="key blocks"></i></label>
+      <label><input id="show-cuts" type="checkbox" /> Destruction <i class="key cuts"></i></label>
       <label><input id="show-building" type="checkbox" checked /> Buildings</label>
       <label><input id="show-landing" type="checkbox" /> Landing blocks <i class="key landing"></i></label>
     </section>
@@ -50,7 +37,7 @@
       <h2>Add</h2>
       <div class="row">
         <button id="add-block" type="button" title="A new block. With a block selected: a narrower one stood on top of it">Block</button>
-        <button id="add-cut" type="button" title="A polygon that takes a chunk out of the buildings where it is">Destruction</button>
+        <button id="add-cut" type="button" title="A polygon that takes a chunk out of the buildings where it is">Cut volume</button>
       </div>
     </section>
 
@@ -63,6 +50,13 @@
         <label>Depth <input id="f-d" type="number" step="2" min="6" /></label>
         <label>Bottom <input id="f-y0" type="number" step="2" /></label>
         <label>Top <input id="f-y1" type="number" step="2" /></label>
+      </div>
+      <div id="offset" hidden>
+        <div class="grid">
+          <label>Top ΔX <input id="offset-x" type="number" step="2" /></label>
+          <label>Top ΔZ <input id="offset-z" type="number" step="2" /></label>
+        </div>
+        <p class="hint">Shift the upper polygon in metres to cut at an angle.</p>
       </div>
       <label id="block-style" class="row">Style
         <select id="f-style">
@@ -79,22 +73,39 @@
         <button id="add-point" type="button" title="A new corner, after the selected one (or on the longest side)">Add point</button>
         <button id="remove-point" type="button" title="Take the selected corner out">Remove point</button>
       </div>
-      <p class="hint">A block is as wide at its top as at its foot: for a tower that narrows, select a block and add another on it. Drag to move. Shift-drag to raise or lower the top. Drag a destruction polygon's corners to reshape it.</p>
+      <p class="hint">Stack blocks to shape the silhouette. Drag to move. Shift-drag to raise or lower the top. Drag a destruction polygon's corners to reshape it.</p>
     </section>
 
     <section>
       <h2>Generator options</h2>
       <label class="row" for="damage">Random damage <output id="damage-value">30%</output></label>
       <input id="damage" type="range" min="0" max="1" step="0.05" value="0.3" />
-      <label><input id="kit-towers" type="checkbox" checked /> Kit towers</label>
       <label><input id="bridges" type="checkbox" /> Bridges</label>
       <label class="row">Style
         <select id="style">
-          <option value="mixed">Mixed</option>
+          <option value="mixed">Sci-fi brutalist</option>
           <option value="brutalist">Brutalist</option>
           <option value="scifi">Sci-fi</option>
         </select>
       </label>
+    </section>
+
+    <section>
+      <h2>Layout</h2>
+      <p class="hint">Replace the current layout with a seeded district.</p>
+      <label class="row" for="plan-seed">District <output id="plan-seed-value">3</output></label>
+      <input id="plan-seed" type="range" min="1" max="200" step="1" value="3" />
+      <label class="row">Size
+        <select id="plan-size">
+          <option value="small">Small · 3 blocks</option>
+          <option value="district">District · 4 × 2 blocks</option>
+          <option value="large">Large · 6 × 2 blocks</option>
+        </select>
+      </label>
+      <div class="row">
+        <button id="plan" type="button" title="Lay out this district (replaces the blocks and destruction)">Lay out</button>
+        <button id="undo" type="button" class="inactive" title="Back to the map before the last layout">Undo layout</button>
+      </div>
     </section>
 
     <section>
@@ -103,7 +114,7 @@
       <div class="row">
         <button id="copy" type="button">Copy</button>
         <button id="load" type="button" title="Load the map in the box above">Load</button>
-        <button id="reset" type="button">Reset</button>
+        <button id="reset" type="button">Example</button>
       </div>
     </section>
 

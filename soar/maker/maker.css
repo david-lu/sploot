@@ -6,7 +6,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #a9c4dd; fon
 h1 { margin: 0 0 10px; font-size: 16px; }
 h2 { margin: 0 0 6px; font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--dim); }
 section { padding: 10px 0; border-top: 1px solid var(--line); }
-section.inactive { opacity: 0.45; }
+section.inactive, label.inactive { display: none; }
 section.inactive :is(input, button) { pointer-events: none; }
 .row.inactive { opacity: 0.45; }
 .row.inactive button { pointer-events: none; }
@@ -14,9 +14,9 @@ section.inactive :is(input, button) { pointer-events: none; }
 label { display: flex; align-items: center; gap: 6px; margin: 4px 0; }
 .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .row > input[type='range'] { flex: 1; }
-.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; margin-bottom: 8px; }
+.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 10px; margin-bottom: 8px; }
 .grid label { justify-content: space-between; color: var(--dim); }
-input[type='number'] { width: 72px; }
+input[type='number'] { width: 64px; min-width: 0; }
 input[type='number'], select, textarea, button { font: inherit; color: var(--ink); background: #0f1216; border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; }
 input[type='range'] { width: 100%; accent-color: var(--blocks); }
 button { cursor: pointer; padding: 5px 10px; }
@@ -32,4 +32,13 @@ output { color: var(--dim); font-variant-numeric: tabular-nums; }
 a { color: var(--blocks); display: inline-block; margin-top: 8px; }
 
 button.inactive { opacity: 0.45; pointer-events: none; }
-label.inactive { opacity: 0.45; pointer-events: none; }
+button:disabled { opacity: 0.48; cursor: default; }
+.subtitle { color: var(--dim); margin: -6px 0 14px; }
+input[type="checkbox"] { accent-color: var(--blocks); }
+#add-block, #add-cut { flex: 1; }
+#add-block { color: var(--blocks); }
+#add-cut { color: #ff958b; }
+#selected h2 { color: var(--pick); }
+#panel { scrollbar-width: thin; }
+#points.inactive, #block-style.inactive { display: none; }
+#offset label { white-space: nowrap; }

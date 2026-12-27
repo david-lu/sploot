@@ -12,11 +12,10 @@
 import * as THREE from 'three';
 import {
   BODY_HEIGHT, BRIDGE, BROKEN_FLOORS, BUNKER, CAP, CHAMFER, CREST, CROWN, FLOOR, FRAME, HALO, HEAD, JENGA, LOBBY, LOUVRE, PODS,
-  JOINT, JUTTING, COLONNADE, COLONNADED, HAT, BEVEL, BEVELLED, inset, inwards, bodyOutline, blockOutlines, blockSolids, blockRecess, plumbBlock, LAUNCH, launchHead, PRONGS, RING, MITRE, HORNS, FLARE, mitreInset, hornsOf, SAUCER, SLAB, SLOT, SPAN, SPIRE, STEPS, TAPER, WEDGE, BUTTRESS, spanSolids, cutPoly, inCut3, clip3, bayCell, bayTop, bodySolids, cutBy, headSize, jengaSlab, octagon,
-  outline, podsOf, saucerRadius, wingOf, type Cut as Chunk, type KindSpec, type Rect,
+  JOINT, JUTTING, COLONNADE, COLONNADED, HAT, BEVEL, BEVELLED, inset, inwards, bodyOutline, LAUNCH, launchHead, PRONGS, RING, MITRE, HORNS, FLARE, mitreInset, hornsOf, SAUCER, SLAB, SLOT, SPAN, SPIRE, STEPS, TAPER, WEDGE, BUTTRESS, spanSolids, cutPoly, inCut3, clip3, bayCell, bayTop, bodySolids, cutBy, headSize, jengaSlab, octagon,
+  outline, podsOf, saucerRadius, wingOf, type Cut as Chunk, type KindSpec, type Plane, type Rect,
 } from './ruins';
-import { KIT_TOWERS } from './kitTowers';
-import { blockOutline } from './kitBlocks';
+import { detailBlock, type Pour } from './blockDetail';
 
 type V3 = [number, number, number];
 type P2 = [number, number];
@@ -50,6 +49,7 @@ class Geo {
     const tl = Math.hypot(nz, nx) || 1, tx = nz / tl, tz = -nx / tl;
     const uvOf = (q: V3): P2 => (level ? [q[0] / TILE, q[2] / TILE] : [(q[0] * tx + q[2] * tz) / TILE, q[1] / TILE]);
     for (let i = 1; i < pts.length - 1; i++) {
+      if (pts.length > 3 && Math.abs(dot(cross(sub(pts[i], pts[0]), sub(pts[i + 1], pts[0])), [nx, ny, nz])) < 1e-7) continue;
       for (const q of [pts[0], pts[i], pts[i + 1]]) {
         this.p.push(q[0], q[1], q[2]);
         this.n.push(nx, ny, nz);
@@ -103,7 +103,9 @@ class Geo {
 
   /** The faces between two convex polygons with the same corners at two heights: a raked roof, a saucer's underside. */
   frustum(lower: P2[], y0: number, upper: P2[], y1: number) {
-    const [cx, cz] = centroid(lower);
+    // On a thin, sloping rail its upper ring may sit entirely to one
+    // side of its base. Test the facing at the midpoint of both rings.
+    const [cx, cz] = centroid([...lower, ...upper]);
     for (let i = 0; i < lower.length; i++) {
       const j = (i + 1) % lower.length, a = lower[i], b = lower[j], c = upper[j], d = upper[i];
       const mx = (a[0] + b[0] + c[0] + d[0]) / 4 - cx, mz = (a[1] + b[1] + c[1] + d[1]) / 4 - cz;
@@ -334,8 +336,6 @@ const groove = (depth = DEPTH): EdgeRelief => ({ proud: [], depth });
 
 /** A family's walls, edge by edge. */
 function wallPattern(k: KindSpec): Pattern {
-  // (A block's: slots in from each corner, so they read as piers; a recess down the middle of only the longest.)
-  if (k.role === 'block') return (_i, len) => (len < 9 ? sheer(len) : parted(len, [{ at: 3.2, w: 1.4 }, { at: len - 3.2, w: 1.4 }, ...(len > 40 ? [{ at: len / 2, w: 3.2 }] : [])]));
   switch (k.system) {
     // The corners cut back into deep grooves; each face two broad slabs either side of a deep channel down its middle
     // (its conduits up it: see conduits).
@@ -805,7 +805,7 @@ function podded(g: Geo, steel: Geo, k: KindSpec, lod: number) {
 type Vert = { p: V3; uv: P2 };
 
 /** A cutter's planes: its outline's sides and its foot and top, each facing out (a point's inside them all). */
-function planesOf(c: Chunk): { n: V3; d: number }[] {
+function planesOf(c: Chunk): Plane[] {
   if (c.planes) return c.planes;
   const poly = cutPoly(c), [cx, cz] = centroid(poly), out: { n: V3; d: number }[] = [];
   poly.forEach((a, i) => {
@@ -966,11 +966,16 @@ const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
  * piece is closed by one of the cutter's faces, that's the break, drawn; where only by the splitting between two
  * pieces left, it isn't.
  */
-function minusCutter(s: Solid, planes: { n: V3; d: number }[]): Solid[] {
+function minusCutter(s: Solid, planes: Plane[]): Solid[] {
+  // A tangent plane must not leave a paper-thin copy of a removed solid.
+  const outside = (f: Solid, pl: Plane) => f.every(q => q.pts.every(p => dot(p, pl.n) >= pl.d - 1e-6));
+  if (planes.some(pl => outside(s, pl))) return [s];
   const out: Solid[] = [];
   let rest = s;
   for (let i = 0; i < planes.length && rest.length; i++) {
     const pl = planes[i], flip = { n: [-pl.n[0], -pl.n[1], -pl.n[2]] as V3, d: -pl.d };
+    if (outside(rest, flip)) continue;
+    if (outside(rest, pl)) { out.push(rest); break; }
     const piece = clipSolid(rest, flip, false);
     if (piece.length) {
       // (Its cap, the face in this plane: the break where it's within the cutter's later faces, hidden past them.)
@@ -983,7 +988,7 @@ function minusCutter(s: Solid, planes: { n: V3; d: number }[]): Solid[] {
           if (past.length >= 3) piece.push({ pts: past, n: cap.n, shown: false });
           inside = clip3(inside, planes[j]);
         }
-        if (inside.length >= 3) piece.push({ pts: inside, n: cap.n, shown: true });
+        if (inside.length >= 3) piece.push({ pts: inside, n: cap.n, shown: !pl.internal });
       }
       out.push(piece);
     }
@@ -1013,7 +1018,7 @@ function solidCut(g: Geo, bars: Geo, k: KindSpec, lod: number) {
   for (const c of cuts) { subtract(g, c); subtract(bars, c); }
   const [w, H, d] = k.size, solids: Solid[] = [];
   const plain = k.role !== 'span' && !JOINT[k.system] && !['jenga', 'slot', 'podded'].includes(k.system);
-  const parts: { poly: P2[] | [number, number][]; y0: number; y1: number; bare?: boolean; hull?: boolean }[] = k.role === 'span' ? spanSolids() : k.blocks ? blockSolids(k) : bodySolids(k.system, k.plan, w, d);
+  const parts: { poly: P2[] | [number, number][]; y0: number; y1: number; bare?: boolean; hull?: boolean }[] = k.role === 'span' ? spanSolids() : bodySolids(k.system, k.plan, w, d);
   for (const bs of parts) {
     // (A chamfer's solid is its hull, below.)
     if (bs.hull) continue;
@@ -1709,97 +1714,66 @@ function ring(g: Geo, steel: Geo, k: KindSpec, lod: number) {
   }
 }
 
-/** One kind's meshes at one level of detail: its concrete, and its steel (cladding, struts and rebar). */
-/** The kit's own towers' triangles (metres, nine numbers a triangle), once loaded. */
-const towerMesh: (Float32Array | undefined)[] = [];
-/**
- * Where each of the kit's towers' massing ends (metres, as modelled; KIT_TOWERS's order): the top of its crown, horns,
- * spire or raked roof, measured by slicing the models every half metre. Above it is only masts and antennas, thin
- * enough that no slice finds anything solid, and scaled up to a broad box they'd stand 50-100 m proud of the roof:
- * they're left off, with the dish on 9. (Infinity: the tower has none.)
- */
-const MASSING_TOP = [147.5, Infinity, 96, 88.5, Infinity, 65, 94.5, Infinity, 84.5, 82, 143, 88.5, 118];
-/** Loads the kit's own towers (public/city/towers/towers.bin, baked by scripts/bake-kit-towers.mjs), without masts. */
-export async function loadKitTowers(url: string) {
-  const buf = await (await fetch(url)).arrayBuffer();
-  KIT_TOWERS.forEach((t, i) => {
-    const v = new Int16Array(buf, t.at, t.verts * 3), idx = new Uint16Array(buf, t.at + t.verts * 6, t.tris * 3);
-    const top = (MASSING_TOP[i] + 0.25) * 100, kept: number[] = [];
-    for (let j = 0; j < idx.length; j += 3) if (v[idx[j] * 3 + 1] <= top && v[idx[j + 1] * 3 + 1] <= top && v[idx[j + 2] * 3 + 1] <= top) kept.push(idx[j], idx[j + 1], idx[j + 2]);
-    const out = new Float32Array(kept.length * 3);
-    for (let j = 0; j < kept.length; j++) for (let a = 0; a < 3; a++) out[j * 3 + a] = v[kept[j] * 3 + a] / 100;
-    towerMesh[i] = out;
-  });
-}
-/** One of the kit's own towers, as it was modelled, in the city's concrete. (Not loaded: the boxes that stand for it.) */
-function model(g: Geo, k: KindSpec) {
-  const t = towerMesh[k.model!];
-  if (!t) {
-    for (const dk of k.decks) g.box(dk.min[0], dk.thick ? dk.y - dk.thick : 0, dk.min[1], dk.max[0], dk.y, dk.max[1]);
-    return;
-  }
-  for (let i = 0; i < t.length; i += 9) {
-    const a: V3 = [t[i], t[i + 1], t[i + 2]], b: V3 = [t[i + 3], t[i + 4], t[i + 5]], c: V3 = [t[i + 6], t[i + 7], t[i + 8]];
-    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
-    g.face([a, b, c], [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx]);
-  }
-}
-
-/**
- * A tower built of blocks (kitBlocks.ts), each block its plan, plumb or a frustum (smooth, or in terraces), its faces
- * panelled or plain, or a storey of columns round a recessed core. Each closes its top and foot: what stands on it
- * or under it may be smaller.
- */
-function blocks(g: Geo, steel: Geo, k: KindSpec, lod: number) {
-  for (const b of k.blocks!) {
-    const { lower, upper } = blockOutlines(b), { y0, y1 } = b, H = y1 - y0;
-    if (!plumbBlock(b)) {
-      if (b.face === 'steps' && H >= 6) {
-        // Terraces, each a storey or so, each a step in from the one below (the frustum's footprint at its foot).
-        const n = Math.max(2, Math.round(H / 4.5));
-        for (let i = 0; i < n; i++) {
-          const t = i / (n - 1), f = { x: b.foot.x + (b.top.x - b.foot.x) * t, z: b.foot.z + (b.top.z - b.foot.z) * t, w: b.foot.w + (b.top.w - b.foot.w) * t, d: b.foot.d + (b.top.d - b.foot.d) * t };
-          const poly = blockOutline(b.shape, f, b.corner), ya = y0 + (H * i) / n, yb = y0 + (H * (i + 1)) / n;
-          g.stack([{ poly, y0: ya, y1: yb }], i === 0, true);
-          g.prisms?.push({ poly, y0: ya, y1: yb });
-        }
-        continue;
-      }
-      g.frustum(lower, y0, upper, y1);
+/** Clip the structural parts and the architectural relief together. All
+ * pieces use the same coordinate system and cutters, at every detail level. */
+function blockGeometry(k: KindSpec, lod: number) {
+  const g = new Geo(), colors: number[] = [], cuts = k.cuts ?? [];
+  const fracture: V3 = [0.49, 0.45, 0.38];
+  const paint = (tint: V3) => {
+    while (colors.length < g.p.length) colors.push(...tint);
+  };
+  const pour: Pour = (lower, y0, y1, tint, upper = lower, shell = false) => {
+    if (y1 - y0 < 1e-5) return;
+    const active = cuts.filter(c => c.y0 < y1 && c.y1 > y0 &&
+      ![0, 1].some(axis => {
+        const l = axis ? c.z0 : c.x0, h = axis ? c.z1 : c.x1;
+        return (lower.every(p => p[axis] <= l) && upper.every(p => p[axis] <= l))
+          || (lower.every(p => p[axis] >= h) && upper.every(p => p[axis] >= h));
+      }));
+    if (!active.length) {
+      if (upper === lower) g.sides(lower, y0, y1);
+      else g.frustum(lower, y0, upper, y1);
       g.cap(lower, y0, false);
       g.cap(upper, y1, true);
-      g.hulls?.push({ lower, y0, upper, y1 });
-      continue;
+      paint(tint);
+      return;
     }
-    if (b.face === 'columns') {
-      // The core set in; square columns at the wall's line, one in each corner and as many between as keep them 9 m apart.
-      const core = inset(lower, blockRecess(b.foot));
-      g.stack([{ poly: core, y0, y1 }], true, true);
-      g.prisms?.push({ poly: core, y0, y1 });
-      const c = Math.max(1.2, Math.min(2.4, 0.07 * Math.min(b.foot.w, b.foot.d))) / 2, n = inwards(lower);
+    if (shell) {
+      // Only open cores need interiors. At a breach the skin has a real
+      // return, and the slabs run back to the inner wall. Put a slab exactly
+      // under an authored cut even if it falls between two storeys.
+      const [x, z] = centroid(lower);
+      const inner: P2[] = lower.map(([u, v]) => [x + (u - x) * 0.94, z + (v - z) * 0.94]);
       lower.forEach((a, i) => {
-        const e = lower[(i + 1) % lower.length], L = Math.hypot(e[0] - a[0], e[1] - a[1]);
-        if (L < 2 * c + 0.5) return;
-        // (A low storey's at its corners only: a row of them close together under a slab would read as windows.)
-      const t: P2 = [(e[0] - a[0]) / L, (e[1] - a[1]) / L], m = H < 6 ? 1 : Math.max(1, Math.ceil((L - 2 * c) / 9));
-        for (let q = 0; q < m; q++) {
-          const s0 = c + ((L - 2 * c) * q) / m, mid: P2 = [a[0] + t[0] * s0 + n[i][0] * (c + 0.05), a[1] + t[1] * s0 + n[i][1] * (c + 0.05)];
-          const col: P2[] = [[mid[0] - c, mid[1] - c], [mid[0] + c, mid[1] - c], [mid[0] + c, mid[1] + c], [mid[0] - c, mid[1] + c]];
-          const post = area2(col) > 0 ? col.reverse() : col;
-          g.stack([{ poly: post, y0, y1 }], true, true);
-          g.prisms?.push({ poly: post, y0, y1 });
-        }
+        const j = (i + 1) % lower.length;
+        pour([a, lower[j], inner[j], inner[i]], y0, y1, tint);
       });
-      continue;
+      const levels = new Set([y1, Math.min(y1, y0 + 0.45)]);
+      for (const c of active) {
+        if (c.y0 > y0) levels.add(c.y0);
+        if (c.y1 < y1) levels.add(Math.min(y1, c.y1 + 0.54));
+      }
+      for (let y = y0 + FLOOR; y < y1; y += FLOOR) {
+        if (active.some(c => y > c.y0 - FLOOR && y < c.y1 + FLOOR)
+          && ![...levels].some(v => Math.abs(v - y) < 1)) levels.add(y);
+      }
+      for (const y of levels) pour(inner, Math.max(y0, y - 0.54), y, [0.33, 0.35, 0.35]);
+      return;
     }
-    if (b.face === 'panels' && lod < 2 && Math.min(b.foot.w, b.foot.d) >= 8 && H >= 6) {
-      walls(g, steel, k, lower, y0, y1, lod);
-      g.cap(lower, y1, true);
-      g.cap(lower, y0, false);
-      continue;
+    const solid = frustumOf(lower, y0, upper, y1);
+    const original = new Set(solid.map(f => f.n));
+    for (const f of solid) f.shown = true;
+    let pieces = [solid];
+    for (const cut of active) pieces = pieces.flatMap(s => minusCutter(s, planesOf(cut)));
+    for (const part of pieces) for (const f of part) if (f.shown) {
+      g.face(f.pts, f.n);
+      paint(original.has(f.n) ? tint : fracture);
     }
-    g.stack([{ poly: lower, y0, y1 }], true, true);
-  }
+  };
+  k.blocks!.forEach((b, i) => detailBlock(b, k.seed + i * 7919, k.seed >>> 8, lod, pour));
+  const geometry = g.geometry();
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  return geometry;
 }
 
 export function kindGeometry(k: KindSpec, lod: number) {
@@ -1823,15 +1797,8 @@ export function kindGeometry(k: KindSpec, lod: number) {
     case 'span': span(g, bars, k, lod); if (k.cuts) solidCut(g, bars, k, lod); break;
     case 'buttress': case 'corbel': buttress(g, bars, k, lod); break;
     case 'taper': taper(g, bars, k, lod); break;
-    case 'model': model(g, k); break;
     case 'launch': launch(g, k, lod); break;
-    case 'block':
-      g.prisms = [];
-      g.hulls = [];
-      blocks(g, bars, k, lod);
-      if (k.cuts) solidCut(g, bars, k, lod);
-      g.prisms = g.hulls = undefined;
-      break;
+    case 'block': return { building: blockGeometry(k, lod), rebar: null };
   }
   // One material: what was steel (the backs of recesses, struts, the insides of breaks) is concrete like the
   // rest, part of the one mesh.
@@ -1861,10 +1828,12 @@ export async function loadKitTextures(base: string) {
 export function buildRuinKit(kinds: KindSpec[], textures: { walls: THREE.Texture; steel: THREE.Texture }) {
   const group = new THREE.Group();
   const walls = new THREE.MeshStandardMaterial({ map: textures.walls, roughness: 1, metalness: 0 });
+  const tinted = walls.clone();
+  tinted.vertexColors = true;
   const steel = new THREE.MeshStandardMaterial({ map: textures.steel, roughness: 1, metalness: 0 });
   for (const k of kinds) for (let lod = 0; lod < 3; lod++) {
     const { building, rebar } = kindGeometry(k, lod);
-    const mesh = new THREE.Mesh(building, walls);
+    const mesh = new THREE.Mesh(building, building.hasAttribute('color') ? tinted : walls);
     mesh.name = `b${k.id}_building_lod${lod}`;
     group.add(mesh);
     if (rebar) {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildMap, clusters, parseMap, sampleMap, type RuinMap } from '../src/ruinMap';
 import { planDistrict } from '../src/cityPlan';
-import { NARROWS, SHEER, convexParts, type RuinBox, type RuinPrism } from '../src/ruins';
+import { convexParts, type RuinBox, type RuinPrism } from '../src/ruins';
 
 const box = (x: number, z: number, w: number, d: number, y0: number, y1: number): RuinBox =>
   ({ min: [x - w / 2, y0, z - d / 2], max: [x + w / 2, y1, z + d / 2] });
@@ -78,38 +78,30 @@ describe('ruin map', () => {
     const far = (m: RuinMap) => JSON.stringify(buildMap(m).plan.sections.filter(s => s.pos[0] > 500).map(s => [s.kind, s.pos, s.scale, s.turn]));
     const moved: RuinMap = { ...map, blocks: [box(40, 30, 44, 40, 0, 300), map.blocks[1]] };
     // (Kinds are numbered as they're made, so compare what each section is rather than its index.)
-    const what = (m: RuinMap) => { const { plan } = buildMap(m); return JSON.stringify(plan.sections.filter(s => s.pos[0] > 500).map(s => [plan.kinds[s.kind].role, plan.kinds[s.kind].crown, plan.kinds[s.kind].model, s.pos, s.scale, s.turn])); };
+    const what = (m: RuinMap) => { const { plan } = buildMap(m); return JSON.stringify(plan.sections.filter(s => s.pos[0] > 500).map(s => [plan.kinds[s.kind].role, plan.kinds[s.kind].crown, plan.kinds[s.kind].seed, s.pos, s.scale, s.turn])); };
     expect(what(moved)).toBe(what(map));
     expect(far(map).length).toBeGreaterThan(10);
   });
 
-  it('cuts whatever a cutter reaches, so never leaves one of the kit\'s own towers under it', () => {
-    let cut = 0;
+  it('keeps the same design under a cut, even for old maps with kit towers enabled', () => {
     for (let seed = 1; seed <= 12; seed++) {
-      const map: RuinMap = { seed, blocks: [box(0, 0, 44, 40, 0, 300)], cuts: [prism(box(18, -14, 40, 34, 200, 270))], kitTowers: true, damage: 0, style: 'mixed', bridges: false };
-      const { plan } = buildMap(map);
-      expect(plan.sections.some(s => plan.kinds[s.kind].role === 'model')).toBe(false);
-      if (plan.sections.some(s => plan.kinds[s.kind].cuts?.length)) cut++;
+      const m: RuinMap = { ...base, seed, blocks: [box(0, 0, 44, 40, 0, 300)], cuts: [], kitTowers: true };
+      const a = buildMap(m).plan, b = buildMap({ ...m, cuts: [prism(box(18, -14, 40, 34, 200, 270))] }).plan;
+      const intact = a.kinds[a.sections[0].kind], broken = b.kinds[b.sections[0].kind];
+      expect(intact.role).toBe('block');
+      expect(broken.cuts?.length).toBeGreaterThan(0);
+      expect(broken.seed).toBe(intact.seed);
+      expect(broken.blocks).toEqual(intact.blocks);
     }
-    // (A block is built as drawn, so the cutter always finds it.)
-    expect(cut).toBe(12);
-    // (And with no cutter, some seeds do stand one.)
-    const free = Array.from({ length: 12 }, (_, i) => buildMap({ seed: i + 1, blocks: [box(0, 0, 44, 40, 0, 300)], cuts: [], kitTowers: true, damage: 0, style: 'mixed', bridges: false }).plan);
-    expect(free.some(plan => plan.sections.some(s => plan.kinds[s.kind].role === 'model'))).toBe(true);
-    const none = Array.from({ length: 12 }, (_, i) => buildMap({ seed: i + 1, blocks: [box(0, 0, 44, 40, 0, 300)], cuts: [], kitTowers: false, damage: 0, style: 'mixed', bridges: false }).plan);
-    expect(none.some(plan => plan.sections.some(s => plan.kinds[s.kind].role === 'model'))).toBe(false);
   });
 
-  it('builds each block as drawn: one sheer shaft inside it, whole, with nothing hung off it', () => {
+  it('keeps the design inside each block with its top at the authored height', () => {
     const blocks = [box(0, 0, 44, 40, 0, 300), box(70, 10, 36, 36, 0, 180), box(400, 0, 90, 80, 0, 240)];
     for (let seed = 1; seed <= 10; seed++) {
       const { plan } = buildMap({ ...base, seed, blocks, cuts: [] });
       for (const s of plan.sections) {
         const k = plan.kinds[s.kind];
-        expect(['body', 'lobby', 'cap', 'crown'], `seed ${seed}`).toContain(k.role);
-        // (No top that narrows it: a tower that narrows is drawn as blocks that do.)
-        if (k.crown) expect(NARROWS.has(k.crown), `seed ${seed}: ${k.crown}`).toBe(false);
-        expect(SHEER.has(k.system), `seed ${seed}: ${k.system}`).toBe(true);
+        expect(k.role).toBe('block');
         // (Inside the block it was drawn as.)
         const turned = s.turn % 2 === 1, w = k.size[turned ? 2 : 0] * s.scale[turned ? 2 : 0], d = k.size[turned ? 0 : 2] * s.scale[turned ? 0 : 2];
         expect(blocks.some(b => s.pos[0] - w / 2 >= b.min[0] - 0.01 && s.pos[0] + w / 2 <= b.max[0] + 0.01 && s.pos[2] - d / 2 >= b.min[2] - 0.01 && s.pos[2] + d / 2 <= b.max[2] + 0.01), `seed ${seed}: ${k.role} ${k.crown ?? ''}`).toBe(true);
@@ -160,11 +152,14 @@ describe('ruin map', () => {
     const block = box(0, 0, 44, 40, 0, 300), ground = (x: number, z: number, plan: ReturnType<typeof buildMap>) =>
       Math.max(-Infinity, ...plan.blocks.filter(b => x > b.min[0] && x < b.max[0] && z > b.min[2] && z < b.max[2]).map(b => b.max[1]));
     for (let seed = 1; seed <= 8; seed++) {
-      const whole = buildMap({ ...base, seed, blocks: [block], cuts: [] });
+      // Force a full-width roof by standing a narrow penthouse at the back.
+      // A free-standing tower can have open sky at either of these points.
+      const stacked = [block, box(0, 13, 8, 8, 300, 312)];
+      const whole = buildMap({ ...base, seed, blocks: stacked, cuts: [] });
       // A bite out of a top corner, up past the roof: the top itself is cut, and there's a floor at the bite's foot.
-      const bite = buildMap({ ...base, seed, blocks: [block], cuts: [{ poly: [[4, -24], [26, -24], [26, 2], [12, 6]], y0: 260, y1: 320 }] });
+      const bite = buildMap({ ...base, seed, blocks: stacked, cuts: [{ poly: [[4, -24], [26, -24], [26, 2], [12, 6]], y0: 260, y1: 320 }] });
       // (A top has its own shape, but its highest roof is the block's top.)
-      expect(Math.max(...whole.blocks.map(b => b.max[1])), `seed ${seed}`).toBeCloseTo(300, 0);
+      expect(ground(17, -14, whole), `seed ${seed}`).toBeCloseTo(300, 0);
       expect(ground(-12, 10, bite), `seed ${seed}: the roof away from the bite`).toBeCloseTo(300, 0);
       expect(ground(17, -14, bite), `seed ${seed}: the roof in the bite`).toBeLessThan(290);
       // (The floor the bite leaves at its foot, somewhere in it.)
