@@ -110,7 +110,31 @@ describe('sci-fi brutalist blocks', () => {
     expect(mixes.size).toBe(8);
   });
 
-  it('keeps offset decks over their piers and spans the gap between twin pylons', () => {
+  it('allows setbacks along the broad axis and centres expansions over their supports', () => {
+    let flares = 0, setbacks = 0;
+    for (let seed = 1; seed <= 600; seed++) {
+      const parts = designKit(seed, 52, 42, 24 + seed % 260, seed % 2 ? 'scifi' : 'brutalist', false);
+      for (const b of parts) {
+        expect(b.z).toBe(0);
+        if (b.pad) {
+          expect(b.pad.z).toBe(b.z);
+          if (b.pad.w > b.w || b.pad.d > b.d) {
+            expect(b.pad.x).toBe(b.x);
+            flares++;
+          } else if (b.pad.x !== b.x) setbacks++;
+        }
+        // A flat step can widen too. Bridges sit on a pair of piers.
+        const below = parts.filter(p => p.y1 === b.y0 && p.face !== 'spine');
+        if (below.length !== 1) continue;
+        const seat = below[0].pad ?? below[0];
+        if (b.w > seat.w || b.d > seat.d) expect(b.x).toBeCloseTo(seat.x, 9);
+      }
+    }
+    expect(flares).toBeGreaterThan(0);
+    expect(setbacks).toBeGreaterThan(0);
+  });
+
+  it('keeps sloping decks over their piers and spans the gap between twin pylons', () => {
     let transfers = 0, spans = 0;
     for (let seed = 1; seed <= 600; seed++) {
       const w = 22 + (37 * seed) % 65, d = 12 + (19 * seed) % (w - 11);
@@ -124,6 +148,7 @@ describe('sci-fi brutalist blocks', () => {
           transfers++;
         }
         if (b.face === 'bridge' && b.w > 0.7 * w) {
+          expect(b.x).toBe(0);
           const piers = parts.filter(p => p.y1 === b.y0 && p.face !== 'spine');
           expect(piers).toHaveLength(2);
           for (const p of piers) {
