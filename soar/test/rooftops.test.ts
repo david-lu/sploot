@@ -9,6 +9,7 @@ import { QUALITY_PRESETS } from '../src/quality';
 import { RoofProps, ROOF_REACH } from '../src/roofProps';
 import { Rooftops, type Prop } from '../src/rooftops';
 import { CitySolid } from '../src/solid';
+import { instanceRanges } from '../src/uploads';
 import type { Block, Vec3, World } from '../src/world';
 import { DT, empty, keys, run } from './helpers';
 
@@ -538,6 +539,29 @@ describe('robot rooftops', () => {
     expect(site.release).toEqual(shapes);
   });
 
+  it('batches distant shadow changes, flushes at rest and updates nearby ray meshes immediately', () => {
+    const npcs = new Gunners(town);
+    const { view } = render(npcs);
+    const anchor = new THREE.Vector3(...npcs.gunners[0].roofStart);
+    const at = (distance: number, time: number) => {
+      const eye = anchor.clone().add(new THREE.Vector3(distance, 0, 0));
+      view.update(eye, ROOF_REACH, time, QUALITY_PRESETS.Medium);
+      return [view.refreshShadows(eye, time), view.raysChanged];
+    };
+    expect(at(649, 1)).toEqual([true, false]);
+    expect(at(651, 1.01)).toEqual([false, false]);
+    expect(at(651, 1.25)).toEqual([true, false]);
+    expect(at(651, 2)).toEqual([false, false]);
+    expect(at(648, 2.1)).toEqual([true, false]);
+    expect(at(141, 2.11)).toEqual([false, false]);
+    expect(at(138, 2.12)).toEqual([true, true]);
+    expect(at(137, 2.13)).toEqual([false, false]);
+    expect(at(141, 2.14)).toEqual([true, true]);
+    expect(at(91, 2.15)).toEqual([true, true]);
+    expect(at(89, 2.16)).toEqual([true, false]);
+    expect(at(91, 2.17)).toEqual([true, false]);
+  });
+
   it('skips empty shadow tiles between roofs and reuses settled fades', () => {
     const other: Block = { kind: 'rock', min: [90, 0, -30], max: [150, 80, 30] };
     const { view, mesh } = render(new Gunners({ ...town, blocks: [roof, other] }));
@@ -561,12 +585,20 @@ describe('robot rooftops', () => {
       return dish.intersectsFrustum(new THREE.Frustum().setFromProjectionMatrix(projection));
     };
     expect(seesDish(60, 80)).toBe(false);
+    expect(instanceRanges.get(dish)).toEqual([]);
     const matrix = new THREE.Matrix4();
     for (let i = 0; i < dish.count; i++) {
       dish.getMatrixAt(i, matrix);
       const { x, y } = new THREE.Vector3().setFromMatrixPosition(matrix);
       expect(seesDish(x, y)).toBe(true);
+      expect(instanceRanges.get(dish)).toEqual([i, 1]);
+      expect(dish.count).toBe(2);
     }
+    tile.left = -150;
+    tile.right = 150;
+    tile.updateProjectionMatrix();
+    expect(seesDish(60, 80)).toBe(true);
+    expect(instanceRanges.get(dish)).toEqual([0, 2]);
   });
 
   it('batches roofs together and animates the dish, lid and scraps without rebuilding static shadows', () => {

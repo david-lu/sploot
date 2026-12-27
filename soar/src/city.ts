@@ -36,12 +36,16 @@ import type { Model } from '../engine/instances';
 import type { SolidPiece } from './solid';
 import type { SkylineSource } from './skyline';
 import { random, type Block, type World } from './world';
-import { buildRuinKit, loadKitTextures } from './ruinMeshes';
+import { buildRuinKit, indexedRuin, loadKitTextures } from './ruinMeshes';
 import type { RuinPlan } from './ruins';
 
 // Hysteresis at the draw distance keeps storeys from flickering in and out.
 const SLACK = 0.08;
 const STOREY_INSET = 0.985;
+// Limit the amount of vertex transformation and Rapier tree construction
+// on a flight frame, even for the entire central ascent.
+const WALL_INDICES = 6144 * 3;
+const localIndices = Uint32Array.from({ length: WALL_INDICES }, (_, i) => i);
 const PARTS = ['building', 'rebar'];
 const WHITE = new THREE.Color(1, 1, 1), M = new THREE.Matrix4();
 
@@ -399,7 +403,8 @@ export class City {
           // Simplifying those openings lets sunlight leak through whole floors.
           if (lod === 0 && this.cityShadow) staticBatches.push({ mesh, storeys: casters });
           // A dissolving storey appears once in each of two different batches.
-          const inst = new THREE.InstancedMesh(mesh.geometry.clone(), plain(mesh, p === 'building', shelter), room);
+          const geometry = world.ruins ? indexedRuin(mesh.geometry) : mesh.geometry.clone();
+          const inst = new THREE.InstancedMesh(geometry, plain(mesh, p === 'building', shelter), room);
           if (p === 'building') inst.layers.enable(WALL_LAYER);
           else maskBuildingLines(inst); // Exposed rebar can cross the edge of a slab.
           inst.userData.unpack = mesh.matrixWorld.clone();
@@ -613,15 +618,27 @@ export class City {
 
   /** Every storey's walls, for the physics: where it is and how far it reaches, and its triangles when asked for. */
   solids(): SolidPiece[] {
-    return this.storeys.map((s) => ({
-      centre: [s.centre.x, s.centre.y, s.centre.z], reach: s.reach, roof: s.roof, roofs: s.roofs,
-      mesh: () => {
-        const w = this.walls[s.kind], m = M.multiplyMatrices(s.matrix, w.unpack).clone(), v = new THREE.Vector3();
-        const vertices = new Float32Array(w.at.count * 3);
-        for (let i = 0; i < w.at.count; i++) { v.fromBufferAttribute(w.at, i).applyMatrix4(m); vertices[i * 3] = v.x; vertices[i * 3 + 1] = v.y; vertices[i * 3 + 2] = v.z; }
-        return { vertices, indices: w.index };
-      },
-    }));
+    return this.storeys.map((s) => {
+      const w = this.walls[s.kind];
+      const parts = Math.ceil(w.index.length / WALL_INDICES);
+      return {
+        centre: s.centre.toArray(), reach: s.reach, roof: s.roof, roofs: s.roofs,
+        bounds: [s.box.min.toArray(), s.box.max.toArray()], parts,
+        mesh: (part?: number) => {
+          const m = M.multiplyMatrices(s.matrix, w.unpack), v = new THREE.Vector3();
+          // A slice follows the original index order and duplicates shared
+          // vertices only at identical positions. Keep whole meshes indexed.
+          const slice = part !== undefined && parts > 1;
+          const start = slice ? part * WALL_INDICES : 0;
+          const count = slice ? Math.min(WALL_INDICES, w.index.length - start) : w.at.count;
+          const vertices = new Float32Array(count * 3);
+          for (let i = 0; i < count; i++) {
+            v.fromBufferAttribute(w.at, slice ? w.index[start + i] : i).applyMatrix4(m).toArray(vertices, i * 3);
+          }
+          return { vertices, indices: slice ? localIndices.subarray(0, count) : w.index };
+        },
+      };
+    });
   }
 
   /** Draw visible storeys up to the draw distance. Callers can use the
@@ -732,8 +749,11 @@ export class City {
       if (!seen) continue;
       // Positive and negative shares keep complementary pixels. A direct
       // 80% reduction dissolves from mesh 0 to mesh 2, skipping mesh 1.
-      const full = detailShare(d, near);
-      const share = full > 0 ? full : detailShare(d, lowPoly);
+      // A tall tower's sphere can reach the eye hundreds of metres before
+      // its walls do. Keep the draw horizon but dissolve from the box.
+      const distance = s.box.distanceToPoint(eye);
+      const full = detailShare(distance, near);
+      const share = full > 0 ? full : detailShare(distance, lowPoly);
       s.lod = full > 0 ? 0 : share > 0 ? next : 2;
       if (share > 0 && share < 1) {
         const fade = Math.max(share, 1e-3);

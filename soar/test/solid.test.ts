@@ -266,6 +266,52 @@ describe('the buildings as what is solid', () => {
     expect(s.floorBelow(0, 200, 0)).toBeNull();
   });
 
+  it('streams a tall tower by the distance to its walls, including its upper levels', () => {
+    const wall = box(380, 0, -200, 1100);
+    wall.bounds = [[370, -200, -10], [390, 1100, 10]];
+    const s = new CitySolid([wall]);
+    onTestFinished(() => s.rapier.free());
+    s.focus([0, 400, 0], true);
+    expect(s.count).toBe(0);
+    s.focus([55, 1101, 0]);
+    expect(s.floorBelow(380, 1150, 0)).toBeCloseTo(1100);
+    s.focus([0, 400, 0]);
+    expect(s.count).toBe(1);
+    s.focus([-60, 400, 0]);
+    expect(s.count).toBe(0);
+  });
+
+  it('prepares a multi-part wall across frames but activates every slice together', () => {
+    const roof = { kind: 'rock' as const, min: [230, 0, -10] as Vec3, max: [290, 100, 10] as Vec3 };
+    const built: number[] = [];
+    const piece: SolidPiece = {
+      ...box(260, 0, 0, 100, 30), roof, parts: 3,
+      mesh: (part = 0) => {
+        built.push(part);
+        return box(240 + part * 20, 0, 0, 100).mesh();
+      },
+    };
+    const s = new CitySolid([piece], new Map([[roof, true]]));
+    onTestFinished(() => s.rapier.free());
+    const here: Vec3 = [0, 100, 0];
+    s.focus(here);
+    expect(s.loadedAround(here, 240)).toBe(false);
+    s.prepareWall();
+    s.rapier.step();
+    expect(built).toEqual([0, 1]);
+    expect(s.floorBelow(240, 120, 0)).toBeNull();
+    expect(s.roofReady(roof)).toBe(false);
+    s.focus(here);
+    expect(s.roofReady(roof)).toBe(true);
+    expect(s.loadedAround(here, 240)).toBe(true);
+    for (const x of [240, 260, 280]) expect(s.floorBelow(x, 120, 0)).toBeCloseTo(100);
+    s.focus([-400, 100, 0]);
+    expect(s.floorBelow(280, 120, 0)).toBeNull();
+    s.focus(here, true);
+    expect(s.floorBelow(280, 120, 0)).toBeCloseTo(100);
+    expect(built).toEqual([0, 1, 2]);
+  });
+
   it('prepares walls without activating them and reuses them on the way back', () => {
     const wall = box(420, 0, 0, 100), mesh = wall.mesh;
     let builds = 0;

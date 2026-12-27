@@ -365,8 +365,8 @@ let focused: Vec3;
 let wallPending = false;
 function prepareWall(deadline: IdleDeadline) {
   wallPending = false;
-  // Building a trimesh typically takes 3–5 ms. Skip short gaps and try again next frame.
-  if (deadline.timeRemaining() >= 7) solid.prepareWall();
+  // A bounded slice usually takes under 3 ms. Leave room for the next frame.
+  if (deadline.timeRemaining() >= 5) solid.prepareWall();
 }
 
 function setUpCity() {
@@ -2714,10 +2714,9 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   const rp = flyer.renderPos;
   placeCamera(inputTime * pace);
   whale.update(Math.max(0, clock - STEP));
-  if (roofProps.update(camera.position, Math.min(ROOF_REACH, options.draw), clock, frameSettings.quality)) {
-    sun.shadow.needsUpdate = sunNear.shadow.needsUpdate = picture.shadowsStale = true;
-    if (picture instanceof GameRenderer) picture.transport.invalidateInstances();
-  }
+  roofProps.update(camera.position, Math.min(ROOF_REACH, options.draw), clock, frameSettings.quality);
+  if (roofProps.refreshShadows(camera.position, clock)) sun.shadow.needsUpdate = sunNear.shadow.needsUpdate = true;
+  if (roofProps.raysChanged && picture instanceof GameRenderer) picture.transport.invalidateInstances();
   // Let Three set up the rooftop buffers even for batches with zero instances.
   // The next update hides them again until there's something to draw.
   if (warmProps) {
@@ -2760,7 +2759,10 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   city.wind.value = clock;
   city.paint.rain.value.set(options.rain, clock);
   city.setEdgeScreen(renderer.domElement.width, renderer.domElement.height, renderer.getPixelRatio());
-  if (city.update(camera.position, options.draw, dt || 1 / 60, buildingDetail, camera, sun.castShadow ? SHADOW_REACH : 0)) picture.shadowsStale = true;
+  city.update(camera.position, options.draw, dt || 1 / 60, buildingDetail, camera, sun.castShadow ? SHADOW_REACH : 0);
+  // Three also needs the renderer-wide switch. WebGPU reads the flags
+  // per light, so moving the near grid can reuse the wide map.
+  if (renderer instanceof THREE.WebGLRenderer && (sun.shadow.needsUpdate || sunNear.shadow.needsUpdate)) picture.shadowsStale = true;
   picture.edges.enabled = city.hasEdges;
   // (The buildings' edge lines bright red on the screen, whatever the exposure: solved back through the tone curve.)
   city.setEdgeColour(picture.screenColour(EDGE_RED, edgeScene));
@@ -2934,7 +2936,7 @@ function followShadows() {
   const step = Math.abs(dir.y) > 0.99 ? depthStep : 2 * depthStep;
   p.set(Math.round(p.x / step) * step, Math.round(p.y / step) * step, Math.round(p.z / depthStep) * depthStep).applyMatrix4(rot);
   const key = `${p.x.toFixed(1)},${p.y.toFixed(1)},${p.z.toFixed(1)},${dir.x.toFixed(4)},${dir.y.toFixed(4)},${dir.z.toFixed(4)},${SHADOW_REACH},${sun.castShadow}`;
-  if (key !== shadowKey) { shadowKey = key; picture.shadowsStale = true; sun.shadow.needsUpdate = true; }
+  if (key !== shadowKey) { shadowKey = key; sun.shadow.needsUpdate = true; }
   picture.shadowsKept = true;
   sunRig.position.copy(p);
   // The near cascade gives way completely at 116 m. Even at the corner
@@ -2944,7 +2946,7 @@ function followShadows() {
   const nearStep = (2 * NEAR_REACH) / 8, q = SHADOW_TMP.p.copy(camera.position).applyMatrix4(SHADOW_TMP.inv);
   q.set(Math.round(q.x / nearStep) * nearStep, Math.round(q.y / nearStep) * nearStep, Math.round(q.z / nearStep) * nearStep).applyMatrix4(rot);
   const nearKey = `${q.x.toFixed(2)},${q.y.toFixed(2)},${q.z.toFixed(2)},${dir.x.toFixed(4)},${dir.y.toFixed(4)},${dir.z.toFixed(4)},${sun.castShadow}`;
-  if (nearKey !== shadowNearKey) { shadowNearKey = nearKey; picture.shadowsStale = true; sunNear.shadow.needsUpdate = true; }
+  if (nearKey !== shadowNearKey) { shadowNearKey = nearKey; sunNear.shadow.needsUpdate = true; }
   sunNearRig.position.copy(q);
   // (Her and the gunners' meshes come and go as they load: looked over now and then, not every frame.)
   if (shadowLook++ % 30 === 0) for (const root of [fey.root, fey.wings, gunnerBodies.group, gunnersView.group, mechsView.group, spidersView.group]) root.traverse((o) => { o.receiveShadow = true; });

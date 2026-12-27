@@ -1621,7 +1621,7 @@
       const sample = (buildingReduction, d) => {
         const levels = buildingLevels(1, 35, { buildingReduction, simplifyAt: 150, lowPolyAt: 500 });
         const at = storey.centre.clone();
-        at.z += storey.reach + d;
+        at.z = storey.box.max.z + d;
         buildings.update(at, 7000, 1, levels, undefined, 500);
         return batches.map(b => {
           const slot = b.slots.indexOf(storey);

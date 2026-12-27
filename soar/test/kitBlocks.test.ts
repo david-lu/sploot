@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { detailBlock, supportOf } from '../src/blockDetail';
 import { designKit, type KitBlock } from '../src/kitBlocks';
 import { buildMap, parseMap, sampleMap, type RuinMap } from '../src/ruinMap';
-import { kindGeometry } from '../src/ruinMeshes';
+import { indexedRuin, kindGeometry } from '../src/ruinMeshes';
 import { inCut3, RuinCity, type RuinPrism } from '../src/ruins';
 
 const map: RuinMap = {
@@ -47,6 +47,22 @@ function checkClosed(g: BufferGeometry, from: number, to: number) {
 }
 
 describe('sci-fi brutalist blocks', () => {
+  it('reuses render corners without changing a single triangle, crease or paint value', () => {
+    const k = kind({ ...map, cuts: [cut] });
+    for (const lod of [0, 1, 2]) {
+      const original = kindGeometry(k, lod).building;
+      const packed = indexedRuin(original);
+      expect(packed.attributes.position.count).toBeLessThan(original.attributes.position.count);
+      const expanded = packed.toNonIndexed();
+      for (const [key, attr] of Object.entries(original.attributes)) {
+        const copy = expanded.getAttribute(key);
+        expect(copy.normalized).toBe(attr.normalized);
+        expect(copy.array.length).toBe(attr.array.length);
+        expect(copy.array.every((value, i) => value === attr.array[i])).toBe(true);
+      }
+    }
+  });
+
   it('closes the service runs, seats them in the wall and simplifies them with distance', () => {
     const k = kind(map);
     k.size = [48, 164, 40];

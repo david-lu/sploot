@@ -1922,6 +1922,44 @@ export async function loadKitTextures(base: string) {
   return { walls, steel };
 }
 
+/** Geo.face emits a triangle fan with separate corners for physics and
+ * painting. In the render copy, reuse the two corners shared with the
+ * previous triangle only when every attribute matches, including rubble. */
+export function indexedRuin(source: THREE.BufferGeometry) {
+  const attributes = Object.entries(source.attributes) as [string, THREE.BufferAttribute][];
+  const n = source.attributes.position.count;
+  const index = n < 65535 ? new Uint16Array(n) : new Uint32Array(n);
+  const from = new Uint32Array(n);
+  const same = (a: number, b: number) => {
+    for (const [, { array, itemSize }] of attributes) {
+      for (let k = 0; k < itemSize; k++) if (array[a * itemSize + k] !== array[b * itemSize + k]) return false;
+    }
+    return true;
+  };
+  let count = 0;
+  for (let i = 0; i < n; i++) {
+    const previous = i % 3 === 0 ? i - 3 : i - 2;
+    if (i >= 3 && i % 3 !== 2 && same(i, previous)) index[i] = index[previous];
+    else {
+      index[i] = count;
+      from[count++] = i;
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setIndex(new THREE.BufferAttribute(index, 1));
+  for (const [name, { array, itemSize, normalized }] of attributes) {
+    const packed = new (array.constructor as THREE.TypedArrayConstructor)(count * itemSize);
+    for (let i = 0, j = 0; i < count; i++) {
+      const start = from[i] * itemSize;
+      for (let k = 0; k < itemSize; k++) packed[j++] = array[start + k];
+    }
+    geometry.setAttribute(name, new THREE.BufferAttribute(packed, itemSize, normalized));
+  }
+  geometry.boundingBox = source.boundingBox?.clone() ?? null;
+  geometry.boundingSphere = source.boundingSphere?.clone() ?? null;
+  return geometry;
+}
+
 /** Every kind's meshes in one group, laid out as a baked pack's file is. */
 export function buildRuinKit(kinds: KindSpec[], textures: { walls: THREE.Texture; steel: THREE.Texture }) {
   const group = new THREE.Group();

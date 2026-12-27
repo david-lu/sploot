@@ -12,6 +12,7 @@ import { charcoalSurfaces, paper } from '../charcoal';
 import { OUTPOST_FINISHES } from '../outpostFinish';
 import { brushTexture } from '../brushstroke';
 import { leafBrush } from '../garden';
+import { instanceRanges } from '../uploads';
 import { plasterTexture, stippleTexture, washField } from '../plaster';
 import { isShaderOptimization, onOptimization, optimized, shaderOverrideKey, shaderOverrides } from '../optimizations';
 
@@ -656,9 +657,13 @@ export class SceneDraw {
       pass.setBindGroup(1, this.binding(item, map), [item.offset]);
       pass.setVertexBuffer(0, this.geometry.vertex(g));
       pass.setVertexBuffer(1, this.geometry.instance(mesh, instances, kind));
+      const ranges = mesh.frustumCulled && instanceRanges.get(mesh);
       if (g.index) {
         pass.setIndexBuffer(this.geometry.index(g.index), g.index.array instanceof Uint32Array ? 'uint32' : 'uint16');
-        pass.drawIndexed(count, instances, start);
+        if (!ranges) pass.drawIndexed(count, instances, start);
+        else for (let i = 0; i < ranges.length; i += 2) pass.drawIndexed(count, ranges[i + 1], start, 0, ranges[i]);
+      } else if (ranges) {
+        for (let i = 0; i < ranges.length; i += 2) pass.draw(count, ranges[i + 1], start, ranges[i]);
       } else pass.draw(count, instances, start);
     }
   }

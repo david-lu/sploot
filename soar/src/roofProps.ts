@@ -10,11 +10,12 @@ import { capacity, SIZE, type PropKind } from './outpost';
 import { OUTPOST_MODELS, outpostMesh } from './outpostMesh';
 import { QUALITY_PRESETS, type Quality } from './quality';
 import { CRATE_LOOT, LOOT_TIME, Rooftops, siteAt, type Prop, type Roof } from './rooftops';
-import { uploadPrefix } from './uploads';
+import { instanceRanges, uploadPrefix } from './uploads';
 
 export const ROOF_REACH = QUALITY_PRESETS.Ultra.longProps;
 interface Batch {
   mesh: THREE.InstancedMesh;
+  bounds: THREE.Sphere[];
   fade: THREE.InstancedBufferAttribute;
   moving: boolean;
   props: Prop[];
@@ -31,24 +32,39 @@ type Model = PropKind | typeof MOVING[number] | typeof CRATE_LOOT.item;
 // A batch can span the whole city while a shadow tile covers just one roof.
 // Test the instances before submitting the batch to each camera.
 function cullProps(mesh: THREE.InstancedMesh) {
-  const matrix = new THREE.Matrix4(), sphere = new THREE.Sphere();
+  const bounds: THREE.Sphere[] = [], ranges: number[] = [];
+  const sphere = new THREE.Sphere();
   if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
+  instanceRanges.set(mesh, ranges);
   mesh.intersectsFrustum = frustum => {
+    ranges.length = 0;
     // Empty batches are only visible for the initial shader and buffer upload.
     if (!mesh.count) return true;
+    let first = -1;
     for (let i = 0; i < mesh.count; i++) {
-      mesh.getMatrixAt(i, matrix);
-      sphere.copy(mesh.geometry.boundingSphere!).applyMatrix4(matrix).applyMatrix4(mesh.matrixWorld);
-      if (frustum.intersectsSphere(sphere)) return true;
+      if (frustum.intersectsSphere(sphere.copy(bounds[i]).applyMatrix4(mesh.matrixWorld))) {
+        if (first < 0) first = i;
+      } else if (first >= 0) {
+        ranges.push(first, i - first);
+        first = -1;
+      }
     }
-    return false;
+    if (first >= 0) ranges.push(first, mesh.count - first);
+    return ranges.length > 0;
   };
+  return bounds;
 }
 
 export class RoofProps {
   readonly group = new THREE.Group();
   readonly sites: Rooftops;
   nearby = false;
+  raysChanged = false;
+  private pendingShadows = false;
+  private readonly fullDetail = new WeakSet<Roof>();
+  private readonly shadowEye = new THREE.Vector3();
+  private shadowTime = -Infinity;
+  private shadowRange = 0;
   private readonly batches = new Map<string, Batch>();
   private readonly matrix = new THREE.Matrix4();
   private readonly pivot = new THREE.Matrix4();
@@ -97,10 +113,10 @@ export class RoofProps {
       mesh.count = 0;
       mesh.visible = false;
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      cullProps(mesh);
+      const bounds = cullProps(mesh);
       const fade = new THREE.InstancedBufferAttribute(new Float32Array(mesh.instanceMatrix.count * 4), 4);
       mesh.geometry.setAttribute('fade', fade.setUsage(THREE.DynamicDrawUsage));
-      this.batches.set(name, { mesh, fade, moving, props: [], poses: [], count: 0, dirty: false, fadeDirty: false });
+      this.batches.set(name, { mesh, bounds, fade, moving, props: [], poses: [], count: 0, dirty: false, fadeDirty: false });
       this.group.add(mesh);
     };
     for (const far of [false, true]) {
@@ -143,6 +159,7 @@ export class RoofProps {
         matrix.multiply(loot).scale(this.scale.setScalar(s));
       }
       batch.mesh.setMatrixAt(i, matrix);
+      (batch.bounds[i] ??= new THREE.Sphere()).copy(batch.mesh.geometry.boundingSphere!).applyMatrix4(matrix);
       batch.dirty = true;
     }
     if (replaced || batch.fade.getX(i) !== Math.fround(amount)) {
@@ -180,6 +197,7 @@ export class RoofProps {
       batch.fadeDirty = false;
     }
     this.nearby = false;
+    let detailChanged = false;
     for (const site of this.sites.active) {
       const d = site.distance;
       if (d >= draw) continue;
@@ -188,6 +206,12 @@ export class RoofProps {
       const arrival = site.entered === 0 ? 1 : THREE.MathUtils.smoothstep(clock - site.entered, 0, 0.6);
       const fade = Math.min(arrival, 1 - THREE.MathUtils.smoothstep(d, draw * 0.56, draw));
       const detail = 1 - THREE.MathUtils.smoothstep(d, start, end);
+      // At the inner edge of the dissolve only the far batch changes.
+      // It still casts onto a close roof, so refresh it immediately.
+      if (detail === 1 && !this.fullDetail.has(site)) {
+        this.fullDetail.add(site);
+        detailChanged = true;
+      } else if (detail < 1 && this.fullDetail.delete(site)) detailChanged = true;
       // Near keeps the low end of the dissolve and far keeps the high
       // end, even when it is the only mesh. Flipping ends mid-arrival
       // would replace every visible pixel at the detail boundary.
@@ -199,18 +223,37 @@ export class RoofProps {
       }
     }
     let redraw = false;
+    this.raysChanged = false;
     for (const { mesh, props, moving, fade, count, dirty, fadeDirty } of this.batches.values()) {
       props.length = count;
       const moved = dirty || count !== mesh.count;
-      if (!moving && moved && (count || mesh.count)) redraw = true;
+      if (!moving && moved && (count || mesh.count)) {
+        redraw = true;
+        if (!mesh.name.endsWith('Far')) this.raysChanged = true;
+      }
       mesh.count = count;
       mesh.visible = count > 0;
       if (!mesh.visible) continue;
       if (fadeDirty) uploadPrefix(fade, count * 4);
       if (!moved) continue;
-      mesh.computeBoundingSphere();
+      mesh.boundingSphere = null;
       uploadPrefix(mesh.instanceMatrix, count * 16);
     }
+    this.pendingShadows ||= redraw;
+    if (this.raysChanged || detailChanged || draw !== this.shadowRange) this.shadowTime = -Infinity;
+    this.shadowRange = draw;
     return redraw;
+  }
+
+  /** Batch changes at the distant fade boundary during flight. Never defer
+   * nearby casters, range changes or jumps, and flush even if we stop. */
+  refreshShadows(eye: THREE.Vector3, clock: number) {
+    if (!this.pendingShadows) return false;
+    const elapsed = clock - this.shadowTime;
+    if (elapsed >= 0 && elapsed < 0.2 && this.shadowEye.distanceToSquared(eye) < 24 ** 2) return false;
+    this.pendingShadows = false;
+    this.shadowEye.copy(eye);
+    this.shadowTime = clock;
+    return true;
   }
 }

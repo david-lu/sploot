@@ -13,17 +13,33 @@ import { NORMAL_EPS, WALKABLE_Y, type Block, type RoofShape, type Solid, type Su
 
 /** A storey's walls: where it is and how far it reaches (m), and its triangles (world space) when they're wanted. */
 export interface SolidPiece {
+  /** Conservative world bounds, including overhangs and rubble. */
+  bounds?: [Vec3, Vec3];
   roof?: Block;
   /** Every block whose top is one of this piece's floors, when there's more than one (a broken top's bays). */
   roofs?: Block[];
-  centre: Vec3; reach: number; mesh: () => { vertices: Float32Array; indices: Uint32Array };
+  centre: Vec3; reach: number;
+  /** Optional slices of a large wall. Without a part, return the entire mesh. */
+  parts?: number;
+  mesh: (part?: number) => { vertices: Float32Array; indices: Uint32Array };
 }
 
 /** How near her (m, to its nearest side) a storey is put in the engine, and how far before it's taken out. */
 export const REACH = 320, LET_GO = 420;
-/** How many are put in in one go (each takes some tens of milliseconds to sort its triangles). */
-const AT_ONCE = 1;
 const CACHE_SIZE = 16;
+type Wall = RAPIER.Collider[];
+
+function distanceToPiece(p: SolidPiece, at: Vec3) {
+  if (p.bounds) {
+    const [lo, hi] = p.bounds;
+    const x = Math.max(lo[0] - at[0], 0, at[0] - hi[0]);
+    const y = Math.max(lo[1] - at[1], 0, at[1] - hi[1]);
+    const z = Math.max(lo[2] - at[2], 0, at[2] - hi[2]);
+    return Math.sqrt(x * x + y * y + z * z);
+  }
+  const x = p.centre[0] - at[0], y = p.centre[1] - at[1], z = p.centre[2] - at[2];
+  return Math.sqrt(x * x + y * y + z * z) - p.reach;
+}
 
 export class CitySolid implements Solid {
   /** Shared by the walls, rooftop equipment, whale and ragdolls. */
@@ -32,8 +48,8 @@ export class CitySolid implements Solid {
   private roofPieces = new Map<Block, number>();
   /** The pieces holding a staffed roof. */
   private staffed = new Set<number>();
-  private held = new Map<number, RAPIER.Collider>();
-  private inactive = new Map<number, RAPIER.Collider>();
+  private held = new Map<number, Wall>();
+  private inactive = new Map<number, Wall>();
   private upcoming = -1;
   private ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
   private sight = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
@@ -60,6 +76,7 @@ export class CitySolid implements Solid {
 
   constructor(pieces: SolidPiece[], occupied?: ReadonlyMap<Block, unknown>, private readonly preload = REACH) {
     pieces.forEach((p, i) => {
+      if (p.bounds) this.bounds.set(i, p.bounds);
       for (const roof of p.roofs ?? (p.roof ? [p.roof] : [])) {
         if (occupied?.has(roof)) { this.roofPieces.set(roof, i); this.staffed.add(i); }
       }
@@ -93,13 +110,12 @@ export class CitySolid implements Solid {
     let next = -1, nearest = this.preload;
     let ahead = -1, gap = LET_GO - REACH;
     this.pieces.forEach((p, i) => {
-      const x = p.centre[0] - at[0], y = p.centre[1] - at[1], z = p.centre[2] - at[2];
-      const d = Math.sqrt(x * x + y * y + z * z) - p.reach;
+      const d = distanceToPiece(p, at);
       const has = this.held.get(i);
       const occupied = this.staffed.has(i);
       if (has) {
         if (d > (occupied ? this.preload + 100 : LET_GO)) {
-          has.setEnabled(false);
+          for (const part of has) part.setEnabled(false);
           this.held.delete(i);
           this.inactive.set(i, has);
           this.stale = true;
@@ -123,18 +139,25 @@ export class CitySolid implements Solid {
     // A clear cast past the nearest unstreamed piece isn't proof that the
     // entire approach is clear. Only certify the fully populated region.
     this.focusPoint = [...at];
-    this.loadedRadius = all ? REACH : wanted[AT_ONCE]?.[0] ?? REACH;
-    const count = all ? wanted.length : Math.min(AT_ONCE, wanted.length);
-    for (let j = 0; j < count; j++) {
-      const i = wanted[j][1], cached = this.inactive.get(i);
-      if (cached) {
-        this.inactive.delete(i);
-        cached.setEnabled(true);
-      }
-      this.held.set(i, cached ?? this.makeWall(i, true));
+    let count = 0;
+    for (const [distance, i] of wanted) {
+      // Normally do one slice per frame. Always finish on a jump or
+      // if we catch up with a partially prepared wall at high speed.
+      const wall = this.buildWall(i, !!all || distance < REACH / 4);
+      if (!this.complete(i, wall)) break;
+      this.inactive.delete(i);
+      for (const part of wall) part.setEnabled(true);
+      this.held.set(i, wall);
       this.stale = true;
       this.changed(i);
+      count++;
+      if (!all && count < wanted.length) {
+        // Already prepared walls need no construction budget.
+        const next = wanted[count][1];
+        if (!this.complete(next, this.inactive.get(next))) break;
+      }
     }
+    this.loadedRadius = Math.min(REACH, wanted[count]?.[0] ?? REACH);
     this.trimCache();
     this.upcoming = wanted[count]?.[1] ?? (next >= 0 ? next : ahead);
     this.settle();
@@ -146,10 +169,29 @@ export class CitySolid implements Solid {
     if (box) this.onChange?.(box[0], box[1]);
   }
 
-  private makeWall(i: number, enabled: boolean) {
-    const { vertices, indices } = this.pieces[i].mesh();
-    if (!this.bounds.has(i)) {
-      const min: Vec3 = [Infinity, Infinity, Infinity], max: Vec3 = [-Infinity, -Infinity, -Infinity];
+  private complete(i: number, wall?: Wall) {
+    return wall !== undefined && wall.length >= (this.pieces[i].parts ?? 1);
+  }
+
+  // Keep partial walls in the same bounded cache as finished ones. A
+  // cancelled approach cannot leave colliders behind or expose a partial roof.
+  private buildWall(i: number, finish: boolean) {
+    const wall = this.inactive.get(i) ?? [];
+    // Refresh the cache position of a slice we're still working on.
+    this.inactive.delete(i);
+    while (!this.complete(i, wall)) {
+      wall.push(this.makeWall(i, wall.length));
+      if (!finish) break;
+    }
+    this.inactive.set(i, wall);
+    return wall;
+  }
+
+  private makeWall(i: number, part: number) {
+    const piece = this.pieces[i];
+    const { vertices, indices } = piece.mesh(part);
+    if (!piece.bounds) {
+      const [min, max]: [Vec3, Vec3] = this.bounds.get(i) ?? [[Infinity, Infinity, Infinity], [-Infinity, -Infinity, -Infinity]];
       for (let v = 0; v < vertices.length; v++) {
         const c = v % 3;
         if (vertices[v] < min[c]) min[c] = vertices[v];
@@ -158,7 +200,7 @@ export class CitySolid implements Solid {
       this.bounds.set(i, [min, max]);
     }
     const walls = RAPIER.ColliderDesc.trimesh(vertices, indices)
-      .setCollisionGroups(COLLISION.building).setFriction(0.8).setRestitution(0).setEnabled(enabled);
+      .setCollisionGroups(COLLISION.building).setFriction(0.8).setRestitution(0).setEnabled(false);
     return this.rapier.createCollider(walls);
   }
 
@@ -166,16 +208,16 @@ export class CitySolid implements Solid {
     while (this.inactive.size > CACHE_SIZE) {
       const [i, wall] = this.inactive.entries().next().value!;
       this.inactive.delete(i);
-      this.rapier.removeCollider(wall, false);
+      for (const part of wall) this.rapier.removeCollider(part, false);
     }
   }
 
-  get canPrepareWall() { return this.upcoming >= 0 && !this.inactive.has(this.upcoming); }
+  get canPrepareWall() { return this.upcoming >= 0 && !this.complete(this.upcoming, this.inactive.get(this.upcoming)); }
 
   /** Always use the latest focus, even if the idle callback was requested several frames ago. */
   prepareWall() {
     if (!this.canPrepareWall) return;
-    this.inactive.set(this.upcoming, this.makeWall(this.upcoming, false));
+    this.buildWall(this.upcoming, false);
     this.trimCache();
   }
 
