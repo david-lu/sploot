@@ -2,7 +2,7 @@ import { DoubleSide, Mesh, MeshBasicMaterial, Raycaster, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
 import { detailBlock } from '../src/blockDetail';
 import { designKit } from '../src/kitBlocks';
-import { buildMap, parseMap, type RuinMap } from '../src/ruinMap';
+import { buildMap, parseMap, sampleMap, type RuinMap } from '../src/ruinMap';
 import { kindGeometry } from '../src/ruinMeshes';
 import { inCut3, type RuinPrism } from '../src/ruins';
 
@@ -75,7 +75,9 @@ describe('sci-fi brutalist blocks', () => {
       expect(g.boundingBox!.max.toArray()).toEqual([24, 164, 20]);
       expect(g.boundingBox!.min.toArray()).toEqual([-24, 0, -20]);
       let interior = 0, section = 0;
-      for (let i = 0; i < p.count; i += 3) {
+      // The wall ends at the cutter. The remaining vertices are rubble
+      // and exposed steel, allowed to protrude from its sides and floor.
+      for (let i = 0; i < g.userData.structureVertices; i += 3) {
         const x = (p.getX(i) + p.getX(i + 1) + p.getX(i + 2)) / 3;
         const y = (p.getY(i) + p.getY(i + 1) + p.getY(i + 2)) / 3;
         const dz = (turn === 1 ? -x : x) - 9 * (y - cut.y0) / (cut.y1 - cut.y0);
@@ -86,6 +88,54 @@ describe('sci-fi brutalist blocks', () => {
       }
       expect(interior).toBe(0);
       expect(section).toBeGreaterThan(0);
+    }
+  });
+
+  it('keeps seeded rubble stable and separates heavy pieces from visual debris', () => {
+    const { plan } = buildMap(sampleMap());
+    const k = plan.kinds.find(k => k.role === 'block' && k.cuts?.length)!;
+    const g = kindGeometry(k, 0).building, again = kindGeometry(k, 0).building;
+    const { structureVertices, solidVertices } = g.userData;
+    const count = g.getAttribute('position').count;
+    expect(structureVertices).toBeGreaterThan(0);
+    expect(solidVertices).toBeGreaterThan(structureVertices);
+    expect(count).toBeGreaterThan(solidVertices);
+    // City collides with the prefix of the same indexed mesh.
+    expect(solidVertices % 3).toBe(0);
+    expect(g.index!.array.every((v, i) => v === i)).toBe(true);
+    for (const name of ['position', 'color', 'normal', 'uv']) {
+      const a = g.getAttribute(name), b = again.getAttribute(name);
+      expect(a.count).toBe(count);
+      expect(a.array.every((v, i) => Number.isFinite(v) && v === b.array[i])).toBe(true);
+    }
+    const clean = kindGeometry(k, 0, false).building;
+    expect(clean.userData.solidVertices).toBeUndefined();
+    expect(clean.getAttribute('position').count).toBeLessThan(count);
+    const far = kindGeometry(k, 2).building;
+    expect(far.userData.solidVertices).toBe(far.getAttribute('position').count);
+    expect(far.userData.solidVertices).toBeGreaterThan(far.userData.structureVertices);
+  });
+
+  it('rests rubble on the surviving sill when a second cut passes through it', () => {
+    const slot: RuinPrism = { poly: [[-5, -30], [5, -30], [5, 30], [-5, 30]], y0: 26, y1: 70 };
+    const { plan } = buildMap({ ...map, cuts: [cut, slot] });
+    const sec = plan.sections[0], g = kindGeometry(plan.kinds[sec.kind], 0).building;
+    const p = g.getAttribute('position'), { structureVertices, solidVertices } = g.userData;
+    // Raycast only the building itself, without the rubble on top.
+    g.setDrawRange(0, structureVertices);
+    const mesh = new Mesh(g, new MeshBasicMaterial({ side: DoubleSide }));
+    const feet = new Map<string, Vector3>();
+    for (let i = structureVertices; i < solidVertices; i++) {
+      const y = p.getY(i);
+      if (y < cut.y0 - 0.02 || y > cut.y0 + 0.001) continue;
+      const x = p.getX(i), z = p.getZ(i);
+      expect(Math.abs(sec.turn % 2 ? z : x)).toBeGreaterThanOrEqual(4.999);
+      feet.set(`${Math.round(x)},${Math.round(z)}`, new Vector3(x, cut.y0 + 0.1, z));
+    }
+    expect(feet.size).toBeGreaterThan(5);
+    for (const foot of feet.values()) {
+      const down = new Raycaster(foot, new Vector3(0, -1, 0));
+      expect(down.intersectObject(mesh)[0]?.point.y).toBeCloseTo(cut.y0, 4);
     }
   });
 

@@ -15,7 +15,8 @@ import {
   JOINT, JUTTING, COLONNADE, COLONNADED, HAT, BEVEL, BEVELLED, inset, inwards, bodyOutline, LAUNCH, launchHead, PRONGS, RING, MITRE, HORNS, FLARE, mitreInset, hornsOf, SAUCER, SLAB, SLOT, SPAN, SPIRE, STEPS, TAPER, WEDGE, BUTTRESS, spanSolids, cutPoly, inCut3, clip3, bayCell, bayTop, bodySolids, cutBy, headSize, jengaSlab, octagon,
   outline, podsOf, saucerRadius, wingOf, type Cut as Chunk, type KindSpec, type Plane, type Rect,
 } from './ruins';
-import { detailBlock, type Pour } from './blockDetail';
+import { detailBlock } from './blockDetail';
+import { RuinDebris } from './ruinDebris';
 
 type V3 = [number, number, number];
 type P2 = [number, number];
@@ -1716,13 +1717,17 @@ function ring(g: Geo, steel: Geo, k: KindSpec, lod: number) {
 
 /** Clip the structural parts and the architectural relief together. All
  * pieces use the same coordinate system and cutters, at every detail level. */
-function blockGeometry(k: KindSpec, lod: number) {
+function blockGeometry(k: KindSpec, lod: number, debris: boolean) {
   const g = new Geo(), colors: number[] = [], cuts = k.cuts ?? [];
-  const fracture: V3 = [0.49, 0.45, 0.38];
+  const fracture: V3 = [0.49, 0.465, 0.43];
   const paint = (tint: V3) => {
     while (colors.length < g.p.length) colors.push(...tint);
   };
-  const pour: Pour = (lower, y0, y1, tint, upper = lower, shell = false) => {
+  const floorTint: V3 = [0.33, 0.35, 0.35];
+  const damage = debris && cuts.length ? new RuinDebris(k, lod,
+    (pts, n, tint) => { g.face(pts, n); paint(tint); },
+    (a, b, width, depth, tint) => { g.beam(a, b, width, depth); paint(tint); }, planesOf) : undefined;
+  const pour = (lower: P2[], y0: number, y1: number, tint: V3, upper = lower, shell = false, slab = false) => {
     if (y1 - y0 < 1e-5) return;
     const active = cuts.filter(c => c.y0 < y1 && c.y1 > y0 &&
       ![0, 1].some(axis => {
@@ -1735,6 +1740,7 @@ function blockGeometry(k: KindSpec, lod: number) {
       else g.frustum(lower, y0, upper, y1);
       g.cap(lower, y0, false);
       g.cap(upper, y1, true);
+      if (damage && cuts.some(c => Math.abs(c.y0 - y1) < 1e-5)) damage.floor(upper.map(([x, z]) => [x, y1, z]));
       paint(tint);
       return;
     }
@@ -1757,26 +1763,59 @@ function blockGeometry(k: KindSpec, lod: number) {
         if (active.some(c => y > c.y0 - FLOOR && y < c.y1 + FLOOR)
           && ![...levels].some(v => Math.abs(v - y) < 1)) levels.add(y);
       }
-      for (const y of levels) pour(inner, Math.max(y0, y - 0.54), y, [0.33, 0.35, 0.35]);
+      for (const y of levels) pour(inner, Math.max(y0, y - 0.54), y, floorTint, inner, false, true);
+      // Recessed structural posts become visible between surviving floors.
+      if (damage && lod < 2) {
+        const xx = inner.map(p => p[0]), zz = inner.map(p => p[1]);
+        const w = Math.max(...xx) - Math.min(...xx), d = Math.max(...zz) - Math.min(...zz);
+        const half = Math.min(0.54, w * 0.04, d * 0.04);
+        const nx = Math.min(4, Math.floor(w / 7)), nz = Math.min(4, Math.floor(d / 7));
+        for (let i = 0; i < nx; i++) for (let j = 0; j < nz; j++) {
+          const u = x + w * ((i + 0.5) / nx - 0.5), v = z + d * ((j + 0.5) / nz - 0.5);
+          const post = rectPoly({ x0: u - half, z0: v - half, x1: u + half, z1: v + half });
+          if (post.every(([px, pz]) => inside(inner, px, pz))) pour(post, y0, y1, [0.25, 0.25, 0.23]);
+        }
+      }
       return;
     }
     const solid = frustumOf(lower, y0, upper, y1);
     const original = new Set(solid.map(f => f.n));
     for (const f of solid) f.shown = true;
     let pieces = [solid];
-    for (const cut of active) pieces = pieces.flatMap(s => minusCutter(s, planesOf(cut)));
+    for (const cut of active) {
+      let planes = planesOf(cut);
+      if (damage && slab && y0 > cut.y0 + 0.1 && y1 < cut.y1 - 0.1) {
+        // Individual floors break back different distances. Leave the
+        // bottom slab intact so the landing stays at the authored level.
+        const r = rng(k.seed ^ Math.round(y1 * 3791)), loss = 0.12 + r() ** 2 * 3.8;
+        planes = planes.map(p => Math.abs(p.n[1]) > 0.95 || p.internal ? p : { n: p.n, d: p.d + loss * (0.46 + r() * 0.64) });
+      }
+      pieces = pieces.flatMap(s => minusCutter(s, planes));
+    }
     for (const part of pieces) for (const f of part) if (f.shown) {
-      g.face(f.pts, f.n);
-      paint(original.has(f.n) ? tint : fracture);
+      const cutFace = !original.has(f.n);
+      if (damage && cutFace) damage.fracture(f.pts, f.n, slab, fracture);
+      else {
+        if (damage && f.n[1] > 0.9999) damage.floor(f.pts);
+        if (damage && !slab && tint[0] >= 0.55) damage.panel(f.pts, f.n);
+        g.face(f.pts, f.n);
+        paint(cutFace ? fracture : tint);
+      }
     }
   };
   k.blocks!.forEach((b, i) => detailBlock(b, k.seed + i * 7919, k.seed >>> 8, lod, pour));
+  const structure = g.p.length / 3;
+  const solid = damage?.finish(() => g.p.length / 3);
   const geometry = g.geometry();
+  if (damage) {
+    geometry.userData.structureVertices = structure;
+    geometry.userData.solidVertices = solid;
+  }
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   return geometry;
 }
 
-export function kindGeometry(k: KindSpec, lod: number) {
+export function kindGeometry(k: KindSpec, lod: number, debris = true) {
   const g = new Geo(), bars = new Geo();
   switch (k.role) {
     case 'body': body(g, bars, k, lod); break;
@@ -1798,7 +1837,7 @@ export function kindGeometry(k: KindSpec, lod: number) {
     case 'buttress': case 'corbel': buttress(g, bars, k, lod); break;
     case 'taper': taper(g, bars, k, lod); break;
     case 'launch': launch(g, k, lod); break;
-    case 'block': return { building: blockGeometry(k, lod), rebar: null };
+    case 'block': return { building: blockGeometry(k, lod, debris), rebar: null };
   }
   // One material: what was steel (the backs of recesses, struts, the insides of breaks) is concrete like the
   // rest, part of the one mesh.

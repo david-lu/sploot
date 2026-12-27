@@ -78,14 +78,18 @@ scene.add(buildings, landingWires, blockWires, cutWires, points);
 
 // --- The generated buildings: each section a mesh of its kind's geometry, kept between builds. ---
 let concrete: THREE.Material | undefined;
+const detail = $<HTMLInputElement>('show-debris');
+const viewCut = $<HTMLButtonElement>('view-cut');
+let nextCut = 0;
+detail.addEventListener('change', generate);
 const geometries = new Map<string, THREE.BufferGeometry>();
 const keyOf = (k: KindSpec) => [k.role, k.style, k.plan, k.system, k.family, k.crown, k.size, k.blocks && JSON.stringify(k.blocks), k.gap, k.seed, k.roofed, k.cuts ? JSON.stringify(k.cuts) : ''].join('|');
 function geometryOf(k: KindSpec, used: Set<string>) {
-  const key = keyOf(k);
+  const key = keyOf(k) + (k.cuts && detail.checked ? '|debris' : '');
   used.add(key);
   let g = geometries.get(key);
   if (!g) {
-    g = kindGeometry(k, 0).building;
+    g = kindGeometry(k, 0, detail.checked).building;
     geometries.set(key, g);
   }
   return g;
@@ -167,6 +171,7 @@ function propGeometry(kind: PropKind) {
 
 /** Builds the map's city again and draws it. */
 function generate() {
+  viewCut.disabled = !map.cuts.length;
   const t0 = performance.now();
   try {
     const { plan, blocks } = buildMap(map);
@@ -323,6 +328,9 @@ function frame(pick?: Pick) {
 }
 $('fit').addEventListener('click', () => frame());
 $('focus').addEventListener('click', () => frame(selected));
+viewCut.addEventListener('click', () => {
+  if (map.cuts.length) frame({ list: 'cuts', index: nextCut++ % map.cuts.length });
+});
 
 // --- The generator's options. ---
 const seed = $<HTMLInputElement>('seed'), damage = $<HTMLInputElement>('damage');
@@ -428,6 +436,7 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
 });
 function replace(next: RuinMap, reframe = false) {
   map = next;
+  nextCut = 0;
   selected = undefined;
   showOptions();
   showSelected();

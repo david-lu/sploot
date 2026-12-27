@@ -283,7 +283,13 @@ export class City {
         box.union(part.geometry.boundingBox!.clone().applyMatrix4(part.matrixWorld));
       }
       made.push({ id, size, box, seat: Math.min(1, Math.max(0.5, ring[Math.floor(ring.length * 0.3)])), parts });
-      this.walls.push({ at: walls.geometry.getAttribute('position') as THREE.BufferAttribute, index: Uint32Array.from(walls.geometry.getIndex()!.array), unpack: walls.matrixWorld.clone() });
+      // Only walls and heavy rubble need contacts. The procedural mesh
+      // has one vertex per index, with decorative chips and wire last.
+      const positions = walls.geometry.getAttribute('position') as THREE.BufferAttribute;
+      const indices = walls.geometry.getIndex()!.array;
+      const count = walls.geometry.userData.solidVertices;
+      const contacts = count === undefined ? positions : new THREE.BufferAttribute(positions.array.subarray(0, count * 3), 3);
+      this.walls.push({ at: contacts, index: Uint32Array.from(count === undefined ? indices : indices.subarray(0, count)), unpack: walls.matrixWorld.clone() });
     }
     if (!made.length) throw new Error('No building meshes in ' + url);
     const shelters = made.map(k => buildingShelter(k.parts.building0!, this.cityShadow?.uniforms));
