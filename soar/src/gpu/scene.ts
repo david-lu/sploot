@@ -442,7 +442,7 @@ export class SceneDraw {
       // Outposts reuse the wall volume and plaster slots for pigment
       // and tangent-space relief. Keep the charcoal paper in its own slot.
       outpost ? this.outpostDabs : this.textures.shelter(wall?.shelter.texture),
-      this.textures.view(charcoal || item.kind === Kind.Plant ? brushTexture() : wall?.shelter.garden.map),
+      this.textures.view(charcoal ? brushTexture('wet') : item.kind === Kind.Plant ? brushTexture() : wall?.shelter.garden.map),
       bump,
       this.wash,
       relief,

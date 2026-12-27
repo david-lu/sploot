@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { MOSS_PALETTE, MOSS_DABS, GARDEN_FROM, MOSS_COORDS, MOSS_WASH, MOSS_COLOUR, mossDabs } from './moss';
+import { brushTexture } from './brushstroke';
 import { CLEAR } from './looks';
 import { random } from './world';
 import { WallAO, WALL_AO_GLSL } from './wallAO';
@@ -29,92 +30,25 @@ function paintTexture(data: Uint8Array, size: number, format: THREE.PixelFormat)
   return texture;
 }
 
-// Store tapered strokes in the unused alpha of the plaster map. A bristle
-// carries the same amount of paint down its length and lifts off separately
-// from its neighbours. Wrapping each stroke also preserves the mip seams.
-function reflectionStrokes(data: Uint8ClampedArray, size: number) {
-  const rnd = random(817), mask = size - 1;
-  for (let i = 0; i < 386; i++) {
-    const x = rnd() * size, y = Math.floor(rnd() * size);
-    const width = Math.floor(7 + rnd() * 21), length = Math.floor(40 + rnd() * 94);
-    const lean = (rnd() - 0.5) * 0.86, bend = (rnd() - 0.5) * width * 0.78;
-    const tone = (rnd() < 0.5 ? -1 : 1) * (68 + 59 * rnd());
-    const tilt = 0.2 * (rnd() - 0.5);
-    for (let k = 0; k < width; k++) {
-      const u = (k + 0.5) / width - 0.5;
-      const head = 0.08 + tilt * u + 0.25 * u * u + rnd() * 0.07;
-      const tail = 1 - 0.5 * u * u - rnd() * 0.16;
-      const ink = (0.59 + 0.41 * rnd()) * (1 - 8 * u ** 4);
-      for (let j = Math.ceil(head * length); j < tail * length; j++) {
-        const t = j / length;
-        const pressure = Math.min(1, (t - head) * 26, (tail - t) * 11);
-        const row = Math.floor(x + lean * j + bend * (4 * t * (1 - t)));
-        const at = 4 * (((y + j) & mask) * size + ((row + k) & mask)) + 3;
-        data[at] += (128 + tone - data[at]) * ink * pressure;
-      }
-    }
-  }
-}
-
 /**
- * Broad washes, flat brush marks and a final skim of nearly dry paint.
- * Red is value, green is warmth and blue is where the surface has worn.
+ * Stand the washes on end so the return strokes go up and down the wall.
+ * Red and green carry value and warmth. The narrower brush picks out the
+ * worn plaster in blue and the pressure of the reflected light in alpha.
  */
 export function plasterTexture() {
   if (plaster) return plaster;
-  const size = 512, rnd = random(3489);
-  const patches = new Uint8ClampedArray(size * size * 2).fill(128);
-  const pixel = (x: number, y: number) => (x & (size - 1)) + size * (y & (size - 1));
-  // Pull mostly down the formwork, with shorter strokes across it.
-  // Neighbouring bristles share a load and run dry at different times.
-  const layer = (count: number, breadth: number, length: number, opacity: number) => {
-    for (let i = 0; i < count; i++) {
-      const x = Math.floor(size * rnd()), y = Math.floor(size * rnd());
-      const w = Math.ceil(breadth * (0.51 + rnd())), h = Math.ceil(length * (0.48 + rnd()));
-      const across = rnd() < 0.28, sign = rnd() < 0.5 ? 1 : -1;
-      const lean = (rnd() - 0.5) * 0.94, arc = (rnd() - 0.5) * w * 0.42;
-      const value = rnd() * 255, warmth = rnd() * 255, slant = (rnd() - 0.5) * 0.27;
-      let load = rnd();
-      for (let k = 0; k < w; k++) {
-        if (rnd() < 0.29) load = rnd();
-        const u = (k + 0.5) / w - 0.5;
-        const head = 0.08 + 0.27 * u * u + slant * u + 0.045 * rnd();
-        const tail = 0.69 + 0.21 * load + 0.1 * rnd() - 0.39 * u * u;
-        const ink = opacity * (0.57 + 0.31 * load + 0.12 * rnd()) * (1 - 14 * u ** 4);
-        for (let j = Math.ceil(head * h); j < tail * h; j++) {
-          const t = j / h, offset = k + Math.round(j * lean + arc * 4 * t * (1 - t));
-          const at = 2 * (across ? pixel(x + sign * j, y + offset) : pixel(x + offset, y + sign * j));
-          const pressure = ink * Math.min(1, 25 * (t - head), 9 * (tail - t));
-          patches[at] += pressure * (value - patches[at]);
-          patches[at + 1] += pressure * (warmth - patches[at + 1]);
-        }
-      }
-    }
-  };
-  layer(245, 55, 116, 0.91);
-  layer(690, 22, 63, 0.7);
-  layer(580, 10, 41, 0.93);
-
-  // Break the edges at a few scales. Keep the colour inside each patch flat.
-  const lattice = Float32Array.from({ length: size * size }, () => rnd() - 0.5);
-  function noise(x: number, y: number, step: number) {
-    const a = x - x % step, b = y - y % step;
-    const u = (x - a) / step, v = (y - b) / step;
-    const row = (j: number) => lattice[pixel(a, j)] * (1 - u) + lattice[pixel(a + step, j)] * u;
-    return row(b) * (1 - v) + row(b + step) * v;
-  }
-  const warp = (a: number, b: number) => Math.round(6 * noise(a, b, 32) + 2.2 * noise(a, b, 8));
+  const { width: size, data: wash } = brushTexture('wet').image;
+  const { data: fine } = brushTexture('directional').image;
+  if (!wash || !fine) throw new Error('Missing brush pixels');
   const data = new Uint8ClampedArray(size * size * 4);
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-    const grain = rnd() - 0.5;
-    const at = 2 * pixel(x + warp(x, y), y + warp(y, x + 81));
-    const out = 4 * pixel(x, y);
-    data[out] = patches[at] + grain * 7;
-    data[out + 1] = patches[at + 1];
-    data[out + 2] = 128 + 192 * noise(x, y, 32) + 88 * noise(x, y, 8) + 30 * noise(x, y, 2) + grain * 10;
-    data[out + 3] = 128;
+    const at = 2 * (x * size + y), out = 4 * (y * size + x);
+    const pressure = fine[at] - 128;
+    data[out] = 128 + 1.35 * (wash[at] - 128) + 0.31 * pressure;
+    data[out + 1] = 128 + 1.26 * (wash[at + 1] - 128);
+    data[out + 2] = 128 + 1.23 * (fine[at + 1] - 128) + 0.35 * pressure;
+    data[out + 3] = 128 + 1.48 * pressure;
   }
-  reflectionStrokes(data, size);
   plaster = paintTexture(new Uint8Array(data.buffer), size, THREE.RGBAFormat);
   return plaster;
 }
@@ -362,36 +296,36 @@ const CONCRETE_PAINT = /* glsl */ `
   float bareConcrete = 1.0;
   vec3 mossTilt = vec3(0.);
   if (paintConcrete) {
-    // Skew the broad shapes across the floors.
-    vec3 q = (vWash + vWash.yzx * vec3(0.14, -0.27, 0.33)) / ${WASH_SIZE}.0;
+    // Carry the colour up through neighbouring storeys. Keep the
+    // horizontal coordinates independent of height on upright faces.
+    vec3 q = vec3(vWash.x - 0.23 * vWash.z, 0.46 * vWash.y, vWash.z + 0.33 * vWash.x) / ${WASH_SIZE}.0;
     vec2 pigment = texture(washField, q).rg - 0.5;
-    pigment += 0.36 * (texture(washField, q * 2.37).rg - 0.5);
+    pigment += 0.28 * (texture(washField, q * 2.37).rg - 0.5);
 
-    // How level the face is: walls take the coat by their run and height, floors and roofs by x and z.
     #ifdef CITY_EDGE
-      // The two sides of an inside pencil corner can be a wall and a floor.
       float up = abs(dot(viewMatrix[1].xyz, normal));
     #else
       float up = abs(vConcrete.w);
     #endif
-    // A few broken edges keep the washes distinct without outlining them. (A roof by x and z: the wall's
-    // projection barely moves along one of its diagonals and drags the pools into streaks.)
-    vec2 uv = up > 0.7 ? vWash.xz + vWash.y * vec2(0.31, 0.73) : vec2(vWash.x - vWash.z, vWash.y + dot(vWash.xz, vec2(0.09, 0.15)));
-    vec3 pools = texture(plaster, uv * 0.48 + 0.12 * pigment).rgb - 0.5;
+    // Lay the brush flat across the roof. On walls let the bristles
+    // follow the height, with the wash varying where they lift off.
+    vec2 uv = up > 0.7 ? vWash.xz + vWash.y * vec2(0.31, 0.73)
+                       : vec2(vWash.x - vWash.z, vWash.y);
+    vec3 pools = texture(plaster, uv * 0.48 + vec2(0.018, 0.12) * pigment).rgb - 0.5;
     polish = 0.16 + 0.84 * smoothstep(-0.14, 0.16, pools.r);
-    pigment += 0.35 * pools.rg;
+    pigment += 0.53 * pools.rg;
 
     // Keep quiet areas of plaster between blue-grey and ivory patches.
-    float pale = smoothstep(0.066, 0.137, pigment.x);
-    float dark = 1.0 - smoothstep(-0.171, -0.095, pigment.x);
-    float cool = 1.0 - smoothstep(-0.22, -0.133, pigment.y);
-    float ochre = smoothstep(0.13, 0.218, pigment.y);
+    float pale = smoothstep(0.015, 0.21, pigment.x);
+    float dark = 1.0 - smoothstep(-0.235, -0.04, pigment.x);
+    float cool = 1.0 - smoothstep(-0.28, -0.07, pigment.y);
+    float ochre = smoothstep(0.07, 0.28, pigment.y);
     const vec3 base = vec3(0.207, 0.201, 0.192);
     vec3 ground = mix(base, vec3(0.157, 0.166, 0.19), dark);
     ground = mix(ground, vec3(0.271, 0.262, 0.222), pale);
     ground *= 1.0 + ochre * vec3(0.19, -0.14, -0.32) + cool * vec3(-0.25, -0.11, 0.23);
-    float chalk = smoothstep(0.22, 0.30, pools.b + 0.24 * pigment.x);
-    ground *= 1.0 + 0.21 * pigment.x + 0.31 * pools.r + 0.16 * chalk;
+    float chalk = smoothstep(0.14, 0.36, pools.b + 0.24 * pigment.x);
+    ground *= 1.0 + 0.21 * pigment.x + 0.44 * pools.r + 0.10 * chalk;
     ground = mix(base, ground, washStrength);
     // The exposed faces weather most. Keep the recesses behind windows quiet,
     // and every face that looks down: rain and sun never reach it.
@@ -406,15 +340,15 @@ const CONCRETE_PAINT = /* glsl */ `
     #endif
     diffuseColor.rgb *= ground;
     if (paintDetail > 0.0 && brushwork > 0.0) {
-      // The worn paint stays the same size in metres. Let chalk show in
-      // small islands where the finish has worn thin.
+      // Keep the bristles the same size in metres. A little chalk
+      // shows through the thinner parts of the brush mark.
       vec3 p = vConcrete.xyz;
-      vec4 wall = texture(plaster, vec2(p.x - p.z, p.y) / 22.0 + 0.12 * pigment);
-      vec4 roof = texture(plaster, (p.xz + p.y * vec2(0.31, 0.73)) / 12.0 + 0.12 * pigment);
-      vec4 coat = mix(wall, roof, smoothstep(0.45, 0.85, up)) - 0.5;
-      vec3 tint = 0.53 * coat.r + 0.20 * coat.a + vec3(0.31, -0.04, -0.39) * coat.g;
-      float worn = smoothstep(0.16, 0.35, coat.b + 0.22 * pigment.x);
-      tint += worn * vec3(0.17, 0.19, 0.21);
+      vec3 wall = texture(plaster, vec2(p.x - p.z, p.y) / 12.0 + vec2(0.018, 0.12) * pigment).rgb;
+      vec3 roof = texture(plaster, (p.xz + p.y * vec2(0.31, 0.73)) / 9.0 + 0.12 * pigment).rgb;
+      vec3 coat = mix(wall, roof, smoothstep(0.45, 0.85, up)) - 0.5;
+      vec3 tint = 0.72 * coat.r + vec3(0.65, -0.08, -0.73) * coat.g;
+      float worn = smoothstep(0.13, 0.34, coat.b + 0.21 * pigment.x);
+      tint += worn * vec3(0.16, 0.20, 0.24);
       diffuseColor.rgb *= 1.0 + tint * brushwork * paintDetail;
     }
   }

@@ -16,8 +16,10 @@ export function bindFacadePaint(shader: THREE.WebGLProgramParametersWithUniforms
       float paintAmount = ${strength};
       diffuseColor.a *= mix(facade.g, facade.b, paintAmount);
       ${silhouette ? '' : `
+        // Keep the seven baked shades as a glaze over the vertical wash.
+        // The cutout above still gets the full brush coverage.
         float stroke = (facade.r - 128.0 / 255.0) * (255.0 / 126.0);
-        diffuseColor.rgb *= max(vec3(0.22), 1.0 + vec3(1.15, 0.77, 0.38) * stroke * paintAmount);
+        diffuseColor.rgb *= 1.0 + vec3(0.37, 0.25, 0.12) * stroke * paintAmount;
       `}
       #include <color_fragment>`);
 }

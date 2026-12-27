@@ -133,25 +133,25 @@ fn roofPaint(v: Surface) -> vec4f {
 }
 
 fn washPosition(paper: vec3f) -> vec3f {
-  return (paper+paper.yzx*vec3f(.14,-.27,.33))/32.;
+  return vec3f(paper.x-.23*paper.z,.46*paper.y,paper.z+.33*paper.x)/32.;
 }
 // The plaster's pools, projected on the face's own plane: a wall by its run and height, a floor or roof (level:
 // its normal more than .7 up, as ruinMeshes.ts lays its UVs) by x and z. The wall's projection on a roof barely
 // moves along one diagonal and drags the pools into streaks.
 fn plasterUV(paper: vec3f, level: bool) -> vec2f {
-  return select(vec2f(paper.x-paper.z,paper.y+dot(paper.xz,vec2f(.09,.15))),paper.xz+paper.y*vec2f(.31,.73),level);
+  return select(vec2f(paper.x-paper.z,paper.y),paper.xz+paper.y*vec2f(.31,.73),level);
 }
 fn washGround(pigment: vec2f, pools: vec3f, recess: f32) -> vec3f {
-  let pale = smoothstep(.066,.137,pigment.x);
-  let dark = 1.-smoothstep(-.171,-.095,pigment.x);
-  let cool = 1.-smoothstep(-.22,-.133,pigment.y);
-  let ochre = smoothstep(.13,.218,pigment.y);
+  let pale = smoothstep(.015,.21,pigment.x);
+  let dark = 1.-smoothstep(-.235,-.04,pigment.x);
+  let cool = 1.-smoothstep(-.28,-.07,pigment.y);
+  let ochre = smoothstep(.07,.28,pigment.y);
   let grey = vec3f(.207,.201,.192);
   var ground = mix(grey,vec3f(.157,.166,.19),dark);
   ground = mix(ground,vec3f(.271,.262,.222),pale);
   ground *= 1.+ochre*vec3f(.19,-.14,-.32)+cool*vec3f(-.25,-.11,.23);
-  let chalk = smoothstep(.22,.30,pools.b+.24*pigment.x);
-  ground *= 1.+.21*pigment.x+.31*pools.r+.16*chalk;
+  let chalk = smoothstep(.14,.36,pools.b+.24*pigment.x);
+  ground *= 1.+.21*pigment.x+.44*pools.r+.10*chalk;
   ground = mix(grey,ground,f.wash.z);
   ground = mix(ground,vec3f(.122,.122,.125),.8*recess);
   return ground;
@@ -166,19 +166,19 @@ fn concreteGrain(base: vec3f, strength: f32, colour: vec3f) -> vec3f {
 fn concrete(v: Surface, base: vec3f, d: f32, recess: f32) -> vec4f {
   let q = washPosition(v.paper);
   var pigment = textureSample(washField,repeatLinear,q).rg-.5;
-  pigment += .36*(textureSample(washField,repeatLinear,q*2.37).rg-.5);
+  pigment += .28*(textureSample(washField,repeatLinear,q*2.37).rg-.5);
   let uv = plasterUV(v.paper,v.projection.z>.7);
-  let pools = textureSample(plaster,repeatLinear,uv*.48+.12*pigment).rgb-.5;
+  let pools = textureSample(plaster,repeatLinear,uv*.48+vec2f(.018,.12)*pigment).rgb-.5;
   let polish = .16+.84*smoothstep(-.14,.16,pools.r);
-  pigment += .35*pools.rg;
+  pigment += .53*pools.rg;
   let ground = washGround(pigment,pools,recess);
   let strength = 1.-smoothstep(20.,145.,d);
   let colour = concreteGrain(base,strength,select(draw.base.rgb,v.colour.rgb,draw.features.z>0.));
-  let wall = textureSample(plaster,repeatLinear,vec2f(v.p.x-v.p.z,v.p.y)/22.+.12*pigment);
-  let roof = textureSample(plaster,repeatLinear,(v.p.xz+v.p.y*vec2f(.31,.73))/12.+.12*pigment);
+  let wall = textureSample(plaster,repeatLinear,vec2f(v.p.x-v.p.z,v.p.y)/12.+vec2f(.018,.12)*pigment);
+  let roof = textureSample(plaster,repeatLinear,(v.p.xz+v.p.y*vec2f(.31,.73))/9.+.12*pigment);
   let coat = mix(wall,roof,smoothstep(.45,.85,v.projection.z))-.5;
-  let worn = smoothstep(.16,.35,coat.b+.22*pigment.x);
-  let tint = .53*coat.r+.20*coat.a+vec3f(.31,-.04,-.39)*coat.g+worn*vec3f(.17,.19,.21);
+  let worn = smoothstep(.13,.34,coat.b+.21*pigment.x);
+  let tint = .72*coat.r+vec3f(.65,-.08,-.73)*coat.g+worn*vec3f(.16,.20,.24);
   return vec4f(colour*ground*(1.+tint*f.wall.x*strength),polish);
 }
 
@@ -368,7 +368,7 @@ fn wallStroke(v: Surface) -> f32 {
   let uv = select(vec2f(p.x-p.z,p.y),p.xz,v.projection.z>.75);
   let texels = footprint*f32(textureDimensions(plaster).x);
   let body = textureSampleLevel(plaster,repeatLinear,uv/10.,log2(max(1.,texels/10.))).a;
-  let tips = textureSampleLevel(plaster,repeatLinear,(uv+vec2f(.14*uv.y,0))/3.7,log2(max(1.,texels/3.7))).a;
+  let tips = textureSampleLevel(plaster,repeatLinear,uv/3.7,log2(max(1.,texels/3.7))).a;
   let ink = body-.5+.55*(tips-.5);
   return f.material.x*(1.-smoothstep(.35,2.,footprint))*clamp(3.35*ink,-1.,1.);
 }

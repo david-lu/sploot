@@ -261,7 +261,7 @@ well as triangle counts before replacing the game asset.
    A face that looks down keeps the quiet paint of a room, whatever its cover. The wall
    wash smears into streaks across it.
    Check the base of a tower and the ceilings of an open storey from below.
-   In Painted mode, follow each joint with its own brush. Where the strokes meet,
+   In Painted mode, use vertical strokes on walls and follow the joints on floors. Where the strokes meet,
    apply the second wash only to the area left uncovered by the first. Check
    ceiling corners for a diagonal seam. Inward joints use the wash alone.
    The brush should break up the falloff while leaving open
@@ -287,8 +287,8 @@ well as triangle counts before replacing the game asset.
    Blend coverage before applying shadow strength, reflections and
    **Distant sunlight**. Check the [covered floor](http://localhost:5181/test/interior-light.html)
    through the fade and watch the neighbour's shadow move as the sun turns.
-   Check a window reveal with **Debug → Rendering → AO only**. Brush marks should
-   follow the sill, turn up the jamb and stay on the plaster as the camera moves.
+   Check a window reveal with **Debug → Rendering → AO only**. The shade should follow
+   the sill and jamb. The vertical strokes should stay on the plaster as the camera moves.
    **Facade contrast** uses the surface normal and the direction of the sun
    and side lighting. The same adjustment scales diffuse and reflected light
    after shadow colour and before haze. Keep it separate from shadow coverage.

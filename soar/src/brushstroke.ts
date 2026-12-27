@@ -148,43 +148,73 @@ export function leafStrokes() {
   return { data, size };
 }
 
-type BrushPattern = 'wash' | 'directional';
+type BrushPattern = 'wash' | 'wet' | 'directional';
 
 /**
- * A flat repeat of the same brushes for the scenery. Red carries value, green
- * carries warmth, both centred on grey. Lay down broad sweeps first, then
- * pick out a few groups of shorter strokes with the corner of the brush.
+ * Red is value, green is warmth. The sky and cloud edges use a broken
+ * wash. On solid surfaces, work into the paint while it's still wet.
  */
 function brushField(pattern: BrushPattern) {
-  const size = 512;
-  const rand = rng(491);
+  const size = 512, mask = size - 1;
+  const dry = pattern === 'directional';
+  const flex = pattern === 'wash' ? 1 : dry ? 0.24 : 0.48;
+  const rand = rng(dry ? 817 : 491);
   const data = new Uint8Array(size * size * 2).fill(128);
   const brush = brushStrokes(), rowH = brush.size / STROKE_ROWS;
-  function stroke(cx: number, cy: number, length: number, width: number, tilt: number, value: number, warmth: number, opacity: number) {
+  const pixel = (x: number, y: number) => 2 * ((x & mask) + (y & mask) * size);
+
+  function stroke(cx: number, cy: number, length: number, width: number, tilt: number,
+                  value: number, warmth: number, opacity: number, pickup = 0) {
     const row = Math.floor(rand() * STROKE_ROWS);
-    let bend = (rand() - 0.5) * width;
-    // Along a wisp, pull every stroke the same way. Leave the dry ends
-    // trailing behind the leading edge, with just a little splay.
-    const flip = pattern === 'directional' || rand() < 0.5;
-    if (pattern === 'directional') {
-      length *= 1.8;
-      width *= 0.64;
-      tilt *= 0.12;
-      bend *= 0.28;
+    const bend = (rand() - 0.5) * width * flex;
+    // Leave all the dry tips trailing along the updraft. On a wall the
+    // brush comes back the other way along the same grain.
+    const dir = dry || rand() < 0.5 ? -1 : 1;
+    const centre = (t: number) => cy + tilt * length * t + bend * (1 - t * t);
+    if (pickup > 0) {
+      // Pick up the local mixture where the bristles first press down.
+      const head = -dir * 0.55;
+      const start = pixel(Math.round(cx + head * length), Math.round(centre(head)));
+      value += pickup * (data[start] - value);
+      warmth += pickup * (data[start + 1] - warmth);
     }
     for (let x = Math.ceil(cx - length); x < cx + length; x++) {
-      const t = (x - cx) / length;
-      const u = Math.floor((0.5 + (flip ? -t : t) * 0.5) * (brush.size - 1));
-      const y0 = cy + tilt * (x - cx) + bend * (1 - t * t);
+      const t = (x - cx) / length, u = 0.5 + dir * 0.5 * t;
+      const col = Math.floor(u * (brush.size - 1));
+      const y0 = centre(t);
+      const pressure = smooth(0, 0.23, u) * (1 - smooth(0.56, 1, u));
       for (let y = Math.ceil(y0 - width); y < y0 + width; y++) {
-        const v = Math.floor((0.5 + 0.5 * (y - y0) / width) * (rowH - 1));
-        const src = 4 * ((row * rowH + v) * brush.size + u);
-        const a = opacity * (brush.data[src] * 0.8 + brush.data[src + 1] * 0.4) / 255;
-        const at = 2 * (((y + size) % size) * size + (x + size) % size);
+        const v = (y - y0) / width;
+        const line = Math.floor((0.5 + 0.5 * v) * (rowH - 1));
+        const src = 4 * ((row * rowH + line) * brush.size + col);
+        let ink = (brush.data[src] * 0.8 + brush.data[src + 1] * 0.4) / 255;
+        if (pattern !== 'wash') {
+          // Let wet paint feather out past the bristles, leaving some
+          // of their ridges visible where the brush runs dry.
+          const body = pressure * (1 - smooth(0.22, 1, Math.abs(v)));
+          ink += (dry ? 0.31 : 0.48) * (body - ink);
+        }
+        const at = pixel(x, y), a = opacity * ink;
         data[at] = Math.round(data[at] + a * (value - data[at]));
         data[at + 1] = Math.round(data[at + 1] + a * (warmth - data[at + 1]));
       }
     }
+  }
+  if (pattern !== 'wash') {
+    // Broad sweeps establish the colour. The narrower the brush, the
+    // more it pulls the existing colour through the next stroke.
+    function layer(count: number, reach: number, breadth: number, opacity: number, pickup: number) {
+      for (let i = 0; i < count; i++) {
+        const x = rand() * size, y = rand() * size;
+        const length = reach * (0.5 + rand()), width = breadth * (0.6 + 0.8 * rand());
+        const tilt = (rand() - 0.5) * (dry ? 0.07 : 0.18);
+        stroke(x, y, length, width, tilt, rand() * 255, rand() * 255, opacity, pickup);
+      }
+    }
+    layer(175, 100, dry ? 24 : 36, 0.92, 0);
+    layer(290, 67, dry ? 10 : 14, 0.76, 0.32);
+    layer(430, 36, dry ? 4 : 6, 0.56, 0.65);
+    return { data, size };
   }
   for (let i = 0; i < 240; i++) {
     const x = rand() * size, y = rand() * size, tilt = (rand() - 0.5) * 0.52;

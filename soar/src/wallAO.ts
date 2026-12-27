@@ -87,26 +87,27 @@ export const WALL_AO_GLSL = /* glsl */ `
     return 1. / (1. + pigment);
   }
 
-  // Lay two sizes of brush along the seam. Fade the displacement at
+  // Use two sizes of the plaster brush. Fade the displacement at
   // both ends of the wash to keep the seam solid and the open wall clean.
   float wallStrokeBand(float d, vec2 st, vec2 dx, vec2 dy, float amount) {
     if (d >= 1.) return 0.;
     float wash = (1. - d) * (1. - d);
     if (amount <= 0.) return wash;
-    vec2 broad = vec2(0.55, 0.86), small = vec2(1.42, 2.05);
-    vec2 body = textureGrad(skyBrush, st * broad, dx * broad, dy * broad).rg - 0.5;
-    vec2 tips = textureGrad(skyBrush, st * small + 0.035 * body, dx * small, dy * small).rg - 0.5;
+    vec2 broad = vec2(0.86, 0.55), small = vec2(2.05, 1.42);
+    vec2 body = textureGrad(plaster, st * broad, dx * broad, dy * broad).rg - 0.5;
+    vec2 tips = textureGrad(plaster, st * small + 0.035 * body.yx, dx * small, dy * small).rg - 0.5;
     float mark = dot(body, vec2(2.45, 1.02)) + dot(tips, vec2(1.25, -0.58));
     float wet = clamp(wash + amount * mark * wash * (1. - wash), 0., 1.);
     float blocks = 0.19 * smoothstep(0.044, 0.115, wet) + 0.31 * smoothstep(0.21, 0.295, wet)
                  + 0.32 * smoothstep(0.46, 0.585, wet) + 0.18 * smoothstep(0.70, 0.88, wet);
-    return mix(wet, blocks, min(0.84, 0.8 * amount));
+    return mix(wet, blocks, min(0.62, 0.6 * amount));
   }
 
   vec3 wallOcclusion(vec3 normal, float eye) {
     vec3 face = sign(normal) * step(0.99, abs(normal));
     vec3 p = vConcrete.xyz;
-    vec2 uv = abs(face.y) > 0.5 ? p.xz : vec2(p.x - p.z, p.y);
+    bool level = abs(face.y) > 0.5;
+    vec2 uv = level ? p.xz : vec2(p.x - p.z, p.y);
     float reach = max(0.05, wallReach);
     vec2 dx = dFdx(uv), dy = dFdy(uv);
     if (wallMode == 0 || wallStrength <= 0. || eye >= 65.) return vec3(1.);
@@ -123,17 +124,18 @@ export const WALL_AO_GLSL = /* glsl */ `
       return wallTransmission(vec3(strength * (0.67 * wide + 0.22 * exp(-d / 0.052))));
     }
 
-    // Horizontal and vertical strokes overlap through the turn. On
-    // floors account for the storey's rotation relative to the world.
+    // On walls pull paint vertically, even where it collects below a
+    // sill. On floors follow each joint in the storey's own axes.
     vec2 gaps = vec2(dist.y, horizontal);
-    if (abs(face.y) > 0.5) gaps = abs(vWallX.y) > 0.5 ? dist.xz : dist.zx;
+    if (level) gaps = abs(vWallX.y) > 0.5 ? dist.xz : dist.zx;
     float scale = 1. / max(0.22, wallBrushSize);
-    float amount = textureSize(skyBrush, 0).x > 1 ? wallBrush * brushwork : 0.;
+    float amount = wallBrush * brushwork;
     vec2 st = uv * scale;
     dx *= scale;
     dy *= scale;
-    float a = wallStrokeBand(gaps.x / reach, st, dx, dy, amount);
-    float b = wallStrokeBand(gaps.y / reach, st.yx, dx.yx, dy.yx, amount);
+    float a = level ? wallStrokeBand(gaps.x / reach, st.yx, dx.yx, dy.yx, amount)
+                    : wallStrokeBand(gaps.x / reach, st, dx, dy, amount);
+    float b = wallStrokeBand(gaps.y / reach, st, dx, dy, amount);
     // Cover the remaining unpainted area at a corner.
     float pigment = a + (1. - a) * b;
     float tight = exp(-d / 0.095);

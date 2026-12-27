@@ -271,7 +271,7 @@ const SUN_REFLECTION_GLSL = /* glsl */ `
       vec2 uv = abs(n.y) > 0.75 ? p.xz : vec2(p.x - p.z, p.y);
       float texels = footprint * float(textureSize(plaster, 0).x);
       float body = textureLod(plaster, uv / 10.0, log2(max(1.0, texels / 10.0))).a;
-      float tips = textureLod(plaster, (uv + vec2(0.14 * uv.y, 0.0)) / 3.7, log2(max(1.0, texels / 3.7))).a;
+      float tips = textureLod(plaster, uv / 3.7, log2(max(1.0, texels / 3.7))).a;
       float ink = body - 0.5 + 0.55 * (tips - 0.5);
       return brushwork * (1.0 - smoothstep(0.35, 2.0, footprint)) * clamp(3.35 * ink, -1.0, 1.0);
     }

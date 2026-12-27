@@ -291,7 +291,7 @@ export function charcoalMaterial(material: THREE.MeshLambertMaterial, surface: s
       }
     }
     if (name === 'hair' || (detail && detail.kind !== 'fish')) {
-      shader.uniforms.tActorBrush = { value: brushTexture() };
+      shader.uniforms.tActorBrush = { value: brushTexture('wet') };
       shader.fragmentShader = brush + shader.fragmentShader;
     }
     if (name === 'hair') {

@@ -201,8 +201,8 @@ fn inkAt(v: Pencil, surface: Surface, d: f32) -> Ink {
     let q = washPosition(v.paper);
     let uv = plasterUV(v.paper,abs(v.normal.y)>.7);
     let pigment = textureSampleLevel(washField,repeatLinear,q,0.).rg-.5;
-    let pools = textureSampleLevel(plaster,repeatLinear,uv*.48+.12*pigment,1.).rgb-.5;
-    ground = washGround(pigment+.35*pools.rg,pools,paintCover(recess,v.normal));
+    let pools = textureSampleLevel(plaster,repeatLinear,uv*.48+vec2f(.018,.12)*pigment,1.).rgb-.5;
+    ground = washGround(pigment+.53*pools.rg,pools,paintCover(recess,v.normal));
   }
   var moss = vec4f(0);
   if f.wall.z>0. && v.volume.y>.26 {

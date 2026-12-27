@@ -933,8 +933,17 @@ function dissolving<T extends THREE.Material>(m: T, shelter: Shelter, unpack: TH
       shader.uniforms.paintConcrete = painted.paintConcrete;
       shader.fragmentShader = 'uniform bool paintConcrete;\n' + shader.fragmentShader.replace('#include <color_fragment>', `
         if (paintConcrete) {
-          float steel = mix(0.2, 0.68, smoothstep(70.0, 480.0, length(vViewPosition)));
+          // Blend the rust into long pulls of the same brush as the concrete.
+          float distanceM = length(vViewPosition);
+          float steel = mix(0.2, 0.68, smoothstep(70.0, 480.0, distanceM));
           diffuseColor.rgb = mix(diffuseColor.rgb, diffuse * vec3(0.044, 0.049, 0.055), steel);
+          float wet = brushwork * (1.0 - smoothstep(20.0, 145.0, distanceM));
+          if (wet > 0.0) {
+            vec3 p = cameraPosition - vViewPosition * mat3(viewMatrix);
+            vec2 streak = texture(plaster, vec2(p.x - p.z, p.y) / 5.0).rg - 0.5;
+            vec3 rust = vec3(0.106, 0.068, 0.054) * (1.0 + streak.r + vec3(0.64, 0.12, -0.48) * streak.g);
+            diffuseColor.rgb = mix(diffuseColor.rgb, diffuse * rust, 0.72 * wet);
+          }
         }
         #include <color_fragment>`);
     }

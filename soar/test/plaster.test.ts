@@ -19,20 +19,27 @@ it('packs gravel and concrete cracks into the shared brush tile without changing
   expect(cracks).toBeLessThan(size * size * 0.1);
 });
 
-it.each([
-  { name: 'value', channel: 0, ratio: 1.15 },
-  { name: 'warmth', channel: 1, ratio: 1.15 },
-  { name: 'gloss', channel: 3, ratio: 1.5 },
-])('pulls strokes along the formwork without shifting average $name', ({ channel, ratio }) => {
-  const { data, width, height } = plasterTexture().image;
-  const pressure = (x: number, y: number) => data![4 * ((y % height) * width + x % width) + channel];
-  let across = 0, along = 0, total = 0;
-  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
-    const value = pressure(x, y);
-    total += value;
-    across += Math.abs(value - pressure(x + 4, y));
-    along += Math.abs(value - pressure(x, y + 4));
-  }
-  expect(Math.abs(total / (width * height) - 128)).toBeLessThan(10);
-  expect(across).toBeGreaterThan(ratio * along);
-});
+it.each(Array.from(['value', 'warmth', 'wear', 'gloss'].entries()))(
+  'pulls plaster channel %i (%s) vertically without shifting the average',
+  (channel) => {
+    const { data, width, height } = plasterTexture().image;
+    const sample = (x: number, y: number) => data![4 * ((y % height) * width + x % width) + channel];
+    let across = 0, along = 0, total = 0, jumps = 0;
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      const value = sample(x, y);
+      total += value;
+      across += Math.abs(value - sample(x + 4, y));
+      along += Math.abs(value - sample(x, y + 4));
+      if (Math.abs(value - sample(x + 1, y)) > 24) jumps++;
+    }
+    const area = width * height;
+    expect(Math.abs(total / area - 128)).toBeLessThan(10);
+    expect(across).toBeGreaterThan(3 * along);
+    // The colour should still vary across a stroke, with few hard steps
+    // between neighbours. The worn tips and glints can be sharper.
+    if (channel < 2) {
+      expect(across / area).toBeGreaterThan(10);
+      expect(jumps / area).toBeLessThan(0.08);
+    }
+  },
+);

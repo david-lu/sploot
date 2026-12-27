@@ -386,12 +386,13 @@ fn wallStrokeBand(d: f32, st: vec2f, foot: f32) -> f32 {
   let amount = f.dye.w*f.material.x;
   if amount<=0. { return wash; }
   let texels = foot*f32(textureDimensions(plaster).x);
-  let body = textureSampleLevel(plaster,repeatLinear,st/5.4,log2(max(1.,texels/5.4))).a-.5;
-  let tips = textureSampleLevel(plaster,repeatLinear,st/2.+.035*body,log2(max(1.,texels/2.))).a-.5;
-  let wet = saturate(wash+amount*(2.45*body+1.25*tips)*wash*(1.-wash));
+  let body = textureSampleLevel(plaster,repeatLinear,st*vec2f(.86,.55),log2(max(1.,texels*.86))).rg-.5;
+  let tips = textureSampleLevel(plaster,repeatLinear,st*vec2f(2.05,1.42)+.035*body.yx,log2(max(1.,texels*2.05))).rg-.5;
+  let mark = dot(body,vec2f(2.45,1.02))+dot(tips,vec2f(1.25,-.58));
+  let wet = saturate(wash+amount*mark*wash*(1.-wash));
   let blocks = .19*smoothstep(.044,.115,wet)+.31*smoothstep(.21,.295,wet)
               +.32*smoothstep(.46,.585,wet)+.18*smoothstep(.70,.88,wet);
-  return mix(wet,blocks,min(.84,.8*amount));
+  return mix(wet,blocks,min(.62,.6*amount));
 }
 fn wallJoint(v: Surface, metres: f32) -> vec3f {
   if f.wallAO.x<1. || metres>=65. || f.wallAO.y==0. { return vec3f(1); }
@@ -412,8 +413,9 @@ fn wallJoint(v: Surface, metres: f32) -> vec3f {
   let scale = 1./max(f.wash.x,.22);
   let st = select(vec2f(v.p.x-v.p.z,v.p.y),v.p.xz,floor)*scale;
   let foot = metres*scale/f.eye.w;
-  let a = wallStrokeBand(gaps.x,st,foot);
-  let b = wallStrokeBand(gaps.y,st.yx,foot);
+  // Pull both washes vertically on walls. On floors follow each joint.
+  let a = wallStrokeBand(gaps.x,select(st,st.yx,floor),foot);
+  let b = wallStrokeBand(gaps.y,st,foot);
   let tight = exp(-d/.095);
   let occ = .70*(a+(1.-a)*b)+.215*tight;
   return 1./(1.+strength*mix(f.dye.rgb,vec3f(1),.45*tight)*occ);
@@ -516,7 +518,7 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
   if draw.uv0.w > 0 {
     let facade = textureSample(mask,clampLinear,v.uv1).rgb;
     let stroke = (facade.r*255.-128.)/126.;
-    let pigment = max(vec3f(.22),1.+vec3f(1.15,.77,.38)*stroke*f.wall.x);
+    let pigment = 1.+vec3f(.37,.25,.12)*stroke*f.wall.x;
     base = vec4f(base.rgb*pigment,base.a*facadeAlpha(facade));
   }
   let d = distance(v.p,f.eye.xyz);
