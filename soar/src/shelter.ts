@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { CITY_SHADOW_GLSL, cityShadowUniforms } from './cityShadow';
 import { gardenMap } from './garden';
 import { CELL_STEPS } from './wallAO';
+import { readShadow, saveShadows } from './shadowCache';
 export { CELL_STEPS };
 
 // In the building model's own coordinates, shared by all its instances and
@@ -58,17 +59,60 @@ export interface Shelter {
   shadows: ReturnType<typeof cityShadowUniforms>;
 }
 
+/** Share one small record between several buildings. Stream the records
+ * in order so we never need a second copy of the city's volume textures. */
+const topBytes = WIDTH * WIDTH * 4, volumeBytes = topBytes * HEIGHT;
+export async function cachedShelters(meshes: THREE.Mesh[], keys: string[], shadows: Shelter['shadows']) {
+  const shelters: Shelter[] = [], pending: { slot: string; key: string; first: number; count: number }[] = [];
+  const stride = topBytes + volumeBytes, batch = 8;
+  for (let first = 0; first < meshes.length; first += batch) {
+    const count = Math.min(batch, meshes.length - first);
+    const slot = 'shelter-' + first;
+    const key = ['v1', WIDTH, HEIGHT, RADIUS, CEILING, CELL_STEPS, ...keys.slice(first, first + count)].join('/');
+    const saved = await readShadow(slot, key, count * stride);
+    if (!saved) pending.push({ slot, key, first, count });
+    for (let i = 0; i < count; i++) {
+      shelters.push(buildingShelter(meshes[first + i], shadows, saved?.subarray(i * stride, (i + 1) * stride)));
+    }
+  }
+  function* records() {
+    for (const { slot, key, first, count } of pending) {
+      const bytes = new Uint8Array(count * stride);
+      for (let i = 0; i < count; i++) {
+        const { garden, texture } = shelters[first + i];
+        bytes.set(new Uint8Array(garden.top.buffer, garden.top.byteOffset, topBytes), i * stride);
+        bytes.set(texture.image.data as Uint8Array, i * stride + topBytes);
+      }
+      yield { slot, key, bytes };
+    }
+  }
+  void saveShadows(records());
+  return shelters;
+}
+
 /** Project the solid triangles from above. Leave missing slabs and light wells open. */
-export function buildingShelter(mesh: THREE.Mesh, shadows = cityShadowUniforms()): Shelter {
+export function buildingShelter(mesh: THREE.Mesh, shadows = cityShadowUniforms(), saved?: Uint8Array): Shelter {
   const geometry = mesh.geometry, position = geometry.getAttribute('position'), index = geometry.index;
   if (!geometry.boundingBox) geometry.computeBoundingBox();
   const box = geometry.boundingBox!.clone().applyMatrix4(mesh.matrixWorld);
   const size = box.getSize(new THREE.Vector3());
   const toUV = new THREE.Matrix4().makeScale(1 / size.x, 1 / size.y, 1 / size.z)
     .multiply(new THREE.Matrix4().makeTranslation(-box.min.x, -box.min.y, -box.min.z));
-  const transform = new THREE.Matrix4().makeScale(WIDTH, HEIGHT, WIDTH).multiply(toUV).multiply(mesh.matrixWorld);
-  const top = new Float32Array(WIDTH * WIDTH);
-  const data = new Uint8Array(WIDTH * WIDTH * HEIGHT * 4);
+  const top = saved ? new Float32Array(saved.buffer, saved.byteOffset, WIDTH * WIDTH) : new Float32Array(WIDTH * WIDTH);
+  const data = saved ? saved.subarray(topBytes) : new Uint8Array(volumeBytes);
+  if (!saved) {
+    const transform = new THREE.Matrix4().makeScale(WIDTH, HEIGHT, WIDTH).multiply(toUV).multiply(mesh.matrixWorld);
+    projectShelter(position, index, transform, top, data);
+  }
+  const texture = new THREE.Data3DTexture(data, WIDTH, HEIGHT, WIDTH);
+  texture.format = THREE.RGBAFormat;
+  texture.minFilter = texture.magFilter = THREE.LinearFilter;
+  texture.needsUpdate = true;
+  return { texture, toUV, garden: gardenMap(top, WIDTH, HEIGHT), shadows };
+}
+
+function projectShelter(position: THREE.BufferAttribute | THREE.InterleavedBufferAttribute, index: THREE.BufferAttribute | null,
+                        transform: THREE.Matrix4, top: Float32Array, data: Uint8Array) {
   const ab = new THREE.Vector3(), ac = new THREE.Vector3();
   const point = (v: THREE.Vector3, i: number) => v.fromBufferAttribute(position, index ? index.getX(i) : i).applyMatrix4(transform);
   const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
@@ -106,11 +150,6 @@ export function buildingShelter(mesh: THREE.Mesh, shadows = cityShadowUniforms()
       data[4 * (x + WIDTH * (y + HEIGHT * z))] = Math.round(255 * THREE.MathUtils.clamp(2 * cover[x + WIDTH * z] - 1, 0, 1));
     }
   }
-  const texture = new THREE.Data3DTexture(data, WIDTH, HEIGHT, WIDTH);
-  texture.format = THREE.RGBAFormat;
-  texture.minFilter = texture.magFilter = THREE.LinearFilter;
-  texture.needsUpdate = true;
-  return { texture, toUV, garden: gardenMap(top, WIDTH, HEIGHT), shadows };
 }
 
 const VOLUME = /* glsl */ `

@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { BRUSHWORK } from '../src/brushstroke';
 import { actorTile, positionSoldierCamera, soldierCamera } from '../src/actorShadows';
 import { CityShadowScene } from '../src/cityShadow';
+import { restoreCityDepth, saveCityDepth } from '../src/gpu/cityShadow';
 import { SATURATION } from '../src/city';
 import type { BuildingPaint } from '../src/plaster';
 import { SHADOW_UNIFORMS as shade } from '../src/shadowColour';
@@ -269,6 +270,7 @@ export class GameRenderer extends Lighting {
   }
 
   private shadowPasses(encoder: GPUCommandEncoder) {
+    let save: string | undefined;
     const wide = this.cloudShadows.cityWide!,
       near = this.cloudShadows.cityNear!;
     const baked = this.cityShadow.prepare(this.shadowDir, wide.castShadow && wide.shadow.intensity > 0);
@@ -307,6 +309,14 @@ export class GameRenderer extends Lighting {
       // invalidate for the close city cascade, but never for moving actors.
       if (i < 2 || i === 6) this.paintedField = undefined;
       this.matrices[i].multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+      if (i === 6) {
+        const startup = this.cityShadow.takeStartup(this.shadowDir);
+        if (startup?.data) {
+          restoreCityDepth(this.device, this.shadows[i], startup.data);
+          continue;
+        }
+        save = startup?.key;
+      }
       this.sceneDraw.collect(i === 6 ? this.cityShadow.scene : this.scene, camera, i);
       if (i >= 3 && i < 6) {
         if (!this.sceneDraw.hasCasters()) continue;
@@ -327,6 +337,7 @@ export class GameRenderer extends Lighting {
       pass.end();
     }
     this.shadowsStale = !this.shadowsKept;
+    return save;
   }
 
   private readonly probe = new THREE.SphericalHarmonics3();
@@ -562,7 +573,7 @@ export class GameRenderer extends Lighting {
     sceneDraw.mask = !!this.buildings?.occlusion.wallMask.value;
     sceneDraw.begin();
     const encoder = device.createCommandEncoder({ label: 'Soar' });
-    this.shadowPasses(encoder);
+    const saveShadow = this.shadowPasses(encoder);
     const { meshFocal, frame: cloudFrame } = this.writeFrame(size, dt, meshHeight, detailScale);
     const lighting = this.cloudDraw.prepare();
     this.transport.gather(encoder, lighting);
@@ -629,5 +640,6 @@ export class GameRenderer extends Lighting {
       this.quality.smaa
     );
     device.queue.submit([encoder.finish()]);
+    if (saveShadow) void saveCityDepth(device, this.shadows[6], saveShadow);
   }
 }

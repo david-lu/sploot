@@ -2805,6 +2805,8 @@ export async function prepare(progress: (label: string, fraction: number) => voi
   }));
 
   progress('Preparing the city', done / total);
+  const size = renderer instanceof THREE.WebGLRenderer ? Math.min(shadowSize, renderer.capabilities.maxTextureSize) : shadowSize;
+  const savedShadow = sun.castShadow ? picture.cityShadow.preload(picture.shadowDir, size, backend) : undefined;
   await nextFrame();
   await landscapeReady();
   flyer.hip = fey.hipHeight;
@@ -2836,6 +2838,7 @@ export async function prepare(progress: (label: string, fraction: number) => voi
   const held = heldControls(keys, undefined, { walk: false, noclip: flyer.noclip });
   // The first pass builds the shadow maps and seats the rooftop crews. The second
   // uses those maps for the clouds and draws the crews with their final poses.
+  await savedShadow;
   await nextFrame();
   await landscapeReady();
   draw(held, 0, 0, 1);

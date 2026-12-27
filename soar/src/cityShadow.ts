@@ -1,5 +1,6 @@
 import { shadowSize } from './mobile';
 import * as THREE from 'three';
+import { readShadow, saveShadow, shadowKey } from './shadowCache';
 
 export function cityShadowUniforms() {
   return {
@@ -27,6 +28,7 @@ export const CITY_SHADOW_GLSL = /* glsl */ `
 
 export interface CityShadowBatch {
   mesh: THREE.Mesh;
+  key?: string;
   storeys: readonly { matrix: THREE.Matrix4; box: THREE.Box3 }[];
 }
 
@@ -37,6 +39,25 @@ export class CityShadowScene {
   readonly scene = new THREE.Scene();
   private readonly boxes = new Set<THREE.Box3>();
   protected readonly direction = new THREE.Vector3();
+  private layout?: string;
+  private startup?: { key: string; sun: THREE.Vector3; data?: Uint8Array<ArrayBuffer> };
+
+  /** Read during startup only. Moving the sun in the lighting panel should
+   * never cause a stream of readbacks, or overwrite a different projection. */
+  async preload(sun: THREE.Vector3, size: number, backend: string) {
+    if (!this.layout) return;
+    const layout = this.layout, dir = sun.clone();
+    const key = ['v1', backend, size, layout, ...dir.toArray()].join('/');
+    const data = await readShadow('city', key, size * size * 4);
+    if (this.layout === layout) this.startup = { key, sun: dir, data };
+  }
+
+  takeStartup(sun: THREE.Vector3) {
+    const saved = this.startup;
+    this.startup = undefined;
+    return saved?.sun.equals(sun) ? saved : undefined;
+  }
+
   /** Snapshot all the transforms, including buildings outside the draw distance. */
   setCasters(batches: readonly CityShadowBatch[]) {
     for (const mesh of this.scene.children) {
@@ -46,10 +67,12 @@ export class CityShadowScene {
     }
     this.scene.clear();
     this.boxes.clear();
+    this.startup = undefined;
+    const keys: string[] = [];
     this.direction.setScalar(0);
     this.uniforms.cityBakedOn.value = false;
     const matrix = new THREE.Matrix4();
-    for (const { mesh, storeys } of batches) {
+    for (const { mesh, storeys, key } of batches) {
       const source = mesh.material as THREE.MeshStandardMaterial;
       const cut = source.alphaTest > 0 || source.transparent;
       const material = new THREE.MeshBasicMaterial({
@@ -63,7 +86,15 @@ export class CityShadowScene {
         this.boxes.add(box);
       });
       this.scene.add(caster);
+      if (key && !cut) {
+        // The light camera is fitted to the union of all LOD bounds.
+        // Changes to those bounds can move a projection even if the
+        // highest-detail caster triangles themselves stayed identical.
+        const bounds = storeys.map(({ box }) => [box.min.x, box.min.y, box.min.z, box.max.x, box.max.y, box.max.z]);
+        keys.push([key, shadowKey(caster.instanceMatrix.array as Float32Array), shadowKey(bounds.join(','))].join('/'));
+      }
     }
+    this.layout = keys.length && keys.length === batches.length ? shadowKey(keys.join('/')) : undefined;
   }
 
   /** Called before the world switches to reversed depth. The cache always
@@ -111,6 +142,56 @@ export class CityShadow extends CityShadowScene {
     renderer.domElement.addEventListener('webglcontextrestored', () => this.direction.setScalar(0));
   }
 
+  /** A WebGL depth attachment cannot be read as pixels. On the initial
+   * opaque bake only, write the same depths to a temporary colour target. */
+  private capture(camera: THREE.Camera, key: string) {
+    const r = this.renderer, size = this.target.width;
+    const copy = new THREE.WebGLRenderTarget(size, size, {
+      depthTexture: new THREE.DepthTexture(size, size, THREE.UnsignedShortType),
+    });
+    const depth = new THREE.MeshDepthMaterial({ side: THREE.BackSide, depthPacking: THREE.RGBADepthPacking });
+    const colour = r.getClearColor(new THREE.Color()), alpha = r.getClearAlpha();
+    const previous = this.scene.overrideMaterial;
+    try {
+      this.scene.overrideMaterial = depth;
+      r.setRenderTarget(copy);
+      r.setClearColor(0xffffff, 1);
+      r.clear();
+      r.render(this.scene, camera);
+      r.copyTextureToTexture(copy.depthTexture!, this.target.depthTexture!);
+      const pixels = new Uint8Array(size * size * 4);
+      void r.readRenderTargetPixelsAsync(copy, 0, 0, size, size, pixels)
+        .then(() => saveShadow('city', key, pixels), () => false)
+        .finally(() => copy.dispose());
+    } finally {
+      r.setClearColor(colour, alpha);
+      this.scene.overrideMaterial = previous;
+      depth.dispose();
+    }
+  }
+
+  private restore(data: Uint8Array<ArrayBuffer>) {
+    const size = this.target.width, texture = new THREE.DataTexture(data, size, size);
+    texture.needsUpdate = true;
+    const material = new THREE.ShaderMaterial({
+      uniforms: { saved: { value: texture } }, colorWrite: false, depthFunc: THREE.AlwaysDepth,
+      vertexShader: 'void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }',
+      fragmentShader: `
+        #include <packing>
+        uniform sampler2D saved;
+        void main() { gl_FragDepth = unpackRGBAToDepth(texelFetch(saved, ivec2(gl_FragCoord.xy), 0)); }`,
+    });
+    const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
+    quad.frustumCulled = false;
+    try {
+      this.renderer.render(quad, new THREE.Camera());
+    } finally {
+      quad.geometry.dispose();
+      texture.dispose();
+      material.dispose();
+    }
+  }
+
   update(sun: THREE.Vector3, enabled: boolean) {
     const u = this.uniforms, r = this.renderer;
     const camera = this.prepare(sun, enabled);
@@ -122,7 +203,10 @@ export class CityShadow extends CityShadowScene {
       r.autoClear = false;
       r.setRenderTarget(this.target);
       r.clearDepth();
-      r.render(this.scene, camera);
+      const startup = this.takeStartup(sun);
+      if (startup?.data) this.restore(startup.data);
+      else if (startup) this.capture(camera, startup.key);
+      else r.render(this.scene, camera);
     } finally {
       r.setRenderTarget(previous);
       r.autoClear = autoClear;

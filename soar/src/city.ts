@@ -25,7 +25,8 @@ import { bindConcrete, bindPlaster, BuildingPaint } from './plaster';
 import { GARDEN_FROM, GARDEN_REACH, RoofGarden, gardenMaterial } from './garden';
 import { CLOUD_LAYERS_GLSL, SCENE_DEPTH_GLSL } from './cloudDepth';
 import { CLEAR } from './looks';
-import { bindShelter, buildingShelter, type Shelter } from './shelter';
+import { bindShelter, buildingShelter, cachedShelters, type Shelter } from './shelter';
+import { canCacheShadows, shadowKey } from './shadowCache';
 import type { CityShadowScene, CityShadowBatch } from './cityShadow';
 import { bindDissolve, dissolveRes } from './dissolve';
 import { surfaceShadows } from './shadowColour';
@@ -296,7 +297,13 @@ export class City {
       this.walls.push({ at: contacts, index: Uint32Array.from(count === undefined ? indices : indices.subarray(0, count)), unpack: walls.matrixWorld.clone() });
     }
     if (!made.length) throw new Error('No building meshes in ' + url);
-    const shelters = made.map(k => buildingShelter(k.parts.building0!, this.cityShadow?.uniforms));
+    const bodies = made.map(k => k.parts.building0!);
+    // Only the generated kit has opaque, sequential triangles in local
+    // coordinates. Imported models can also depend on external alpha maps.
+    const keys = world.ruins && this.cityShadow && canCacheShadows()
+      ? bodies.map(mesh => shadowKey(mesh.geometry.getAttribute('position').array as Float32Array)) : undefined;
+    const shelters = keys ? await cachedShelters(bodies, keys, this.cityShadow!.uniforms)
+      : bodies.map(mesh => buildingShelter(mesh, this.cityShadow?.uniforms));
 
     if (world.ruins) this.placeRuins(world.ruins, made, shelters);
     // The storeys: for each box, buildings one on another from the cloud up to its top.
@@ -401,7 +408,7 @@ export class City {
           });
           // Even a distant wall needs the full slabs and reveals as casters.
           // Simplifying those openings lets sunlight leak through whole floors.
-          if (lod === 0 && this.cityShadow) staticBatches.push({ mesh, storeys: casters });
+          if (lod === 0 && this.cityShadow) staticBatches.push({ mesh, storeys: casters, key: keys?.[i] });
           // A dissolving storey appears once in each of two different batches.
           const geometry = world.ruins ? indexedRuin(mesh.geometry) : mesh.geometry.clone();
           const inst = new THREE.InstancedMesh(geometry, plain(mesh, p === 'building', shelter), room);
