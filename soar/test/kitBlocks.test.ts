@@ -180,15 +180,22 @@ describe('sci-fi brutalist blocks', () => {
     // City collides with the prefix of the same indexed mesh.
     expect(solidVertices % 3).toBe(0);
     expect(g.index!.array.every((v, i) => v === i)).toBe(true);
-    for (const name of ['position', 'color', 'normal', 'uv']) {
+    for (const name of ['position', 'color', 'normal', 'uv', 'rubble']) {
       const a = g.getAttribute(name), b = again.getAttribute(name);
       expect(a.count).toBe(count);
       expect(a.array.every((v, i) => Number.isFinite(v) && v === b.array[i])).toBe(true);
     }
+    const weights = g.getAttribute('rubble');
+    expect(weights.normalized).toBe(true);
+    expect(weights.itemSize).toBe(2);
+    expect(weights.array.some((v, i) => i % 2 === 0 && v > 204)).toBe(true);
+    expect(weights.array.some((v, i) => i % 2 === 1 && v > 204)).toBe(true);
     const clean = kindGeometry(k, 0, false).building;
+    expect(clean.hasAttribute('rubble')).toBe(false);
     expect(clean.userData.solidVertices).toBeUndefined();
     expect(clean.getAttribute('position').count).toBeLessThan(count);
     const far = kindGeometry(k, 2).building;
+    expect(far.hasAttribute('rubble')).toBe(false);
     expect(far.userData.solidVertices).toBe(far.getAttribute('position').count);
     expect(far.userData.solidVertices).toBeGreaterThan(far.userData.structureVertices);
   });

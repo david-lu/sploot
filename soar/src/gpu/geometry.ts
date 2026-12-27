@@ -214,7 +214,7 @@ export class Geometry {
     // Pencil tint is per instance. It must not invalidate the entire ribbon.
     const vertexColour = inputs.use(a.m0 ? undefined : a.color);
     const uv = inputs.use(a.uvStart ? undefined : a.corner ?? a.uv);
-    const extra = inputs.use(a.skinIndex ?? a.aFlow ?? a.b ?? a.ink ?? a.edges ?? a.uv1 ?? a.fishLevel);
+    const extra = inputs.use(a.skinIndex ?? a.aFlow ?? a.b ?? a.ink ?? a.edges ?? a.uv1 ?? a.rubble ?? a.fishLevel);
     const weights = inputs.use(a.skinWeight ?? a.aTan ?? a.otherNormal);
     const uvStart = inputs.use(a.uvStart);
     const uvEnd = inputs.use(uvStart ? a.uvEnd : undefined);

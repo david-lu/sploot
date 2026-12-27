@@ -5,17 +5,18 @@ import { clip3, type Cut, type KindSpec, type Plane } from './ruins';
 import type { Vec3 as V } from './world';
 
 type Wash = (x: number, y: number, z: number) => V;
-type Face = (points: V[], normal: V, tint: V, wash?: Wash) => void;
+type Face = (points: V[], normal: V, tint: V, wash?: Wash, amount?: number, fade?: number) => void;
 type Beam = (from: V, to: V, width: number, depth: number, tint: V) => void;
 type Patch = { poly: V[]; centre: V; area: number; seed: number; height: number };
 type Heap = { patch: Patch; p: V; radius: number; yaw: number; seed: number };
+type Fragment = { foot: V[]; top: V[]; c: number; s: number; a: number; seed: number };
 type Break = { p: V; n: V; side: V; radius: number; seed: number };
 
 // Counts are per damaged section, independent of the number of cut volumes.
 // Keep the largest piles and their silhouettes as distance increases.
 const detail = [
-  { heaps: 8, rocks: 7, chips: 17, scars: 24, bars: 6, facets: 720 },
-  { heaps: 5, rocks: 2, chips: 0, scars: 8, bars: 0, facets: 145 },
+  { heaps: 6, rocks: 8, chips: 19, scars: 20, bars: 3, facets: 440 },
+  { heaps: 4, rocks: 1, chips: 0, scars: 8, bars: 0, facets: 145 },
   { heaps: 3, rocks: 0, chips: 0, scars: 0, bars: 0, facets: 0 },
 ];
 const up: V = [0, 1, 0], down: V = [0, -1, 0];
@@ -50,7 +51,6 @@ function contains(poly: V[], q: V) {
 export class RuinDebris {
   private readonly floors: Patch[] = [];
   private readonly breaks: Break[] = [];
-  private readonly splinters: { foot: V[]; tip: V; tint: V }[] = [];
   private readonly landings: V[];
   private readonly cuts: { cut: Cut; planes: Plane[] }[];
   private readonly budget;
@@ -136,16 +136,6 @@ export class RuinDebris {
         const tint = times(pigment, 0.78 + 0.39 * r());
         this.face([a, q, prev], n, base, (x, y, z) => same(a, x, y, z) ? edge : tint);
         this.face([prev, q, center], n, base, (x, y, z) => same(center, x, y, z) ? pigment : tint);
-        // A broken flake keyed into the adjacent facet. Its broad side
-        // follows the edge and its root lies just behind the cut.
-        if (!this.lod && this.splinters.length < 54 && length(delta(prev, q)) > 0.8 && r() < 0.49) {
-          const mid = mix(prev, q, 0.32 + r() * 0.38);
-          const reach = Math.min(0.8, radius * 0.56) * (0.42 + r() * 0.56);
-          const tip = along(mid, n, reach);
-          const foot = [mix(mid, prev, 0.78), mix(mid, q, 0.76), mix(mid, center, Math.min(0.56, reach / radius))]
-            .map(v => along(v, n, -0.045));
-          if (this.inside(tip) && foot.every(v => this.inside(v))) this.splinters.push({ foot, tip, tint: mix(tint, chalk, 0.25) });
-        }
         prev = q;
       }
     }
@@ -157,59 +147,133 @@ export class RuinDebris {
     return Math.abs(p[0]) + margin <= w / 2 && Math.abs(p[2]) + margin <= d / 2 && p[1] >= margin && p[1] <= h - margin;
   }
 
-  /** A closed, skewed prism. Winding follows the perimeter, including
-   * the underside and the short end of a slab tipped onto its edge. */
-  private prism(foot: V[], top: V[], tint: V, cap: V) {
-    const centre = centreOf(foot);
-    const shade = mix(slate, tint, 0.2);
-    this.face(foot, down, shade);
-    this.face(top, up, cap);
-    for (let i = 0; i < foot.length; i++) {
-      const j = (i + 1) % foot.length;
-      const out = delta(mix(foot[i], foot[j], 0.5), centre);
-      const paint = i % 3 === 0 ? mix(tint, chalk, 0.27) : tint;
-      this.face([foot[i], foot[j], top[j], top[i]], out, tint,
-        (x, y, z) => same(foot[i], x, y, z) || same(foot[j], x, y, z) ? shade : paint);
+  /** Compacted fines bank against the large pieces. The foot spreads
+   * beyond the coarse rubble, stopping at surviving ledges. The same
+   * triangles also tell us where to seat each stone on this slope. */
+  private bank(site: Heap) {
+    const { p, radius: R, yaw, seed, patch } = site;
+    const r = rng(seed ^ 7191), count = this.lod === 2 ? 3 : this.lod ? 7 : 10;
+    const centre = along(p, down, Math.min(0.012, p[1]));
+    const peak = along(p, up, R * (0.31 + r() * 0.18));
+    const foot: V[] = [], ridge: V[] = [], surface: V[][] = [];
+    const base = times(slate, 0.47);
+    const soil = times(mix(slate, stone, 0.42 + r() * 0.4), 0.6);
+    for (let i = 0; i < count; i++) {
+      const a = yaw + (i + 0.31 * r()) * Math.PI * 2 / count;
+      const dir: V = [Math.cos(a), 0, Math.sin(a)];
+      let reach = R * (1.53 + 0.87 * r());
+      // Use the supporting line of each landing disc. Clipping just
+      // the endpoints of a triangle can leave its middle over the disc.
+      for (const landing of this.landings) {
+        if (Math.abs(p[1] - landing[1]) >= 0.1) continue;
+        const axis = delta(landing, p), distance = length(axis), toward = dot(axis, dir);
+        if (toward > 0) reach = Math.min(reach, (distance - 1.1) * distance / toward);
+      }
+      let q = along(centre, dir, reach);
+      while (reach > R * 0.55 && (!contains(patch.poly, q) || !this.inside(q))) {
+        reach *= 0.93;
+        q = along(centre, dir, reach);
+      }
+      foot.push(q);
+      ridge.push(along(mix(p, q, 0.49 + 0.25 * r()), up, R * (0.061 + 0.21 * r())));
     }
+    const bankFace = (a: V, b: V, c: V) => {
+      surface.push([a, b, c]);
+      this.face([a, b, c], up, soil, (x, y, z) => same(peak, x, y, z) ? base
+        : y <= p[1] ? [0.49, 0.465, 0.43] : soil, 1, p[1]);
+    };
+    if (this.lod === 2) this.face(foot, down, base);
+    for (let i = 0; i < count; i++) {
+      const j = (i + 1) % count;
+      if (this.lod < 2) this.face([centre, foot[i], foot[j]], down, base);
+      if (this.lod) bankFace(foot[i], foot[j], peak);
+      else {
+        bankFace(foot[i], foot[j], ridge[j]);
+        bankFace(foot[i], ridge[j], ridge[i]);
+        bankFace(ridge[i], ridge[j], peak);
+      }
+    }
+    return (q: V) => {
+      for (const [a, b, c] of surface) {
+        const x = q[0] - a[0], z = q[2] - a[2];
+        const bx = b[0] - a[0], bz = b[2] - a[2], cx = c[0] - a[0], cz = c[2] - a[2];
+        const det = bx * cz - cx * bz;
+        const u = (x * cz - z * cx) / det, v = (z * bx - x * bz) / det;
+        if (u >= -1e-6 && v >= -1e-6 && u + v <= 1.000001) return Math.max(p[1], a[1] + u * (b[1] - a[1]) + v * (c[1] - a[1]));
+      }
+      return p[1];
+    };
   }
 
-  /** A closed shard. All three edges share the exact corners of the base. */
-  private shard(base: V[], apex: V, tint: V) {
-    const interior = mix(centreOf(base), apex, 0.25);
-    this.face(base, delta(base[0], interior), mix(slate, tint, 0.25));
-    for (let i = 0; i < base.length; i++) {
-      const a = base[i], b = base[(i + 1) % base.length];
-      const light = i === 0 ? mix(tint, chalk, 0.54) : tint;
-      const shade = mix(tint, slate, 0.55);
-      this.face([a, b, apex], delta(a, interior), tint,
-        (x, y, z) => same(apex, x, y, z) ? light : shade);
-    }
-  }
-
-  private chunk(site: Heap, p: V, a: number, b: number, h: number, yaw: number, seed: number, plate = false) {
+  /** A torn sheet of reinforced concrete retains a flat cast face, one
+   * straight edge and a ragged break across its thickness. Other chunks
+   * have a weathered high corner and independently chipped shoulders. */
+  private fragment(site: Heap, seat: (q: V) => number, p: V, a: number, b: number, h: number,
+    yaw: number, seed: number, shape: 'slab' | 'flake' | 'rock' | 'chip' | 'grit'): Fragment | undefined {
+    const slab = shape === 'slab', grit = shape === 'grit' || shape === 'chip', sheet = slab || shape === 'flake';
     const r = rng(seed), c = Math.cos(yaw), s = Math.sin(yaw);
-    const local = (u: number, v: number, y: number): V => [p[0] + a * u * c - b * v * s, p[1] + y, p[2] + a * u * s + b * v * c];
-    const tint = mix(slate, stone, 0.08 + r() * 0.98);
-    const chip = h < 0.51 || this.lod === 2;
-    const ring = plate ? [[-1, -0.68], [-0.72, -1], [1, -0.8], [0.78, 1], [-1, 0.82]]
-      : Array.from({ length: chip ? 3 : 5 }, (_, i) => {
-        const angle = (i + r() * 0.31) * 2 * Math.PI / (chip ? 3 : 5);
-        return [Math.cos(angle), Math.sin(angle)];
+    const corners = shape === 'chip' ? 4 : grit ? 3 : 5;
+    // Keep both contours in angular order around the same centre.
+    const outline = slab ? [[-1, -0.23 - r() * 0.4], [-0.23 - 0.43 * r(), -1], [0.21 + 0.35 * r(), -1], [0.95, -0.69],
+      [0.41 + r() * 0.28, -0.23], [1, 0.08], [0.44 + r() * 0.28, 0.29], [0.73, 0.74], [0.24, 1], [-0.48 - 0.47 * r(), 0.81]]
+      : sheet ? [[-1, -0.14 - r() * 0.5], [-0.42, -1], [0.96, -0.43], [0.42 + r() * 0.51, 0.34], [0.09 - r() * 0.7, 0.98]]
+      : Array.from({ length: corners }, (_, i) => {
+        const angle = (i + r() * (corners === 4 ? 0.16 : grit ? 0.29 : 0.56)) * Math.PI * 2 / corners;
+        const radius = corners === 4 ? 0.76 + 0.32 * r() : 0.61 + 0.47 * r();
+        return [Math.cos(angle) * radius, Math.sin(angle) * radius];
       });
-    const lift = (u: number) => plate ? (u + 1) * h * 0.45 : 0;
-    const foot = ring.map(([u, v]) => local(u, v, lift(u) - Math.min(0.012, p[1])));
-    const fits = (q: V) => this.inside(q) && contains(site.patch.poly, q);
-    if (!foot.every(fits)) return;
-    if (chip && !plate) {
-      const peak = local(0, 0, h);
-      if (fits(peak)) this.shard(foot, peak, tint);
-      return;
+    const level = seat(p), floor = site.p[1] - Math.min(0.012, site.p[1]);
+    const slope = slab ? 0.19 + 0.44 * r() : sheet ? 0.42 + 0.78 * r() : 0.14 + 0.38 * r();
+    const bank = (r() - 0.5) * (sheet ? 0.72 : 0.36);
+    const point = (u: number, v: number, t: number): V => {
+      const low = Math.max(floor, level + h * (u * slope + v * bank - (sheet ? 0.14 : 0.27)));
+      return [p[0] + a * u * c - b * v * s, low + h * t, p[2] + a * u * s + b * v * c];
+    };
+    const foot = outline.map(([u, v]) => {
+      const q = point(u, v, 0);
+      if (!sheet) q[1] = Math.min(q[1], Math.max(floor, seat(q) - h * 0.06));
+      return q;
+    });
+    const top = outline.map(([u, v], i) => {
+      const t = sheet ? 0.89 + r() * 0.11 : corners === 4 ? 0.65 + 0.29 * r() : 0.48 + 0.46 * r();
+      const thick = sheet ? (i >= 3 && i < 8 ? 0.16 + 0.26 * r() : 0.46) : 0.38 + 0.61 * r();
+      return point(u * t, v * t, thick);
+    });
+    const high = point(0, 0, sheet ? 0.46 : 0.73 + 0.34 * r()), low = point(0, 0, 0);
+    if (![...foot, ...top, high, low].every(q => this.inside(q) && contains(site.patch.poly, q))) return;
+
+    const pigment = mix([0.12, 0.134, 0.15], stone, 0.11 + r() * 0.92);
+    const core = times(pigment, 0.78), shadow = times(core, 0.23);
+    const coat = sheet ? mix(r() < 0.17 ? rust : slate, chalk, 0.2 + 0.59 * r()) : times(pigment, 0.9 + 0.28 * r());
+    if (grit) {
+      // Split on the shorter diagonal of a chip so the two facets
+      // take different light. The smaller chips have just one facet.
+      const start = corners === 4 && length(delta(top[1], top[3])) < length(delta(top[2], top[0])) ? 1 : 0;
+      for (let i = 1; i < corners - 1; i++) {
+        const j = start + i, k = (j + 1) % corners;
+        this.face([foot[start], foot[j], foot[k]], down, shadow);
+        this.face([top[start], top[j], top[k]], up, coat, undefined, 0.54);
+      }
     }
-    // A homothetic upper ring keeps every side planar. The tilt and the
-    // clipped corner make a broken plate read separately from a boulder.
-    const t = plate ? 0.985 : 0.42 + 0.29 * r();
-    const top = ring.map(([u, v]) => local(u * t, v * t, lift(u * t) + h * (plate ? 0.32 : 0.79)));
-    if (top.every(fits)) this.prism(foot, top, tint, mix(tint, chalk, plate ? 0.46 + 0.42 * r() : 0.21));
+    for (let i = 0; i < foot.length; i++) {
+      const j = (i + 1) % foot.length, a = foot[i], b = foot[j], u = top[i], v = top[j];
+      const hue = times(core, 0.67 + 0.72 * r());
+      const shade: Wash = (x, y, z) => same(a, x, y, z) || same(b, x, y, z) ? shadow : hue;
+      // The rings can be concave at the break. Wind the sides from
+      // their shared edges instead of guessing outward from the centre.
+      const side = (x: V, y: V, z: V) => {
+        const n = cross(delta(y, x), delta(z, x));
+        this.face([x, y, z], times(n, 1 / length(n)), core, shade, sheet ? 0.8 : -0.84);
+      };
+      side(a, u, v);
+      side(a, v, b);
+      if (grit) continue;
+      this.face([low, a, b], down, shadow);
+      const worn = sheet && i >= 3 && i < 7;
+      this.face([high, u, v], up, coat, (x, y, z) => same(high, x, y, z) ? coat : worn ? mix(coat, hue, 0.45) : times(coat, 0.84),
+        worn ? 0.79 : sheet ? -1 : -0.67);
+    }
+    return { foot, top, c, s, a, seed };
   }
 
   private clear(p: V, radius: number) {
@@ -244,41 +308,60 @@ export class RuinDebris {
     return sites;
   }
 
-  /** A broken plate rests at an angle on the compacted centre. Chunks
-   * around the toe get smaller and more widely scattered as they travel. */
-  private pile(site: Heap, fine: boolean) {
-    const { p, radius: R, yaw, seed } = site;
-    const r = rng(seed ^ (fine ? 0x29881 : 0x1502));
-    if (!fine) {
-      this.chunk(site, p, R * 0.97, R * 0.9, R * 0.47, yaw, seed);
-      if (this.lod < 2 && R > 0.88 && r() > 0.24) {
-        this.chunk(site, p, R * 0.82, R * (0.27 + 0.19 * r()), R * (0.45 + r() * 0.87), yaw, seed + 1, true);
-        const side: V = [-Math.sin(yaw), 0, Math.cos(yaw)];
-        if (this.lod === 0 && r() > 0.45) this.chunk(site, along(p, side, R * 0.41), R * 0.54, R * 0.21, R * 0.61, yaw + Math.PI + 0.24, seed + 2, true);
+  /** Bars emerge from the split end of an actual slab and curl down.
+   * Keep them in the decorative portion, away from player collision. */
+  private reinforcement(slab: Fragment) {
+    const { foot, top, c, s, a, seed } = slab, r = rng(seed ^ 3187);
+    for (const i of r() < 0.52 ? [4] : [4, 6]) {
+      const anchor = mix(foot[i], top[i], 0.48), size = Math.min(0.066, a * 0.029);
+      const run: V = [c, r() * 0.29, s], twist = (r() - 0.5) * 1.43;
+      const start = along(anchor, run, -a * 0.08);
+      const elbow = along(anchor, run, a * (i === 6 ? 0.18 + r() * 0.23 : 0.33 + 0.42 * r()));
+      const end = along(elbow, [c - s * twist, -0.28 - r(), s + c * twist], a * (0.22 + r() * 0.3));
+      if (!this.inside(start, size) || !this.inside(elbow, size)) continue;
+      const steel = mix(iron, rust, 0.14 + 0.53 * r());
+      this.beam(start, elbow, size, size, steel);
+      if (i === 4 && this.inside(end, size)) this.beam(elbow, end, size, size, steel);
+    }
+  }
+
+  private pile(site: Heap) {
+    const { radius: R, seed, p, yaw } = site, seat = this.bank(site);
+    if (this.lod === 2) return;
+    const r = rng(seed ^ 0x1502);
+    const slab = R > 1 && r() < 0.48
+      ? this.fragment(site, seat, p, R * (0.48 + r() * 0.23), R * (0.27 + 0.18 * r()), R * (0.33 + 0.19 * r()), yaw, seed, 'slab')
+      : undefined;
+    if (!slab) this.fragment(site, seat, p, R * 0.52, R * 0.38, R * 0.42, yaw, seed, 'rock');
+    const scatter = (fine: boolean) => {
+      const random = rng(seed ^ (fine ? 0x29881 : 0x49043));
+      const count = fine ? this.budget.chips : this.budget.rocks;
+      for (let i = 0; i < count; i++) {
+        // Break up the silhouette in clumps. Bigger blocks stop short,
+        // small loose stones roll right down the toe of the bank.
+        const angle = yaw + i * 2.39996 + random() * 0.96;
+        const flake = !fine && (i === 1 || i === 4);
+        const dist = fine ? 0.67 + random() ** 1.34 * 1.28 : (slab ? 0.58 : 0.46) + random() * 0.57;
+        const q = along(p, [Math.cos(angle), 0, Math.sin(angle)], dist * R);
+        const w = R * (fine ? 0.067 + random() * 0.206 : ((flake ? 0.43 : 0.28) + 0.25 * random()) * (1.32 - 0.53 * dist));
+        const d = w * (0.45 + 0.47 * random()), h = w * (0.29 + (flake ? 0.31 : 0.57) * random());
+        const turn = random() * Math.PI * 2, key = Math.floor(random() * 0x100000000);
+        const shape = fine ? (i % 2 ? 'chip' : 'grit') : flake ? 'flake' : 'rock';
+        const reach = w * (flake ? 1.21 : 1.12);
+        if (this.clear(q, reach) && this.fragment(site, seat, q, w, d, h, turn, key, shape)) continue;
+        // A narrow ledge catches fragments on the uphill side. Fit one
+        // smaller piece instead of letting the pile lose a whole layer.
+        const nearer = mix(p, q, 0.7);
+        if (this.clear(nearer, reach * 0.78)) {
+          this.fragment(site, seat, nearer, w * 0.78, d * 0.78, h * 0.78, turn, key, shape);
+        }
       }
-    }
-    const count = fine ? this.budget.chips : this.budget.rocks;
-    for (let n = 0; n < count; n++) {
-      const angle = r() * 2 * Math.PI;
-      const dist = fine ? 0.69 + r() ** 2 * 1.38 : 0.45 + r() * 0.56;
-      const q = along(p, [Math.cos(angle), 0, Math.sin(angle)], dist * R);
-      const w = R * (fine ? 0.06 + r() ** 2 * 0.24 : 0.19 + r() * 0.28);
-      const d = w * (0.46 + r() * 0.51), h = Math.min(fine ? 0.49 : Infinity, w * (0.37 + r() * 0.75));
-      const turn = r() * Math.PI, key = Math.floor(r() * 0x100000000);
-      if (this.clear(q, w * 1.35)) this.chunk(site, q, w, d, h, turn, key, !fine && key % 3 === 0);
-    }
-    if (fine && R > 1.1 && r() < 0.4) {
-      // A snapped girder with a rusted upper flange.
-      const angle = yaw + (r() - 0.5) * 1.25;
-      const run: V = [Math.cos(angle), 0, Math.sin(angle)], side: V = [-run[2], 0, run[0]];
-      const a = along(along(p, run, -R * 0.72), side, -R * 0.52);
-      const b = along(along(p, run, R * 0.45), side, -R * 0.23);
-      a[1] += R * 0.09;
-      b[1] += R * (0.38 + r() * 0.68);
-      if (!this.inside(a, R * 0.08) || !this.inside(b, R * 0.18)) return;
-      this.beam(a, b, R * 0.066, R * 0.16, iron);
-      for (const t of [-1, 1]) this.beam(along(a, up, R * 0.074 * t), along(b, up, R * 0.074 * t), R * 0.16, R * 0.03, t < 0 ? iron : rust);
-    }
+    };
+    scatter(false);
+    return () => {
+      scatter(true);
+      if (slab && R > 1.5 && r() > 0.22) this.reinforcement(slab);
+    };
   }
 
   /** Sink the root into the actual cut face. Check the full swept bar
@@ -290,25 +373,24 @@ export class RuinDebris {
       const start = along(p, side, (i - 0.5) * Math.min(0.39, radius));
       const size = 0.065 + r() * 0.063;
       const root = along(start, n, -0.095);
-      const elbow = along(start, n, bend * (0.38 + r() * 0.39));
-      const end = along(along(elbow, n, bend * 0.33), down, bend * (0.2 + r() * 0.68));
+      const elbow = along(start, n, bend * (0.23 + r() * 0.49));
+      const end = along(along(elbow, n, bend * 0.23), down, bend * (0.28 + r() * 0.6));
       end[0] += (r() - 0.5) * bend * 0.5;
       end[2] += (r() - 0.5) * bend * 0.5;
-      if (![root, elbow, end].every(q => this.inside(q, size))) continue;
+      if (!this.inside(root, size) || !this.inside(elbow, size)) continue;
       const tint = r() < 0.27 ? rust : iron;
       this.beam(root, elbow, size, size, tint);
-      this.beam(elbow, end, size, size, tint);
+      if (i === 0 && this.inside(end, size)) this.beam(elbow, end, size, size, tint);
     }
   }
 
   finish(vertexCount: () => number) {
     this.floors.sort((a, b) => b.area - a.area);
     const sites = this.floors.slice(0, 10).flatMap(f => this.sites(f)).sort((a, b) => b.radius - a.radius).slice(0, this.budget.heaps);
-    for (const site of sites) this.pile(site, false);
+    const loose = sites.map(site => this.pile(site));
     const solid = vertexCount();
     if (this.lod === 0) {
-      for (const { foot, tip, tint } of this.splinters) this.shard(foot, tip, tint);
-      for (const site of sites) this.pile(site, true);
+      for (const scatter of loose) scatter?.();
       const edges = this.breaks.sort((a, b) => b.radius - a.radius);
       for (const edge of edges.slice(0, this.budget.bars)) this.steel(edge);
     }

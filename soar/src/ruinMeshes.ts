@@ -1728,16 +1728,28 @@ function blockGeometry(k: KindSpec, lod: number, debris: boolean) {
     while (colors.length < g.p.length) colors.push(...tint);
   };
   const cutters = cuts.map(c => ({ cut: c, faces: cutterFaces(planesOf(c)) }));
-  // A wash across the existing vertices. The same paint map covers both
-  // the architecture and the rubble, so neither needs an extra draw.
-  const brush = (pts: V3[], n: V3, tint: V3, wash?: (x: number, y: number, z: number) => V3) => {
+  // One merged mesh. Record the painted ranges as they are emitted,
+  // leaving uncut models and the distant LOD with no extra attribute.
+  const marks: { from: number; to: number; amount: number; fade?: number }[] = [];
+  const brush = (pts: V3[], n: V3, tint: V3, wash?: (x: number, y: number, z: number) => V3, amount = -0.55, fade?: number) => {
+    const from = g.p.length / 3;
     g.face(pts, n);
+    if (lod < 2 && amount) {
+      const last = marks[marks.length - 1];
+      if (last?.to === from && last.amount === amount && last.fade === fade) last.to = g.p.length / 3;
+      else marks.push({ from, to: g.p.length / 3, amount, fade });
+    }
+    const horizontal = Math.hypot(n[0], n[2]) || 1;
+    const tile = amount > 0 ? 3.65 : 8.7;
     while (colors.length < g.p.length) {
       const i = colors.length, j = i / 3 * 2;
-      colors.push(...(wash ? wash(g.p[i], g.p[i + 1], g.p[i + 2]) : tint));
-      const u = g.uv[j], v = g.uv[j + 1];
-      g.uv[j] = u * 0.58 - v * 0.34;
-      g.uv[j + 1] = u * 0.65 + v * 1.12;
+      const x = g.p[i], y = g.p[i + 1], z = g.p[i + 2];
+      colors.push(...(wash ? wash(x, y, z) : tint));
+      // Project a single continuous coat over the entire bank of fines.
+      const level = Math.abs(n[1]) > 0.7;
+      const u = level ? x : (x * n[2] - z * n[0]) / horizontal, v = level ? z : y;
+      g.uv[j] = (u - 0.21 * v) / tile;
+      g.uv[j + 1] = (0.21 * u + v) / tile;
     }
   };
   const damage = debris && cuts.length ? new RuinDebris(k, lod, brush,
@@ -1762,7 +1774,10 @@ function blockGeometry(k: KindSpec, lod: number, debris: boolean) {
     const solid = frustumOf(lower, y0, upper, y1);
     for (const { pts, n, broken } of cutPour(solid, active.map(c => c.faces))) {
       if (damage && n[1] > 0.999999) damage.floor(pts);
-      if (broken && damage && damage.fracture(pts, n, fracture, solid)) continue;
+      if (broken && damage) {
+        if (n[1] > 0.999999) { brush(pts, n, fracture, undefined, 0.23); continue; }
+        if (damage.fracture(pts, n, fracture, solid)) continue;
+      }
       g.face(pts, n);
       paint(broken ? fracture : tint);
     }
@@ -1771,6 +1786,16 @@ function blockGeometry(k: KindSpec, lod: number, debris: boolean) {
   const structure = g.p.length / 3;
   const solid = damage?.finish(() => g.p.length / 3);
   const geometry = g.geometry();
+  if (marks.length) {
+    const weights = new Uint8Array(g.p.length / 3 * 2);
+    for (const { from, to, amount, fade } of marks) {
+      for (let i = from; i < to; i++) {
+        const weight = fade !== undefined && g.p[i * 3 + 1] <= fade ? 0.23 : Math.abs(amount);
+        weights[i * 2 + (amount > 0 ? 0 : 1)] = Math.round(weight * 255);
+      }
+    }
+    geometry.setAttribute('rubble', new THREE.BufferAttribute(weights, 2, true));
+  }
   if (damage) {
     geometry.userData.structureVertices = structure;
     geometry.userData.solidVertices = solid;

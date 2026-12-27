@@ -446,6 +446,19 @@ fn reliefOffset(v: Surface, relief: vec2f) -> vec3f {
   let size = sqrt(max(.00000001,max(dot(tangent,tangent),dot(binormal,binormal))));
   return (tangent*relief.x+binormal*relief.y)/size;
 }
+// Procedural walls have no baked facade. Their unused second UV slot
+// carries the weights of gravel and cracked stone in the stipple tile.
+fn rubblePaint(v: Surface, paint: vec3f) -> vec3f {
+  let dx = dpdx(v.uv);
+  let dy = dpdy(v.uv);
+  if draw.uv0.w > 0. || v.uv1.x+v.uv1.y <= 0. { return paint; }
+  let grit = textureSampleGrad(mossDabs,repeatLinear,v.uv,dx,dy).ba;
+  let grain = max(.08,1.+dot(v.uv1,(grit-vec2f(.43,.52))*vec2f(2.45,2.05)));
+  // The painted wall wash flattens albedo. Keep the contact shade and
+  // the colours of newly broken edges on top of it.
+  let tint = v.colour.rgb/max(draw.base.rgb,vec3f(.001));
+  return grain*paint*select(vec3f(1),tint,f.material.y>0. && draw.features.w>0.);
+}
 fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
   let kind = i32(draw.flags.x);
   var base = v.colour;
@@ -489,6 +502,7 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
       paint = mix(paint,mossGreen(roof.r-.67),cover);
       keep = mix(keep,keepHueMoss,cover);
     }
+    paint = rubblePaint(v,paint);
     paint = max(vec3f(0),mix(vec3f(dot(paint,luma)),paint,f.wall.y));
     let visibility = paintedCast(v.p,n,false,footprint);
     var sun = visibility;
@@ -525,6 +539,7 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
       surfaceNormal = mix(surfaceNormal,v.normal,moss.a);
       bare = 1.-smoothstep(0.,.18,moss.a);
     }
+    paint = rubblePaint(v,paint);
     base = vec4f(max(vec3f(0),mix(vec3f(dot(paint,luma)),paint,f.wall.y)),base.a);
   }
   if figureDraw() && draw.charcoal.w==3. && draw.params.w>0. {

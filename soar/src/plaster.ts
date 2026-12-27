@@ -3,6 +3,7 @@ import { MOSS_PALETTE, MOSS_DABS, GARDEN_FROM, MOSS_COORDS, MOSS_WASH, MOSS_COLO
 import { CLEAR } from './looks';
 import { random } from './world';
 import { WallAO, WALL_AO_GLSL } from './wallAO';
+import { rubblePaint } from './rubblePaint';
 
 /** One set of uniforms per city, shared by the walls and their pencil lines. */
 export class BuildingPaint {
@@ -164,7 +165,7 @@ export const washField = new THREE.Uniform(washTexture());
 export function stippleTexture() {
   if (!stipple) {
     const { data, size } = mossDabs();
-    stipple = paintTexture(data, size, THREE.RGFormat);
+    stipple = paintTexture(rubblePaint(size, data), size, THREE.RGBAFormat);
   }
   return stipple;
 }
@@ -246,6 +247,28 @@ export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, p
         }
       #endif`);
   bindPlaster(shader);
+  bindRubble(shader);
+}
+
+/** The preview and game share the dry aggregate and split concrete.
+ * Missing rubble weights on intact meshes default to zero in WebGL. */
+export function bindRubble(shader: THREE.WebGLProgramParametersWithUniforms) {
+  const preview = !shader.uniforms.mossDabs;
+  if (preview) shader.uniforms.mossDabs = { value: stippleTexture() };
+  const vary = 'varying vec2 vRubble;\n';
+  shader.vertexShader = 'attribute vec2 rubble;\n' + vary + shader.vertexShader.replace('#include <begin_vertex>', `
+    #include <begin_vertex>
+    vRubble = rubble;`);
+  shader.fragmentShader = vary + (preview ? 'uniform sampler2D mossDabs;\n' : '') +
+    shader.fragmentShader.replace('#include <color_fragment>', `
+      #if defined(USE_MAP) && !defined(CITY_EDGE)
+        vec2 dxR = dFdx(vMapUv), dyR = dFdy(vMapUv);
+        if (vRubble.x + vRubble.y > 0.0) {
+          vec2 grit = textureGrad(mossDabs, vMapUv, dxR, dyR).ba;
+          diffuseColor.rgb *= max(0.08, 1.0 + dot(vRubble, (grit - vec2(0.43, 0.52)) * vec2(2.45, 2.05)));
+        }
+      #endif
+      #include <color_fragment>`);
 }
 
 const CONCRETE_PAINT = /* glsl */ `

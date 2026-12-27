@@ -7,7 +7,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { kindGeometry } from '../src/ruinMeshes';
-import { plasterTexture } from '../src/plaster';
+import { bindRubble, plasterTexture } from '../src/plaster';
 import { OUTPOST_MODELS, outpostMesh } from '../src/outpostMesh';
 import type { PropKind } from '../src/outpost';
 import { buildMap, districtMap, parseMap, sampleMap, type RuinMap } from '../src/ruinMap';
@@ -538,7 +538,7 @@ renderer.setAnimationLoop(() => {
 
 async function start() {
   // The game's tiled plaster holds value, warmth, wear and bristle
-  // marks together. One filtered sample covers the whole preview.
+  // marks together. Damaged faces also use the game's aggregate tile.
   const plaster = plasterTexture();
   const grey = new THREE.MeshStandardMaterial({ vertexColors: true, map: plaster, color: new THREE.Color(0xd9d3cc), roughness: 0.95, metalness: 0 });
   grey.onBeforeCompile = (shader) => {
@@ -547,6 +547,7 @@ async function start() {
       float dry = smoothstep(0.16, 0.33, coat.b + 0.32 * coat.a);
       diffuseColor.rgb *= 0.85 + 0.19 * coat.r + 0.16 * coat.a + 0.055 * dry
         + vec3(0.115, -0.025, -0.14) * coat.g;`);
+    bindRubble(shader);
   };
   concrete = grey;
   showOptions();

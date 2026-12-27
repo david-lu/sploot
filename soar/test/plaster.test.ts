@@ -1,5 +1,23 @@
 import { expect, it } from 'vitest';
-import { plasterTexture } from '../src/plaster';
+import { plasterTexture, stippleTexture } from '../src/plaster';
+import { mossDabs } from '../src/moss';
+
+it('packs gravel and concrete cracks into the shared brush tile without changing moss', () => {
+  const { data: moss, size } = mossDabs();
+  const texture = stippleTexture(), { data, width, height } = texture.image;
+  expect(stippleTexture()).toBe(texture);
+  expect(texture.generateMipmaps).toBe(true);
+  expect([width, height, data!.length]).toEqual([size, size, 4 * size * size]);
+  expect(moss.every((v, i) => v === data![4 * (i >> 1) + (i % 2)])).toBe(true);
+  let grit = 0, cracks = 0;
+  for (let i = 0; i < data!.length; i += 4) {
+    if (data![i + 2] < 64) grit++;
+    if (data![i + 3] < 64) cracks++;
+  }
+  expect(grit).toBeGreaterThan(size * size * 0.1);
+  expect(cracks).toBeGreaterThan(size * size * 0.005);
+  expect(cracks).toBeLessThan(size * size * 0.1);
+});
 
 it('paints long upright marks in the building reflection mask without shifting the average gloss', () => {
   const { data, width, height } = plasterTexture().image;
