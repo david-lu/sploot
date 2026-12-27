@@ -36,6 +36,8 @@ struct Ball { centre: vec4f, radii: vec4f, form: vec4f, extent: vec4f }
   }
 }`;
 
+type PuffPass = 'cloudColour' | 'fadeDepth' | 'fadeColour';
+
 interface Lod {
   vertices: GPUBuffer[];
   indices: GPUBuffer;
@@ -54,8 +56,10 @@ export class Clouds {
   private readonly textures: Textures;
   private readonly contents: GPUBindGroupLayout;
   /** By fast lighting, then by whether the puff noise comes from its slots: each built when first drawn. */
-  private readonly cloud: GPURenderPipeline[][] = [[], []];
-  private readonly cloudPipeline: (fastLighting: number, noiseCache: number) => GPURenderPipelineDescriptor;
+  private readonly pipelines: Record<PuffPass, GPURenderPipeline[][]> = {
+    cloudColour: [[], []], fadeDepth: [[], []], fadeColour: [[], []],
+  };
+  private readonly cloudPipeline: (entry: PuffPass, fastLighting: number, noiseCache: number) => GPURenderPipeline;
   private readonly noise: GPUBuffer;
   private readonly tiles: GPUBuffer;
   private readonly tileCount: GPUBuffer;
@@ -159,7 +163,7 @@ export class Clouds {
       { format: 'rgba16float' },
       { format: 'rgba16float' },
       { format: 'rgba8unorm' },
-      // Near-layer depth, then each puff's rim point (rimPoint in cloud.wgsl).
+      // Each puff's rim point, then near-layer depth and coverage.
       { format: 'rgba16float' },
     ];
     const depthStencil: GPUDepthStencilState = {
@@ -167,8 +171,17 @@ export class Clouds {
       depthCompare: 'greater-equal',
       depthWriteEnabled: true,
     };
-    this.cloudPipeline = (fastLighting, noiseCache) => ({
-        label: 'Cloud banks',
+    const over: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' };
+    // Lay one continuous sample over the resolved bank. The mark buffer's
+    // last channel stores drag, which only comes from the bank behind.
+    const fadeTargets = targets.map(({ format }, i) => ({
+      format, blend: { color: over, alpha: i === 2 ? { ...over, srcFactor: 'zero' as const } : over },
+    }));
+    const stencil: GPUStencilFaceState = { compare: 'equal', passOp: 'increment-clamp' };
+    this.cloudPipeline = (entry, fastLighting, noiseCache) => {
+      const bank = entry === 'cloudColour', select = entry === 'fadeDepth';
+      return device.createRenderPipeline({
+        label: entry,
         layout,
         vertex: {
           module,
@@ -184,11 +197,21 @@ export class Clouds {
             { arrayStride: 4, stepMode: 'instance', attributes: [{ shaderLocation: 6, format: 'float32', offset: 0 }] },
           ],
         },
-        fragment: { module, entryPoint: 'cloudColour', constants: { fastLighting }, targets },
+        fragment: {
+          module, entryPoint: entry, constants: select ? {} : { fastLighting },
+          targets: bank ? targets : select ? targets.map(({ format }) => ({ format, writeMask: 0 })) : fadeTargets,
+        },
         primitive: { cullMode: 'back' },
-        multisample: { count: 4, alphaToCoverageEnabled: true },
-        depthStencil,
+        multisample: bank ? { count: 4, alphaToCoverageEnabled: true } : undefined,
+        depthStencil: bank ? depthStencil : {
+          format: 'depth24plus-stencil8',
+          depthCompare: select ? 'greater' : 'greater-equal',
+          depthWriteEnabled: select,
+          // Equal opacity on two lobes still contributes only once.
+          stencilFront: select ? undefined : stencil,
+        },
       });
+    };
     const noise = clouds.noise;
     this.noise = buffer(device, 'Puff noise slots', NOISE_WIDTH * noise.height * 8, GPUBufferUsage.STORAGE);
     this.tiles = buffer(device, 'Puff noise to fill', noise.tiles.byteLength, GPUBufferUsage.STORAGE);
@@ -284,6 +307,9 @@ export class Clouds {
       loadOp: 'clear',
       storeOp: 'store',
     }));
+    const fade: GPURenderPassColorAttachment[] = [pigment, dist, drag, close].map((view) => ({
+      view, loadOp: 'load', storeOp: 'store',
+    }));
     const group = bind(
       this.device,
       this.layers,
@@ -308,6 +334,8 @@ export class Clouds {
       pigment,
       source,
       resolved,
+      fade,
+      fadeDepth: textures.take(this.device, width, height, 'depth24plus-stencil8', GPUTextureUsage.RENDER_ATTACHMENT).createView(),
       group,
       attachments,
       depth: make('depth32float', 4),
@@ -373,17 +401,6 @@ export class Clouds {
     const visible = this.clouds.visiblePuffs(focal, detailScale);
     const cached = optimized('cloudNoiseCache');
     if (cached) this.fillSlots(encoder);
-    const pass = encoder.beginRenderPass({
-      label: 'Cloud pigment and coverage',
-      colorAttachments: target.attachments,
-      depthStencilAttachment: { view: target.depth, depthLoadOp: 'clear', depthClearValue: 0, depthStoreOp: 'discard' },
-    });
-    pass.setBindGroup(0, frame);
-    pass.setBindGroup(2, lighting);
-    pass.setPipeline((this.cloud[+target.fast][+cached] ??=
-      this.device.createRenderPipeline(this.cloudPipeline(+target.fast, +cached))));
-    pass.setBindGroup(1, this.field!.balls);
-    const ordered = optimized('cloudIndexOrder');
     for (let i = visible.length - 1; i >= 0; i--) {
       const { geo, ids } = visible[i];
       if (!geo.instanceCount) continue;
@@ -415,17 +432,37 @@ export class Clouds {
         );
         lod.version = ids.version;
       }
-      lod.vertices.forEach((v, j) => pass.setVertexBuffer(j, v));
-      // Ordinary puffs ignore the curve inputs but the pipeline still needs valid bindings.
-      if (lod.vertices.length === 3) {
-        pass.setVertexBuffer(3, lod.vertices[1]);
-        pass.setVertexBuffer(4, lod.vertices[2]);
-      }
-      pass.setVertexBuffer(5, lod.ids);
-      pass.setVertexBuffer(6, lod.slots);
-      pass.setIndexBuffer(ordered ? lod.ordered : lod.indices, index.array instanceof Uint32Array ? 'uint32' : 'uint16');
-      pass.drawIndexed(index.count, geo.instanceCount);
     }
+    const ordered = optimized('cloudIndexOrder');
+    const draw = (pass: GPURenderPassEncoder, entry: PuffPass) => {
+      pass.setPipeline((this.pipelines[entry][+target.fast][+cached] ??=
+        this.cloudPipeline(entry, +target.fast, +cached)));
+      pass.setBindGroup(0, frame);
+      pass.setBindGroup(1, this.field!.balls);
+      pass.setBindGroup(2, lighting);
+      for (let i = visible.length - 1; i >= 0; i--) {
+        const { geo } = visible[i];
+        const count = entry === 'cloudColour' ? geo.instanceCount : this.clouds.fadeCounts[i];
+        if (!count) continue;
+        const lod = this.lods[i];
+        lod.vertices.forEach((v, j) => pass.setVertexBuffer(j, v));
+        // Ordinary puffs ignore the curve inputs but the pipeline still needs valid bindings.
+        if (lod.vertices.length === 3) {
+          pass.setVertexBuffer(3, lod.vertices[1]);
+          pass.setVertexBuffer(4, lod.vertices[2]);
+        }
+        pass.setVertexBuffer(5, lod.ids);
+        pass.setVertexBuffer(6, lod.slots);
+        pass.setIndexBuffer(ordered ? lod.ordered : lod.indices, geo.index!.array instanceof Uint32Array ? 'uint32' : 'uint16');
+        pass.drawIndexed(geo.index!.count, count);
+      }
+    };
+    const pass = encoder.beginRenderPass({
+      label: 'Cloud pigment and coverage',
+      colorAttachments: target.attachments,
+      depthStencilAttachment: { view: target.depth, depthLoadOp: 'clear', depthClearValue: 0, depthStoreOp: 'discard' },
+    });
+    draw(pass, 'cloudColour');
     pass.end();
     if (!target.fast) {
       const resolve = encoder.beginRenderPass({ label: 'Cloud boundary paint', colorAttachments: target.resolved });
@@ -435,6 +472,20 @@ export class Clouds {
       resolve.setBindGroup(2, lighting);
       resolve.draw(3);
       resolve.end();
+    }
+    if (this.clouds.fadeCounts.some(Boolean)) {
+      const fade = encoder.beginRenderPass({
+        label: 'Fly-through opacity and paint',
+        colorAttachments: target.fade,
+        depthStencilAttachment: {
+          view: target.fadeDepth,
+          depthLoadOp: 'clear', depthClearValue: 0, depthStoreOp: 'discard',
+          stencilLoadOp: 'clear', stencilClearValue: 0, stencilStoreOp: 'discard',
+        },
+      });
+      draw(fade, 'fadeDepth');
+      draw(fade, 'fadeColour');
+      fade.end();
     }
     // Find the near banks' edges in the depths compose reads.
     this.nearField.run(encoder);

@@ -564,19 +564,24 @@ const PUFF_FADE_START = 22.;
 // share of its longest. A firm puff turns opaque a short way in from its
 // rim. A soft one is thin, so it stays translucent much farther in. Dither
 // its few coverage levels and let the composite blur them.
-fn puffCoverage(rim: f32, metres: f32, pixel: vec2f, soft: f32) -> f32 {
+fn puffOpacity(rim: f32, soft: f32) -> f32 {
   let firm = smoothstep(.02,.30+.45*f.atmosphere.w,rim);
   let thin = (1.-exp(-2.2*max(rim-.02,0.)))/.889;
-  let a = mix(firm,min(firm,thin),soft);
-  let fade = smoothstep(PUFF_FADE_START,CLOUD_FADE_END,metres);
+  return mix(firm,min(firm,thin),soft);
+}
+// Leave a short overlap for the bank's edge filter to fill in behind the fade.
+const HANDOFF_END = CLOUD_FADE_END+3.;
+fn puffCoverage(rim: f32, metres: f32, pixel: vec2f, soft: f32) -> f32 {
+  if metres<CLOUD_FADE_END { return 0.; }
+  let a = puffOpacity(rim,soft);
   var threshold = .5;
-  let dither = max(soft,1.-smoothstep(CLOUD_FADE_END,NEAR_LAYER_END,metres));
+  let dither = max(soft,1.-smoothstep(CLOUD_FADE_END,DITHER_END,metres));
   if dither>0. {
     let order = array<f32,9>(0,7,3,6,5,2,4,1,8);
     let px = vec2u(vec2f(pixel.x,f.screen.y-pixel.y))%3u;
     threshold = mix(.5,(order[px.x*3u+px.y]+.5)/9.,dither);
   }
-  return floor(a*fade*4.+threshold)*.25;
+  return floor(a*4.+threshold)*.25;
 }
 
 struct CloudPigment { paint: vec4f, marks: vec4f }
@@ -1080,19 +1085,55 @@ struct CloudOutput {
   @location(2) marks: vec4f,
   @location(3) near: vec4f,
 }
-@fragment fn cloudColour(v: PuffVertex) -> CloudOutput {
+fn shadePuff(v: PuffVertex, dist: f32, foot: f32) -> CloudPigment {
   let ray = normalize(v.p-f.eye.xyz);
-  let dist = distance(f.eye.xyz,v.p);
-  let foot = max(.001,max(length(dpdx(v.p)),length(dpdy(v.p))));
-  let alpha = puffCoverage(v.facing,dist,v.clip.xy,v.centre.w);
-  if !fastLighting && alpha==0. { discard; }
   var colour = CloudPigment(v.lighting,v.pressure);
   if fastLighting {
     colour.paint = vec4f(v.lighting.rgb*v.lighting.rgb,v.lighting.a);
     colour.marks = cachedMarks(v.p,dist,v.pressure,v.centre.w,v.ball,v.facing);
   } else { colour = cloudPaint(v,ray,dist,foot); }
   colour.paint = vec4f(blendedPaint(colour.paint.rgb,v.p,foot,dist),colour.paint.a);
+  return colour;
+}
+fn puffData(v: PuffVertex, dist: f32, shade: f32) -> vec4f {
   let span = max(clamp(v.bank.z*.3,8.,60.),dist*.035);
-  return CloudOutput(vec4f(colour.paint.rgb,alpha),vec4f(dist,span,colour.paint.a,1),colour.marks,
-                     vec4f(vec2f(dist,1)*(1.-smoothstep(CLOUD_FADE_END,NEAR_LAYER_END,dist)),rimOutput(v.p,v.ball)));
+  return vec4f(dist,span,shade,1);
+}
+@fragment fn cloudColour(v: PuffVertex) -> CloudOutput {
+  let dist = distance(f.eye.xyz,v.p);
+  let foot = max(.001,max(length(dpdx(v.p)),length(dpdy(v.p))));
+  let alpha = puffCoverage(v.facing,dist,v.clip.xy,v.centre.w);
+  if !fastLighting && alpha==0. { discard; }
+  let colour = shadePuff(v,dist,foot);
+  // Keep the last channel free for the fly-through blend in every target.
+  return CloudOutput(vec4f(colour.paint.rgb,alpha),puffData(v,dist,colour.paint.a),
+                     colour.marks.gbar,vec4f(rimOutput(v.p,v.ball),0,0));
+}
+
+// Select one lobe per sightline by opacity. Overlapping lobes must not
+// accumulate into an opaque wall as the camera enters a bank.
+fn fadeOpacity(v: PuffVertex, dist: f32) -> f32 {
+  let fade = smoothstep(PUFF_FADE_START,CLOUD_FADE_END,dist)*(1.-smoothstep(CLOUD_FADE_END,HANDOFF_END,dist));
+  return puffOpacity(v.facing,v.centre.w)*fade;
+}
+@fragment fn fadeDepth(v: PuffVertex) -> @builtin(frag_depth) f32 {
+  // Interpolation can round differently between the two pipelines. Leave
+  // a small margin for the winning lobe and let stencil break close ties.
+  return max(0.,fadeOpacity(v,distance(f.eye.xyz,v.p))-1./4096.);
+}
+struct FadeOutput {
+  @location(0) colour: vec4f,
+  @location(1) data: vec4f,
+  @location(2) marks: vec4f,
+  @location(3) near: vec4f,
+  @builtin(frag_depth) opacity: f32,
+}
+@fragment fn fadeColour(v: PuffVertex) -> FadeOutput {
+  let dist = distance(f.eye.xyz,v.p);
+  let foot = max(.001,max(length(dpdx(v.p)),length(dpdy(v.p))));
+  let a = fadeOpacity(v,dist);
+  if a<=0. { discard; }
+  let colour = shadePuff(v,dist,foot);
+  return FadeOutput(vec4f(colour.paint.rgb,1)*a,puffData(v,dist,colour.paint.a)*a,
+                    vec4f(colour.marks.gba,1)*a,vec4f(0,0,dist,1)*a,a);
 }

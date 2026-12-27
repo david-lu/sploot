@@ -363,10 +363,10 @@ fn bankHeight(p: vec3f, dist: f32, layer: vec4f) -> f32 {
 }
 // Puffs stay solid down to CLOUD_FADE_END and dissolve into the field's fog
 // closer than that, so the camera can fly through them. Keep the range short:
-// inside it the smooth field replaces every lobe and billow. NEAR_LAYER_END
-// bounds the dithered foreground layer. Match cloudHaze.ts and cloudvol.ts.
+// inside it the smooth field replaces every lobe and billow. DITHER_END
+// ends the extra dither on firm rims. Match cloudHaze.ts and cloudvol.ts.
 const CLOUD_FADE_END = 56.;
-const NEAR_LAYER_END = 80.;
+const DITHER_END = 80.;
 // The painted puffs supply the distant silhouette. Integrate the density
 // between the camera and the first surface as the player crosses that shell.
 // Use the optical centre for the light query and leave the fold paint alone.

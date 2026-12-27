@@ -129,7 +129,7 @@ fn seen(v: Pencil, d: f32) -> f32 {
   let uv = v.clip.xy/f.screen.xy;
   let data = depthAt(uv);
   if data.a==0. { return visible; }
-  let near = textureSampleLevel(effectNear,clampLinear,uv,0).rg;
+  let near = textureSampleLevel(effectNear,clampLinear,uv,0).ba;
   let pair = splitLayers(near,data);
   let inside = (d-pair.xy)*data.a;
   let covered = smoothstep(vec2f(0),vec2f(max(data.y,.001)),inside);

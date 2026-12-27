@@ -62,15 +62,16 @@ export const SCENE_DEPTH_GLSL = /* glsl */ `
 export const CLOUD_LAYERS_GLSL = /* glsl */ `
   uniform highp sampler2D tCloudNear;
   // Distances in xy, shares of the covered samples in zw.
-  vec4 cloudLayers(vec2 uv, vec4 cloud) {
-    vec2 close = textureLod(tCloudNear, uv, 0.0).rg;
+  vec4 splitCloud(vec4 cloud, vec2 close) {
     float other = cloud.a - close.y;
     float mean = cloud.x / max(cloud.a, 0.001);
-    // One surface in the handoff band contributes to both sums. Avoid
-    // lighting it twice for sub-metre differences from half-float rounding.
+    // Ignore sub-metre differences from half-float rounding.
     if (min(close.y, other) < 0.001 || abs(close.x - mean * close.y) < 0.25 * cloud.a)
       return vec4(mean, mean, 0.0, 1.0);
     return vec4(close.x / close.y, (cloud.x - close.x) / other, close.y / cloud.a, other / cloud.a);
+  }
+  vec4 cloudLayers(vec2 uv, vec4 cloud) {
+    return splitCloud(cloud, textureLod(tCloudNear, uv, 0.0).rg);
   }
   float layerContact(vec4 layers, float here, float span) {
     return dot(layers.zw, clamp((here - layers.xy) / span, 0.0, 1.0));

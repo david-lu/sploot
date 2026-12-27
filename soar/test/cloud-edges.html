@@ -747,6 +747,39 @@
       }
       const smooth = largest < 15 && high - low > 25 && gl.getError() === gl.NO_ERROR;
       output.textContent += `overlapping clouds with ${mode}  ${smooth ? 'PASS' : 'FAIL'}  largest step ${largest}, red ${low}–${high}\n`;
+      if (mode === 'haze') {
+        // Aim through the dissolving puff at the top of the distant one.
+        // The red haze stops behind the foreground, making any pixels that
+        // jump between the two depths stand out along the rim against sky.
+        const towardRim = new THREE.Vector3(0, 900, 0).sub(puff).normalize();
+        picture.setQuality(QUALITY_PRESETS.Medium, NEAR_CLOUD_DEFAULTS.Medium);
+        picture.setPaint(0, 45);
+        picture.clouds.setWatercolour(CLEAR.cloudEdgeWash, CLEAR.cloudBleed, CLEAR.cloudFoldWash);
+        let last = new Uint8Array(56 * 82 * 4), rim = new Uint8Array(last.length);
+        const mask = new Uint16Array(25 * 4);
+        let peak = 0, opacityStep = 0, previousAlpha, layered = false;
+        // Cross the handoff from opaque to fading, then the last faint
+        // part of the fade. Compare successive frames within each run.
+        for (const start of [168, 140]) for (let i = 0; i <= 160; i++) {
+          camera.position.copy(puff).addScaledVector(towardRim, -start + i * 0.1);
+          camera.lookAt(puff);
+          picture.render(i ? 1 / 60 : 0.2);
+          gl.readPixels(width / 2 - 28, 18, 56, 82, gl.RGBA, gl.UNSIGNED_BYTE, rim);
+          if (i) for (let j = 0; j < rim.length; j++) peak = Math.max(peak, Math.abs(rim[j] - last[j]));
+          // Just outside the rim we see the faint layer alone. At the
+          // centre the rear bank fills all the remaining samples.
+          renderer.readRenderTargetPixels(picture.clouds.out, width / 2 - 24, 60, 25, 1, mask, undefined, 1);
+          const alpha = THREE.DataUtils.fromHalfFloat(mask[3]);
+          if (alpha > 0.02 && alpha < 0.15 && THREE.DataUtils.fromHalfFloat(mask.at(-1)) > 0.99) layered = true;
+          if (i) opacityStep = Math.max(opacityStep, Math.abs(alpha - previousAlpha));
+          previousAlpha = alpha;
+          [rim, last] = [last, rim];
+        }
+        const stable = layered && peak < 20 && opacityStep < 0.01 && gl.getError() === gl.NO_ERROR;
+        output.textContent += `fading cloud over a sky silhouette  ${stable ? 'PASS' : 'FAIL'}  largest steps in colour ${peak}, opacity ${opacityStep.toFixed(3)}\n`;
+        picture.clouds.setWatercolour(0, 0, 0);
+        picture.setPaint(2.5, 45);
+      }
     }
     wall.visible = false;
     picture.setHazeProfile(null);

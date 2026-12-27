@@ -645,7 +645,7 @@ fn sceneDepth(xy: vec2f) -> f32 {
 fn throughCloud(uv: vec2f, d: f32, softness: f32) -> f32 {
   let cloud = depthAt(uv);
   if cloud.a<=.01 { return 1.; }
-  let layers = splitLayers(textureSampleLevel(effectNear,clampLinear,uv,0).rg,cloud);
+  let layers = splitLayers(textureSampleLevel(effectNear,clampLinear,uv,0).ba,cloud);
   let covered = smoothstep(vec2f(-softness),vec2f(softness),d-layers.xy);
   return 1.-cloud.a*dot(layers.zw,covered);
 }

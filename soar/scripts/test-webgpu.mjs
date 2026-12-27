@@ -111,6 +111,80 @@ async function checkTransport(page) {
   assert.ok(result.updates && result.triangles && result.instances && result.finite && result.lit, JSON.stringify(result));
 }
 
+// Fly through the same puff and distant bank as cloud-edges.html. Read the
+// actual resolved depths so fog and paint cannot hide a missing sample.
+async function checkCloudFade(page) {
+  const results = await page.evaluate(async () => {
+    const { bakeClouds } = await import('/src/cloudBake.ts');
+    const { renderer, picture, camera } = soar;
+    const { device } = renderer;
+    const sample = bakeClouds([
+      { min: [-550, -150, -180], max: [550, 950, 180], shape: 'ball' },
+      { min: [3100, 1100, -600], max: [3900, 1610, 400], shape: 'heap' },
+      { min: [2320, -100, -40], max: [2520, 100, 40], shape: 'ball' },
+    ]);
+    sample.sea = picture.clouds.field.sea?.image.data ?? null;
+    picture.clouds.replaceClouds(sample);
+    const puff = camera.position.clone().set(2420, 0, 0);
+    const direction = puff.clone().set(0, 400, 0).sub(puff).normalize();
+    const pipeline = device.createComputePipeline({
+      layout: 'auto',
+      compute: { entryPoint: 'probe', module: device.createShaderModule({ code: `
+        @group(0) @binding(0) var front: texture_2d<f32>;
+        @group(0) @binding(1) var total: texture_2d<f32>;
+        @group(0) @binding(2) var<storage,read_write> pixel: vec4f;
+        @compute @workgroup_size(1) fn probe() {
+          let p = vec2i(textureDimensions(total)/2u);
+          pixel = vec4f(textureLoad(front,p,0).ba,textureLoad(total,p,0).ra);
+        }` }) },
+    });
+    const pixel = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+    const results = [];
+    for (const quality of ['Medium', 'Ultra']) {
+      select('Quality preset', quality);
+      advance(1);
+      renderer.setDrawingBufferSize(384, 224, 1);
+      const frames = 100;
+      const read = device.createBuffer({ size: frames * 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+      let group;
+      for (let i = 0; i < frames; i++) {
+        camera.position.copy(puff).addScaledVector(direction, -151 + 0.3 * i);
+        camera.lookAt(puff);
+        camera.updateMatrixWorld();
+        picture.render(1 / 60);
+        const { close, dist } = picture.sized.cloud;
+        group ??= device.createBindGroup({
+          layout: pipeline.getBindGroupLayout(0),
+          entries: [{ binding: 0, resource: close }, { binding: 1, resource: dist }, { binding: 2, resource: { buffer: pixel } }],
+        });
+        const encoder = device.createCommandEncoder();
+        const pass = encoder.beginComputePass();
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, group);
+        pass.dispatchWorkgroups(1);
+        pass.end();
+        encoder.copyBufferToBuffer(pixel, 0, read, i * 16, 16);
+        device.queue.submit([encoder.finish()]);
+        if (i % 10 === 9) await drain();
+      }
+      await read.mapAsync(GPUMapMode.READ);
+      const data = new Float32Array(read.getMappedRange());
+      let jump = 0, mixed = 0, coverage = 1;
+      for (let i = 0; i < data.length; i += 4) {
+        const a = data[i + 1], back = data[i + 3] - a;
+        if (i) jump = Math.max(jump, Math.abs(a - data[i - 3]));
+        if (a > 0.01 && a < 0.15 && data[i + 2] - data[i] > 1500 * back) mixed++;
+        coverage = Math.min(coverage, data[i + 3]);
+      }
+      results.push({ quality, mixed, jump, coverage });
+      read.destroy();
+    }
+    pixel.destroy();
+    return results;
+  });
+  for (const r of results) assert.ok(r.mixed > 0 && r.jump < 0.02 && r.coverage > 0.98, JSON.stringify(r));
+}
+
 async function checkRecovery(page, ready) {
   // Trigger an actual browser validation error after startup. Recover once
   // without making the original link permanently opt out of WebGPU.
@@ -510,6 +584,8 @@ async function city(query, expected, hideGPU = false) {
     assert.ok(await page.evaluate(() => soar.picture.clouds.ballCounts.some((n) => n > 0)));
     assert.equal(await page.evaluate(() => soar.renderer.domElement.dataset.renderer), 'webgpu');
 
+    // This replaces the cloud field, so do it just before reloading.
+    await checkCloudFade(page);
     const ready = () => page.waitForFunction(() => window.tick && window.soar && !document.querySelector('#loading'));
     // An old Medium save upgrades once. The same combination chosen by
     // the player after migration must survive both recovery and reload.

@@ -81,7 +81,7 @@ Crossing the distance in flight reuses the same buffers and shaders.
 - The shawl uses every other row and column of the surface. Its cloth
   simulation, guides and the points used to keep hair clear stay the same.
 - With **Nearby clouds** set to **0 m**, the cloud pass omits the unused pigment buffer and its multisample
-  resolve. Both contact depths and the colour buffer retain four samples.
+  resolve. The bank keeps four samples per pixel. A close puff uses continuous opacity.
 - Automatic building transitions use 35% of the preset distances. Pencil lines
   use 25% of the selected reach. Only nearby storeys draw exposed rebar.
   Wall paint uses 2× anisotropic filtering and skips the relief map.
@@ -410,6 +410,15 @@ well as triangle counts before replacing the game asset.
    floating-point colour target. A detail level can reuse its GPU buffers
    while the same puffs remain visible in the same order.
 
+   Resolve the bank before adding puffs that fade between 22 and 56 m.
+   Keep the strongest opacity along each ray so overlapping lobes dissolve
+   as one surface. From 56 to 59 m the close layer gives way to the bank
+   as its edge filter fills in. WebGL stores the close layer separately.
+   WebGPU selects it with depth and stencil and blends into the resolved
+   targets. Carry both coverage-weighted depths through the same filters
+   as the colour. Anchor the brush to the bank beneath a faint puff so a
+   changing mean depth cannot move the marks across the sky.
+
    At the silhouette, ease displaced vertices back toward the puff's
    projected ellipse. Reduce fine noise more than the broad rolls and
    leave the facing surface at full relief. The wash picks up pigment
@@ -427,8 +436,8 @@ well as triangle counts before replacing the game asset.
    age, and each puff has its own offset. The low deck stays firm. The
    facing term of a puff is the length of the sightline through it, so a
    soft puff takes its coverage from that thickness and stays translucent
-   far in from its rim. Dither its few coverage levels at every distance
-   and let the composite blur them. Softness also widens the wash at the
+   far in from its rim. Dither the bank's few coverage levels and let
+   the composite blur them. Softness also widens the wash at the
    puff's rim and lets its dabs run together at a distance. A firm puff
    keeps a narrow rim and more of the shape of its dabs. Sunlight crosses
    a thin puff, so the light wraps past the terminator of a soft puff by
