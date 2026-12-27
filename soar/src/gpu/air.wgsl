@@ -347,16 +347,22 @@ fn bankSegment(h: vec2f, d: vec2f, times: vec2f, layer: vec4f, limits: vec2f) ->
 fn bankHeight(p: vec3f, dist: f32, layer: vec4f) -> f32 {
   return (p.y-seaTop(p.xz,min(5.5,log2(2.+dist*.012))))/max(1.,layer.z);
 }
+// Puffs stay solid down to CLOUD_FADE_END and dissolve into the field's fog
+// closer than that, so the camera can fly through them. Keep the range short:
+// inside it the smooth field replaces every lobe and billow. NEAR_LAYER_END
+// bounds the dithered foreground layer. Match cloudHaze.ts and cloudvol.ts.
+const CLOUD_FADE_END = 56.;
+const NEAR_LAYER_END = 80.;
 // The painted puffs supply the distant silhouette. Integrate the density
 // between the camera and the first surface as the player crosses that shell.
 // Use the optical centre for the light query and leave the fold paint alone.
 fn nearBank(ray: vec3f, metres: f32, tint: vec3f) -> Air {
   var path = Air(vec3f(0),1.);
   if f.fog.y>0. {
-    let stride = min(metres,112.)/7.;
+    let stride = min(metres,CLOUD_FADE_END)/7.;
     for (var i=0;i<7;i++) {
       let t = (f32(i)+.5)*stride;
-      let rho = smoothstep(.30,.70,puff(f.eye.xyz+ray*t))*(1.-smoothstep(67.2,112.,t));
+      let rho = smoothstep(.30,.70,puff(f.eye.xyz+ray*t))*(1.-smoothstep(.6*CLOUD_FADE_END,CLOUD_FADE_END,t));
       path = integrateAir(path,vec3f(t),rho*stride*.07*f.air.z);
     }
   }

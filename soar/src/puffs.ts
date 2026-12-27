@@ -17,18 +17,23 @@ export interface PuffMeta { cloud: number[]; form: number[] }
  * and an off-centre crown. Smaller folds grow out of those volumes.
  * All three scales share one lighting form and feed the same shadow field.
  */
-export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], meta?: PuffMeta): Puff[] {
+export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], meta?: PuffMeta, billows = false): Puff[] {
   const out: Puff[] = [];
+  const starts: number[] = [];
   const rolls = random(seed), turns = random(seed + 1);
   // Give the small curls their own stream so changing their number doesn't
   // change the larger rolls or the shapes of subsequent banks.
   const curls = random(seed + 2);
+  // How the folds bunch around each parent (folds).
+  const bunches = random(seed + 5);
   for (const [ci, b] of clouds.entries()) {
+    starts.push(out.length);
     // Authored skies keep the original streams. A generated bank can also
     // be grown in isolation to check how far its outer folds reach.
     const rnd = b.seed === undefined ? rolls : random(seed + b.seed);
     const drift = b.seed === undefined ? turns : random(seed + b.seed + 1);
     const curl = b.seed === undefined ? curls : random(seed + b.seed + 2);
+    const bunch = b.seed === undefined ? bunches : random(seed + b.seed + 5);
     const curlRange = (a: number, b: number) => a + (b - a) * curl();
     const range = (a: number, b: number) => a + (b - a) * rnd();
     const [x, floor, z] = b.min;
@@ -76,17 +81,31 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
       start = rnd() * Math.PI * 2, pick = range,
     ) => {
       const fine = kind !== 'shoulder', flank = kind === 'flank';
+      let angle = start, up = 0;
       for (let i = 0; i < count; i++) {
-        const angle = start + i * 2.4 + pick(-0.35, 0.35);
-        const dx = Math.cos(angle), dz = Math.sin(angle);
+        // Real folds bunch up: some sit beside the last one, others start a
+        // new spot around the parent. Even spacing reads as a pattern. The
+        // bunching draws on its own stream, so every fold still takes the
+        // same draws from `pick` and the banks after it keep their shapes.
+        const crowd = i > 0 && bunch() < 0.45;
+        const spread = pick(-1.1, 1.1);
         // Wrap the flank on both sides of its widest point. Round these
         // curls out vertically even when their parent is shallow.
-        const up = flank ? pick(-0.52, 0.78) : pick(fine ? -0.34 : -0.14, 0.98);
+        const low = flank ? -0.52 : fine ? -0.34 : -0.14, high = flank ? 0.78 : 0.98;
+        const rise = pick(low, high);
+        angle = crowd ? angle + 0.68 * spread : start + i * 2.4 + spread;
+        up = crowd ? Math.min(high, Math.max(low, up + 0.3 * (rise - (low + high) / 2))) : rise;
+        const dx = Math.cos(angle), dz = Math.sin(angle);
         const side = Math.sqrt(1 - up * up);
         // Let the smaller scallops push out further, leaving an irregular
         // fringe of little sunlit lobes around each broad shoulder.
         const reach = flank ? pick(0.81, 0.94) : fine ? pick(0.89, 0.99) : pick(0.79, 0.95);
-        const k = fine ? pick(0.22, 0.46) : pick(0.26, 0.49);
+        // Many small folds and the odd large one. Reshape the same draw, and
+        // decide whether a fold grows folds of its own from the draw as it
+        // was, so the number of draws, and every bank after, is unchanged.
+        const lo = fine ? 0.22 : 0.26, hi = fine ? 0.46 : 0.49;
+        const drawn = pick(lo, hi);
+        const k = lo - 0.06 + (hi - lo + 0.1) * ((drawn - lo) / (hi - lo)) ** 1.7;
         const rx = k * p.rx, ry = k * Math.min(p.ry, Math.max(p.rx, p.rz)), rz = k * p.rz;
         const q = add({
           x: p.x + dx * side * reach * p.rx,
@@ -94,8 +113,8 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
           z: p.z + dz * side * reach * p.rz,
           rx, ry: flank ? 0.60 * rx + 0.35 * ry : ry, rz,
         });
-        if (flank && rx > 40) folds(q, 4, 'fine', curlRange(0, Math.PI * 2), curlRange);
-        if (!fine && Math.min(rx, rz) > 32) folds(q, 3 + Math.floor(rnd() * 3), 'fine');
+        if (flank && drawn * p.rx > 40) folds(q, 4, 'fine', curlRange(0, Math.PI * 2), curlRange);
+        if (!fine && drawn * Math.min(p.rx, p.rz) > 32) folds(q, 3 + Math.floor(rnd() * 3), 'fine');
       }
     };
 
@@ -219,7 +238,115 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
       folds(p, sea ? 5 : 9);
     }
   }
+  if (billows) {
+    starts.push(out.length);
+    for (const [ci, b] of clouds.entries()) {
+      if (b.shape === 'bed' || b.shape === 'ball') continue;
+      const added = addBillows(out.slice(starts[ci], starts[ci + 1]), random(seed + 3 + (b.seed ?? ci * 7919)));
+      for (const p of added) {
+        out.push(p);
+        meta?.cloud.push(ci);
+      }
+    }
+  }
   return out;
+}
+
+/** Lobes at least this large (their longest radius, in metres) carry
+ * billows. The renderer gives them no broad noise, which would swell them
+ * over their billows (cloud.wgsl and BALL_VERT). */
+export const BILLOW_PARENT = 90;
+/** The billows stand out by at most this fraction of their parent. The
+ * rendered lobe already swells by up to a fifth of its radius, and a smaller
+ * crown would sink into it. */
+const BILLOW_REACH = 0.3;
+
+/** A billow at least this large grows a few small heads of its own. */
+const BILLOW_CHILD = 32;
+
+/**
+ * How hard each part of a bank is boiling, from 0 to 1: a smooth field a few
+ * hundred metres across, so whole stretches crowd with heads and others stay
+ * bare rather than every lobe getting its share.
+ */
+function boiling(rnd: () => number) {
+  const waves = Array.from({ length: 4 }, () => {
+    const theta = rnd() * Math.PI * 2, tilt = (rnd() - 0.5) * 0.8;
+    const k = (Math.PI * 2) / (220 + 520 * rnd());
+    return [Math.cos(theta) * Math.cos(tilt) * k, Math.sin(tilt) * k, Math.sin(theta) * Math.cos(tilt) * k, rnd() * Math.PI * 2];
+  });
+  return (x: number, y: number, z: number) => {
+    let sum = 0;
+    for (const [kx, ky, kz, phase] of waves) sum += Math.sin(kx * x + ky * y + kz * z + phase);
+    // Much of the bank is calm; the rest ramps up to a full boil.
+    const t = Math.min(1, Math.max(0, (sum / 4 + 0.15) / 0.6));
+    return t * t * (3 - 2 * t);
+  };
+}
+
+/**
+ * Up close a broad lobe reads as one smooth dome. Cover its top and sides
+ * with smaller billows. Real heads come in all sizes, so most are small and
+ * a few are large. They crowd and pile onto each other where the bank is
+ * boiling and thin out over calm stretches (boiling). Rejecting any whose crown
+ * is buried in a neighbour keeps calm stretches sparse; a boiling stretch
+ * lets crowns sink partway into each other, so heads clump instead of
+ * spacing out evenly. The larger billows grow small heads too.
+ */
+function addBillows(bank: readonly Puff[], rnd: () => number): Puff[] {
+  const range = (a: number, b: number) => a + (b - a) * rnd();
+  const boil = boiling(rnd);
+  const all = [...bank], added: Puff[] = [];
+  // A crown deeper than `depth` of the way into another puff is hidden.
+  const buried = (x: number, y: number, z: number, parent: Puff, depth: number) => all.some(q => {
+    if (q === parent) return false;
+    const dx = (x - q.x) / q.rx, dy = (y - q.y) / q.ry, dz = (z - q.z) / q.rz;
+    return dx * dx + dy * dy + dz * dz < (1 - depth) ** 2;
+  });
+  const grow = (p: Puff, depth: number) => {
+    const size = Math.cbrt(p.rx * p.ry * p.rz);
+    const longest = Math.max(p.rx, p.ry, p.rz);
+    if (depth === 0 ? longest < BILLOW_PARENT : depth > 1 || longest < BILLOW_CHILD) return;
+    // Boiling stretches crowd with heads; calm ones carry fewer, but enough
+    // that no broad lobe is left a bare dome.
+    const heat = boil(p.x, p.y, p.z);
+    const tries = Math.round((depth === 0 ? 15 + 33 * heat ** 1.5 : 4 + 8 * heat) * range(0.7, 1.3));
+    // Bunch the heads around a few spots on the lobe.
+    const spots = Array.from({ length: 1 + Math.floor(rnd() * 3) }, () => [rnd() * Math.PI * 2, range(0.15, 1)]);
+    for (let i = 0; i < tries; i++) {
+      let angle: number, up: number;
+      if (rnd() < 0.6) {
+        const [a, u] = spots[Math.floor(rnd() * spots.length)];
+        angle = a + range(-0.9, 0.9);
+        up = Math.min(1, Math.max(-0.3, u + range(-0.45, 0.45)));
+      } else {
+        angle = rnd() * Math.PI * 2;
+        // Mostly the crown and shoulders, sometimes down past the widest point.
+        up = 1 - 1.3 * rnd() ** 0.8;
+      }
+      const side = Math.sqrt(Math.max(0, 1 - up * up));
+      const dx = Math.cos(angle) * side, dz = Math.sin(angle) * side;
+      // The surface point and its outward normal.
+      const sx = p.x + dx * p.rx, sy = p.y + up * p.ry, sz = p.z + dz * p.rz;
+      let nx = dx / p.rx, ny = up / p.ry, nz = dz / p.rz;
+      const nl = Math.hypot(nx, ny, nz);
+      nx /= nl; ny /= nl; nz /= nl;
+      // Many small heads and a few large ones. A boiling stretch breaks into
+      // smaller heads; a calm one carries the odd large swell.
+      const here = boil(sx, sy, sz);
+      const r = size * (depth === 0 ? 0.1 + 0.34 * rnd() ** (1.4 + 2 * here) : 0.16 + 0.22 * rnd() ** 1.6);
+      const out = Math.min(range(0.35, 1) * r, BILLOW_REACH * size);
+      const x = sx + nx * (out - r), y = sy + ny * (out - r), z = sz + nz * (out - r);
+      if (buried(sx + nx * out, sy + ny * out, sz + nz * out, p, 0.4 * here)) continue;
+      // Some heads tower, others are flattened against their neighbours.
+      const q = { x, y, z, rx: r * range(0.85, 1.15), ry: r * range(0.65, 1.05), rz: r * range(0.85, 1.15) };
+      all.push(q);
+      added.push(q);
+      grow(q, depth + 1);
+    }
+  };
+  for (const p of bank) grow(p, 0);
+  return added;
 }
 
 /** Height range in metres above the banks' base, encoded in a single byte. */

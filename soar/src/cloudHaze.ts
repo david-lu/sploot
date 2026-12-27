@@ -9,7 +9,7 @@ export const CLOUD_HAZE = {
 export type CloudHaze = typeof CLOUD_HAZE;
 
 // The near volume must reach the start of the surface dissolve.
-export const CLOUD_FADE_END = 112;
+export const CLOUD_FADE_END = 56;
 
 // Both strength sliders use the opacity of 500 m of air at the bottom of the layer.
 export function cloudHazeDensity(strength: number) {

@@ -8,7 +8,7 @@ export const CX = 256, CY = 112, CZ = 256, SEA_RESOLUTION = 1024;
  * draw lists and horizon for a given layout. */
 export function bakeClouds(boxes: readonly Cloud[], compact = false) {
   const cards: Card[] = [], meta: PuffMeta = { cloud: [], form: [] };
-  const list = puffsOf(boxes, 11, cards, meta);
+  const list = puffsOf(boxes, 11, cards, meta, true);
   return {
     cover: coverage(boxes), cards, sea: bakeSea(boxes, list, meta, SEA_RESOLUTION),
     // Keep all visible puffs. Limit the fog and shadow volume to 9 MiB on mobile.

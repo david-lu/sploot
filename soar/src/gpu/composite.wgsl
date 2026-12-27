@@ -111,8 +111,29 @@ struct Resolved {
   return Resolved(vec4f(c.rgb,c.data.a),c.data,near);
 }
 
-fn soften(uv: vec2f, c: Paint) -> Paint {
-  let radius = f.folds.w*f.layers.y/f.screen.xy;
+// How many times its page width a rim here takes (rimScale). Open sky has
+// no depth of its own, and a near bank's wider rim reaches out over it (and
+// over a farther bank). Look for banks on two rings of four, and count one only if
+// its rim could reach this far: the outer ring only for the nearest banks.
+const RIM_INNER = .35;
+fn rimGrowAround(uv: vec2f, centre: f32) -> f32 {
+  var grow = rimScale(centre);
+  if grow<RIM_MOST {
+    let most = f.edgeWash.y*f.layers.y*SOFT_REACH*(1.+FAR_BRUSH)*RIM_MOST/f.screen.xy;
+    for (var k=0;k<4;k++) {
+      let a = f32(k)*1.570796;
+      let inner = depthAt(uv+vec2f(cos(a+.785),sin(a+.785))*most*RIM_INNER);
+      let outer = depthAt(uv+vec2f(cos(a),sin(a))*most);
+      let i = rimScale(frontOf(inner));
+      let o = rimScale(frontOf(outer));
+      if inner.a>.5 && i>=RIM_INNER*RIM_MOST { grow = max(grow,i); }
+      if outer.a>.5 && o>=RIM_MOST { grow = max(grow,o); }
+    }
+  }
+  return grow;
+}
+fn soften(uv: vec2f, c: Paint, grow: f32) -> Paint {
+  let radius = f.folds.w*f.layers.y*grow/f.screen.xy;
   var outer = vec4f(0);
   var lo = c.data.a;
   var hi = lo;
@@ -140,10 +161,10 @@ fn soften(uv: vec2f, c: Paint) -> Paint {
 
 // Four bilinear samples approximate the two rings in soften. Keep depth,
 // coverage and pigment together so nearby walls stay out of the wash.
-fn softRim(uv: vec2f, c: Paint, sky: bool) -> Paint {
+fn softRim(uv: vec2f, c: Paint, sky: bool, grow: f32) -> Paint {
   // Switch to the full filter for extra-wide strokes to avoid double edges.
-  if f.folds.w>4.5 { return soften(uv,c); }
-  let r = .54*f.folds.w*f.layers.y/f.screen.xy;
+  if f.folds.w*grow>4.5 { return soften(uv,c,grow); }
+  let r = .54*f.folds.w*grow*f.layers.y/f.screen.xy;
   var data = vec4f(0);
   var colour = vec4f(0);
   var variation = 0.;
@@ -176,10 +197,10 @@ fn localWash(uv: vec2f) -> vec3f {
 }
 // Patches a few hundred metres across set how far a distant rim frays.
 // Smaller ones break up each patch.
-fn raggedRim(world: vec3f, share: f32) -> f32 {
+fn raggedRim(world: vec3f) -> f32 {
   let broad = wetness(world.zxy*.83+vec3f(71,-133,40),1.);
   let fine = wetness(world.yzx*3.1+vec3f(-17,59,23),1.);
-  return smoothstep(.2,.8,.62*broad+.38*fine-.25*(1.-share));
+  return smoothstep(.2,.8,.62*broad+.38*fine);
 }
 // Keep a continuous base and let pigment vary the length of the tip.
 fn rimPaint(ink: f32, width: f32, dist: f32, layered: bool) -> f32 {
@@ -194,7 +215,7 @@ struct Fringe { paint: Paint, wash: f32, overlap: vec3f }
 // read unsmudged, so find the folds against it. Comparing them with the
 // smudged paint would mark every smudge as a fold and pull the old
 // boundary back as a hard line.
-fn paintedEdges(uv: vec2f, c: Paint, unsmudged: vec3f, alpha: f32, wash: f32, sky: bool) -> Fringe {
+fn paintedEdges(uv: vec2f, c: Paint, unsmudged: vec3f, alpha: f32, wash: f32, sky: bool, grow: f32) -> Fringe {
   var result = Fringe(c,wash,vec3f(0));
   let centre = frontOf(c.data);
   let close = 1.-smoothstep(215.,655.,centre);
@@ -223,9 +244,9 @@ fn paintedEdges(uv: vec2f, c: Paint, unsmudged: vec3f, alpha: f32, wash: f32, sk
     dark = select(dark,delta,value<dot(dark.rgb,luma));
   }
   // Reuse the brush taps to skip filtering across flat areas.
-  let silhouette = change>0. || f.folds.w*f.layers.y>reachPx;
+  let silhouette = change>0. || f.folds.w*f.layers.y*grow>reachPx;
   if f.folds.w>0. && (silhouette || (sky && split>.001)) {
-    result.paint = softRim(uv,c,sky);
+    result.paint = softRim(uv,c,sky,grow);
   }
   let scale = max(dot(c.rgb,luma),1e-5);
   let contrast = max(dot(light.rgb,luma),-dot(dark.rgb,luma))/scale;
@@ -246,7 +267,7 @@ fn paintedEdges(uv: vec2f, c: Paint, unsmudged: vec3f, alpha: f32, wash: f32, sk
   // A distant brush reaches farther than a colour fold. Look that far for
   // a rim, but leave the fold its own neighbours. Colour pulled from four
   // times the distance turns a soft boundary into dark blotches.
-  let far = brushReach(centre);
+  let far = SOFT_REACH*(1.+FAR_BRUSH)*rimScale(centre);
   if wash>0. && far>1.01 && change<=0. {
     for (var k=0;k<4;k++) {
       let dir = select(vec2f(-.7071),vec2f(.7071),vec2(k<2,k%2==0));
@@ -258,19 +279,37 @@ fn paintedEdges(uv: vec2f, c: Paint, unsmudged: vec3f, alpha: f32, wash: f32, sk
     }
   }
   if wash>0. && (change>0. || (sky && split>.001)) {
-    let fringe = paintFringe(uv,result.paint,wash,sky);
+    let fringe = paintFringe(uv,result.paint,wash,sky,rimScale(centre),6e4);
     result.paint = fringe.paint;
     result.wash = fringe.wash;
     result.overlap = fringe.overlap;
   }
+  if wash>0. { result = nearRim(uv,result,wash,sky,centre,grow); }
   return result;
 }
-fn paintFringe(uv: vec2f, c: Paint, wash: f32, sky: bool) -> Fringe {
+// A nearer bank's wider rim reaches out over this pixel. Lay it over the
+// stroke this pixel's own bank left, and only from that nearer bank, so a
+// farther outline is never judged at the wider reach.
+// Over a farther bank the stroke is laid in compose (overlap). Keep the
+// stronger of the two.
+fn nearRim(uv: vec2f, own: Fringe, wash: f32, sky: bool, centre: f32, grow: f32) -> Fringe {
+  if grow<=rimScale(centre)*1.01 { return own; }
+  var result = own;
+  // Only a bank whose own rim is at least half this wide, and well in front
+  // of this pixel's own, takes this pass. A farther outline judged at the
+  // wider reach would land in the wrong place.
+  let wide = paintFringe(uv,own.paint,wash,sky,grow,min(2.*RIM_DISTANCE/grow,centre/1.5));
+  result.paint = wide.paint;
+  if wide.overlap.z>own.overlap.z { result.overlap = wide.overlap; }
+  return result;
+}
+fn paintFringe(uv: vec2f, c: Paint, wash: f32, sky: bool, grow: f32, limit: f32) -> Fringe {
   var result = Fringe(c,wash,vec3f(0));
   let centre = frontOf(c.data);
-  // Open sky has no depth of its own. Search the full reach of a distant
-  // brush, then shorten the stroke for the bank it finds.
-  let scale = brushReach(centre);
+  // Open sky has no depth of its own. Search the full reach of the brush at
+  // this scale (rimScale), then shorten the stroke for the bank it finds.
+  // Leave a bank farther than limit to its own, narrower pass.
+  let scale = SOFT_REACH*(1.+FAR_BRUSH)*grow;
   let radius = f.edgeWash.y*f.layers.y*scale/f.screen.xy;
   var inward = vec2f(0);
   var nearer = vec2f(0);
@@ -316,11 +355,7 @@ fn paintFringe(uv: vec2f, c: Paint, wash: f32, sky: bool) -> Fringe {
   let root = uv+stroke*(dist+.24);
   let tap = depthAt(root);
   let metres = frontOf(tap);
-  // The frills grow with distance, so they continue past the range of the
-  // nearby brushwork.
-  let edges = edgePaint(metres);
-  result.wash *= edges;
-  if result.wash<=0. { return result; }
+  if result.wash<=0. || metres>limit { return result; }
   let along = vec2f(-n.y,n.x)*radius*.38;
   let local = localWash(root)+.6*(localWash(root-along)+localWash(root+along));
   let wet = local.x/max(local.z,.001);
@@ -329,11 +364,11 @@ fn paintFringe(uv: vec2f, c: Paint, wash: f32, sky: bool) -> Fringe {
   // Leave some stretches of the rim nearly crisp and pull long flicks from
   // others. The dry stretches keep a lighter touch.
   let world = f.eye.xyz+rayAt(root*f.screen.xy)*metres;
-  let ragged = raggedRim(world,edges);
+  let ragged = raggedRim(world);
   // A distant rim is a soft wash where the paint was wet. A dry stretch
   // keeps a shorter stroke and its bristles.
   let dry = dryBrush(world);
-  var soft = farPaint(metres)*(1.-.7*dry);
+  var soft = 1.-.7*dry;
   // One lobe over another of the same cloud lands on wet paint, so the
   // stroke blends in at any distance. Bristles there would leave hard
   // lines inside the cloud, where the smudge has softened everything else.
@@ -394,7 +429,7 @@ fn paintFringe(uv: vec2f, c: Paint, wash: f32, sky: bool) -> Fringe {
 // between sizes by distance as the rim bristles do: the whole blend then
 // shifts as the camera flies toward a cloud, and it flickers.
 const SMUDGE_REACH = 9.;
-const SMUDGE_TAPS = 6;
+const SMUDGE_TAPS = 12;
 const FIRST_ALONG = vec3f(.902,0,.431);
 const SECOND_ALONG = vec3f(-.25,.5,.829);
 fn smudgeDrag(world: vec3f, scale: f32) -> vec3f {
@@ -414,7 +449,10 @@ fn smudge(uv: vec2f, c: Paint) -> Paint {
   let ray = rayAt(pixel);
   let world = f.eye.xyz+ray*metres;
   let flow = smudgeDrag(world,f.pigment.y);
-  let drag = min(1.,f.pigment.x)*SMUDGE_REACH*max(1.,metres/320.)*flow;
+  // A near cloud is blended with longer strokes, as wide on the cloud as
+  // its rims (rimScale), the way a painter works a large form with a big
+  // mixing brush. More taps keep the longer drag from stepping.
+  let drag = min(1.,f.pigment.x)*SMUDGE_REACH*max(1.,metres/320.)*rimScale(metres)*flow;
   // Find the step in pixels that moves this far across the surface.
   let ax = (rayAt(pixel+vec2f(1,0))-ray)*metres;
   let ay = (rayAt(pixel+vec2f(0,1))-ray)*metres;
@@ -425,7 +463,7 @@ fn smudge(uv: vec2f, c: Paint) -> Paint {
   // Ease into the longest reach the taps can cover without leaving steps,
   // as a share of the picture so it does not change with the resolution.
   let far = length(stride);
-  let most = .03*f.screen.y;
+  let most = .03*f.screen.y*rimScale(metres);
   stride *= most*(1.-exp(-far/most))/max(far,1e-4)/f.screen.xy;
   // Take paint only from where the drag runs the same way. Across a
   // silhouette the drag jumps, and the two sides would trade paint: lit
@@ -546,10 +584,11 @@ fn contourWeight(metres: f32, nearest: f32) -> f32 {
 
 fn rimInk(root: vec2f, metres: f32, nearest: f32, dist: f32, pigment: f32, wet: f32, wash: f32) -> f32 {
   let base = .66+.76*(pigment-.5);
-  // Past the reach of the fine bristles, double the brush with each
-  // doubling of distance. Each size stays fixed on the cloud and the two
-  // nearest sizes cross-fade, so the marks keep a steady width on the page.
-  let octave = max(0.,log2(metres/320.));
+  // Double the brush with each doubling of distance from 320 m, and halve
+  // it with each halving nearer. Each size stays fixed on the cloud and the
+  // two nearest sizes cross-fade, so the marks keep a steady width on the
+  // page and a near rim keeps fine bristles.
+  let octave = log2(max(metres,20.)/320.);
   let size = exp2(floor(octave));
   let detail = 1.-smoothstep(4.,40.,(metres-nearest)/(size*f.pigment.y*f.edgeBrush.x));
   if detail<=0. { return saturate(base); }
@@ -612,7 +651,7 @@ fn brushJoin(uv: vec2f, data: vec4f, previous: vec3f) -> vec3f {
   let back = depthAt(backUV);
   let metres = frontOf(front);
   let jump = frontOf(back)-metres;
-  strength *= edgePaint(metres)*smoothstep(28.,74.,metres)*(1.-smoothstep(850.,3000.,metres))*max(f.cloud.z,nearby(metres));
+  strength *= smoothstep(28.,74.,metres)*(1.-smoothstep(850.,3000.,metres))*max(f.cloud.z,nearby(metres));
   strength *= smoothstep(.30,.60,jump/gap)*smoothstep(span,2.2*span,jump);
   strength *= smoothstep(.75,1.,min(coverage,min(front.a,back.a)));
   if strength<=0. { return previous; }
@@ -731,18 +770,23 @@ fn brushColour(uv: vec2f, colour: vec3f, base: Paint, depths: texture_2d<f32>) -
   let cloud = textureSampleLevel(cloudRGB,clampLinear,uv,0);
   let raw = Paint(cloud.rgb,depthAt(uv));
   var c = raw;
-  if f.folds.w>0. && !fastLighting { c = soften(uv,c); }
+  let own = frontOf(raw.data);
+  let grow = rimGrowAround(uv,own);
+  if f.folds.w>0. && !fastLighting { c = soften(uv,c,grow); }
   var fringe = Fringe(c,0.,vec3f(0));
   let wash = min(1.,f.edgeWash.x*f.pigment.x);
   c = smudge(uv,c);
   if (wash>0. || (fastLighting && f.pigment.x>0.)) && (f.cloud.z>0. || f.transition.y>0.) {
-    if fastLighting { fringe = paintedEdges(uv,c,raw.rgb,cloud.a,wash,surface.a<1.); }
-    else { fringe = paintFringe(uv,c,wash,surface.a<1.); }
+    if fastLighting { fringe = paintedEdges(uv,c,raw.rgb,cloud.a,wash,surface.a<1.,grow); }
+    else {
+      fringe = paintFringe(uv,c,wash,surface.a<1.,rimScale(own),6e4);
+      if wash>0. { fringe = nearRim(uv,fringe,wash,surface.a<1.,own,grow); }
+    }
     if surface.a<1. && raw.data.a>.75 && wash>0. {
       fringe.overlap = brushJoin(uv,raw.data,fringe.overlap);
     }
     c = fringe.paint;
-  } else if fastLighting && f.folds.w>0. { c = softRim(uv,c,surface.a==0.); }
+  } else if fastLighting && f.folds.w>0. { c = softRim(uv,c,surface.a==0.,grow); }
   if f.outline.x>0. && (f.outline.y>0. || raw.data.a<1. || c.data.a<1.) {
     c = outline(uv,ray,raw,c,fringe.wash);
   }
