@@ -14,7 +14,7 @@ fn lightAir(@builtin(global_invocation_id) id: vec3u) {
   if f.shadowStyle.w>0. && f.air.w>0. {
     let z = f32(id.z)/f32(size.z-1);
     let p = f.eye.xyz + ray*(z*z*f.cloudRay.w);
-    textureStore(sunOutput,vec3i(id),vec4f(sunlight(p+f.cloudRay.xyz*2.,18)));
+    textureStore(sunOutput,vec3i(id),vec4f(groundSunlight(p+f.cloudRay.xyz*2.,18)));
   }
   if id.z == size.z-1 {
     textureStore(airOutput,vec3i(id),skyMist(v,ray));

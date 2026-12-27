@@ -144,6 +144,7 @@ export interface CloudLook { density: number }
 const FIELD_GLSL = /* glsl */ `
   ${PUFF_FIELD_GLSL}
   ${puffTransmissionGLSL(18, 1.32, 18)}
+  ${puffTransmissionGLSL(18, 1.32, 18, SEA_BASE + SEA_RELIEF)}
   uniform highp sampler3D tCover, tShape, tDetail;
   uniform vec3 boundsMin, boundsMax;
   uniform float floorLow, floorHigh, cloudTime, billow, wisps, wind, puffOn;
@@ -181,14 +182,14 @@ const FIELD_GLSL = /* glsl */ `
     }
     return d;
   }
-  /** How much of the sun gets through the clouds to p. */
-  float sunThrough(vec3 p, vec3 sunDir) {
-    if (puffOn > 0.5) return puffTransmission(p, sunDir);
+  /** How much of the sun gets through ground-level cloud to a surface at p. */
+  float groundSunThrough(vec3 p, vec3 sunDir) {
+    if (puffOn > 0.5) return groundTransmission(p, sunDir);
     float od = 0.0, s = 25.0, at = 0.0;
     for (int j = 0; j < 7; j++) {
       at += s;
       vec3 q = p + sunDir * at;
-      float cov = coverAt(q);
+      float cov = coverAt(q) * belowCeiling(q.y);
       if (cov > 0.01) od += cloudDensity(q, cov, false) * s;
       s *= 1.7;
     }
@@ -242,7 +243,7 @@ export class CloudShadowEffect extends Effect {
         float d = length(viewPos);
         // Cloud cover is translucent. Keep enough directional light underneath
         // for a figure to cast a distinct shadow, even under a dense cloud.
-        float sun = d > csFar || cloudShade <= 0.0 ? 1.0 : mix(1.0, sunThrough(p + csSun * 2.0, csSun), cloudShade);
+        float sun = d > csFar || cloudShade <= 0.0 ? 1.0 : mix(1.0, groundSunThrough(p + csSun * 2.0, csSun), cloudShade);
         // Unlit player parts still need the moving casters, excluding self.
         bool onPlayer = mask.r > 0.5;
         float actor = onPlayer ? pastSoldiers(p) : 1.0;

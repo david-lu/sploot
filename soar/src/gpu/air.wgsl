@@ -251,20 +251,31 @@ fn volumeAt(p: vec3f, lod: f32) -> f32 {
 }
 fn puff(p: vec3f) -> f32 { return volumeAt(p,0.); }
 
-fn sunlight(p: vec3f, steps: i32) -> f32 {
+fn sunThrough(p: vec3f, steps: i32, ground: bool) -> f32 {
   if f.air.w == 0. { return 1.; }
+  let top = f.sea.x+f.sea.y;
   var optical = 0.;
   var start = 0.;
   var stride = select(select(72.,42.,steps>6),18.,steps==18);
   for (var i = 0; i < steps; i++) {
     let q = p + f.cloudRay.xyz*(start+.5*stride);
+    var low = 1.;
+    if ground {
+      low = 1.-smoothstep(top,top+100.,q.y);
+      if low==0. && f.cloudRay.y>=0. { break; }
+    }
     let sample = volumeAt(q,log2(max(stride/22.,1.)));
-    optical += saturate((sample-.3)/.4)*stride;
+    optical += saturate((sample-.3)/.4)*stride*low;
     start += stride;
     stride *= select(select(2.1,1.45,steps>6),1.32,steps==18);
   }
   return mix(1., exp(-.07 * optical * f.air.z), f.air.w);
 }
+fn sunlight(p: vec3f, steps: i32) -> f32 { return sunThrough(p,steps,false); }
+// Surfaces take shade only from ground-level cloud: the low deck and the
+// feet of heaps rising from it, fading out over 100 m above the deck's top.
+// Higher clouds still shade the air, the fish and each other.
+fn groundSunlight(p: vec3f, steps: i32) -> f32 { return sunThrough(p,steps,true); }
 fn seaTop(p: vec2f, lod: f32) -> f32 {
   return f.sea.x + f.sea.y * textureSampleLevel(sea, repeatLinear, p / f.sea.z + .5, lod).r;
 }

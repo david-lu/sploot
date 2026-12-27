@@ -27,15 +27,27 @@ export const PUFF_FIELD_GLSL = /* glsl */ `
 // These two lighting passes always take the same geometric series of
 // samples. Bake the midpoints, lengths and mip levels into each shader so
 // the texture reads are independent. Keep the original float step sizes.
-export function puffTransmissionGLSL(stride: number, growth: number, steps: number) {
+// With a ceiling, the function is named groundTransmission and counts only
+// cloud below it, fading out over the 100 m above (air.wgsl groundSunlight).
+export function puffTransmissionGLSL(stride: number, growth: number, steps: number, ceiling?: number) {
   let at = 0, samples = '';
   for (let j = 0; j < steps; j++) {
     const mid = Math.fround(at + stride * 0.5);
     const lod = Math.log2(Math.max(stride / 22, 1));
-    samples += `    od += puffDensity(origin + delta * ${mid.toFixed(8)}, ${lod.toFixed(8)}) * ${stride.toFixed(8)};\n`;
+    const low = ceiling === undefined ? '' : ` * belowCeiling(p.y + ray.y * ${mid.toFixed(8)})`;
+    samples += `    od += puffDensity(origin + delta * ${mid.toFixed(8)}, ${lod.toFixed(8)}) * ${stride.toFixed(8)}${low};\n`;
     at = Math.fround(at + stride);
     stride = Math.fround(stride * Math.fround(growth));
   }
+  if (ceiling !== undefined) return /* glsl */ `
+  float belowCeiling(float y) { return 1.0 - smoothstep(${ceiling.toFixed(1)}, ${(ceiling + 100).toFixed(1)}, y); }
+  float groundTransmission(vec3 p, vec3 ray) {
+    vec3 invSpan = 1.0 / (puffMax - puffMin);
+    vec3 origin = (p - puffMin) * invSpan, delta = ray * invSpan;
+    float od = 0.0;
+${samples}
+    return exp(-od * SIGMA * densityScale);
+  }`;
   return /* glsl */ `
   float puffDensity(vec3 uvw, float lod) {
     if (any(greaterThan(abs(uvw - 0.5), vec3(0.5)))) return 0.0;

@@ -416,7 +416,7 @@ fn meshSunlight(pixel: vec2f, p: vec3f, d: f32) -> f32 {
     let z = sqrt(saturate(d/max(1.,f.cloudRay.w)));
     return textureSampleLevel(sunGrid,clampLinear,vec3f(pixel/f.screen.xy,(z*(count-1.)+.5)/count),0).r;
   }
-  return sunlight(p+f.cloudRay.xyz*2.,select(18,5,fastLighting));
+  return groundSunlight(p+f.cloudRay.xyz*2.,select(18,5,fastLighting));
 }
 
 override translucent: bool = false;
@@ -857,7 +857,7 @@ struct Sight {
     return vec4f(v.colour.rgb*select(1.,weight,draw.params.w>0.),1);
   }
   if f.options.z==1. && 1./v.clip.w>z { discard; }
-  let base = shadeMesh(v,front,sunlight(v.p+f.cloudRay.xyz*2.,select(18,5,fastLighting)));
+  let base = shadeMesh(v,front,groundSunlight(v.p+f.cloudRay.xyz*2.,select(18,5,fastLighting)));
   let ray = normalize(v.p-f.eye.xyz);
   let view = hazeView(ray);
   let colour = litHaze(base.rgb,ray,d,view,0.,true,smoothstep(.55,.9,d/f.air.y));
