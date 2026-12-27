@@ -24,7 +24,7 @@
  *
  * Everything is snapped: plans to 2 m, heights to storeys (4 m).
  */
-import { rng, type RuinBox, type RuinPrism, type Style } from './ruins';
+import { cornerBite, rng, type RuinBox, type RuinPrism, type Style } from './ruins';
 
 export interface DistrictOptions {
   /** City blocks down the avenue, each side (default 3). */
@@ -229,15 +229,11 @@ export function planDistrict(seed: number, o: DistrictOptions = {}): District {
     return [[s2(ax - ux * hw * 0.8), s2(az - uz * hw * 0.8)], ...left, [s2(bx + ux * hw * 0.8), s2(bz + uz * hw * 0.8)], ...right.reverse()];
   };
   const inside = (bx: RuinBox, x: number, y: number, z: number) => x > bx.min[0] && x < bx.max[0] && z > bx.min[2] && z < bx.max[2] && y > bx.min[1] && y < bx.max[1];
-  /** A bite out of a block's top: a ragged five-sided chunk over one of its corners, `deep` down from its top. */
+  /** A ragged corner cut, `deep` down from the top. */
   const bite = (bx: RuinBox, deep: number, cx = rnd() < 0.5 ? -1 : 1, cz = rnd() < 0.5 ? -1 : 1, share = range(0.45, 0.65)): RuinPrism => {
     const w = bx.max[0] - bx.min[0], d = bx.max[2] - bx.min[2], x = cx < 0 ? bx.min[0] : bx.max[0], z = cz < 0 ? bx.min[2] : bx.max[2];
-    const ix = w * share, iz = d * share;
-    const poly: [number, number][] = [
-      [x + cx * 6, z + cz * 6], [x - cx * ix * range(0.8, 1.1), z + cz * 6], [x - cx * ix * range(0.6, 0.9), z - cz * iz * range(0.3, 0.6)],
-      [x - cx * ix * range(0.2, 0.45), z - cz * iz * range(0.8, 1.1)], [x + cx * 6, z - cz * iz * range(0.9, 1.15)],
-    ];
-    return { poly: poly.map(([px, pz]) => [s2(px), s2(pz)]), y0: q4(bx.max[1] - deep), y1: bx.max[1] + 12 };
+    const poly = cornerBite(x, z, -cx * w * share, -cz * d * share, rnd, s2);
+    return { poly, y0: q4(bx.max[1] - deep), y1: bx.max[1] + 12 };
   };
   // The tops: blocks nothing stands on (the landmark's aside).
   const tops = blocks.filter(bx => !landmark.includes(bx) && !spans.includes(bx) && !blocks.some(o => o !== bx && Math.abs(o.min[1] - bx.max[1]) < 0.5 && o.min[0] >= bx.min[0] - 0.5 && o.max[0] <= bx.max[0] + 0.5 && o.min[2] >= bx.min[2] - 0.5 && o.max[2] <= bx.max[2] + 0.5));
@@ -284,7 +280,9 @@ export function planDistrict(seed: number, o: DistrictOptions = {}): District {
     if (yc - tall < bx.min[1]) continue;
     const poly: [number, number][] = [
       [wall - inward * 6, zc - wide * 0.5], [wall + inward * deep * range(0.5, 0.8), zc - wide * range(0.4, 0.55)],
-      [wall + inward * deep, zc + wide * range(-0.1, 0.15)], [wall + inward * deep * range(0.4, 0.7), zc + wide * range(0.45, 0.6)], [wall - inward * 6, zc + wide * 0.5],
+      [wall + inward * deep, zc - wide * 0.23], [wall + inward * deep * 0.62, zc + wide * range(-0.05, 0.05)],
+      [wall + inward * deep * 0.9, zc + wide * 0.19], [wall + inward * deep * range(0.4, 0.7), zc + wide * range(0.45, 0.6)],
+      [wall - inward * 6, zc + wide * 0.5],
     ];
     cuts.push({ poly: poly.map(([x, z]) => [s2(x), s2(z)]), y0: q4(yc - tall), y1: q4(yc + tall) });
   }

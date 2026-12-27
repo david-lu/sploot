@@ -138,18 +138,40 @@ export const SPIRE = { stage: 22, neck: 2.4, mid: 0.64, top: 0.38 };
 export const WEDGE = { low: 5, ledge: 0.24 };
 /** How far each crown reaches out past the tower's walls, on each side, as a share of its width. */
 export const OVERHANG: Record<Crown, number> = { head: 0.08, frame: 0, bunker: 0, stepped: 0, louvre: 0.07, saucer: 0.45, prongs: 0, halo: 0.13, spire: 0, wedge: 0, crest: 0, mitre: 0, horns: 0, flare: 0.12 };
-/**
- * A chunk bitten out of a block's top over one of its corners: five-sided, ragged, `deep` down from the top at its
- * deepest, reaching a little past the block's sides so its walls come away clean.
- */
+/** Break a corner along two unequal facets with a tongue of concrete
+ * between them. Signed reaches point into the block. Only the exposed
+ * edge needs detail, the two outer edges clear the walls by six metres. */
+export function cornerBite(x: number, z: number, dx: number, dz: number, rnd: () => number, snap?: (v: number) => number): P[] {
+  const w = dx * (0.85 + 0.24 * rnd()), d = dz * (0.86 + 0.24 * rnd());
+  const left = 0.16 + 0.17 * rnd(), right = 0.12 + 0.14 * rnd();
+  const notch = 0.36 + 0.13 * rnd(), skew = (rnd() - 0.5) * 0.18;
+  const u = -6 / Math.abs(w), v = -6 / Math.abs(d);
+  // Start at the notch so convexParts can split straight to the outer
+  // corner, leaving just two clipping volumes in either winding.
+  const ring: P[] = [
+    [notch + skew, notch - skew], [0.45 + skew, 0.84 - skew], [right, 1], [u, 0.91],
+    [u, v], [0.88, v], [1, left], [0.76 + skew, 0.56 - skew],
+  ];
+  const poly: P[] = ring.map(([a, b]) => [x + w * a, z + d * b]);
+  // On small blocks the grid can fold the notch back on itself. Skip
+  // snapped points that stop the edge sweeping round the outer corner.
+  if (!snap) return poly;
+  const snapped: P[] = poly.map(([px, pz]) => [snap(px), snap(pz)]);
+  const [ox, oz] = snapped[4];
+  const edge = [snapped[5]];
+  for (const i of [6, 7, 0, 1, 2, 3]) {
+    const [ax, az] = edge[edge.length - 1], [bx, bz] = snapped[i];
+    if (((ax - ox) * (bz - oz) - (az - oz) * (bx - ox)) * dx * dz > 0) edge.push(snapped[i]);
+  }
+  return edge.length === 7 ? snapped : [snapped[4], ...edge];
+}
+
+/** A chunk bitten out of a block's top, at most `deep` down from the roof. */
 export function topBite(r: Rect, top: number, deep: number, rnd: () => number): RuinPrism {
   const range = (a: number, b: number) => a + (b - a) * rnd();
   const cx = rnd() < 0.5 ? -1 : 1, cz = rnd() < 0.5 ? -1 : 1, w = r.x1 - r.x0, d = r.z1 - r.z0;
   const x = cx < 0 ? r.x0 : r.x1, z = cz < 0 ? r.z0 : r.z1, ix = w * range(0.4, 0.65), iz = d * range(0.4, 0.65);
-  const poly: [number, number][] = [
-    [x + cx * 6, z + cz * 6], [x - cx * ix * range(0.8, 1.1), z + cz * 6], [x - cx * ix * range(0.6, 0.9), z - cz * iz * range(0.3, 0.6)],
-    [x - cx * ix * range(0.2, 0.45), z - cz * iz * range(0.8, 1.1)], [x + cx * 6, z - cz * iz * range(0.9, 1.15)],
-  ];
+  const poly = cornerBite(x, z, -cx * ix, -cz * iz, rnd);
   return { poly, y0: top - deep * range(0.5, 1), y1: top + 12 };
 }
 

@@ -11,7 +11,7 @@ import { bindRubble, plasterTexture } from '../src/plaster';
 import { OUTPOST_MODELS, outpostMesh } from '../src/outpostMesh';
 import type { PropKind } from '../src/outpost';
 import { buildMap, districtMap, parseMap, sampleMap, type RuinMap } from '../src/ruinMap';
-import type { KindSpec, RuinBox, RuinPrism } from '../src/ruins';
+import { cornerBite, type KindSpec, type RuinBox, type RuinPrism } from '../src/ruins';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const STORE = 'soar-map', SNAP = 2;
@@ -365,11 +365,12 @@ shown('show-landing', landingWires);
 
 // --- Adding and removing. ---
 const snap = (v: number) => Math.round(v / SNAP) * SNAP;
-/** A rough six-sided polygon about a point: no two the same. */
+/** Keep the points in angular order and cut back two uneven notches. */
 function chunk(x: number, z: number, r: number): [number, number][] {
   const turn = Math.random() * Math.PI * 2;
-  return Array.from({ length: 6 }, (_, i): [number, number] => {
-    const a = turn + (i / 6) * Math.PI * 2 + (Math.random() - 0.5) * 0.5, l = r * (0.75 + 0.45 * Math.random());
+  return Array.from({ length: 9 }, (_, i): [number, number] => {
+    const a = turn + (i / 9) * Math.PI * 2 + (Math.random() - 0.5) * 0.3;
+    const l = r * (i === 0 || i === 4 ? 0.52 + 0.13 * Math.random() : 0.85 + 0.3 * Math.random());
     return [snap(x + Math.cos(a) * l), snap(z + Math.sin(a) * l)];
   });
 }
@@ -387,8 +388,9 @@ function add(list: Pick['list']) {
     if (on) {
       // A bite out of the selected block: about one of its top corners, down a part of it and up past its top.
       const w = on.max[0] - on.min[0], d = on.max[2] - on.min[2], h = on.max[1] - on.min[1], sx = Math.random() < 0.5 ? -1 : 1, sz = Math.random() < 0.5 ? -1 : 1;
-      const cx = (on.min[0] + on.max[0]) / 2 + sx * w * 0.38, cz = (on.min[2] + on.max[2]) / 2 + sz * d * 0.38;
-      map.cuts.push({ poly: chunk(cx, cz, Math.max(10, Math.min(w, d) * 0.5)), y0: snap(on.max[1] - Math.min(80, h * 0.3)), y1: snap(on.max[1] + 8) });
+      const cx = sx < 0 ? on.min[0] : on.max[0], cz = sz < 0 ? on.min[2] : on.max[2];
+      const poly = cornerBite(cx, cz, -sx * w * 0.55, -sz * d * 0.55, Math.random, snap);
+      map.cuts.push({ poly, y0: snap(on.max[1] - Math.min(80, h * 0.3)), y1: snap(on.max[1] + 8) });
     } else map.cuts.push({ poly: chunk(x, z, 24), y0: 100, y1: 152 });
   }
   const box = $<HTMLInputElement>(list === 'blocks' ? 'show-blocks' : 'show-cuts');

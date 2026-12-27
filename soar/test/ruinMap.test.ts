@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildMap, clusters, parseMap, sampleMap, type RuinMap } from '../src/ruinMap';
 import { planDistrict } from '../src/cityPlan';
-import { convexParts, type RuinBox, type RuinPrism } from '../src/ruins';
+import { convexParts, cornerBite, rng, topBite, type RuinBox, type RuinPrism } from '../src/ruins';
 
 const box = (x: number, z: number, w: number, d: number, y0: number, y1: number): RuinBox =>
   ({ min: [x - w / 2, y0, z - d / 2], max: [x + w / 2, y1, z + d / 2] });
@@ -130,6 +130,29 @@ describe('ruin map', () => {
         const b = blocks.find(b => s.pos[1] >= b.min[1] - 0.5 && s.pos[1] < b.max[1] - 0.5)!;
         expect(s.pos[0] - w / 2 >= b.min[0] - 0.01 && s.pos[0] + w / 2 <= b.max[0] + 0.01 && s.pos[2] - d / 2 >= b.min[2] - 0.01 && s.pos[2] + d / 2 <= b.max[2] + 0.01, `seed ${seed}: ${k.role} at ${s.pos[1]}`).toBe(true);
       }
+    }
+  });
+
+  it('keeps the notch in seeded corner cuts with only two convex volumes', () => {
+    const rect = { x0: -25, x1: 25, z0: -18, z1: 18 };
+    for (let seed = 1; seed <= 128; seed++) {
+      const bite = topBite(rect, 160, 50, rng(seed));
+      expect(bite).toEqual(topBite(rect, 160, 50, rng(seed)));
+      expect(bite.poly).toHaveLength(8);
+      const parts = convexParts(bite.poly);
+      expect(parts).toHaveLength(2);
+      expect(area(parts[0]) + area(parts[1])).toBeCloseTo(area(bite.poly), 6);
+    }
+  });
+
+  it('keeps small corner cuts simple when the grid would merge vertices', () => {
+    const snap = (v: number) => 2 * Math.round(v / 2);
+    for (const dx of [-3.3, 3.3]) for (const dz of [-4, 4]) for (let seed = 1; seed <= 40; seed++) {
+      const poly = cornerBite(1, 1, dx, dz, rng(seed), snap);
+      expect(poly.length).toBeGreaterThanOrEqual(4);
+      expect(poly.every(([x, z]) => x === snap(x) && z === snap(z))).toBe(true);
+      expect(new Set(poly.map(p => p.join())).size).toBe(poly.length);
+      expect(convexParts(poly).reduce((s, p) => s + area(p), 0)).toBeCloseTo(area(poly), 6);
     }
   });
 
