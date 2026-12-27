@@ -44,8 +44,8 @@ export function addLookout({ plan, blocks }: { plan: RuinPlan; blocks: Block[] }
       const x = (min[0] + max[0]) / 2, y = max[1], z = max[2] - 2.25;
       if (z > -CITY_RADIUS - WALL_CLEARANCE - 10 || max[0] - min[0] < 16 || max[2] - min[2] < 13) continue;
       if (y < plan.buildings[section.building].top - 0.01) continue;
-      // Prefer a high, intact roof overlooking the -Z gate.
-      const score = Math.hypot(x, z + CITY_RADIUS + 550, 2 * (y - 550))
+      // Leave about a kilometre of scattered rooftops before the -Z gate.
+      const score = Math.hypot(x, z + CITY_RADIUS + 1050, 2 * (y - 550))
         + Math.max(0, 310 - y) * 4 + (kind.cuts ? 500 : 0);
       if (score >= best) continue;
       best = score;

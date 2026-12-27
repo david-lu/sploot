@@ -208,7 +208,7 @@ describe('ruined city layout', () => {
   it.each([1, 7, 48])('starts on a rooftop beyond the walls facing the city for seed %i', seed => {
     const world = makeWorld(seed, { ruins: true });
     const { pos, yaw } = world.spawn, [x, y, z] = pos, r = Math.hypot(x, z);
-    expect(r).toBeGreaterThan(CITY_RADIUS + 160);
+    expect(r).toBeGreaterThan(CITY_RADIUS + 900);
     const roof = blockBelow(world, ...pos);
     expect(roof?.kind).toBe('rock');
     expect(roof?.max[1]).toBe(y);
