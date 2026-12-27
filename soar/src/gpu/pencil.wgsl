@@ -223,7 +223,7 @@ fn pencilFace(surface: Surface, ink: Ink, n: vec3f, base: vec3f,
   let blocked = (1.-sun)*facing;
   if draw.params.x>0. { return vec4f(draw.base.rgb*(1.-.65*blocked),0.); }
   var paint = base;
-  if f.material.y>0. { paint = concreteGrain(base,1.-smoothstep(20.,145.,d))*ink.ground; }
+  if f.material.y>0. { paint = concreteGrain(base,1.-smoothstep(20.,145.,d),draw.base.rgb)*ink.ground; }
   paint = mix(paint,ink.moss.rgb,ink.moss.a);
   let tint = max(vec3f(0),mix(vec3f(dot(paint,luma)),paint,f.wall.y));
   let colour = paintedSurface(surface,n,n,tint,d,ray,blocked,ink.recess,ink.joint,0.,0.,0.,keepHueConcrete);

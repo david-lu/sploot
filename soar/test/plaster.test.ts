@@ -19,9 +19,13 @@ it('packs gravel and concrete cracks into the shared brush tile without changing
   expect(cracks).toBeLessThan(size * size * 0.1);
 });
 
-it('paints long upright marks in the building reflection mask without shifting the average gloss', () => {
+it.each([
+  { name: 'value', channel: 0, ratio: 1.15 },
+  { name: 'warmth', channel: 1, ratio: 1.15 },
+  { name: 'gloss', channel: 3, ratio: 1.5 },
+])('pulls strokes along the formwork without shifting average $name', ({ channel, ratio }) => {
   const { data, width, height } = plasterTexture().image;
-  const pressure = (x: number, y: number) => data![4 * ((y % height) * width + x % width) + 3];
+  const pressure = (x: number, y: number) => data![4 * ((y % height) * width + x % width) + channel];
   let across = 0, along = 0, total = 0;
   for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
     const value = pressure(x, y);
@@ -30,5 +34,5 @@ it('paints long upright marks in the building reflection mask without shifting t
     along += Math.abs(value - pressure(x, y + 4));
   }
   expect(Math.abs(total / (width * height) - 128)).toBeLessThan(10);
-  expect(across).toBeGreaterThan(1.5 * along);
+  expect(across).toBeGreaterThan(ratio * along);
 });

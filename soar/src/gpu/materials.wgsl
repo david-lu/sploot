@@ -71,6 +71,11 @@ fn mossAxes(i: i32) -> mat2x3f {
     default: { return mat2x3f(1.25,0,0,0,1.25,0); }
   }
 }
+// Vertex-painted procedural towers span the full shelter height. Keep
+// their garden on the roof, clear of walls and sloping supports.
+fn gardenSurface(v: Surface) -> bool {
+  return draw.features.z==0. || v.normal.y>.98;
+}
 fn roofPaint(v: Surface) -> vec4f {
   // Blend the projections as moss.ts does, so a 45-degree face doesn't
   // flicker between them with the noise in its derivatives.
@@ -91,7 +96,7 @@ fn roofPaint(v: Surface) -> vec4f {
   let py = dpdy(patchUV);
   let roof = textureSample(garden,clampLinear,v.volume.xz);
   let depth = abs(roof.g/max(roof.a,1e-5)-v.volume.y);
-  if v.volume.y<=.26 || roof.r<=0. || depth>=.36 { return vec4f(0); }
+  if !gardenSurface(v) || v.volume.y<=.26 || roof.r<=0. || depth>=.36 { return vec4f(0); }
   let growth = roof.r*(2.-roof.a);
   let far = smoothstep(.010,.052,foot);
   let drift = mossWash(patchUV,px,py,far);
@@ -151,9 +156,11 @@ fn washGround(pigment: vec2f, pools: vec3f, recess: f32) -> vec3f {
   ground = mix(ground,vec3f(.122,.122,.125),.8*recess);
   return ground;
 }
-fn concreteGrain(base: vec3f, strength: f32) -> vec3f {
-  let grain = dot(base,luma)/max(.117*dot(draw.base.rgb,luma),.0001);
-  return select(base,draw.base.rgb*mix(1.,grain,.26*strength),draw.features.w>0.);
+// Filter the texture grain independently of the casting's vertex tint.
+// The concrete mix and the shadows under chipped edges survive at range.
+fn concreteGrain(base: vec3f, strength: f32, colour: vec3f) -> vec3f {
+  let grain = dot(base,luma)/max(.117*dot(colour,luma),.0001);
+  return select(base,colour*mix(1.,grain,.17*strength),draw.features.w>0.);
 }
 
 fn concrete(v: Surface, base: vec3f, d: f32, recess: f32) -> vec4f {
@@ -166,12 +173,12 @@ fn concrete(v: Surface, base: vec3f, d: f32, recess: f32) -> vec4f {
   pigment += .35*pools.rg;
   let ground = washGround(pigment,pools,recess);
   let strength = 1.-smoothstep(20.,145.,d);
-  let colour = concreteGrain(base,strength);
-  let wall = textureSample(plaster,repeatLinear,vec2f(v.p.x-v.p.z,v.p.y)/17.+.23*pigment).rgb;
-  let roof = textureSample(plaster,repeatLinear,(v.p.xz+v.p.y*vec2f(.31,.73))/9.+.23*pigment).rgb;
+  let colour = concreteGrain(base,strength,select(draw.base.rgb,v.colour.rgb,draw.features.z>0.));
+  let wall = textureSample(plaster,repeatLinear,vec2f(v.p.x-v.p.z,v.p.y)/22.+.12*pigment);
+  let roof = textureSample(plaster,repeatLinear,(v.p.xz+v.p.y*vec2f(.31,.73))/12.+.12*pigment);
   let coat = mix(wall,roof,smoothstep(.45,.85,v.projection.z))-.5;
-  let worn = smoothstep(.20,.29,coat.b+.28*pigment.x);
-  let tint = .52*coat.r+vec3f(.62,-.08,-.68)*coat.g+worn*vec3f(.25,.33,.41);
+  let worn = smoothstep(.16,.35,coat.b+.22*pigment.x);
+  let tint = .53*coat.r+.20*coat.a+vec3f(.31,-.04,-.39)*coat.g+worn*vec3f(.17,.19,.21);
   return vec4f(colour*ground*(1.+tint*f.wall.x*strength),polish);
 }
 

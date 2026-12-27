@@ -6,9 +6,10 @@ type Tint = [number, number, number];
  * solid. Lower and upper rings have corresponding vertices and planar sides. */
 export type Pour = (lower: Point[], y0: number, y1: number, tint: Tint, upper?: Point[]) => void;
 
-const bone: Tint = [1, 0.96, 0.87], chalk: Tint = [1.14, 1.12, 1.07], ash: Tint = [0.64, 0.67, 0.66];
-const steel: Tint = [0.22, 0.27, 0.30], well: Tint = [0.055, 0.08, 0.102], iron: Tint = [0.108, 0.143, 0.164];
-const enamel: Tint[] = [[0.96, 0.205, 0.052], [0.91, 0.45, 0.095], [0.15, 0.46, 0.5], [0.63, 0.105, 0.05]];
+// A few values of the same cast concrete. Reserve the darkest mix
+// for the backs of the deep slots between piers.
+const bone: Tint = [1, 0.995, 0.975], chalk: Tint = [1.105, 1.09, 1.06], ash: Tint = [0.73, 0.74, 0.745];
+const slate: Tint = [0.46, 0.47, 0.485], well: Tint = [0.19, 0.20, 0.21], charcoal: Tint = [0.32, 0.33, 0.34];
 
 /** Full plate on top, recessed body below. Set the depth from the shorter
  * dimension so narrow annexes and shallow bridges still have a solid core. */
@@ -46,7 +47,7 @@ export function supportOf(b: KitBlock) {
 /** A continuous concrete vessel, with a belt of cooling fins and an
  * overhanging observation ring. Cross sections are homothetic so all
  * the sides stay planar even on wide, elliptical towers. */
-function vessel(b: KitBlock, lod: number, cast: Tint, signal: Tint, pour: Pour) {
+function vessel(b: KitBlock, lod: number, cast: Tint, pour: Pour) {
   const y = (t: number) => b.y0 + t * (b.y1 - b.y0);
   const ring = (k: number) => {
     const points = footprint({ ...b, w: b.w * k, d: b.d * k }, 0);
@@ -54,21 +55,21 @@ function vessel(b: KitBlock, lod: number, cast: Tint, signal: Tint, pour: Pour) 
   };
   const course = (a: number, z: number, k: number, tint: Tint, top = k) =>
     pour(ring(k), y(a), y(z), tint, k === top ? undefined : ring(top));
-  course(0, 0.085, 0.98, steel, 0.81);
+  course(0, 0.085, 0.98, slate, 0.81);
   course(0.085, 0.19, 0.81, cast, 0.68);
   course(0.19, 0.695, 0.68, ash);
   if (lod === 2) {
-    course(0.695, 0.77, 0.69, steel, 0.94);
+    course(0.695, 0.77, 0.69, slate, 0.94);
     course(0.77, 0.85, 0.76, well);
     course(0.85, 1, 1, cast);
     return;
   }
-  course(0.695, 0.745, 0.69, iron, 0.91);
+  course(0.695, 0.745, 0.69, charcoal, 0.91);
   course(0.745, 0.771, 0.94, bone);
   course(0.771, 0.828, 0.76, well);
-  course(0.828, 0.85, 0.81, steel, 1);
+  course(0.828, 0.85, 0.81, slate, 1);
   course(0.85, 0.938, 1, cast);
-  course(0.938, 0.963, 0.88, iron);
+  course(0.938, 0.963, 0.88, charcoal);
   course(0.963, 1, 1, ash);
   // Each fin crosses the skin of the shaft. The dies around the high
   // gallery are shorter, so the dark reveal reads from a distance.
@@ -78,29 +79,28 @@ function vessel(b: KitBlock, lod: number, cast: Tint, signal: Tint, pour: Pour) 
     pour([at(0.65, -width), at(0.65, width), at(radius, width), at(radius, -width)], y(a), y(z), tint);
   };
   for (let i = 0; i < 16; i += lod === 0 ? 1 : 2) {
-    blade(i, 0.13, 0.742, i % 4 ? 0.79 : 0.9, i % 4 ? 0.043 : 0.081, i % 4 ? cast : steel);
-    if (lod === 0) blade(i + 0.5, 0.771, 0.845, 0.86, 0.032, steel);
+    blade(i, 0.13, 0.742, i % 4 ? 0.79 : 0.9, i % 4 ? 0.043 : 0.081, i % 4 ? cast : slate);
+    if (lod === 0) blade(i + 0.5, 0.771, 0.845, 0.86, 0.032, slate);
   }
   if (lod === 0) {
-    course(0.21, 0.225, 0.815, iron);
-    course(0.62, 0.639, 0.82, steel);
-    course(0.663, 0.677, 0.804, signal);
+    course(0.21, 0.225, 0.815, charcoal);
+    course(0.62, 0.639, 0.82, slate);
   }
 }
 
-export function detailBlock(b: KitBlock, seed: number, accent: number, lod: number, pour: Pour) {
+export function detailBlock(b: KitBlock, seed: number, lod: number, pour: Pour) {
   const { face, y0, y1, w, d, x, z } = b, h = y1 - y0, width = Math.min(w, d);
-  const r = rng(seed), near = lod === 0, mid = lod < 2, signal = enamel[accent % enamel.length];
+  const r = rng(seed), near = lod === 0, mid = lod < 2;
   const edge = coreOf(b, 0), core = coreOf(b), depth = setback(b);
   const plate = (a: number, end: number, t: number, tint: Tint) => pour(coreOf(b, t), a, end, tint);
   const ribs = face === 'fins', head = face === 'head', base = face === 'plinth';
   const cast = r() < 0.52 ? bone : r() < 0.48 ? ash : chalk;
   if (b.round) {
-    vessel(b, lod, cast, signal, pour);
+    vessel(b, lod, cast, pour);
     return;
   }
   if (face === 'spine') {
-    pour(core, y0, y1, steel);
+    pour(core, y0, y1, slate);
     return;
   }
   if (b.pad) {
@@ -110,9 +110,9 @@ export function detailBlock(b: KitBlock, seed: number, accent: number, lod: numb
     const profile = loft(b);
     const ring = (p: typeof f, k: number) => footprint({ ...p, w: p.w * k, d: p.d * k }, b.corner * k);
     if (face === 'transfer') {
-      pour(edge, y0, y(0.07), iron);
+      pour(edge, y0, y(0.07), charcoal);
       pour(profile.bottom, y(profile.low), y(profile.high), ash, profile.top);
-      pour(ring(f, 1), y(0.94), y1, steel);
+      pour(ring(f, 1), y(0.94), y1, slate);
       if (!mid) return;
       // Deep paired ribs follow the rake, so even a long cantilever
       // reads as a load-bearing part of the tower from below.
@@ -126,12 +126,12 @@ export function detailBlock(b: KitBlock, seed: number, accent: number, lod: numb
         }
         if (near) for (const u of [-0.19, 0.19]) {
           const seam = (p: typeof f) => strut(p, along, u, s * 0.415, 0.03);
-          pour(seam(b), y(0.07), y(0.94), steel, seam(f));
+          pour(seam(b), y(0.07), y(0.94), slate, seam(f));
         }
       }
       return;
     }
-    pour(edge, y0, y(0.09), steel);
+    pour(edge, y0, y(0.09), slate);
     pour(profile.bottom, y(profile.low), y(profile.high), cast, profile.top);
     const rail = (p: typeof f, s: number) => footprint({ ...p, x: p.x + p.w * 0.38 * s, w: p.w * 0.084, d: p.d * 0.995 }, 0);
     for (const s of [-1, 1]) pour(rail(b, s), y(0.09), y(0.91), chalk, rail(f, s));
@@ -145,7 +145,7 @@ export function detailBlock(b: KitBlock, seed: number, accent: number, lod: numb
       };
       for (const s of [-1, 1]) for (let i = 0; i < 5; i++) {
         const t = 0.25 + i * 0.08;
-        pour(slat(t, s), y(t), y(t + 0.04), steel, slat(t + 0.04, s));
+        pour(slat(t, s), y(t), y(t + 0.04), slate, slat(t + 0.04, s));
       }
     }
     return;
@@ -155,21 +155,17 @@ export function detailBlock(b: KitBlock, seed: number, accent: number, lod: numb
     const stem = (u: number, v: number, diameter: number, low: number, high: number, tint: Tint) =>
       pour(footprint({ x: x + w * u, z: z + d * v, w: width * diameter, d: width * diameter }, width * diameter * 0.26), y0 + h * low, y0 + h * high, tint);
     plate(y0, y0 + h * 0.09, 0, ash);
-    plate(y0 + h * 0.09, y0 + h * 0.21, 1, iron);
+    plate(y0 + h * 0.09, y0 + h * 0.21, 1, charcoal);
     plate(y0 + h * 0.21, y0 + h * 0.26, 0.25, cast);
-    // One tall relay, shorter receivers and the isolated red tip.
+    // One tall relay and two shorter receivers.
     const side = r() > 0.5 ? 1 : -1;
     for (const [u, v, height] of [[-0.17 * side, 0, 1], [0.23 * side, -0.18, 0.54 + r() * 0.28], [0.23 * side, 0.2, 0.53]]) {
       const pitch = (height - 0.26) * 0.49;
-      stem(u, v, 0.21, 0.26, 0.26 + pitch, steel);
+      stem(u, v, 0.21, 0.26, 0.26 + pitch, slate);
       stem(u, v, 0.072, 0.26 + pitch, height, ash);
       if (near) {
-        stem(u, v, 0.24, 0.26 + pitch * 0.74, 0.26 + pitch * 0.88, signal);
-        stem(u, v, 0.093, height - pitch * 0.2, height - pitch * 0.05, iron);
-        if (height === 1) {
-          stem(u, v, 0.28, 0.62, 0.64, iron);
-          stem(u, v, 0.12, 0.966, 0.997, signal);
-        }
+        stem(u, v, 0.093, height - pitch * 0.2, height - pitch * 0.05, charcoal);
+        if (height === 1) stem(u, v, 0.28, 0.62, 0.64, charcoal);
       }
     }
     return;
@@ -178,7 +174,7 @@ export function detailBlock(b: KitBlock, seed: number, accent: number, lod: numb
   if (face === 'stilts') {
     // Stacks of bearing plates and a recessed lift core, lit through the gaps.
     const t = Math.min(h * 0.13, width * 0.047);
-    pour(core, y0, y1 - t, iron);
+    pour(core, y0, y1 - t, charcoal);
     plate(y1 - t, y1, 0, ash);
     for (const along of [true, false]) {
       const length = along ? w : d, span = along ? d : w;
@@ -190,13 +186,13 @@ export function detailBlock(b: KitBlock, seed: number, accent: number, lod: numb
         const post = (size: number) => footprint({ x: x + (along ? u : v), z: z + (along ? v : u), w: size, d: size }, 0);
         const corner = i === 0 || i === n - 1;
         if (!near) {
-          pour(post(depth * 0.54), y0, y1 - t, corner ? cast : steel);
+          pour(post(depth * 0.54), y0, y1 - t, corner ? cast : slate);
           continue;
         }
         const neck = y1 - t - 0.23 * (h - t);
-        pour(post(depth * 0.5), y0, neck, corner ? cast : steel);
+        pour(post(depth * 0.5), y0, neck, corner ? cast : slate);
         pour(post(depth * 0.5), neck, y1 - t, corner ? cast : ash, post(depth * 0.84));
-        pour(post(depth * 0.59), neck - t * 0.32, neck, iron);
+        pour(post(depth * 0.59), neck - t * 0.32, neck, charcoal);
       }
     }
     return;
@@ -210,7 +206,7 @@ export function detailBlock(b: KitBlock, seed: number, accent: number, lod: numb
   pour(core, y0, high, well);
   pour(edge, high, y1, head ? chalk : ash);
   if (head || base) {
-    plate(y0, low, 0.18, steel);
+    plate(y0, low, 0.18, slate);
     if (mid) plate(y0 + sill * 0.35, low - sill * 0.08, 0, cast);
   } else {
     plate(y0 + sill * 0.08, low, 0.18, ash);
@@ -247,7 +243,7 @@ export function detailBlock(b: KitBlock, seed: number, accent: number, lod: numb
       const count = Math.max(3, Math.min(near ? 18 : 5, Math.round((v - u) * height / 1.3)));
       for (let j = 0; j < count; j++) {
         const start = u + (v - u) * j / count;
-        panel(start, start + (v - u) * 0.42 / count, a, b, n, steel);
+        panel(start, start + (v - u) * 0.42 / count, a, b, n, slate);
       }
     };
     if (face === 'mantle') {
@@ -257,13 +253,12 @@ export function detailBlock(b: KitBlock, seed: number, accent: number, lod: numb
         panel(0.015, 0.31, a, b, 0.18, cast, -0.025, 1);
         panel(0.31, 0.965, a, b, 1, cast);
       }
-      panel(0.04, 0.26, 0.18, 0.82, 0.46, steel);
+      panel(0.04, 0.26, 0.18, 0.82, 0.46, slate);
       panel(0.31, 0.69, 0.18, 0.82, 0.78, cast);
       panel(0.882, 0.965, 0.18, 0.82, 0.82, ash);
       if (mid) {
         racks(0.225, 0.775, 0.7, 0.875, 0.6);
         for (const a of [0.19, 0.77]) panel(0.37, 0.84, a, a + 0.04, 0.89, ash);
-        panel(0.16, 0.21, 0.24, 0.52, 0.53, signal, 0.43);
       }
       continue;
     }
@@ -274,9 +269,8 @@ export function detailBlock(b: KitBlock, seed: number, accent: number, lod: numb
       for (const u of [0, 0.88]) panel(0.13, 0.38, u, u + 0.12, 0.9, cast);
       if (mid) {
         const n = Math.min(16, Math.max(4, Math.round(L / 2.5)));
-        for (let j = 1; j < n; j++) panel(0.18, 0.37, j / n - 0.013, j / n + 0.013, 0.45, steel);
-        panel(0.94, 0.98, 0.02, 0.98, 0.87, steel);
-        if (primary) panel(0.48, 0.82, 0.1, 0.17, 1, signal, 0.95);
+        for (let j = 1; j < n; j++) panel(0.18, 0.37, j / n - 0.013, j / n + 0.013, 0.45, slate);
+        panel(0.94, 0.98, 0.02, 0.98, 0.87, slate);
       }
       continue;
     }
@@ -288,12 +282,9 @@ export function detailBlock(b: KitBlock, seed: number, accent: number, lod: numb
         const left = a + (1 - a) * j / n, right = left + (1 - a) / n;
         panel(0, mid ? 0.81 : 0.985, left + gap, right - gap, 1, cast, -0.02, 0.38);
         if (mid) panel(0.885, 0.985, left + gap, right - gap, 0.9, ash);
-        if (near) panel(0.81, 0.87, left + gap * 1.4, right - gap * 1.4, 0.28, iron);
+        if (near) panel(0.81, 0.87, left + gap * 1.4, right - gap * 1.4, 0.28, charcoal);
       }
-      if (primary) {
-        racks(0.02, a - 0.01, 0.08, 0.91, 0.28);
-        if (mid) panel(0.64, 0.71, a + 0.027, a + 0.09, 0.61, signal, 0.37);
-      }
+      if (primary) racks(0.02, a - 0.01, 0.08, 0.91, 0.28);
       continue;
     }
 
@@ -309,7 +300,6 @@ export function detailBlock(b: KitBlock, seed: number, accent: number, lod: numb
         if (mid) {
           for (const u of [0.1, 0.84]) panel(y(0.12), y(0.955), u, u + 0.06, 1, ash, 0.61);
           racks(0.17, 0.83, y(0.814), y(0.918), 0.57);
-          panel(y(0.19), y(0.212), 0.18, 0.35, 0.96, signal, 0.8);
         }
       }
       continue;
@@ -322,8 +312,8 @@ export function detailBlock(b: KitBlock, seed: number, accent: number, lod: numb
       const n = Math.min(13, Math.max(4, Math.round(L / (width * 0.095))));
       for (let j = 0; j < n; j++) panel(0, 0.991, (j + 0.04) / n, (j + 0.65) / n, 1, j % 4 ? ash : bone);
       if (mid) {
-        panel(0.045, 0.075, 0, 1, 0.63, steel);
-        panel(0.87, 0.89, 0, 1, 0.65, steel);
+        panel(0.045, 0.075, 0, 1, 0.63, slate);
+        panel(0.87, 0.89, 0, 1, 0.65, slate);
       }
       continue;
     }
@@ -335,13 +325,9 @@ export function detailBlock(b: KitBlock, seed: number, accent: number, lod: numb
         const ext = left === 0 ? 0.84 : 0.95;
         panel(y, top, left, right, ext, (j + i) % 4 === 1 ? bone : cast);
         if (near) {
-          // Fine formwork scoring, broken up by a single painted index.
+          // A narrow seam between the formwork panels.
           const s = left + (right - left) * (left === 0 ? 0.21 : 0.79);
           panel(y, top, s, s + gap, ext + 0.013, ash, ext - 0.05);
-          if (primary && left === 0 && j === n - 1) {
-            panel(top - 0.18 / n, top - 0.035 / n, 0.025, 0.061, ext + 0.02, signal, ext - 0.05);
-            for (let k = 0; k < 3; k++) panel(top - (0.06 + k * 0.028) / n, top - (0.05 + k * 0.028) / n, 0.072, 0.12, ext + 0.02, steel, ext - 0.03);
-          }
         }
       }
       // Spines kick out at the foot, then die back into the mass.
@@ -355,7 +341,7 @@ export function detailBlock(b: KitBlock, seed: number, accent: number, lod: numb
     // one narrow recess so most of the concrete is a quiet, unbroken plane.
     if (mid) {
       const trunk = (u: number, v: number, n: number, tint: Tint) => panel(0.008, 0.99, a + slot * u, a + slot * v, n, tint);
-      trunk(0.04, 0.16, 0.47, steel);
+      trunk(0.04, 0.16, 0.47, slate);
       trunk(0.79, 0.94, 0.53, ash);
       if (near) {
         trunk(0.23, 0.31, 0.23, ash);
@@ -364,7 +350,7 @@ export function detailBlock(b: KitBlock, seed: number, accent: number, lod: numb
       }
       for (let j = 1; j <= levels; j++) {
         const t = (j - 0.25) / levels;
-        panel(t, t + 1.55 * joint, a, b, 0.7, j === levels && primary ? signal : steel);
+        panel(t, t + 1.55 * joint, a, b, 0.7, slate);
       }
     }
   }

@@ -57,30 +57,43 @@ function reflectionStrokes(data: Uint8ClampedArray, size: number) {
 }
 
 /**
- * Overlapping patches of flat colour. Red is value, green is warmth and blue
- * is where the top coat has worn away. Wrap everything at the tile boundary.
+ * Broad washes, flat brush marks and a final skim of nearly dry paint.
+ * Red is value, green is warmth and blue is where the surface has worn.
  */
 export function plasterTexture() {
   if (plaster) return plaster;
   const size = 512, rnd = random(3489);
-  const patches = new Uint8Array(size * size * 2).fill(128);
+  const patches = new Uint8ClampedArray(size * size * 2).fill(128);
   const pixel = (x: number, y: number) => (x & (size - 1)) + size * (y & (size - 1));
-  // Start with broad, uneven squares, overlapping just enough to leave
-  // little ledges of the colour underneath.
-  for (let i = 0; i < 680; i++) {
-    const x = Math.floor(size * rnd()), y = Math.floor(size * rnd());
-    const w = 8 + Math.floor(72 * rnd()), h = 9 + Math.floor(74 * rnd());
-    const value = rnd() * 255, warmth = rnd() * 255, opacity = 0.25 + 0.56 * rnd();
-    const lean = (rnd() - 0.5) * 0.20;
-    for (let j = 0; j < h; j++) {
-      const row = x + Math.round(lean * j);
+  // Pull mostly down the formwork, with shorter strokes across it.
+  // Neighbouring bristles share a load and run dry at different times.
+  const layer = (count: number, breadth: number, length: number, opacity: number) => {
+    for (let i = 0; i < count; i++) {
+      const x = Math.floor(size * rnd()), y = Math.floor(size * rnd());
+      const w = Math.ceil(breadth * (0.51 + rnd())), h = Math.ceil(length * (0.48 + rnd()));
+      const across = rnd() < 0.28, sign = rnd() < 0.5 ? 1 : -1;
+      const lean = (rnd() - 0.5) * 0.94, arc = (rnd() - 0.5) * w * 0.42;
+      const value = rnd() * 255, warmth = rnd() * 255, slant = (rnd() - 0.5) * 0.27;
+      let load = rnd();
       for (let k = 0; k < w; k++) {
-        const at = 2 * pixel(row + k, y + j);
-        patches[at] += opacity * (value - patches[at]);
-        patches[at + 1] += opacity * (warmth - patches[at + 1]);
+        if (rnd() < 0.29) load = rnd();
+        const u = (k + 0.5) / w - 0.5;
+        const head = 0.08 + 0.27 * u * u + slant * u + 0.045 * rnd();
+        const tail = 0.69 + 0.21 * load + 0.1 * rnd() - 0.39 * u * u;
+        const ink = opacity * (0.57 + 0.31 * load + 0.12 * rnd()) * (1 - 14 * u ** 4);
+        for (let j = Math.ceil(head * h); j < tail * h; j++) {
+          const t = j / h, offset = k + Math.round(j * lean + arc * 4 * t * (1 - t));
+          const at = 2 * (across ? pixel(x + sign * j, y + offset) : pixel(x + offset, y + sign * j));
+          const pressure = ink * Math.min(1, 25 * (t - head), 9 * (tail - t));
+          patches[at] += pressure * (value - patches[at]);
+          patches[at + 1] += pressure * (warmth - patches[at + 1]);
+        }
       }
     }
-  }
+  };
+  layer(245, 55, 116, 0.91);
+  layer(690, 22, 63, 0.7);
+  layer(580, 10, 41, 0.93);
 
   // Break the edges at a few scales. Keep the colour inside each patch flat.
   const lattice = Float32Array.from({ length: size * size }, () => rnd() - 0.5);
@@ -90,15 +103,15 @@ export function plasterTexture() {
     const row = (j: number) => lattice[pixel(a, j)] * (1 - u) + lattice[pixel(a + step, j)] * u;
     return row(b) * (1 - v) + row(b + step) * v;
   }
-  const warp = (a: number, b: number) => Math.round(16 * noise(a, b, 32) + 7 * noise(a, b, 8) + 3 * noise(a, b, 2));
+  const warp = (a: number, b: number) => Math.round(6 * noise(a, b, 32) + 2.2 * noise(a, b, 8));
   const data = new Uint8ClampedArray(size * size * 4);
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
     const grain = rnd() - 0.5;
     const at = 2 * pixel(x + warp(x, y), y + warp(y, x + 81));
     const out = 4 * pixel(x, y);
-    data[out] = patches[at] + grain * 22;
+    data[out] = patches[at] + grain * 7;
     data[out + 1] = patches[at + 1];
-    data[out + 2] = 128 + 210 * noise(x, y, 32) + 115 * noise(x, y, 8) + 65 * noise(x, y, 2) + grain * 30;
+    data[out + 2] = 128 + 192 * noise(x, y, 32) + 88 * noise(x, y, 8) + 30 * noise(x, y, 2) + grain * 10;
     data[out + 3] = 128;
   }
   reflectionStrokes(data, size);
@@ -196,7 +209,7 @@ export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, p
       vConcrete.xyz = worldPosition.xyz;
       vFacade = (vConcrete.xz - inst[3].xz) * washScale.xz;
     #endif
-    vConcrete.w = abs(inverseTransformDirection(transformedNormal, viewMatrix).y);
+    vConcrete.w = inverseTransformDirection(transformedNormal, viewMatrix).y;
     vWash = vConcrete.xyz * washScale / max(washWidth, 0.01);
     #include <fog_vertex>`);
   shader.fragmentShader = varyings + `
@@ -295,7 +308,7 @@ const CONCRETE_PAINT = /* glsl */ `
       // The two sides of an inside pencil corner can be a wall and a floor.
       float up = abs(dot(viewMatrix[1].xyz, normal));
     #else
-      float up = vConcrete.w;
+      float up = abs(vConcrete.w);
     #endif
     // A few broken edges keep the washes distinct without outlining them. (A roof by x and z: the wall's
     // projection barely moves along one of its diagonals and drags the pools into streaks.)
@@ -325,19 +338,19 @@ const CONCRETE_PAINT = /* glsl */ `
     paintDetail = 1.0 - smoothstep(20.0, 145.0, length(vViewPosition));
     #ifdef USE_MAP
       float grain = luminance(diffuseColor.rgb) / max(0.117 * luminance(diffuse), 0.0001);
-      diffuseColor.rgb = diffuse * mix(1.0, grain, 0.26 * paintDetail);
+      diffuseColor.rgb = diffuse * mix(1.0, grain, 0.17 * paintDetail);
     #endif
     diffuseColor.rgb *= ground;
     if (paintDetail > 0.0 && brushwork > 0.0) {
       // The worn paint stays the same size in metres. Let chalk show in
       // small islands where the finish has worn thin.
       vec3 p = vConcrete.xyz;
-      vec3 wall = texture(plaster, vec2(p.x - p.z, p.y) / 17.0 + 0.23 * pigment).rgb;
-      vec3 roof = texture(plaster, (p.xz + p.y * vec2(0.31, 0.73)) / 9.0 + 0.23 * pigment).rgb;
-      vec3 coat = mix(wall, roof, smoothstep(0.45, 0.85, up)) - 0.5;
-      vec3 tint = 0.52 * coat.r + vec3(0.62, -0.08, -0.68) * coat.g;
-      float worn = smoothstep(0.20, 0.29, coat.b + 0.28 * pigment.x);
-      tint += worn * vec3(0.25, 0.33, 0.41);
+      vec4 wall = texture(plaster, vec2(p.x - p.z, p.y) / 22.0 + 0.12 * pigment);
+      vec4 roof = texture(plaster, (p.xz + p.y * vec2(0.31, 0.73)) / 12.0 + 0.12 * pigment);
+      vec4 coat = mix(wall, roof, smoothstep(0.45, 0.85, up)) - 0.5;
+      vec3 tint = 0.53 * coat.r + 0.20 * coat.a + vec3(0.31, -0.04, -0.39) * coat.g;
+      float worn = smoothstep(0.16, 0.35, coat.b + 0.22 * pigment.x);
+      tint += worn * vec3(0.17, 0.19, 0.21);
       diffuseColor.rgb *= 1.0 + tint * brushwork * paintDetail;
     }
   }
@@ -346,7 +359,13 @@ const CONCRETE_PAINT = /* glsl */ `
     ${MOSS_COORDS}
     // Only the crown can grow moss. Include the longest trail down
     // the wall, with room for rounding in the filtered height map.
-    if (vShelter.y > ${GARDEN_FROM} - 0.36 - 0.02) {
+    // The procedural kit maps a whole tower into one shelter volume.
+    // A fraction of that height can be dozens of storeys of bare wall.
+    bool gardenSurface = true;
+    #if defined(USE_COLOR) && !defined(CITY_EDGE)
+      gardenSurface = vConcrete.w > 0.98;
+    #endif
+    if (gardenSurface && vShelter.y > ${GARDEN_FROM} - 0.36 - 0.02) {
       vec2 roof = gardenSample(textureGrad(gardenMap, vShelter.xz, roofX, roofY));
       float depth = abs(roof.g - vShelter.y);
       if (roof.r > 0.0 && depth < 0.36) {

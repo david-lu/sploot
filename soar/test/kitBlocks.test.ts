@@ -55,7 +55,7 @@ describe('sci-fi brutalist blocks', () => {
       expect(Math.max(...bs.map(b => b.y1))).toBeCloseTo(h);
       let outside = 0;
       for (const b of bs) {
-        detailBlock(b, seed, seed, 0, (lower, y0, y1, _color, upper = lower) => {
+        detailBlock(b, seed, 0, (lower, y0, y1, _color, upper = lower) => {
           if (y0 < -1e-6 || y1 > h + 1e-6 || !Number.isFinite(y0 + y1)) outside++;
           for (const [x, z] of [...lower, ...upper]) {
             if (Math.abs(x) > w / 2 + 1e-6 || Math.abs(z) > d / 2 + 1e-6 || !Number.isFinite(x + z)) outside++;
@@ -85,6 +85,29 @@ describe('sci-fi brutalist blocks', () => {
     const mesh = () => kindGeometry(kind(map), 0).building;
     const a = mesh(), b = mesh();
     for (const attr of ['position', 'color']) expect(a.getAttribute(attr).array).toEqual(b.getAttribute(attr).array);
+  });
+
+  it('varies the concrete mix by seed and keeps the same neutral palette through cuts and LOD changes', () => {
+    const mixes = new Set<number>();
+    const k = kind({ ...map, cuts: [cut] });
+    for (let seed = 1; seed <= 8; seed++) {
+      // Hold the massing constant to isolate the colour of the pour.
+      const variants = [0, 1, 2].map(lod => kindGeometry({ ...k, seed }, lod).building);
+      const first = variants[0].getAttribute('color');
+      mixes.add(first.getX(0) / first.getZ(0));
+      for (const geometry of variants) {
+        const colour = geometry.getAttribute('color');
+        expect(colour.getX(0)).toBe(first.getX(0));
+        expect(colour.getZ(0)).toBe(first.getZ(0));
+        let saturation = 0;
+        for (let i = 0; i < colour.count; i++) {
+          const r = colour.getX(i), g = colour.getY(i), b = colour.getZ(i);
+          saturation = Math.max(saturation, 1 - Math.min(r, g, b) / Math.max(r, g, b));
+        }
+        expect(saturation).toBeLessThan(0.4);
+      }
+    }
+    expect(mixes.size).toBe(8);
   });
 
   it('keeps offset decks over their piers and spans the gap between twin pylons', () => {
@@ -151,7 +174,7 @@ describe('sci-fi brutalist blocks', () => {
     const deck = blocks.find(b => b.face === 'transfer' && b.pad!.w > b.w * 1.2)!;
     const support = supportOf(deck);
     let checked = 0;
-    detailBlock(deck, 1, 0, 0, (lower, y0, y1, _color, upper) => {
+    detailBlock(deck, 1, 0, (lower, y0, y1, _color, upper) => {
       if (!upper || lower.length !== 8) return;
       for (const t of [0.15, 0.5, 0.85]) {
         const ring = support.at!(y0 + (y1 - y0) * t);
@@ -206,8 +229,8 @@ describe('sci-fi brutalist blocks', () => {
       expect(g.boundingBox!.max.toArray()).toEqual([24, 164, 20]);
       expect(g.boundingBox!.min.toArray()).toEqual([-24, 0, -20]);
       let interior = 0, section = 0;
-      // The wall ends at the cutter. The remaining vertices are rubble
-      // and exposed steel, allowed to protrude from its sides and floor.
+      // The wall ends at the cutter. The remaining vertices are rubble,
+      // allowed to protrude from its sides and floor.
       for (let i = 0; i < g.userData.structureVertices; i += 3) {
         const x = (p.getX(i) + p.getX(i + 1) + p.getX(i + 2)) / 3;
         const y = (p.getY(i) + p.getY(i + 1) + p.getY(i + 2)) / 3;

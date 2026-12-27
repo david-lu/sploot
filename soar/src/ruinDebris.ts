@@ -1,4 +1,4 @@
-/** Closed concrete fragments and exposed reinforcement, in the local
+/** Closed concrete fragments and broken floor supports, in the local
  * space of a building. Anchors come from the surviving cut surfaces. */
 import { rng } from './kitBlocks';
 import { clip3, FLOOR, type Cut, type KindSpec, type Plane } from './ruins';
@@ -9,23 +9,20 @@ type Face = (points: V[], normal: V, tint: V, wash?: Wash, amount?: number, fade
 type Beam = (from: V, to: V, width: number, depth: number, tint: V) => void;
 type Patch = { poly: V[]; centre: V; area: number; seed: number; height: number };
 type Heap = { patch: Patch; p: V; radius: number; yaw: number; seed: number };
-type Fragment = { foot: V[]; top: V[]; c: number; s: number; a: number; seed: number };
 type Wall = { poly: V[]; n: V; planes: Plane[]; out: V; side: V; lo: number; hi: number; area: number; seed: number };
 type Ceiling = { poly: V[]; p: V; n: V; area: number; depth: number };
 type Layer = 'rim' | 'soffit' | 'lip' | 'slab' | 'gravel' | 'rubble';
 type Row = { y: number; kind: Layer; floor: number };
-type Break = { p: V; n: V; side: V; radius: number; seed: number };
 
 // Counts are per damaged section, independent of the number of cut volumes.
 // Keep the largest piles and their silhouettes as distance increases.
 const detail = [
-  { heaps: 6, rocks: 5, chips: 10, bars: 3, facets: 1390 },
-  { heaps: 3, rocks: 0, chips: 0, bars: 0, facets: 310 },
-  { heaps: 3, rocks: 0, chips: 0, bars: 0, facets: 0 },
+  { heaps: 6, rocks: 5, chips: 10, facets: 1390 },
+  { heaps: 3, rocks: 0, chips: 0, facets: 310 },
+  { heaps: 3, rocks: 0, chips: 0, facets: 0 },
 ];
 const up: V = [0, 1, 0], down: V = [0, -1, 0];
-const iron: V = [0.065, 0.084, 0.115], rust: V = [0.41, 0.145, 0.075];
-const chalk: V = [1.05, 0.94, 0.75], stone: V = [0.67, 0.595, 0.51], slate: V = [0.22, 0.24, 0.305];
+const chalk: V = [1.02, 0.99, 0.93], stone: V = [0.65, 0.62, 0.58], slate: V = [0.23, 0.24, 0.26];
 const cross = (a: V, b: V): V => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const delta = (p: V, q: V): V => [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
 const dot = (p: V, q: V) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
@@ -54,7 +51,6 @@ function contains(poly: V[], q: V) {
 
 export class RuinDebris {
   private readonly floors: Patch[] = [];
-  private readonly breaks: Break[] = [];
   private readonly landings: V[];
   private readonly cuts: { cut: Cut; planes: Plane[] }[];
   private readonly budget;
@@ -345,11 +341,6 @@ export class RuinDebris {
         for (let j = 1; j < run.length; j++) face([ends[j > mid ? 1 : 0], run[j - 1], run[j]]);
       }
       if (!slab) continue;
-      const j = 1 + Math.floor(frame() * cols);
-      const anchor = mix(a[j], b[j], 0.58);
-      if (this.roomForFrame(wall, anchor)) {
-        this.breaks.push({ p: anchor, n: out, side, seed: seed ^ i, radius: Math.min(1.4, spans[i].width / 4) });
-      }
       if (prev && !this.lod && spans[i].width > 4.8) {
         used += this.posts(prev, a, spans[i].width, wall, frame, budget - used);
       }
@@ -359,7 +350,7 @@ export class RuinDebris {
   }
 
   // In a tight slot bury the frame completely. The gravel profile
-  // already fits to the opposite wall, but bars and posts have width.
+  // already fits to the opposite wall, but posts have width.
   private roomForFrame({ planes, out }: Wall, p: V) {
     return planes.every(pl => dot(pl.n, out) <= 0 || dot(pl.n, along(p, out, 3)) <= pl.d);
   }
@@ -449,11 +440,11 @@ export class RuinDebris {
     };
   }
 
-  /** A torn sheet of reinforced concrete retains a flat cast face, one
+  /** A torn sheet of concrete retains a flat cast face, one
    * straight edge and a ragged break across its thickness. Other chunks
    * have a weathered high corner and independently chipped shoulders. */
   private fragment(site: Heap, seat: (q: V) => number, p: V, a: number, b: number, h: number,
-    yaw: number, seed: number, shape: 'slab' | 'flake' | 'rock' | 'chip' | 'grit'): Fragment | undefined {
+    yaw: number, seed: number, shape: 'slab' | 'flake' | 'rock' | 'chip' | 'grit') {
     const slab = shape === 'slab', grit = shape === 'grit' || shape === 'chip', sheet = slab || shape === 'flake';
     const r = rng(seed), c = Math.cos(yaw), s = Math.sin(yaw);
     const corners = shape === 'chip' ? 4 : grit ? 3 : 5;
@@ -488,7 +479,7 @@ export class RuinDebris {
 
     const pigment = mix([0.12, 0.134, 0.15], stone, 0.11 + r() * 0.92);
     const core = times(pigment, 0.78), shadow = times(core, 0.23);
-    const coat = sheet ? mix(r() < 0.22 ? rust : slate, chalk, 0.25 + 0.59 * r()) : times(pigment, 0.9 + 0.28 * r());
+    const coat = sheet ? mix(slate, chalk, 0.25 + 0.59 * r()) : times(pigment, 0.9 + 0.28 * r());
     if (grit) {
       // Split on the shorter diagonal of a chip so the two facets
       // take different light. The smaller chips have just one facet.
@@ -517,7 +508,7 @@ export class RuinDebris {
       this.face([high, u, v], up, coat, (x, y, z) => same(high, x, y, z) ? coat : worn ? mix(coat, hue, 0.45) : times(coat, 0.84),
         worn ? 0.79 : sheet ? -1 : -0.67);
     }
-    return { foot, top, c, s, a, seed };
+    return true;
   }
 
   private clear(p: V, radius: number) {
@@ -550,23 +541,6 @@ export class RuinDebris {
       if (best) sites.push(best);
     }
     return sites;
-  }
-
-  /** Bars emerge from the split end of an actual slab and curl down.
-   * Keep them in the decorative portion, away from player collision. */
-  private reinforcement(slab: Fragment) {
-    const { foot, top, c, s, a, seed } = slab, r = rng(seed ^ 3187);
-    for (const i of r() < 0.52 ? [4] : [4, 6]) {
-      const anchor = mix(foot[i], top[i], 0.48), size = Math.min(0.066, a * 0.029);
-      const run: V = [c, r() * 0.29, s], twist = (r() - 0.5) * 1.43;
-      const start = along(anchor, run, -a * 0.08);
-      const elbow = along(anchor, run, a * (i === 6 ? 0.18 + r() * 0.23 : 0.33 + 0.42 * r()));
-      const end = along(elbow, [c - s * twist, -0.28 - r(), s + c * twist], a * (0.22 + r() * 0.3));
-      if (!this.inside(start, size) || !this.inside(elbow, size)) continue;
-      const steel = mix(iron, rust, 0.14 + 0.53 * r());
-      this.beam(start, elbow, size, size, steel);
-      if (i === 4 && this.inside(end, size)) this.beam(elbow, end, size, size, steel);
-    }
   }
 
   private pile(site: Heap) {
@@ -602,30 +576,7 @@ export class RuinDebris {
       }
     };
     scatter(false);
-    return (extra: number) => {
-      scatter(true, extra);
-      if (slab && R > 1.5 && r() > 0.22) this.reinforcement(slab);
-    };
-  }
-
-  /** Sink the root into the actual cut face. Check the full swept bar
-   * against the building envelope before emitting either segment. */
-  private steel(edge: Break) {
-    const { p, n, side, seed, radius } = edge;
-    const r = rng(seed ^ 0x4ca713), bend = Math.min(1.84, radius * 1.8);
-    for (let i = 0; i < 2; i++) {
-      const start = along(p, side, (i - 0.5) * Math.min(0.47, radius));
-      const size = 0.065 + r() * 0.063;
-      const root = along(mix(p, start, 0.3), n, -0.15);
-      const elbow = along(start, n, bend * (0.23 + r() * 0.49));
-      const end = along(along(elbow, n, bend * 0.23), down, bend * (0.28 + r() * 0.6));
-      end[0] += (r() - 0.5) * bend * 0.5;
-      end[2] += (r() - 0.5) * bend * 0.5;
-      if (!this.inside(root, size) || !this.inside(elbow, size)) continue;
-      const tint = r() < 0.27 ? rust : iron;
-      this.beam(root, elbow, size, size, tint);
-      if (i === 0 && this.inside(end, size)) this.beam(elbow, end, size, size, tint);
-    }
+    return (extra: number) => scatter(true, extra);
   }
 
   finish(vertexCount: () => number) {
@@ -652,13 +603,10 @@ export class RuinDebris {
     const loose = sites.map(site => this.pile(site));
     const solid = vertexCount();
     if (this.lod === 0) {
-      const edges = this.breaks.sort((a, b) => b.radius - a.radius || b.seed - a.seed);
-      for (const edge of edges.slice(0, this.budget.bars)) this.steel(edge);
-      // Reuse any unspent triangles for finer gravel. A chip costs
-      // at most 12 triangles, and the two bent rods cost at most 36.
+      // Reuse any unspent triangles for gravel. A chip costs at most 12.
       for (const [i, scatter] of loose.entries()) {
         const perSite = (3400 - (vertexCount() - start) / 3) / (loose.length - i);
-        const extra = Math.max(0, Math.floor((perSite - 36) / 12) - this.budget.chips);
+        const extra = Math.max(0, Math.floor(perSite / 12) - this.budget.chips);
         scatter?.(Math.min(18, extra));
       }
     }

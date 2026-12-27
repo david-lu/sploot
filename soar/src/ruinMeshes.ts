@@ -17,6 +17,7 @@ import {
 } from './ruins';
 import { cutPour, cutterFaces } from './blockCuts';
 import { detailBlock } from './blockDetail';
+import { rng } from './kitBlocks';
 import { RuinDebris } from './ruinDebris';
 
 type V3 = [number, number, number];
@@ -293,17 +294,6 @@ function clip(subject: P2[], by: P2[]): P2[] {
 function half(px: number, pz: number, nx: number, nz: number): P2[] {
   const t: P2 = [-nz, nx], B = 1e4;
   return [[px + t[0] * B, pz + t[1] * B], [px + t[0] * B - nx * B, pz + t[1] * B - nz * B], [px - t[0] * B - nx * B, pz - t[1] * B - nz * B], [px - t[0] * B, pz - t[1] * B]];
-}
-
-function rng(seed: number) {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
 }
 
 /** A rectangle's outline, its corners in outline('rect')'s order (edge 0 along z0, 1 along x0, 2 along z1, 3 along x1). */
@@ -1723,9 +1713,21 @@ function blockGeometry(k: KindSpec, lod: number, debris: boolean) {
   // A grazing slice can leave a sub-millimetre cap that still closes
   // three visible faces. Preserve it after stitching the boundary.
   const g = new Geo(1e-10), colors: number[] = [], cuts = k.cuts ?? [];
-  const fracture: V3 = [0.49, 0.465, 0.43];
+  // One mix per building, from cool grey to a warmer limestone. Keep
+  // the same batch in the broken edges and through every LOD change.
+  const mix = rng(k.seed ^ 0xc571a9);
+  const light = 0.83 + 0.29 * mix(), warmth = mix() - 0.5;
+  const red = light * (1 + 0.185 * warmth), blue = light * (1 - 0.22 * warmth);
+  const phaseU = 9 * mix(), phaseV = 9 * mix();
+  const fracture: V3 = [0.49, 0.47, 0.45];
   const paint = (tint: V3) => {
-    while (colors.length < g.p.length) colors.push(...tint);
+    const r = red * tint[0], green = light * tint[1], b = blue * tint[2];
+    while (colors.length < g.p.length) {
+      const uv = colors.length / 3 * 2;
+      g.uv[uv] += phaseU;
+      g.uv[uv + 1] += phaseV;
+      colors.push(r, green, b);
+    }
   };
   const cutters = cuts.map(c => ({ cut: c, faces: cutterFaces(planesOf(c)) }));
   // One merged mesh. Record the painted ranges as they are emitted,
@@ -1744,7 +1746,8 @@ function blockGeometry(k: KindSpec, lod: number, debris: boolean) {
     while (colors.length < g.p.length) {
       const i = colors.length, j = i / 3 * 2;
       const x = g.p[i], y = g.p[i + 1], z = g.p[i + 2];
-      colors.push(...(wash ? wash(x, y, z) : tint));
+      const colour = wash ? wash(x, y, z) : tint;
+      colors.push(red * colour[0], light * colour[1], blue * colour[2]);
       // Project a single continuous coat over the entire bank of fines.
       const level = Math.abs(n[1]) > 0.7;
       const u = level ? x : (x * n[2] - z * n[0]) / horizontal, v = level ? z : y;
@@ -1784,7 +1787,7 @@ function blockGeometry(k: KindSpec, lod: number, debris: boolean) {
       paint(broken ? fracture : tint);
     }
   };
-  k.blocks!.forEach((b, i) => detailBlock(b, k.seed + i * 7919, k.seed >>> 8, lod, pour));
+  k.blocks!.forEach((b, i) => detailBlock(b, k.seed + i * 7919, lod, pour));
   const structure = g.p.length / 3;
   const solid = damage?.finish(() => g.p.length / 3);
   const geometry = g.geometry();

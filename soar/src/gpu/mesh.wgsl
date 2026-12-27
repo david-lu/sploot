@@ -454,10 +454,7 @@ fn rubblePaint(v: Surface, paint: vec3f) -> vec3f {
   if draw.uv0.w > 0. || v.uv1.x+v.uv1.y <= 0. { return paint; }
   let grit = textureSampleGrad(mossDabs,repeatLinear,v.uv,dx,dy).ba;
   let grain = max(.08,1.+dot(v.uv1,(grit-vec2f(.43,.52))*vec2f(2.45,2.05)));
-  // The painted wall wash flattens albedo. Keep the contact shade and
-  // the colours of newly broken edges on top of it.
-  let tint = v.colour.rgb/max(draw.base.rgb,vec3f(.001));
-  return grain*paint*select(vec3f(1),tint,f.material.y>0. && draw.features.w>0.);
+  return grain*paint;
 }
 fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
   let kind = i32(draw.flags.x);
@@ -489,16 +486,15 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
     var paint = base.rgb;
     keep = keepHueConcrete;
     if f.material.y>0. {
-      let pools = textureSample(plaster,repeatLinear,vec2f(v.paper.x-v.paper.z,v.paper.y)/64.).rgb-.5;
-      let coat = vec3f(.207,.201,.192)*(1.+pools.r*.42+vec3f(.27,-.05,-.36)*pools.g);
-      let grain = dot(base.rgb,luma)/max(.117*dot(draw.base.rgb,luma),.0001);
-      let colour = select(base.rgb,draw.base.rgb*mix(1.,grain,.26*(1.-smoothstep(20.,145.,d))),draw.features.w>0.);
+      let pools = textureSample(plaster,repeatLinear,plasterUV(v.p,v.projection.z>.7)/43.)-.5;
+      let coat = vec3f(.207,.201,.192)*(1.+f.wall.x*(pools.r*.44+pools.a*.16+vec3f(.22,-.04,-.29)*pools.g));
+      let colour = concreteGrain(base.rgb,1.-smoothstep(20.,145.,d),select(draw.base.rgb,v.colour.rgb,draw.features.z>0.));
       paint = colour*mix(coat,vec3f(.122,.122,.125),.8*paintCover(recess,n));
     }
     if f.wall.z>0. {
       let roof = textureSample(garden,clampLinear,v.volume.xz);
       let depth = abs(roof.g/max(roof.a,1e-5)-v.volume.y);
-      let cover = smoothstep(.15,.58,roof.r)*(1.-smoothstep(.02,.12,depth))*smoothstep(.26,.29,v.volume.y);
+      let cover = select(0.,smoothstep(.15,.58,roof.r)*(1.-smoothstep(.02,.12,depth))*smoothstep(.26,.29,v.volume.y),gardenSurface(v));
       paint = mix(paint,mossGreen(roof.r-.67),cover);
       keep = mix(keep,keepHueMoss,cover);
     }

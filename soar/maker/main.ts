@@ -540,13 +540,17 @@ async function start() {
   // The game's tiled plaster holds value, warmth, wear and bristle
   // marks together. Damaged faces also use the game's aggregate tile.
   const plaster = plasterTexture();
-  const grey = new THREE.MeshStandardMaterial({ vertexColors: true, map: plaster, color: new THREE.Color(0xd9d3cc), roughness: 0.95, metalness: 0 });
+  const grey = new THREE.MeshStandardMaterial({ vertexColors: true, map: plaster, color: new THREE.Color(0xdad8d4), roughness: 1, metalness: 0 });
   grey.onBeforeCompile = (shader) => {
     shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', `
-      vec4 coat = texture2D(map, vMapUv) - 0.5;
-      float dry = smoothstep(0.16, 0.33, coat.b + 0.32 * coat.a);
-      diffuseColor.rgb *= 0.85 + 0.19 * coat.r + 0.16 * coat.a + 0.055 * dry
-        + vec3(0.115, -0.025, -0.14) * coat.g;`);
+      vec4 wash = texture2D(map, vMapUv * vec2(0.115, 0.077)) - 0.5;
+      // Keep the broad wash at street scale. Ease the small brush marks
+      // out of the skyline before they start to read as speckles.
+      float detail = 1.0 - 0.68 * smoothstep(65.0, 355.0, length(vViewPosition));
+      vec4 coat = (texture2D(map, vMapUv * 0.325 + 0.045 * wash.rg) - 0.5) * detail;
+      float dry = smoothstep(0.15, 0.36, coat.b + 0.24 * wash.r);
+      diffuseColor.rgb *= 0.84 + 0.23 * wash.r + 0.31 * coat.r + 0.16 * wash.a + 0.16 * coat.a + 0.055 * dry
+        + vec3(0.12, -0.015, -0.16) * (wash.g + 0.52 * coat.g);`);
     bindRubble(shader);
   };
   concrete = grey;

@@ -284,7 +284,7 @@ export class City {
       }
       made.push({ id, size, box, seat: Math.min(1, Math.max(0.5, ring[Math.floor(ring.length * 0.3)])), parts });
       // Only walls and heavy rubble need contacts. The procedural mesh
-      // has one vertex per index, with decorative chips and wire last.
+      // has one vertex per index, with decorative chips last.
       const positions = walls.geometry.getAttribute('position') as THREE.BufferAttribute;
       const indices = walls.geometry.getIndex()!.array;
       const count = walls.geometry.userData.solidVertices;
