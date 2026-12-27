@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { AIM_TURN, ARMS, BOXES, LAUNCHER, MECH_GIRTH, MUZZLE, Mechs, PARTS, PART_HP, STAGGER, STOMP, TURN, TWIST, WALKER, WARHEAD, armoured, partCentre, type ArmName, type Mech, type PartName } from '../src/mech';
-import { Gunners, MISSILE_COST, MISSILE_SLOWEST, RADIO_DELAY, type Missile, type Target } from '../src/npcs';
+import { Gunners, HEED, MISSILE_COST, MISSILE_SLOWEST, RADIO_DELAY, type Missile, type Target } from '../src/npcs';
 import type { Block, Vec3, World } from '../src/world';
 import { DT, empty } from './helpers';
 
@@ -202,8 +202,8 @@ describe('its weapons', () => {
       if (heardAt < 0 && g.rooftops.get(other)!.some(o => o.lastSeen)) heardAt = k * DT;
     }
     expect(hostileAt).toBeGreaterThan(0.5);
-    expect(heardAt - hostileAt).toBeGreaterThan(RADIO_DELAY - 0.1);
-    expect(heardAt - hostileAt).toBeLessThan(RADIO_DELAY + 0.2);
+    expect(heardAt - hostileAt).toBeGreaterThan(RADIO_DELAY + HEED[0] - 0.1);
+    expect(heardAt - hostileAt).toBeLessThan(RADIO_DELAY + HEED[0] + HEED[1] + 0.2);
     for (const o of g.rooftops.get(other)!) expect(o.hostile).toBe(false);
   });
 

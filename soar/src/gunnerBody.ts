@@ -2,9 +2,9 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneRigged } from 'three/examples/jsm/utils/SkeletonUtils.js';
-import { GunnerMotion } from './gunnerMotion';
+import { GunnerMotion, HIPS_CATCH } from './gunnerMotion';
 import { charcoalMaterial, charcoalMesh, ROOFTOP_PAINT, SOLDIER_PAINT } from './charcoal';
-import type { Gunner, Gunners, Kind } from './npcs';
+import { facingYaw, turnRate, type Gunner, type Gunners, type Kind } from './npcs';
 import { RIFLE_MUZZLE, soldierProps } from './soldierProps';
 import type { Effects } from './effects';
 import { exhaust, jetpackGeometry } from './jetpackView';
@@ -25,7 +25,13 @@ const CREW_REACH = 320;
 const MOVER = 3, MOVED = 1.5;
 export { GUNNER_HEIGHT };
 /** The first riggedCount soldiers have animated bodies. The rest need a nearby fallback. */
-export interface GunnerDrawList { nearby: Gunner[]; riggedCount: number; /** Each animated marksman's rifle: where its muzzle is, which way its barrel points, and how far it's up and on her (0..1). */ muzzles?: Map<Gunner, Muzzle> }
+export interface GunnerDrawList {
+  nearby: Gunner[]; riggedCount: number;
+  /** Each animated marksman's rifle: where its muzzle is, which way its barrel points, and how far it's up and on her (0..1). */
+  muzzles?: Map<Gunner, Muzzle>;
+  /** Which way each is drawn facing, about y: a body's hips, or a stand-in's. One heading, through a change from one to the other. */
+  headings?: Map<Gunner, number>;
+}
 export interface Muzzle { from: THREE.Vector3; along: THREE.Vector3; aimed: number }
 
 interface Body {
@@ -168,12 +174,14 @@ export class GunnerBodies {
 
   /** Free active physics bodies before the next step and forget settled and offscreen falls. */
   reset() {
+    this.headings.clear();
     for (const b of this.bodies) this.release(b);
     this.ragdolls.length = 0;
     this.falls = new WeakMap();
   }
 
   private muzzles = new Map<Gunner, Muzzle>();
+  private headings = new Map<Gunner, number>();
   private spare: Muzzle[] = [];
 
   /** Choose the nearby soldiers once for both the animated bodies and npcsView. */
@@ -217,13 +225,15 @@ export class GunnerBodies {
       b.visualOnly = visualOnly;
       if (reset) {
         b.who = g;
-        b.motion.reset(g);
+        // (From a stand-in, the body takes over facing where the stand-in was.)
+        b.motion.reset(g, this.headings.get(g));
       }
       b.root.visible = true;
       b.pack.visible = !!g.jetpack;
       for (const kind in b.props) b.props[kind as Kind].visible = !dead && g.kind === kind;
       if (!dead) {
         b.motion.draw(g, dt);
+        this.headings.set(g, b.motion.heading);
         if (g.kind === 'marksman') {
           // (Its laser and its shot leave the rifle it's holding, wherever the pose has put that.)
           const prop = b.props.marksman;
@@ -252,6 +262,15 @@ export class GunnerBodies {
         b.root.visible = false;
       } else if (fall.ragdoll) this.ragdolls.push(fall.ragdoll);
     }
-    return { nearby, riggedCount: rigged.length, muzzles };
+    // The stand-ins: from where each was drawn (a body, as like as not), round to its facing no quicker than a body would come.
+    const headings = this.headings;
+    for (const g of headings.keys()) if (!nearby.includes(g)) headings.delete(g);
+    for (let i = rigged.length; i < nearby.length; i++) {
+      const g = nearby[i], face = facingYaw(g), was = headings.get(g);
+      if (was === undefined || g.down > 0) { headings.set(g, face); continue; }
+      const most = HIPS_CATCH * turnRate(g) * dt, by = Math.atan2(Math.sin(face - was), Math.cos(face - was));
+      headings.set(g, was + Math.max(-most, Math.min(most, by)));
+    }
+    return { nearby, riggedCount: rigged.length, muzzles, headings };
   }
 }

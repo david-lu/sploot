@@ -333,6 +333,10 @@ export interface Gunner {
    * null: standing), how fast it's going (m/s), and how long (s) it'll stand before its next patrol.
    */
   goal: [number, number, number?] | null; speed: number; wait: number;
+  /** Standing about, how long (s) until it looks off another way (see glance). */
+  glance: number;
+  /** Word of her from its crew or the radio that it hasn't taken in yet, and how long (s) until it does (see HEED). */
+  news: { seen: Sighting; in: number } | null;
   /** What it decided to do this step. */
   mind: Mind;
   /** Its way to the goal through the navigation grid, the search for one, and when (s) it last asked. */
@@ -382,6 +386,20 @@ const off = (a: number, b: number) => Math.abs(Math.atan2(Math.sin(a - b), Math.
  * it turns, it turns on from where it had got to.)
  */
 export const ABOUT_FACE = 1, TURN_TIME = [0.24, 0.13], TURN_CALM = 1.4, TURN_REST = 0.5;
+/**
+ * Each soldier is its own (0..1, the same for whoever is posted to that spot): how soon it takes in word of her
+ * (HEED), how briskly it walks its rounds (STROLL), so a crew doesn't all go at once, nor all the same way.
+ */
+export const temper = (g: Gunner) => { const h = Math.sin(g.roofStart[0] * 12.9898 + g.roofStart[2] * 78.233) * 43758.5453; return h - Math.floor(h); };
+/** Seconds before word from the crew or the radio is acted on: the first, and up to the second more (see temper). */
+export const HEED = [0.15, 0.65];
+/** Its pace on its rounds, a share of WALK: the first, and up to the second more (see temper). */
+export const STROLL = [0.85, 0.15];
+const stroll = (g: Gunner) => WALK * (STROLL[0] + STROLL[1] * temper(g));
+/** How far (m) from its place by the patrol's leader it may wander, and how far it's let fall behind before it hurries. */
+const LOITER = 2.5, LAG = 6;
+/** The patrol's leader goes from where it is to somewhere this far (m) off, give or take, on its roof. */
+const HOP = [3, 10];
 /** How fast it's walking (m/s): its speed, but nothing while it turns to face the way it means to go. */
 export const striding = (g: Gunner) => g.turn > 0 ? 0 : g.speed;
 /** Where it faces (it's turned toward turnTarget). */
@@ -459,13 +477,14 @@ function atStart(start: GunnerStart): Gunner {
   return {
     ...start, face: start.yaw, pos: [x, y, z], roofStart: start.pos, offset: [...start.offset], missile: null, jet: null, jetReady: 0,
     detection: 0, hostile: false, aim: 0, sees: false, at: [x, y + MUZZLE, z + 1], since: 99,
-    goal: null, speed: 0, lastSeen: null, burst: 0, gap: 0, meant: false, swing: null, rest: 0,
+    goal: null, speed: 0, glance: 2 + start.wait, news: null, lastSeen: null, burst: 0, gap: 0, meant: false, swing: null, rest: 0,
     mind: 'patrol', path: null, plan: null, planned: -9, leap: null, land: 0, landFor: 0, turn: 0, turnFor: 0, turnFrom: 0, turned: -9, stranded: false, pace: 0,
     hp: GUNNER_HP, lastHit: undefined, reel: 0, down: 0, launch: 0, blow: 'punch', knockback: null, pinned: false,
   };
 }
 
 function forget(g: Gunner) {
+  g.news = null;
   if (g.lastSeen) { g.lastSeen = null; g.goal = null; g.speed = 0; g.stranded = false; }
   g.swing = null;
   g.sees = g.hostile = false;
@@ -816,22 +835,38 @@ export class Gunners {
   private patrol(g: Gunner, crew: Gunner[], dt: number) {
     const leader = crew.find((o) => !o.jet && o.down === 0 && !o.pinned && o.reel <= 0 && this.grounded(o) && !this.away(o));
     if (leader && leader !== g) {
-      if (!g.goal && (g.wait -= dt) > 0) return;
+      // The rest keep near their places by the leader, give or take a little: each goes when it's done standing, at
+      // its own pace, and only hurries if it's been left well behind.
       const [x, z] = this.onRoof(g, leader.pos[0] + g.offset[0] - leader.offset[0], leader.pos[2] + g.offset[1] - leader.offset[1]);
       const gap = Math.hypot(x - g.pos[0], z - g.pos[2]);
-      if (g.goal || gap > 1) {
-        g.goal = [x, z]; g.speed = gap > PATROL_RADIUS ? RUN : WALK;
-        g.wait = 0.2;
-      }
+      if (gap > LAG) { g.goal = [x, z]; g.speed = RUN; g.wait = 0.5 + this.rnd() * 2; return; }
+      if (g.goal) { if (g.speed === RUN && gap < PATROL_RADIUS) g.goal = null; return; }
+      if ((g.wait -= dt) > 0) { this.glance(g, dt); return; }
+      g.wait = 1.5 + this.rnd() * 4;
+      if (gap < LOITER) return;
+      const a = this.rnd() * Math.PI * 2, r = this.rnd() * LOITER;
+      g.goal = this.onRoof(g, x + Math.cos(a) * r, z + Math.sin(a) * r);
+      g.speed = stroll(g);
       return;
     }
-    if (g.goal && g.speed === RUN) g.speed = WALK;
-    if (!g.goal && (g.wait -= dt) <= 0) {
-      const b = g.block, inset = crew.length > 1 ? EDGE + PATROL_RADIUS : EDGE;
-      const point = (i: number) => (b.min[i] + b.max[i]) / 2 + (this.rnd() - 0.5) * Math.max(0, b.max[i] - b.min[i] - 2 * inset);
-      g.goal = [point(0), point(2)];
-      g.speed = WALK; g.wait = 2 + this.rnd() * 5;
-    }
+    if (g.goal && g.speed === RUN) g.speed = stroll(g);
+    if (g.goal) return;
+    if ((g.wait -= dt) > 0) { this.glance(g, dt); return; }
+    // (A little way at a time, so the rest needn't all troop after it.)
+    const b = g.block, inset = crew.length > 1 ? EDGE + PATROL_RADIUS : EDGE;
+    const a = this.rnd() * Math.PI * 2, r = HOP[0] + this.rnd() * (HOP[1] - HOP[0]);
+    const within = (v: number, i: number) => Math.max(b.min[i] + inset, Math.min(b.max[i] - inset, v));
+    const middle = (i: number) => (b.min[i] + b.max[i]) / 2;
+    g.goal = [b.max[0] - b.min[0] > 2 * inset ? within(g.pos[0] + Math.sin(a) * r, 0) : middle(0),
+      b.max[2] - b.min[2] > 2 * inset ? within(g.pos[2] + Math.cos(a) * r, 2) : middle(2)];
+    g.speed = stroll(g); g.wait = 2 + this.rnd() * 5;
+  }
+
+  /** Standing about on its rounds: now and then it looks off one way or the other. */
+  private glance(g: Gunner, dt: number) {
+    if ((g.glance -= dt) > 0) return;
+    g.glance = 1.5 + this.rnd() * 3.5;
+    g.yaw += (this.rnd() < 0.5 ? -1 : 1) * (0.35 + this.rnd() * 0.75);
   }
 
   /** Keep a stride of level roof ahead. During a search, sweep the whole
@@ -1409,7 +1444,14 @@ export class Gunners {
     // Only direct, confirmed contact can refresh a report. Hearing one
     // gives a destination without changing the listener's own detection.
     const own = !engaged && crew.find(o => !o.jet && o.sees && o.hostile)?.lastSeen;
-    const report = own || (!engaged && this.heard(g));
+    const news = own || (!engaged && this.heard(g)) || null;
+    let report: Sighting | null = null;
+    if (news && (g.lastSeen || g.hostile)) { report = news; g.news = null; }
+    else if (news || g.news) {
+      // (Word of her, to one that knew nothing: each takes it in its own time, and so goes its own time.)
+      g.news = { seen: news ?? g.news!.seen, in: g.news ? g.news.in - dt : HEED[0] + HEED[1] * temper(g) };
+      if (g.news.in <= 0) { report = g.news.seen; g.news = null; }
+    }
     if (report) remember(g, report, true);
 
     // A pilot goes up after her when she flies, or when she's on foot somewhere it can't fight her from: too far
@@ -1417,7 +1459,8 @@ export class Gunners {
     // On foot she needn't be in its own crew's sight: a call from another crew will bring it.
     const where = engaged ? target : report || null;
     const beyond = !!where && where.mode === 'ground' && (Math.hypot(where.pos[0] - g.pos[0], where.pos[2] - g.pos[2]) > SORTIE || Math.abs(where.pos[1] - HIPS - g.pos[1]) > CLIMB);
-    if (g.jetpack && !g.pinned && !g.leap && g.land <= 0 && g.swing === null && ((engaged || own) && target.mode === 'flying' || beyond) &&
+    // (Up only on what it knows: its own sight, or word it's taken in.)
+    if (g.jetpack && !g.pinned && !g.leap && g.land <= 0 && g.swing === null && ((engaged || own && report) && target.mode === 'flying' || beyond) &&
         !target.executing && this.clock >= g.jetReady) {
       const [x, y, z] = g.pos;
       if (this.clearFlight(g.pos, [x, y + 5, z])) {

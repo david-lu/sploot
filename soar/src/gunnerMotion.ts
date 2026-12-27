@@ -171,7 +171,9 @@ const COLLAR = { l: { ahead: 0.16, up: 0.02, aimAhead: 0.2, aimUp: 0.06 }, r: { 
  * A step's down and round by STEP_DOWN of its time (the last of it is never drawn: a frame's a good part of it).
  */
 const TURN_AT = 0.5, TURN_CALM = 0.65, TURN_SETTLE = 0.14, TURN_PATIENCE = 1.1, TURN_WIDE = 1.7;
-const TURN_TIME = [0.34, 0.15], TURN_EASY = 1.4, TURN_AHEAD = 0.3, HEAD_TURN = 9, HIPS_CATCH = 1.25, PIVOT_EASE = 1.65, STEP_LIFT = 0.1, STEP_SHIFT = 0.035, STEP_DOWN = 0.85;
+/** Behind where it faces, how much quicker than it turns (see turnRate) the body's heading may catch up. */
+export const HIPS_CATCH = 1.25;
+const TURN_TIME = [0.34, 0.15], TURN_EASY = 1.4, TURN_AHEAD = 0.3, HEAD_TURN = 9, PIVOT_EASE = 1.65, STEP_LIFT = 0.1, STEP_SHIFT = 0.035, STEP_DOWN = 0.85;
 
 /**
  * Down the sights, which is how every gun but a launcher is aimed and fired: where the grip goes from the chest
@@ -287,11 +289,15 @@ export class GunnerMotion {
     return relaxed;
   }
 
-  reset(g: Gunner) {
+  /** Which way its hips face, about y. */
+  get heading() { return this.yaw; }
+
+  /** Take up the soldier as it stands, facing `yaw`: by default its facing, or wherever it was last drawn facing. */
+  reset(g: Gunner, yaw = facingYaw(g)) {
     // The patrol phase belongs to the post. A rig can arrive straight from a ragdoll.
     this.root.position.set(...g.pos);
     this.clock = (g.roofStart[0] * 0.37 + g.roofStart[2] * 0.61) % 12;
-    this.yaw = this.planted.l = this.planted.r = facingYaw(g);
+    this.yaw = this.planted.l = this.planted.r = yaw;
     this.lead = 0;
     this.stopTime = Infinity;
     this.pivot = null;
@@ -351,9 +357,11 @@ export class GunnerMotion {
       const aside = angle(want + ahead - (this.turn.from + this.turn.by));
       if (Math.abs(aside) > 0.8) begin(err + ahead);
       else {
-        // (Further round than it was: it takes longer about it.)
-        this.turn.by += aside * (1 - Math.exp(-10 * dt));
-        this.turn.span = Math.max(this.turn.span, PIVOT_EASE * Math.abs(this.turn.by) / turnRate(g));
+        // (Further round than it was, or not so far: the hips go on from where they are, the difference spread over
+        // what's left of the turn, and it takes longer about it if it must.)
+        const t = this.turn, more = aside * (1 - Math.exp(-10 * dt)), done = smoothstep(t.time, 0.04, 0.96);
+        if (done < 0.9) { t.from -= more * done / (1 - done); t.by += more / (1 - done); }
+        t.span = Math.max(t.span, PIVOT_EASE * Math.abs(t.by) / turnRate(g));
       }
     }
     const turn = this.turn;

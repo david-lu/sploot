@@ -389,7 +389,7 @@ export class GunnersView {
     mesh.setMatrixAt(mesh.count++, this.tmp.m);
   }
 
-  update({ nearby, riggedCount, muzzles }: GunnerDrawList, unit = 1) {
+  update({ nearby, riggedCount, muzzles, headings }: GunnerDrawList, unit = 1) {
     const { m, q, p } = this.tmp;
     const n = Math.min(this.npcs.bolts.length, MAX_BOLTS);
     const launchers = this.launcherFigures;
@@ -402,7 +402,7 @@ export class GunnersView {
       if (g.down === Infinity) continue;
       const [x, y, z] = g.pos;
       if (i >= riggedCount) {
-        q.setFromAxisAngle(this.tmp.Y, turningYaw(g));
+        q.setFromAxisAngle(this.tmp.Y, headings?.get(g) ?? turningYaw(g));
         if (g.down > 0) q.multiply(this.tmp.flat);
         const batch = (g.kind === 'rocket' || g.kind === 'grenadier') && launchers ? launchers : this.figures;
         batch.setMatrixAt(batch.count++, m.compose(p.set(x, y + (g.down > 0 ? 0.2 * GUNNER_SCALE : 0), z), q, one));

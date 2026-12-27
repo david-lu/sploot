@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AIM_TIME, BOLT_SPEED, BURST, CROUCHED, DETECTION_TIME, DOWN, FORGET_TIME, GIRTH, GUNNER_HP, GUNNER_RANGE, Gunners, LUNGE_RANGE, MELEE_RANGE, MUZZLE, RUN, SEARCH_TIME, SIGHT, STEP_OFF, TURN_CALM, TURN_SPEED, TURN_TIME, WALK, blocked, detectionTime, meantYaw, noticeRate, striding, turningYaw, type Gunner, type Target } from '../src/npcs';
+import { AIM_TIME, BOLT_SPEED, BURST, CROUCHED, DETECTION_TIME, DOWN, FORGET_TIME, GIRTH, GUNNER_HP, GUNNER_RANGE, Gunners, HEED, LUNGE_RANGE, MELEE_RANGE, MUZZLE, RUN, SEARCH_TIME, STROLL, SIGHT, STEP_OFF, TURN_CALM, TURN_SPEED, TURN_TIME, WALK, blocked, detectionTime, meantYaw, noticeRate, striding, turningYaw, type Gunner, type Target } from '../src/npcs';
 import type { Block, Vec3, World } from '../src/world';
 import { AERIAL_ATTACKS, ATTACKS, Flyer, HEAL_AFTER, HEAL_TIME, HIT_COST, REACH } from '../src/flight';
 
@@ -94,7 +94,9 @@ describe('the gunners', () => {
       fastest = Math.max(fastest, v); walked += v * DT;
     }
     expect(walked).toBeGreaterThan(8);
-    expect(fastest).toBeCloseTo(WALK, 1);
+    // (At its own pace: a little under WALK, for some.)
+    expect(fastest).toBeGreaterThan(WALK * STROLL[0] - 0.02);
+    expect(fastest).toBeLessThan(WALK * (STROLL[0] + STROLL[1]) + 0.02);
     expect(g.fired).toBe(0);
     void was;
   });
@@ -154,6 +156,29 @@ describe('the gunners', () => {
     g.step(away, DT);
     expect(n.turn).toBe(0);
     expect(n.pos[2]).toBeGreaterThan(z - 1);
+  });
+
+  it('patrols each in its own time, at its own pace and its own way, not all as one', () => {
+    const g = new Gunners(broadRoof), crew = g.gunners, far = still([GUNNER_RANGE + 80, 100, 0]);
+    const going = crew.map(() => false), setOff: number[] = [];
+    let together = 0, apart = 0;
+    for (let k = 0; k < Math.round(40 / DT); k++) {
+      g.step(far, DT);
+      const ways: number[] = [];
+      crew.forEach((n, i) => {
+        if (n.goal && !going[i]) setOff.push(k);
+        going[i] = !!n.goal;
+        if (n.goal) ways.push(Math.atan2(n.goal[0] - n.pos[0], n.goal[1] - n.pos[2]));
+      });
+      for (let i = 0; i < ways.length; i++) for (let j = i + 1; j < ways.length; j++) {
+        if (Math.abs(Math.atan2(Math.sin(ways[i] - ways[j]), Math.cos(ways[i] - ways[j]))) > Math.PI / 4) apart++; else together++;
+      }
+    }
+    // Plenty of setting off, hardly any of it in step with another.
+    expect(setOff.length).toBeGreaterThan(12);
+    expect(new Set(setOff).size).toBeGreaterThan(0.85 * setOff.length);
+    // Two on the move at once are as often as not going different ways.
+    expect(apart).toBeGreaterThan(0.3 * (apart + together));
   });
 
   it('search along the last visible edge without piling up, then stay close when they return to patrol', () => {
@@ -272,6 +297,14 @@ describe('the gunners', () => {
     t.vel[2] = 20;
     g.step(t, DT);
     expect(lookout).toMatchObject({ sees: true, hostile: true });
+    // Each takes the word in in its own time: not all at once.
+    const took = [first, second].map(() => -1);
+    for (let k = 1; k * DT < HEED[0] + HEED[1] + 2 * DT && took.includes(-1); k++) {
+      [first, second].forEach((n, i) => { if (took[i] < 0 && n.lastSeen) took[i] = k; });
+      if (took.includes(-1)) g.step(t, DT);
+    }
+    expect(took).not.toContain(-1);
+    expect(took[0]).not.toBe(took[1]);
     for (const n of [first, second]) {
       expect(n).toMatchObject({ sees: false, aim: 0, speed: RUN });
       expect(n.lastSeen).toMatchObject({ pos: t.pos, vel: t.vel });

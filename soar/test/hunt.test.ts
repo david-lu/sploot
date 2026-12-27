@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Gunners, HUNT_RANGE, RADIO_DELAY, RADIO_RANGE, SEARCH_TIME, type Gunner, type Target } from '../src/npcs';
+import { Gunners, HEED, HUNT_RANGE, RADIO_DELAY, RADIO_RANGE, SEARCH_TIME, type Gunner, type Target } from '../src/npcs';
 import type { Block, World } from '../src/world';
 import { DT, empty } from './helpers';
 
@@ -175,8 +175,9 @@ describe('radio between crews', () => {
       if (heard < 0 && second.some(n => n.lastSeen)) heard = k * DT;
     }
     expect(contact).toBeGreaterThan(0);
-    expect(heard - contact).toBeGreaterThanOrEqual(RADIO_DELAY - 2 * DT);
-    expect(heard - contact).toBeLessThan(RADIO_DELAY + 0.1);
+    // (The call takes RADIO_DELAY, and each listener a moment of its own to take it in.)
+    expect(heard - contact).toBeGreaterThanOrEqual(RADIO_DELAY + HEED[0] - 2 * DT);
+    expect(heard - contact).toBeLessThan(RADIO_DELAY + HEED[0] + HEED[1] + 0.1);
     for (const n of second.filter(n => !n.jet)) {
       // They know where to look and have run to that side of their roof.
       expect(n.lastSeen!.pos).toEqual(t.pos);
