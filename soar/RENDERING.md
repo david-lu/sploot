@@ -1,5 +1,10 @@
 # Light, colour and depth in Soar
 
+Light, colour and depth serve one goal: a frame that looks painted by hand,
+with the brushwork of a Ghibli background and Soar’s own colours.
+[Painting the frame](../.claude/skills/gamedev/references/painting.md)
+covers the brushwork. This page covers the light.
+
 From the chase camera, the player and the next opening between towers need
 to read first. The lower floors should disappear into the banks before the
 roofs lose their light. Against a late sun the distance can be the warmest
@@ -766,6 +771,27 @@ at the density-weighted centre. Both the mist and the cloud fronts use
 the baked city shadows beyond the wide map. Thin or separated shafts can be missed.
 
 ## Review a change
+
+**Check that it still looks painted.** From the repository root, photograph
+the game before and after the change, then lay the shots out for review.
+
+```sh
+S=.claude/skills/gamedev/scripts
+SHOTS=$(mktemp -d)
+node $S/shots.mjs $SHOTS/before    # then make the change
+node $S/shots.mjs $SHOTS/after
+uv run $S/compare.py $SHOTS/before $SHOTS/after $SHOTS/compare
+uv run $S/paint_check.py $SHOTS/after $SHOTS/check
+```
+
+This needs Chrome, [uv](https://docs.astral.sh/uv/) and current installs in
+the root, `monet` and `soar`. The city takes most of a minute to load, then
+each of the eight views a few seconds. Add `--looks "Clear day,Last embers"`,
+`--only skyline,wall`, `--quality Low` or `--renderer webgl` to change what is
+drawn. Each check sheet shows a shot in colour, in grayscale, blurred to five
+values, at postcard size and as crops at full size. Open them and go through
+[Is it a painting?](../.claude/skills/gamedev/references/painting.md#is-it-a-painting)
+Then watch the change in flight, since a still hides shimmer and popping.
 
 **Keep the shadow at or below the value of its light.** Compare the same
 material at the same distance, from the same view. Flip the light or

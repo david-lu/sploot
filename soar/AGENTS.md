@@ -1,3 +1,21 @@
+# The goal: a painting
+
+Every frame must look painted by hand, the way a Studio Ghibli background
+is. Take its brushwork: big simple shapes, wet washes, tones dragged into
+each other, edges that run from crisp to lost, a few dry strokes and quiet
+areas between them. Do not take its colours. Each look keeps its own
+palette, and a change in handling keeps the average colour of every area.
+
+This outranks realism, detail and effects, and it covers everything on
+screen, including props, effects, distant meshes, Low quality and the HUD.
+
+Before changing the picture, read
+[Painting the frame](../.claude/skills/gamedev/references/painting.md). It
+covers the brushwork for each subject, how to build it in a shader and the
+questions to ask of the result. The rules below are specific to Soar and
+win where the two disagree. To photograph a change, see
+[Review a change](RENDERING.md#review-a-change).
+
 # Shadow values
 
 A shadow must never have a higher value than its light. Compare the same

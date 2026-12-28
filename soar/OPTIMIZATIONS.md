@@ -104,3 +104,6 @@ Tried, with no gain:
   the defaults.
 - For pop-in, fly a scripted path. Compare the worst 16 px tile change frame
   to frame, with the switch on and with it off.
+- Check that the faster picture still looks painted, using the sheets in
+  [Review a change](RENDERING.md#review-a-change). Smoother clouds, harder
+  rims, missing washes or strokes that swim make it a quality setting.

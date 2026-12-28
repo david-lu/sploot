@@ -2,6 +2,8 @@
 
 A wingsuit game set in a city rising through painted clouds. Three.js manages the world, rigs and animation. The [Soar renderer](engine/README.md) draws the city and movement park with WebGPU, with WebGL available as a fallback.
 
+Every frame should look like a hand-painted Ghibli background in its brushwork, with colours that are Soar’s own. See [The painted look](#the-painted-look).
+
 ```bash
 # Start from the repository root. The game imports shared code and types from Monet.
 npm ci
@@ -342,6 +344,11 @@ Enable **Debug → Animation state** to see the animation blend, movement speed 
 Tuning lives at the top of `flight.ts` (`K_AREA`, the lift and drag coefficients, the angles of attack, the bank, the attitude's stiffness and damping), in `world.ts` beside `streamAt` (`LINE_GRIP`, `LINE_PULL`), and in `makeWorld` and `makeUpdraft` (placement, width, speed and rotation).
 
 ## The painted look
+
+The aim is a painting you can fly through: the brushwork of a hand-painted Ghibli
+background, in Soar’s own palettes. [Painting the frame](../.claude/skills/gamedev/references/painting.md)
+describes that brushwork for clouds, concrete, plants, effects and characters. To compare
+a change from fixed cameras, see [Review a change](RENDERING.md#review-a-change).
 
 See [Light, colour and depth in Soar](RENDERING.md) for how light, shadow,
 reflections and atmosphere work together and how to check them in flight.
