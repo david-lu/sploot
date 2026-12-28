@@ -148,10 +148,18 @@ fn softLight(base: vec3f, ink: vec3f) -> vec3f {
 }
 // Match Cozy Concrete's mean linear colour to the wall palette.
 const concreteMean = vec3f(.560,.530,.492);
-fn washGround(broad: vec4f, recess: f32) -> vec3f {
+// A few soft colour pools over the height of the entire tower. Sampling
+// in world space keeps the same pigment on both sides of a corner.
+fn towerWash(p: vec3f) -> vec3f {
+  let cell = washTurn*(p*vec3f(2.25,6.,2.25))+vec3f(6.34,11.75,9.27);
+  let colour = washEased((cell+.5)/f32(textureDimensions(washField).x),0.);
+  let pool = smoothstep(vec2f(.18),vec2f(.82),colour)-.5;
+  return .34*pool.x+vec3f(.29,.01,-.33)*pool.y;
+}
+fn washGround(broad: vec4f, recess: f32, tower: vec3f) -> vec3f {
   // Subtract the fine pressure marks packed into red for the broad wash.
   let value = broad.r-.21*broad.a;
-  let ink = .28*value+vec3f(.16,-.025,-.18)*broad.g;
+  let ink = towerWash(tower)+.28*value+vec3f(.16,-.025,-.18)*broad.g;
   let ground = softLight(.38*concreteMean,f.wash.z*ink);
   return mix(ground,vec3f(.122,.122,.125),.8*recess);
 }
@@ -162,10 +170,10 @@ fn concreteGrain(base: vec3f, colour: vec3f, d: f32) -> vec3f {
 const mediumStrength = .35;
 fn concrete(v: Surface, base: vec3f, d: f32, recess: f32) -> vec4f {
   let level = v.projection.z>.7;
-  let uv = plasterUV(v.paper,level);
+  let uv = plasterUV(v.p*v.paper.z,level);
   let broad = textureSampleBias(plaster,repeatLinear,broadUV(uv),.8)-.5;
   let polish = .16+.84*smoothstep(-.14,.16,broad.r-.21*broad.a);
-  let paint = concreteGrain(base,v.colour.rgb,d)*washGround(broad,recess);
+  let paint = concreteGrain(base,v.colour.rgb,d)*washGround(broad,recess,v.p*v.paper.xyx);
   // A second coat in metres, independent of the width of the tower.
   let p = plasterUV(v.p,level);
   let coat = textureSample(plaster,repeatLinear,p/select(12.,9.,level)).rgb-.5;

@@ -185,8 +185,8 @@ export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, p
   Object.assign(shader.uniforms, uniforms, occlusion);
   shader.uniforms.gardenMap = { value: garden };
   bindMossTextures(shader);
-  const varyings = 'varying vec4 vConcrete; varying vec3 vWash; varying vec2 vFacade;\n';
-  shader.vertexShader = 'attribute vec3 washScale; uniform float washWidth;\n' + varyings + shader.vertexShader.replace('#include <fog_vertex>', `
+  const varyings = 'varying vec4 vConcrete; varying vec3 vWashScale; varying vec2 vFacade;\n';
+  shader.vertexShader = 'attribute vec4 washScale; uniform float washWidth;\n' + varyings + shader.vertexShader.replace('#include <fog_vertex>', `
     #ifdef USE_INSTANCING
       vConcrete.xyz = (instanceMatrix * vec4(transformed, 1.0)).xyz;
       vFacade = (vConcrete.xz - fade.yw) * washScale.xz;
@@ -195,7 +195,7 @@ export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, p
       vFacade = (vConcrete.xz - inst[3].xz) * washScale.xz;
     #endif
     vConcrete.w = inverseTransformDirection(transformedNormal, viewMatrix).y;
-    vWash = vConcrete.xyz * washScale.y / max(washWidth, 0.01);
+    vWashScale = vec3(washScale.yw, washScale.y / max(washWidth, 0.01));
     #include <fog_vertex>`);
   shader.fragmentShader = varyings + `
     #define CITY_CONCRETE
@@ -204,6 +204,16 @@ export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, p
     uniform vec2 rain;
     uniform bool paintConcrete, gardens;
     uniform float washStrength;
+    // A few soft colour pools over the height of the entire tower. Sampling
+    // in world space keeps the same pigment on both sides of a corner.
+    vec3 towerWash(vec3 p) {
+      const mat3 turn = mat3(0.36,-0.8,0.48, 0.48,0.6,0.64, -0.8,0.0,0.6);
+      vec3 cell = turn * (p * vec3(2.25, 6.0, 2.25)) + vec3(6.34, 11.75, 9.27);
+      vec3 t = fract(cell);
+      vec3 uv = (floor(cell) + t*t*(3.0-2.0*t) + 0.5) / ${WASH_SIZE}.0;
+      vec2 pool = smoothstep(0.18, 0.82, textureLod(washField, uv, 0.0).rg) - 0.5;
+      return 0.34 * pool.x + vec3(0.29, 0.01, -0.33) * pool.y;
+    }
     // Jamie Owen's Soft Light, with the blend centred at zero.
     // MIT license in public/city/paint/concrete-credits.txt.
     vec3 softLight(vec3 base, vec3 ink) {
@@ -306,6 +316,7 @@ const CONCRETE_PAINT = /* glsl */ `
     #else
       float up = abs(vConcrete.w);
     #endif
+    vec3 vWash = vConcrete.xyz * vWashScale.z;
     // Remove the fine pressure marks packed into red for the broad wash.
     vec2 uv = up > 0.7 ? vWash.xz + vWash.y * vec2(0.31, 0.73)
                        : vec2(vWash.x - vWash.z, vWash.y);
@@ -313,7 +324,8 @@ const CONCRETE_PAINT = /* glsl */ `
     vec4 broad = texture(plaster, broadUV, 0.8) - 0.5;
     float value = broad.r - 0.21 * broad.a;
     polish = 0.16 + 0.84 * smoothstep(-0.14, 0.16, value);
-    vec3 ink = 0.28 * value + vec3(0.16, -0.025, -0.18) * broad.g;
+    vec3 ink = towerWash(vConcrete.xyz * vWashScale.xyx);
+    ink += 0.28 * value + vec3(0.16, -0.025, -0.18) * broad.g;
 
     // Match Cozy Concrete's mean linear colour to the wall palette.
     // Let the pores and their relief disappear together.

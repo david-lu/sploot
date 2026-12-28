@@ -82,8 +82,8 @@ interface Storey {
    * A zero width marks a lower tier without a single centred slab above it. */
   slabAbove?: THREE.Vector2;
   garden?: { matrix: THREE.Matrix4; bounds: THREE.Box3; moss: Shelter['garden'] };
-  /** XZ fit the reflection to this section. Y sets the brush size for the whole stack. */
-  washScale: THREE.Vector3;
+  /** XZ fit reflections to the section. YW are the inverse span and height of the whole tower. */
+  washScale: THREE.Vector4;
   /** The nearest version it's drawn as (-1: not at all, past the draw distance). */
   lod: number;
   casting: boolean;
@@ -369,8 +369,8 @@ export class City {
       }
       stack.push(top);
       const stretch = tall / sum;
-      // One wash spans the full width of either facade. Match its height to the footprint.
-      const washScale = new THREE.Vector3(1 / w, 1 / Math.sqrt(w * d), 1 / d);
+      // All the storeys share a single continuous wash, including the turned and inset ones.
+      const washScale = new THREE.Vector4(1 / w, 1 / Math.sqrt(w * d), 1 / d, 1 / tall);
       // (Every building and every storey the one shade of concrete: the same material everywhere, so a slab in the
       // sun and one in the shade differ by the light alone. They had each their own, pale to dark, warmer or cooler;
       // this is the middle of that. The chances are still drawn, so the city's laid out as it was.)
@@ -446,7 +446,7 @@ export class City {
           inst.instanceColor = colour;
           inst.geometry.setAttribute('fade', fade);
           inst.geometry.setAttribute('slabAbove', slabAbove);
-          if (p === 'building') inst.geometry.setAttribute('washScale', new THREE.InstancedBufferAttribute(new Float32Array(room * 3), 3).setUsage(THREE.DynamicDrawUsage));
+          if (p === 'building') inst.geometry.setAttribute('washScale', new THREE.InstancedBufferAttribute(new Float32Array(room * 4), 4).setUsage(THREE.DynamicDrawUsage));
           inst.count = 0;
           inst.frustumCulled = false;
           // (Where the sun's shadows are on, the buildings cast them and take them.)
@@ -499,9 +499,10 @@ export class City {
       const box = k.box.clone().applyMatrix4(matrix).expandByScalar(0.1);
       const fw = spec.size[0] * sec.scale[0], fd = spec.size[2] * sec.scale[2];
       const building = plan.buildings[sec.building];
+      const height = building ? building.top - building.base : spec.size[1] * sec.scale[1];
       const storey: Storey = {
         kind, matrix, box, centre: box.getCenter(new THREE.Vector3()), reach: box.getSize(size).length() / 2,
-        washScale: new THREE.Vector3(1 / fw, 1 / (spans[sec.building] || Math.sqrt(fw * fd)), 1 / fd),
+        washScale: new THREE.Vector4(1 / fw, 1 / (spans[sec.building] || Math.sqrt(fw * fd)), 1 / fd, 1 / Math.max(height, 1)),
         tint: RUIN_TINT[spec.role === 'ring' ? 'scifi' : spec.style].clone(), lod: -1, casting: false,
         // The launch complex should be visible only at the centre of the map.
         building: sec.building, column: sec.column && !!building && spec.role !== 'launch',
@@ -558,19 +559,19 @@ export class City {
     if (!edges.segments.length) return;
     const geo = ribbons(edges);
     // The nearby storeys have their own instance order. Keep the tint and wash scale beside each transform.
-    const data = new Float32Array(count * 24);
-    const instances = new THREE.InstancedInterleavedBuffer(data, 24).setUsage(THREE.DynamicDrawUsage);
+    const data = new Float32Array(count * 25);
+    const instances = new THREE.InstancedInterleavedBuffer(data, 25).setUsage(THREE.DynamicDrawUsage);
     for (let c = 0; c < 4; c++) geo.setAttribute(`m${c}`, new THREE.InterleavedBufferAttribute(instances, 4, c * 4));
     geo.setAttribute('color', new THREE.InterleavedBufferAttribute(instances, 3, 16));
-    geo.setAttribute('washScale', new THREE.InterleavedBufferAttribute(instances, 3, 19));
-    geo.setAttribute('slabAbove', new THREE.InterleavedBufferAttribute(instances, 2, 22));
-    const setInstance = (index: number, transform: THREE.Matrix4, tint = WHITE, washScale?: THREE.Vector3, slabAbove?: THREE.Vector2) => {
+    geo.setAttribute('washScale', new THREE.InterleavedBufferAttribute(instances, 4, 19));
+    geo.setAttribute('slabAbove', new THREE.InterleavedBufferAttribute(instances, 2, 23));
+    const setInstance = (index: number, transform: THREE.Matrix4, tint = WHITE, washScale?: THREE.Vector4, slabAbove?: THREE.Vector2) => {
       const offset = index * instances.stride;
       transform.toArray(data, offset);
       tint.toArray(data, offset + 16);
       washScale?.toArray(data, offset + 19);
-      data[offset + 22] = slabAbove?.x ?? 0;
-      data[offset + 23] = slabAbove?.y ?? 0;
+      data[offset + 23] = slabAbove?.x ?? 0;
+      data[offset + 24] = slabAbove?.y ?? 0;
     };
     geo.instanceCount = 0;
     // (Its own material for its own texture: each line takes the colour of the concrete it runs along.)
@@ -766,7 +767,7 @@ export class City {
       for (const mesh of batch.meshes) {
         mesh.setMatrixAt(at, M.multiplyMatrices(s.matrix, mesh.userData.unpack as THREE.Matrix4));
         const scale = mesh.geometry.getAttribute('washScale');
-        if (scale) scale.setXYZ(at, s.washScale.x, s.washScale.y, s.washScale.z);
+        if (scale) scale.setXYZW(at, s.washScale.x, s.washScale.y, s.washScale.z, s.washScale.w);
       }
     };
     for (const s of this.storeys) {
@@ -844,7 +845,7 @@ export class City {
         if (!changed) continue;
         uploadPrefix(mesh.instanceMatrix, count * 16);
         const scale = mesh.geometry.getAttribute('washScale');
-        if (scale) uploadPrefix(scale as THREE.InstancedBufferAttribute, count * 3);
+        if (scale) uploadPrefix(scale as THREE.InstancedBufferAttribute, count * scale.itemSize);
       }
     }
     return changed;

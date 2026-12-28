@@ -59,18 +59,18 @@ it('uploads changed pencil instances without repacking their static vertices', (
   const geometry = new THREE.InstancedBufferGeometry();
   const positions = new THREE.Float32BufferAttribute([1, 2, 3], 3);
   geometry.setAttribute('position', positions);
-  const instances = new THREE.InstancedInterleavedBuffer(new Float32Array(22), 22);
+  const instances = new THREE.InstancedInterleavedBuffer(new Float32Array(23), 23);
   for (let i = 0; i < 4; i++) {
     geometry.setAttribute('m' + i, new THREE.InterleavedBufferAttribute(instances, 4, 4 * i));
   }
   geometry.setAttribute('color', new THREE.InterleavedBufferAttribute(instances, 3, 16));
-  geometry.setAttribute('washScale', new THREE.InterleavedBufferAttribute(instances, 3, 19));
+  geometry.setAttribute('washScale', new THREE.InterleavedBufferAttribute(instances, 4, 19));
   const mesh = new THREE.Mesh(geometry);
   const vertices = gpu.vertex(geometry);
   const transforms = gpu.instance(mesh, 1, Kind.Pencil);
   writeBuffer.mockClear();
   geometry.attributes.color.setXYZ(0, 1, 0, 0);
-  geometry.attributes.washScale.setXYZ(0, 0.5, 0.25, 0.125);
+  geometry.attributes.washScale.setXYZW(0, 0.5, 0.25, 0.125, 1 / 730);
   instances.needsUpdate = true;
   gpu.vertex(geometry);
   gpu.instance(mesh, 1, Kind.Pencil);
@@ -78,7 +78,10 @@ it('uploads changed pencil instances without repacking their static vertices', (
   expect(writeBuffer.mock.calls[0][0]).toBe(transforms);
   const data = writeBuffer.mock.calls[0][2];
   expect(data[16]).toBe(1);
-  expect([data[3], data[7], data[11]]).toEqual([0.5, 0.25, 0.125]);
+  const local = new Uint32Array(data.buffer)[3];
+  expect(THREE.DataUtils.fromHalfFloat(local & 0xffff)).toBe(0.5);
+  expect(THREE.DataUtils.fromHalfFloat(local >>> 16)).toBe(0.125);
+  expect([data[7], data[11]]).toEqual([0.25, Math.fround(1 / 730)]);
   positions.needsUpdate = true;
   gpu.vertex(geometry);
   expect(writeBuffer.mock.calls[1][0]).toBe(vertices);

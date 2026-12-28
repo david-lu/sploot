@@ -1726,12 +1726,33 @@
     const cozy = colourMap?.src?.endsWith('cozy-concrete_1k_basecolor.png')
       && reliefMap?.image.src?.endsWith('cozy-concrete_1k_normal_dx.png')
       && reliefMap.repeat.equals(concrete.map.repeat) && reliefMap.flipY === concrete.map.flipY && reliefMap.colorSpace === THREE.NoColorSpace;
-    const buffers = buildings.group.children.filter(m => m.isInstancedMesh && m.visible && m.count)
-      .flatMap(m => [m.instanceMatrix, m.instanceColor, m.geometry.getAttribute('fade')]).filter(Boolean);
+    const draws = buildings.group.children.filter(m => m.isInstancedMesh && m.visible && m.count);
+    const buffers = draws.flatMap(m => [m.instanceMatrix, m.instanceColor, m.geometry.getAttribute('fade'),
+      m.geometry.getAttribute('washScale')]).filter(Boolean);
     const versions = buffers.map(b => b.version);
     const repeated = difference(far, wall(300));
     const reused = buffers.length && buffers.every((b, i) => b.version === versions[i]) && !repeated;
     output.textContent += `${reused ? 'PASS' : 'FAIL'}  unchanged building buffers on a repeated frame\n`;
+    // Change just the virtual height of the tower, leaving the footprint,
+    // brush width, camera and lighting alone. Then restore the whole stack.
+    // The shadow draws share the same attributes with different instance counts.
+    const walls = draws.filter(m => m.layers.test(view.layers) && m.geometry.hasAttribute('washScale'));
+    function changeHeight(from, to) {
+      let shared = walls.length > 0;
+      for (const mesh of walls) {
+        const wash = mesh.geometry.getAttribute('washScale');
+        for (let i = 0; i < mesh.count; i++) {
+          if (wash.getW(i) !== Math.fround(1 / from)) shared = false;
+          wash.setW(i, 1 / to);
+        }
+        wash.needsUpdate = true;
+      }
+      return shared;
+    }
+    const shared = changeHeight(160, 320);
+    const taller = difference(far, wall(300));
+    const sameTower = changeHeight(320, 160) && shared && taller > 0.5 && difference(far, wall(300)) === 0;
+    output.textContent += `${sameTower ? 'PASS' : 'FAIL'}  continuous wash uses the full tower height  ${taller.toFixed(2)}\n`;
     const stable = difference(far, wall(160));
     // At 30 m the pores have faded but the medium strokes are still at
     // nearly full strength. At 80 m only part of that coat remains.

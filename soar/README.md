@@ -739,7 +739,9 @@ Select a preset to adopt the new lighting and mist.
   colour and normal maps (CC0). The normal map follows the kit’s downward V axis.
   [Soft Light](https://github.com/jamieowen/glsl-blend/blob/master/soft-light.glsl) blends a broad wash
   across each tower in `src/plaster.ts` and `src/gpu/materials.wgsl`.
-  **Wash width** sets the brush size relative to the footprint and **Wash strength** sets the contrast.
+  A soft layer of warm and cool colour spans the full height of each building. It wraps around
+  corners and carries across inset storeys. **Wash width** sizes the brush strokes over that
+  layer relative to the footprint. **Wash strength** controls the contrast of both washes.
   **Brushwork** controls the medium strokes, which use 35% of the original strength and fade from 20 to 145 m.
   The pores and their relief fade between 4 and 26 m. Turning off **Painted buildings** restores the
   photographic maps. See [material credits and licenses](public/city/paint/concrete-credits.txt).

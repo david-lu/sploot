@@ -90,6 +90,11 @@ fn dissolvePixel(centre: vec3f) -> vec2f {
   return clamp(floor(px+.5),vec2f(-8192),vec2f(8192));
 }
 
+// Tower span and height are independent of the adjustable brush width.
+fn wallScale(v: Vertex) -> vec3f {
+  return vec3f(v.m1.w,v.m2.w,v.m1.w/max(.01,f.wash.y));
+}
+
 @vertex fn meshVertex(v: Vertex) -> Surface {
   let kind = i32(draw.flags.x);
   let m = transform(v);
@@ -290,9 +295,9 @@ fn dissolvePixel(centre: vec3f) -> vec2f {
     let z = axes*cross(t[0].xyz,t[1].xyz)/det;
     extent = vec3f(length(x),length(y),length(z));
     axis = normalize(x.xz);
-    let washScale = vec3f(v.m0.w,v.m1.w,v.m2.w);
-    paper = p*washScale.y/max(.01,f.wash.y);
-    projection = vec3f((p.xz-v.data.yw)*washScale.xz,abs(normal.y));
+    let facadeScale = unpack2x16float(bitcast<u32>(v.m0.w));
+    paper = wallScale(v);
+    projection = vec3f((p.xz-v.data.yw)*facadeScale,abs(normal.y));
     face = normalize((t*vec4f(v.normal,0)).xyz);
   } else if draw.charcoal.w==3. {
     // Match the instance offset in outpostFinish.ts, independent of

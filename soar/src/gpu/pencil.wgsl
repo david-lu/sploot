@@ -83,7 +83,7 @@ fn lineUV(t: vec2f) -> vec2f {
     out.volume = (uv*vec4f(mix(v.pos,v.a.xyz,t),1)).xyz;
     out.extent = sqrt(scales)/max(abs(vec3f(uv[0].x,uv[1].y,uv[2].z)),vec3f(.0001));
     out.axis = normalize(m[0].xz);
-    out.paper = p*v.m1.w/max(.01,f.wash.y);
+    out.paper = wallScale(v);
   }
   return out;
 }
@@ -197,9 +197,9 @@ fn inkAt(v: Pencil, surface: Surface, d: f32) -> Ink {
   let recess = skyCover(v.volume,v.normal);
   var ground = vec3f(1);
   if f.material.y>0. {
-    let uv = plasterUV(v.paper,abs(v.normal.y)>.7);
+    let uv = plasterUV(v.p*v.paper.z,abs(v.normal.y)>.7);
     let broad = textureSampleLevel(plaster,repeatLinear,broadUV(uv),1.)-.5;
-    ground = washGround(broad,paintCover(recess,v.normal));
+    ground = washGround(broad,paintCover(recess,v.normal),v.p*v.paper.xyx);
   }
   var moss = vec4f(0);
   if f.wall.z>0. && v.volume.y>.26 {

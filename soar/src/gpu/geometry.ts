@@ -134,6 +134,7 @@ const unit = new Float32Array([...new THREE.Matrix4().elements, 1, 1, 1, 1, 1, 0
 interface Stream {
   gpu: GPUBuffer;
   data: Float32Array<ArrayBuffer>;
+  words: Uint32Array<ArrayBuffer>;
   fields: Attribute[];
   inputs: Inputs;
   count: number;
@@ -143,7 +144,7 @@ interface Stream {
 export class Geometry {
   // writeBuffer copies immediately, so immutable meshes can all share one staging array.
   private staging = new Float32Array(0);
-  private vertices = new WeakMap<THREE.BufferGeometry, Omit<Stream, 'data' | 'fields'>>();
+  private vertices = new WeakMap<THREE.BufferGeometry, Pick<Stream, 'gpu' | 'count' | 'inputs'>>();
   private instances = new WeakMap<Drawable, Stream>();
   private indices = new WeakMap<THREE.BufferAttribute, { gpu: GPUBuffer; inputs: Inputs }>();
   private skeletons = new WeakMap<THREE.Skeleton, { gpu: GPUBuffer; frame: number }>();
@@ -258,7 +259,7 @@ export class Geometry {
       stream?.gpu.destroy();
       const data = new Float32Array(24 * Math.max(instanced?.instanceMatrix.count ?? 1, 2 ** Math.ceil(Math.log2(count))));
       const gpu = buffer(this.device, 'Instances', data.byteLength, GPUBufferUsage.VERTEX);
-      stream = { gpu, data, count, inputs: new Inputs(), fields: [] };
+      stream = { gpu, data, words: new Uint32Array(data.buffer), count, inputs: new Inputs(), fields: [] };
       this.instances.set(mesh, stream);
     }
     const { inputs } = stream;
@@ -276,7 +277,7 @@ export class Geometry {
     const flowA = inputs.use(kind === Kind.Tube ? a.flowA : undefined);
     const flowB = inputs.use(kind === Kind.Tube ? a.flowB : undefined);
     if (!inputs.changed && stream.count >= count) return stream.gpu;
-    const { data } = stream;
+    const { data, words } = stream;
     for (let i = 0, j = 0; i < count; i++, j += 24) {
       data.set(unit, j);
       if (matrix) {
@@ -305,11 +306,12 @@ export class Geometry {
         data[j + 15] = -slabAbove.getY(i);
         data[j + 19] = slabAbove.getX(i);
       }
-      // Store facade scale in the unused affine row of the instance.
+      // Fit both scales in the affine row. Local reflections can use half
+      // precision. Keep both world-space wash scales at full precision.
       if (washScale) {
-        data[j + 3] = washScale.getX(i);
+        words[j + 3] = THREE.DataUtils.toHalfFloat(washScale.getX(i)) | (THREE.DataUtils.toHalfFloat(washScale.getZ(i)) << 16);
         data[j + 7] = washScale.getY(i);
-        data[j + 11] = washScale.getZ(i);
+        data[j + 11] = washScale.getW(i);
       }
     }
     this.device.queue.writeBuffer(stream.gpu, 0, data, 0, count * 24);
