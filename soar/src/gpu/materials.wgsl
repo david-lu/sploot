@@ -71,12 +71,57 @@ fn mossAxes(i: i32) -> mat2x3f {
     default: { return mat2x3f(1.25,0,0,0,1.25,0); }
   }
 }
-// Vertex-painted procedural towers span the full shelter height. Keep
-// their garden on the roof, clear of walls and sloping supports.
-fn gardenSurface(v: Surface) -> bool {
-  return draw.features.z==0. || v.normal.y>.98;
+// mossProjection.ts stores one roof and four elevations per building.
+// Prop batches bind just the roofs, indexed by the model at each foot.
+@group(1) @binding(11) var<storage,read> projections: array<u32>;
+const bedWidth = 48u;
+const bedArea = bedWidth*bedWidth;
+fn gardenSample(uv: vec2f, layer: u32) -> vec2f {
+  let at = clamp(uv*f32(bedWidth)-.5,vec2f(0),vec2f(f32(bedWidth)-1.00001));
+  let t = fract(at);
+  let a = layer*bedArea+u32(at.y)*bedWidth+u32(at.x);
+  let b = a+bedWidth;
+  let lo = mix(unpack4x8unorm(projections[a]),unpack4x8unorm(projections[a+1u]),t.x);
+  let hi = mix(unpack4x8unorm(projections[b]),unpack4x8unorm(projections[b+1u]),t.x);
+  let texel = mix(lo,hi,t.y);
+  let height = (256.*texel.g+texel.b)/257.;
+  return vec2f(texel.r*(2.-texel.a),height/max(texel.a,1e-5));
 }
-fn roofPaint(v: Surface) -> vec4f {
+fn wallGrowth(uv: vec2f, depth: f32, side: u32) -> f32 {
+  if abs(depth-.5)<=.18 { return 0.; }
+  let bed = gardenSample(uv,side+select(0u,1u,depth>=.5));
+  let gap = abs(min(depth,1.-depth)-bed.y);
+  return bed.x*(1.-smoothstep(.018,.065,gap));
+}
+fn bedWash(v: Surface) -> vec3f {
+  let facade = mat2x2f(v.axis,vec2f(-v.axis.y,v.axis.x))*(v.volume.xz-.5);
+  return washCoords(v.p,facade,v.volume.y);
+}
+fn projectedGrowth(v: Surface, recess: f32, vertical: f32) -> f32 {
+  let p = v.volume;
+  var growth = 0.;
+  if p.y>.60 {
+    let roof = gardenSample(p.xz,0u);
+    growth = roof.x*(1.-smoothstep(.003,.036,abs(roof.y-p.y)));
+  }
+  if vertical>0. {
+    let wall = max(wallGrowth(p.zy,p.x,1u),wallGrowth(p.xy,p.z,3u));
+    if wall>0. {
+      let damp = textureSampleLevel(washField,repeatLinear,bedWash(v)*.48,0).r;
+      growth = max(growth,wall*vertical*smoothstep(.12,.59,damp)*(1.-.86*recess));
+    }
+  }
+  return growth;
+}
+fn mossCover(growth: f32, drift: vec3f, far: f32) -> f32 {
+  let fringe = (smoothstep(-.19,.19,drift.b)-.5)*(1.-.20*far);
+  let pool = growth+.48*(drift.g+fringe);
+  let feather = mix(.10,.29,smoothstep(-.16,.18,drift.r));
+  let cushion = smoothstep(.43-feather,.43+feather,pool+.38*drift.r);
+  let base = .56*smoothstep(.27,.58,growth);
+  return mix(base,1.,cushion)*smoothstep(0.,.15,growth);
+}
+fn mossPaint(v: Surface, recess: f32) -> vec4f {
   // Blend the projections as moss.ts does, so a 45-degree face doesn't
   // flicker between them with the noise in its derivatives.
   let sx = dpdx(v.p);
@@ -91,22 +136,32 @@ fn roofPaint(v: Surface) -> vec4f {
     let dy = sy*mossAxes(i);
     foot += mossWeight[i]*sqrt(.5*(dot(dx,dx)+dot(dy,dy)));
   }
-  let patchUV = washCoords(v.p,v.projection.xy,v.volume.y);
+  let far = smoothstep(.010,.052,foot);
+  let prop = draw.charcoal.w==3.;
+  let rise = max(0.,v.root.z);
+  let root = washCoords(v.p-vec3f(0,v.root.z,0),v.root.xy,v.volume.y);
+  let patchUV = select(bedWash(v),root+rise*vec3f(.015,.042,0),prop);
   let px = dpdx(patchUV);
   let py = dpdy(patchUV);
-  let roof = textureSample(garden,clampLinear,v.volume.xz);
-  let depth = abs(roof.g/max(roof.a,1e-5)-v.volume.y);
-  if !gardenSurface(v) || v.volume.y<=.26 || roof.r<=0. || depth>=.36 { return vec4f(0); }
-  let growth = roof.r*(2.-roof.a);
-  let far = smoothstep(.010,.052,foot);
+  let rx = dpdx(root);
+  let ry = dpdy(root);
+  var growth = 0.;
+  var source = 1.;
+  if prop {
+    if v.axis.x<0. || rise>=2.5 || any(abs(v.volume.xz-.5)>vec2f(.5)) { return vec4f(0); }
+    let bed = gardenSample(v.volume.xz,u32(v.axis.x));
+    if bed.x<=0. || abs(bed.y-v.volume.y)>=.10*v.axis.y+.00001 { return vec4f(0); }
+    let contact = mossWash(root,rx,ry,far);
+    source = mossCover(bed.x,contact,far);
+    let wet = smoothstep(-.23,.3,contact.b+.52*contact.g);
+    let reach = .12+source*bed.x*(.45+1.89*wet);
+    growth = bed.x*(1.-smoothstep(.12,1.,rise/reach));
+  } else {
+    growth = projectedGrowth(v,recess,mossWeight.x+mossWeight.z);
+  }
+  if growth<=0. || source<=0. { return vec4f(0); }
   let drift = mossWash(patchUV,px,py,far);
-  let fringe = (smoothstep(-.19,.19,drift.b)-.5)*(1.-.20*far);
-  let pool = growth+.48*(drift.g+fringe);
-  let reach = .017+.23*max(0.,pool-.25);
-  let feather = mix(.10,.29,smoothstep(-.16,.18,drift.r));
-  let cushion = smoothstep(.43-feather,.43+feather,pool+.38*drift.r);
-  let base = .56*smoothstep(.27,.58,growth);
-  var cover = mix(base,1.,cushion)*smoothstep(0.,.15,growth)*(1.-smoothstep(0.,reach,depth));
+  var cover = min(source,mossCover(growth,drift,far));
   var value = drift.r+.23*(growth-.67);
   var dab = 0.;
   let paint = f.material.x*(1.-smoothstep(.22,.62,foot));
@@ -156,24 +211,23 @@ fn towerWash(p: vec3f) -> vec3f {
   let pool = smoothstep(vec2f(.18),vec2f(.82),colour)-.5;
   return .34*pool.x+vec3f(.29,.01,-.33)*pool.y;
 }
-fn washGround(broad: vec4f, recess: f32, tower: vec3f) -> vec3f {
+fn washGround(broad: vec4f, tower: vec3f) -> vec3f {
   // Subtract the fine pressure marks packed into red for the broad wash.
   let value = broad.r-.21*broad.a;
   let ink = towerWash(tower)+.28*value+vec3f(.16,-.025,-.18)*broad.g;
-  let ground = softLight(.38*concreteMean,f.wash.z*ink);
-  return mix(ground,vec3f(.122,.122,.125),.8*recess);
+  return softLight(.38*concreteMean,f.wash.z*ink);
 }
 fn concreteGrain(base: vec3f, colour: vec3f, d: f32) -> vec3f {
   let fine = 1.-smoothstep(4.,26.,d);
   return select(base,mix(colour,base/concreteMean,fine),draw.features.w>0.);
 }
 const mediumStrength = .35;
-fn concrete(v: Surface, base: vec3f, d: f32, recess: f32) -> vec4f {
+fn concrete(v: Surface, base: vec3f, d: f32) -> vec4f {
   let level = v.projection.z>.7;
   let uv = plasterUV(v.p*v.paper.z,level);
   let broad = textureSampleBias(plaster,repeatLinear,broadUV(uv),.8)-.5;
   let polish = .16+.84*smoothstep(-.14,.16,broad.r-.21*broad.a);
-  let paint = concreteGrain(base,v.colour.rgb,d)*washGround(broad,recess,v.p*v.paper.xyx);
+  let paint = concreteGrain(base,v.colour.rgb,d)*washGround(broad,v.p*v.paper.xyx);
   // A second coat in metres, independent of the width of the tower.
   let p = plasterUV(v.p,level);
   let coat = textureSample(plaster,repeatLinear,p/select(12.,9.,level)).rgb-.5;
@@ -326,10 +380,22 @@ fn paintShadow(lit: vec3f, strength: f32, blocked: f32, ray: vec3f, d: f32, norm
 // Three cells inside a straight edge the cover reaches 3/hypot(3,4),
 // with the roof four cells up. A jamb changes by this much.
 const jamb = .6;
-// Rain and sun never reach a face that looks down. Its paint keeps the
-// quiet grey of a room, whatever sky the air below it sees.
-fn paintCover(cover: f32, n: vec3f) -> f32 {
-  return max(cover,saturate(-n.y));
+// The 24 x 48 x 24 mask follows the five projections. Filter it in
+// model space so reflected light through an opening falls off smoothly.
+fn sideSlice(xy: vec2f, z: u32) -> f32 {
+  let p = vec2u(xy);
+  let t = fract(xy);
+  let i = (5u+(z>>3u))*bedArea+p.x+24u*((z>>2u)&1u)+bedWidth*p.y;
+  let j = i+bedWidth;
+  let c = z&3u;
+  let a = mix(unpack4x8unorm(projections[i])[c],unpack4x8unorm(projections[i+1u])[c],t.x);
+  let b = mix(unpack4x8unorm(projections[j])[c],unpack4x8unorm(projections[j+1u])[c],t.x);
+  return mix(a,b,t.y);
+}
+fn openSide(uv: vec3f) -> f32 {
+  let size = vec3f(24,48,24);
+  let p = clamp(uv*size-.5,vec3f(0),size-1.00001);
+  return mix(sideSlice(p.xy,u32(p.z)),sideSlice(p.xy,u32(p.z)+1u),fract(p.z));
 }
 // A slab does not shelter its own underside. Read the cover from the air
 // below it. Nothing covers the air under the model.
@@ -458,7 +524,10 @@ fn paintedSurface(v: Surface, n: vec3f, plane: vec3f, base: vec3f, d: f32, ray: 
   let depth = mix(f.windows.x,f.windows.y,away);
   let fade = smoothstep(.35,1.,d/max(1.,f.windows.z));
   var shelterAmount = recess;
-  if wall { shelterAmount = max(recess,slabShelter(v)); }
+  if wall {
+    shelterAmount = max(recess,slabShelter(v));
+    if shelterAmount>0. { shelterAmount *= 1.-.88*openSide(v.volume); }
+  }
   let cover = mix(depth,.46,fade)*shelterAmount;
   let lost = max(direct-received,vec3f(0));
   // Performance walls combine cloud cover with the cast shadow. Inferring
@@ -505,7 +574,7 @@ fn paintedSurface(v: Surface, n: vec3f, plane: vec3f, base: vec3f, d: f32, ray: 
 }
 
 // The charcoal materials bind paper and the actor brush to the two
-// texture slots used for relief and the roof on concrete.
+// texture slots available on the concrete pass.
 fn charcoalSample(p: vec3f, weights: vec3f) -> f32 {
   let flat = textureSample(bump,repeatLinear,p.xy).r;
   if draw.charcoal.w==0. { return flat-.5; }
@@ -622,7 +691,14 @@ fn charcoal(v: Surface, n: vec3f, eye: vec3f, albedo: vec3f, occluded: f32) -> v
   let p = v.paper;
   let weights = pow(abs(v.projection),vec3f(4));
   let w = weights/max(.001,weights.x+weights.y+weights.z);
-  let base = actorPaint(v,albedo,w);
+  var base = actorPaint(v,albedo,w);
+  var bare = 1.;
+  if draw.charcoal.w==3. && f.wall.z>0. {
+    let moss = mossPaint(v,0.);
+    let green = max(vec3f(0),mix(vec3f(dot(moss.rgb,luma)),moss.rgb,f.wall.y));
+    base = mix(base,.93*green,moss.a);
+    bare = 1.-smoothstep(0.,.18,moss.a);
+  }
   let tooth = charcoalSample(p*1.24,w);
   let smudge = charcoalSample(p*.34+.14,w);
   let drag = p+p.y*(1.-hair)*vec3f(.52,0,-.46);
@@ -662,7 +738,7 @@ fn charcoal(v: Surface, n: vec3f, eye: vec3f, albedo: vec3f, occluded: f32) -> v
   let shaded = base*shadow*fill*(1.5*invPi);
   c += .46*max(shaded-c,vec3f(0));
   if f.surface.w>0. {
-    let gloss = (.64+.26*hair-.44*skin)*(1.+.38*stroke);
+    let gloss = bare*(.64+.26*hair-.44*skin)*(1.+.38*stroke);
     c += wetReflection(n,eye,f.beam.rgb*saturate(light/max(.001,dot(n,f.sun.xyz))),gloss,0.);
   }
   if f.luminous>0. {
@@ -678,7 +754,7 @@ fn charcoal(v: Surface, n: vec3f, eye: vec3f, albedo: vec3f, occluded: f32) -> v
       let glint = smoothstep(.79,1.,dot(reflect(-f.sun.xyz,n),eye)+.12*grain);
       let key = saturate(1.6*light);
       c *= mix(vec3f(.68,.78,.96),vec3f(1.15,1.07,.99),key);
-      c += f.beam.rgb*invPi*(.22*glint*key);
+      c += f.beam.rgb*invPi*(.22*glint*key*bare);
     }
     c += (sqrt(max(base,vec3f(0)))+.12)*f.beam.rgb*invPi*border*(.82+1.8*hair);
   }

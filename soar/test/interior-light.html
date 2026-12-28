@@ -7,6 +7,7 @@
   import * as THREE from 'three';
   import { createRenderer } from '../src/takram';
   import { CityShadow } from '../src/cityShadow';
+  import { bindPlaster } from '../src/plaster';
   import { buildingShelter, bindShelter } from '../src/shelter';
   import { surfaceShadows, SHADOW_UNIFORMS } from '../src/shadowColour';
 
@@ -172,5 +173,25 @@
   check('window depth controls fill while a low beam enters beneath the upper floor',
     same(clearFill.open, crown.open) && same(beamOnly.open, bareBeam.open) && brightness(beamOnly.open) > 40,
     [clearFill.open, crown.open, beamOnly.open, bareBeam.open]);
+  // This slab has no surrounding walls. With the city's surface finish
+  // and only diffuse sky, the exposed floor should approach the outside
+  // value. Bring the sun back to confirm that the slab still casts shade.
+  paint.onBeforeCompile = shader => {
+    surfaceShadows(shader);
+    bindShelter(shader, shelter, room.matrixWorld);
+    bindPlaster(shader);
+  };
+  paint.needsUpdate = true;
+  room.castShadow = true;
+  sky.intensity = 1;
+  sun.intensity = 0;
+  const diffuse = stacked(0, 0);
+  sun.intensity = 1.6;
+  const ruins = draw(8, 1), noCast = draw(8, 0);
+  const ratio = brightness(diffuse.room) / brightness(diffuse.open);
+  check('broken wall returns sky fill while the remaining slab blocks direct sun',
+    ratio > 0.90 && ratio <= 1 && brightness(ruins.room) > brightness(full.room)
+      && brightness(ruins.room) < brightness(noCast.room) && same(ruins.open, noCast.open),
+    [diffuse.room, diffuse.open, ruins.room, noCast.room]);
   output.textContent += 'Done';
 </script>

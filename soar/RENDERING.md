@@ -311,6 +311,12 @@ well as triangle counts before replacing the game asset.
    floor by its footprint. It hides the same share of the sky as a roof in the
    volume, less near its perimeter and farther below it.
    Take the greater of this estimate and the model's own cover.
+   The concrete keeps the same base colour under cover. Where a wall has
+   fallen away, measure how many rays from each side reach the surface
+   across a strip of the facade. A broad opening removes up to 88% of
+   the shelter applied to indirect light. A single post casts a shadow
+   without darkening the whole floor. Keep the original overhead cover
+   for reflections, distant sunlight and moss.
    Check that an unobstructed low beam still enters from the side in
    [Interior light](http://localhost:5181/test/interior-light.html).
    From 35% to 100% of **Window fade distance**,

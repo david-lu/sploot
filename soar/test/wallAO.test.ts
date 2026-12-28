@@ -1,3 +1,4 @@
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { buildingShelter, CELL_STEPS } from '../src/shelter';
@@ -5,6 +6,37 @@ import { currentLook, PALETTE_REV, SKIES, upgradeLighting } from '../src/looks';
 import { WALL_AO } from '../src/wallAO';
 
 describe('wall occlusion', () => {
+  it('admits side light through a broken wall but keeps narrow windows and the next room sheltered', () => {
+    // One covered bay with a surviving post. A partition separates it
+    // from a second bay with only a narrow window on the opposite side.
+    const room = new THREE.Mesh(mergeGeometries([
+      new THREE.BoxGeometry(16, 0.2, 16).translate(0, 4, 0),
+      ...[-7.9, 7.9].map(x => new THREE.BoxGeometry(0.2, 8, 16).translate(x, 0, 0)),
+      new THREE.BoxGeometry(16, 8, 0.2),
+      new THREE.BoxGeometry(0.5, 8, 0.2).translate(0, 0, -7.9),
+      ...[-4.2, 4.2].map(x => new THREE.BoxGeometry(7.6, 8, 0.2).translate(x, 0, 7.9)),
+    ]));
+    for (const turn of [0, 1, 2, 3]) {
+      room.rotation.y = turn * Math.PI / 2;
+      room.updateMatrixWorld();
+      const { garden, texture, toUV } = buildingShelter(room);
+      function sample(z: number) {
+        const { data, width, height, depth } = texture.image;
+        const p = new THREE.Vector3(0, 0, z).applyMatrix4(room.matrixWorld).applyMatrix4(toUV);
+        const at = Math.floor(p.x * width) + width * (Math.floor(p.y * height) + height * Math.floor(p.z * depth));
+        const x = Math.floor(p.x * 24), y = Math.floor(p.y * 48), slice = Math.floor(p.z * 24);
+        const col = x + 24 * ((slice >> 2) & 1), layer = 5 + (slice >> 3);
+        const side = garden.atlas.image.data![4 * (col + 48 * (y + 48 * layer)) + (slice & 3)];
+        return { overhead: data![at * 4], side };
+      }
+      const broken = sample(-4), enclosed = sample(4);
+      expect(broken.overhead).toBeGreaterThan(0.9 * 255);
+      expect(Math.abs(broken.overhead - enclosed.overhead)).toBeLessThan(4);
+      expect(broken.side).toBe(255);
+      expect(enclosed.side).toBe(0);
+    }
+  });
+
   it('locates crossing slabs without shared edges and leaves the open side of a doorway clear', () => {
     const geometry = new THREE.BufferGeometry();
     // A floor at y=3.07, a wall at z=5.16, and a return on half the floor.

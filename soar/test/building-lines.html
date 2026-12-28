@@ -16,6 +16,7 @@
   import { bindShelter, buildingShelter } from '../src/shelter';
   import { SEA_SIZE } from '../src/world';
   import { BRUSHWORK } from '../src/brushstroke';
+  import { mossAtlas, roofContacts } from '../src/mossProjection';
   import { gardenMap, gardenMaterial, RoofGarden } from '../src/garden';
   import { PART } from '../src/gardenPlants';
   import { charcoalMaterial } from '../src/charcoal';
@@ -1980,6 +1981,45 @@
     const dabs = roofBrush(1), subpixel = roofBrush(0.25);
     const detail = dabs > 0.1 && subpixel < 0.01;
     output.textContent += `${detail ? 'PASS' : 'FAIL'}  moss strokes at flight height and beyond pixel resolution  ${dabs.toFixed(3)} / ${subpixel.toFixed(3)}\n`;
+    // One upright panel straddles a bed. Only its lower left should
+    // change. Raise the foot above the same bed and it stays dry.
+    {
+      const slab = gardenMap(new Float32Array(48 * 48).fill(149.25), 48, 160);
+      for (let i = 0; i < slab.top.length; i++) slab.map.image.data[4 * i] = i % 48 < 24 ? 255 : 0;
+      const model = mossAtlas(slab, new Uint8Array(4 * 4 * 48 * 48), new Uint8Array(24 * 48 * 24));
+      const atlas = roofContacts(Array(535).fill(model));
+      const paint = { gardenMap: new THREE.Uniform(atlas), gardens: new THREE.Uniform(false) };
+      const panel = new THREE.PlaneGeometry(4, 3).translate(0, 1.5, 0);
+      const base = new THREE.InstancedBufferAttribute(new Float32Array([0.5, 149.25 / 160, 0.5, 533]), 4);
+      panel.setAttribute('mossBase', base);
+      panel.setAttribute('mossAxes', new THREE.InstancedBufferAttribute(new Float32Array([0.2, 0, 0.2, 0.005]), 4));
+      panel.setAttribute('fade', new THREE.InstancedBufferAttribute(new Float32Array([1, 0, 0, 0]), 4));
+      const material = charcoalMaterial(new THREE.MeshLambertMaterial(), { kind: 'outpost', paint: 'panel', edges: false, moss: paint });
+      const prop = new THREE.InstancedMesh(panel, material, 1);
+      const camera = new THREE.OrthographicCamera(-2, 2, 3, 0, 0.1, 10);
+      camera.position.z = 5;
+      world.clear();
+      world.add(prop, new THREE.AmbientLight(0xffffff, Math.PI));
+      const frame = (on, rise) => {
+        paint.gardens.value = on;
+        base.setY(0, 149.25 / 160 + rise / 200);
+        base.needsUpdate = true;
+        renderer.clear();
+        renderer.render(world, camera);
+        const pixels = new Uint8Array(128 * 128 * 4);
+        renderer.readRenderTargetPixels(target, 0, 0, 128, 128, pixels);
+        return pixels;
+      };
+      const dry = frame(false, 0), attached = frame(true, 0), lifted = frame(true, 0.5);
+      let growing = 0, leaking = 0;
+      for (let i = 0; i < dry.length; i += 4) if (dry[i] !== attached[i]) {
+        if (i / 4 % 128 < 60) growing++;
+        if (i / 4 % 128 > 68 || i >= 110 * 128 * 4) leaking++;
+      }
+      const contact = growing > 500 && !leaking && difference(dry, lifted) === 0 && gl.getError() === gl.NO_ERROR;
+      output.textContent += `${contact ? 'PASS' : 'FAIL'}  prop moss at contact, beyond bed and above slab  ${growing}, ${leaking}, ${difference(dry, lifted)}\n`;
+      prop.dispose(); material.dispose(); panel.dispose(); model.dispose(); atlas.dispose(); slab.map.dispose();
+    }
     // A flat roof with the camera above the same cluster.
     const wind = new THREE.Uniform(0), plantShadows = new THREE.Uniform(false);
     const growth = new RoofGarden(gardenMaterial(wind, SATURATION, plantShadows), plantShadows);

@@ -152,9 +152,34 @@ export function mossDabs() {
   return { size, data: new Uint8Array(data.buffer) };
 }
 
+export const MOSS_SURFACE = /* glsl */ `
+  ${MOSS_DABS}
+  uniform highp sampler3D washField;
+  uniform highp sampler2DArray gardenMap;
+  uniform bool gardens;
+  ${MOSS_PALETTE}
+
+  // Alpha is the fraction of the footprint on solid stone. Recover the
+  // surface depth without averaging in air at a window or a broken lip.
+  vec2 gardenSample(vec4 texel) {
+    float height = (256. * texel.g + texel.b) / 257.;
+    return vec2(texel.r * (2. - texel.a), height / max(texel.a, 1e-5));
+  }
+
+  float mossCover(float growth, vec3 drift, float farPaint) {
+    float fringe = (smoothstep(-0.19, 0.19, drift.b) - 0.5) * (1. - 0.20 * farPaint);
+    float pool = growth + 0.48 * (drift.g + fringe);
+    float feather = mix(0.10, 0.29, smoothstep(-0.16, 0.18, drift.r));
+    float cushionCover = smoothstep(0.43 - feather, 0.43 + feather, pool + 0.38 * drift.r);
+    // Keep a wash of the stem colour under the tufts.
+    float undercoat = 0.56 * smoothstep(0.27, 0.58, growth);
+    return mix(undercoat, 1., cushionCover) * smoothstep(0.0, 0.15, growth);
+  }
+
+`;
+
 export const MOSS_COORDS = /* glsl */ `
 // Take derivatives before skipping the unplanted parts of the city.
-vec3 p = vConcrete.xyz;
 vec3 pX = dFdx(p), pY = dFdy(p);
 #ifdef CITY_EDGE
   vec3 face = abs(normal * mat3(viewMatrix));
@@ -175,34 +200,13 @@ for (int i = 0; i < 3; i++) {
   vec2 dx = mossAlong(i, pX), dy = mossAlong(i, pY);
   footprint += mossWeight[i] * sqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }
-// The roof gives even small gardens a few changes of colour. World
-// position breaks up long stretches and varies repeated building models.
-vec3 patchUV = washCoords(p, vFacade, vShelter.y);
 vec3 patchX = dFdx(patchUV), patchY = dFdy(patchUV);
-`;
-
-export const MOSS_WASH = /* glsl */ `
-// A fine dab spans about 5 cm. Hand off to groups of strokes as it
-// shrinks from several pixels down to one.
 float farPaint = smoothstep(0.010, 0.052, footprint);
-vec3 drift = mossWash(patchUV, patchX, patchY, farPaint);
-float distanceM = length(vViewPosition);
-// The smaller wash scallops the lip and breaks the long trails down
-// the sides. Let some lobes feather out farther than others.
-float fringe = (smoothstep(-0.19, 0.19, drift.b) - 0.5) * (1. - 0.20 * farPaint);
-float pool = roof.r + 0.48 * (drift.g + fringe);
-float reach = 0.017 + 0.23 * max(0.0, pool - 0.25);
-float feather = mix(0.10, 0.29, smoothstep(-0.16, 0.18, drift.r));
-float cushionCover = smoothstep(0.43 - feather, 0.43 + feather, pool + 0.38 * drift.r);
-// Keep a wash of the stem colour under the tufts.
-float undercoat = 0.56 * smoothstep(0.27, 0.58, roof.r);
-float cover = mix(undercoat, 1., cushionCover) * smoothstep(0.0, 0.15, roof.r)
-            * (1.0 - smoothstep(0.0, reach, depth));
 `;
 
 export const MOSS_COLOUR = /* glsl */ `
 // Let small groups of strokes cross the boundary of each broad shape.
-float value = cushionValue(drift.r, roof.r);
+float value = cushionValue(drift.r, growth);
 float dab = 0.;
 float paint = brushwork * (1. - smoothstep(0.22, 0.62, footprint));
 if (paint > 0.) {

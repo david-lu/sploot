@@ -4,6 +4,7 @@ import { fishBend, fishMotion, hideWash, whalePaint } from './animalPaint';
 import { brushTexture } from './brushstroke';
 import { bindDissolve } from './dissolve';
 import { bindOutpostFinish, type OutpostFinish } from './outpostFinish';
+import type { MossPaint } from './plaster';
 import { bindFishLight } from './fishLight';
 import { castShadows, surfacePaint } from './shadowColour';
 import charcoalUrl from '../../src/brushes/charcoal.png?url';
@@ -216,6 +217,9 @@ const shade = /* glsl */ `
     if (surfaceWetness > 0.0 && surfaceSpecularity > 0.0) {
       // Keep the portrait soft and let the hair and cloth catch the sky.
       float gloss = (0.64 + 0.26 * hair - 0.44 * skin) * (1.0 + 0.38 * stroke);
+      #ifdef OUTPOST_MOSS
+        gloss *= bareMetal;
+      #endif
       float visibility = clamp(light / max(0.001, dot(normal, directionalLights[0].direction)), 0.0, 1.0);
       float dab = reflectionDabs(vPaper, max(length(dFdx(vPaper)), length(dFdy(vPaper))));
       outgoingLight += wetReflection(normal * mat3(viewMatrix), geometryViewDir * mat3(viewMatrix),
@@ -242,7 +246,7 @@ export function charcoalMesh(mesh: THREE.SkinnedMesh, surface?: string) {
 type PropFinish =
   | { kind: 'walrus' | 'whale' }
   | { kind: 'fish'; time: THREE.Uniform<number>; lighting: Record<string, THREE.Uniform> }
-  | { kind: 'outpost'; paint: OutpostFinish; edges: boolean };
+  | { kind: 'outpost'; paint: OutpostFinish; edges: boolean; moss?: MossPaint };
 
 // Three already keys programs by defines, geometry, lights and target. Keep
 // the key independent of callback source, texture identity and paint values.
@@ -267,6 +271,7 @@ export function charcoalMaterial(material: THREE.MeshLambertMaterial, surface: s
   if (detail) material.defines['CHARCOAL_' + detail.kind.toUpperCase()] = '';
   if (detail?.kind === 'outpost') {
     if (detail.edges) material.defines.OUTPOST_EDGES = '';
+    if (detail.moss) material.defines.OUTPOST_MOSS = '';
     if (detail.paint !== 'panel') material.defines.OUTPOST_IMPORTED = '';
   }
   material.customProgramCacheKey = charcoalKey;
@@ -309,7 +314,7 @@ export function charcoalMaterial(material: THREE.MeshLambertMaterial, surface: s
         .replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\n' + fishBend)
         .replace('#include <begin_vertex>', '#include <begin_vertex>\n' + fishMotion);
     } else if (detail?.kind === 'outpost') {
-      bindOutpostFinish(shader, detail.paint);
+      bindOutpostFinish(shader, detail.paint, detail.moss);
       bindDissolve(shader);
     }
     shader.uniforms.tCharcoal = paper;

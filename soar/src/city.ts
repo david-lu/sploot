@@ -21,7 +21,8 @@ import { QUALITY_PRESETS, type Quality } from './quality';
 import * as THREE from 'three';
 import { buildingLevels, detailShare, type BuildingLevels } from './buildingLod';
 import { maskBuildingLines } from './actorShadows';
-import { bindConcrete, bindPlaster, BuildingPaint } from './plaster';
+import { roofContacts } from './mossProjection';
+import { bindConcrete, bindPlaster, BuildingPaint, SATURATION } from './plaster';
 import { GARDEN_FROM, GARDEN_REACH, RoofGarden, gardenMaterial } from './garden';
 import { CLOUD_LAYERS_GLSL, SCENE_DEPTH_GLSL } from './cloudDepth';
 import { CLEAR } from './looks';
@@ -171,6 +172,7 @@ export class City {
   /** The colour maps that have a painted version: each as the file has it (a photograph) and repainted. */
   private readonly paints: { map: THREE.Texture; photo: unknown; paint: HTMLImageElement; kitWall: boolean }[] = [];
   readonly paint = new BuildingPaint();
+  readonly roofProjections = new Map<Block | number, { toUV: THREE.Matrix4; layer: number }>();
   /** Switch the colour and relief together when restoring the pack’s photographs. */
   setPainted(on: boolean) {
     const changed = this.paint.paintConcrete.value !== on;
@@ -280,6 +282,7 @@ export class City {
           alphaTest: s.alphaMap ? s.alphaTest : cut ? 0.5 : 0, side: cut ? THREE.DoubleSide : THREE.FrontSide,
         }), shelter, m.matrixWorld, this.paint, concrete);
         if (concrete) wallSurfaces.set(made, { shelter, uv: shelter.toUV.clone().multiply(m.matrixWorld) });
+        else rebarSurfaces.add(made);
         this.surfaceDetail(made);
         this.materials.push(made);
         lit.set(m, made);
@@ -328,7 +331,8 @@ export class City {
     const keys = world.ruins && this.cityShadow && canCacheShadows()
       ? bodies.map(mesh => shadowKey(mesh.geometry.getAttribute('position').array as Float32Array)) : undefined;
     const shelters = keys ? await cachedShelters(bodies, keys, this.cityShadow!.uniforms)
-      : bodies.map(mesh => buildingShelter(mesh, this.cityShadow?.uniforms));
+      : bodies.map((mesh, i) => buildingShelter(mesh, this.cityShadow?.uniforms, i));
+    this.paint.gardenMap.value = roofContacts(shelters.map(s => s.garden.atlas));
 
     if (world.ruins) this.placeRuins(world.ruins, made, shelters);
     // The storeys: for each box, buildings one on another from the cloud up to its top.
@@ -396,6 +400,7 @@ export class City {
           const bounds = new THREE.Box3(new THREE.Vector3(0, GARDEN_FROM, 0), new THREE.Vector3(1, 1, 1))
             .applyMatrix4(roof).expandByScalar(3);
           storey.garden = { matrix: roof, bounds, moss: shelter.garden };
+          this.roofProjections.set(b, { toUV: roof.clone().invert(), layer: shelter.garden.layer });
         } else {
           // Adjacent sections share the same centre and alternate inset.
           // The upper one's base slab is outside this model's shelter volume.
@@ -491,7 +496,10 @@ export class City {
       const span = Math.sqrt(w * sec.scale[0] * d * sec.scale[2]);
       spans[sec.building] = Math.max(spans[sec.building], span);
     }
-    plan.sections.forEach((sec) => {
+    // Some cut roofs still carry equipment even if the remaining deck
+    // has no landing rectangle large enough for a crew.
+    const equipped = new Set(plan.roofSites?.map(site => site.section));
+    plan.sections.forEach((sec, section) => {
       const spec = plan.kinds[sec.kind], kind = byId.get(spec.id);
       if (kind === undefined) return;
       const k = made[kind];
@@ -507,10 +515,16 @@ export class City {
         // The launch complex should be visible only at the centre of the map.
         building: sec.building, column: sec.column && !!building && spec.role !== 'launch',
       };
+      const shelter = shelters[kind];
+      if (sec.roofs?.length || equipped.has(section)) {
+        const toUV = shelter.toUV.clone().multiply(matrix.clone().invert());
+        const projection = { toUV, layer: shelter.garden.layer };
+        if (equipped.has(section)) this.roofProjections.set(section, projection);
+        for (const b of sec.roofs ?? []) this.roofProjections.set(b, projection);
+      }
       if (sec.roofs?.length) {
         storey.roof = sec.roofs[0];
         storey.roofs = sec.roofs;
-        const shelter = shelters[kind];
         const roof = matrix.clone().multiply(shelter.toUV.clone().invert());
         const bounds = new THREE.Box3(new THREE.Vector3(0, GARDEN_FROM, 0), new THREE.Vector3(1, 1, 1)).applyMatrix4(roof).expandByScalar(3);
         storey.garden = { matrix: roof, bounds, moss: shelter.garden };
@@ -869,11 +883,11 @@ function pencilFrustum(view: THREE.Matrix4) {
 
 /** How much brighter than its texture a building's drawn. */
 const LIFT = 1.7;
+export const rebarSurfaces = new WeakSet<THREE.Material>();
 /** The native wall pass uses the same model-space volume as bindShelter. */
 export const wallSurfaces = new WeakMap<THREE.Material, { shelter: Shelter; uv: THREE.Matrix4 }>();
 
-/** How rich the buildings' colours are drawn (1 keeps the full palette). */
-export const SATURATION = { value: 0.35 };
+export { SATURATION };
 
 /** How strongly the concrete relief tilts the surface. */
 const RELIEF = 0.5;
@@ -956,7 +970,7 @@ function dissolving<T extends THREE.Material>(m: T, shelter: Shelter, unpack: TH
       .replace('#include <color_fragment>', BUILDING_COLOUR)
       .replace('void main() {', 'uniform float saturation;\nvoid main() {');
     if (concrete) {
-      bindConcrete(shader, painted, shelter.garden.map);
+      bindConcrete(shader, painted);
       if (m instanceof THREE.MeshLambertMaterial && m.alphaMap) {
         bindFacadePaint(shader, 'paintConcrete ? brushwork * bareConcrete : 0.0');
       }
@@ -967,15 +981,17 @@ function dissolving<T extends THREE.Material>(m: T, shelter: Shelter, unpack: TH
       shader.uniforms.paintConcrete = painted.paintConcrete;
       shader.fragmentShader = 'uniform bool paintConcrete;\n' + shader.fragmentShader.replace('#include <color_fragment>', `
         if (paintConcrete) {
-          // Blend the rust into long pulls of the same brush as the concrete.
+          // Keep the exposed frame just below the value of the concrete.
+          // Let the rust show through up close without drawing black bars
+          // across a whole broken storey at a distance.
           float distanceM = length(vViewPosition);
-          float steel = mix(0.2, 0.68, smoothstep(70.0, 480.0, distanceM));
-          diffuseColor.rgb = mix(diffuseColor.rgb, diffuse * vec3(0.044, 0.049, 0.055), steel);
+          float steel = mix(0.75, 0.86, smoothstep(70.0, 480.0, distanceM));
+          diffuseColor.rgb = mix(diffuseColor.rgb, diffuse * vec3(0.160, 0.166, 0.172), steel);
           float wet = brushwork * (1.0 - smoothstep(20.0, 145.0, distanceM));
           if (wet > 0.0) {
             vec3 p = cameraPosition - vViewPosition * mat3(viewMatrix);
             vec2 streak = texture(plaster, vec2(p.x - p.z, p.y) / 5.0).rg - 0.5;
-            vec3 rust = vec3(0.106, 0.068, 0.054) * (1.0 + streak.r + vec3(0.64, 0.12, -0.48) * streak.g);
+            vec3 rust = vec3(0.168, 0.142, 0.119) * (1.0 + streak.r + vec3(0.64, 0.12, -0.48) * streak.g);
             diffuseColor.rgb = mix(diffuseColor.rgb, diffuse * rust, 0.72 * wet);
           }
         }
@@ -1459,7 +1475,7 @@ function edgeMaterial(map: THREE.Texture | null, tone: THREE.Color, painted: Bui
           // Pencil pressure changes coverage. Keep the corner's full Lambert colour.
           float alpha = debug > 0.5 ? coverage : coverage * (1.38 - 0.38 * coverage);
           gl_FragColor.a = alpha * min(2.0 * edgeOpacity, 1.0);`);
-    if (shelter) bindConcrete(shader, painted, shelter.garden.map);
+    if (shelter) bindConcrete(shader, painted);
   };
   return m;
 }

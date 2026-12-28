@@ -1159,7 +1159,7 @@ export interface RuinPlan {
   horizon?: RuinSection[][];
 }
 /** A roof's equipment in the world: where the roof is, and each piece's foot and heading. */
-export interface RoofSite { centre: Vec3; props: { kind: PropKind; foot: Vec3; yaw: number; group?: number }[] }
+export interface RoofSite { section?: number; centre: Vec3; props: { kind: PropKind; foot: Vec3; yaw: number; group?: number }[] }
 
 /** A block of a building's massing: its two corners; and, if it's to be one, its style (else the seed's choice). */
 export interface RuinBox { min: Vec3; max: Vec3; style?: Style }
@@ -1513,11 +1513,12 @@ export class RuinCity {
   private roofSites(parts: { building: number; part: RoofPart }[]): RoofSite[] {
     const out: RoofSite[] = [];
     const clear = roofClearance(this.sections, this.kinds);
-    const install = (s: RuinSection, site: ReturnType<typeof serviceRoof>) => {
-      if (clear(s, site)) out.push({ centre: site.centre, props: site.props });
+    const install = (section: number, site: ReturnType<typeof serviceRoof>) => {
+      const s = this.sections[section];
+      if (clear(s, site)) out.push({ section, centre: site.centre, props: site.props });
       for (const part of site.concrete) parts.push({ building: s.building, part });
     };
-    for (const s of this.sections) {
+    for (const [section, s] of this.sections.entries()) {
       const k = this.kinds[s.kind];
       if (k.role !== 'block' && !k.props?.length) continue;
       const a = s.turn * Math.PI / 2, c = Math.cos(a), t = Math.sin(a);
@@ -1527,7 +1528,7 @@ export class RuinCity {
       if (k.props?.length) {
         const site = { centre: at(0, k.props[0].y, 0), props: k.props.map(p =>
           ({ kind: p.kind, foot: at(p.x, p.y, p.z), yaw: p.yaw + a, group: p.group })) };
-        if (clear(s, site)) out.push(site);
+        if (clear(s, site)) out.push({ section, ...site });
         continue;
       }
 
@@ -1555,7 +1556,7 @@ export class RuinCity {
               n[0] * u + n[1] * dk.y + n[2] * v - Math.abs(n[0]) * dx - Math.abs(n[2]) * dz > d);
           });
         });
-        install(s, site);
+        install(section, site);
       }
 
       // One smaller group on the largest exposed setback. Use the floor
@@ -1577,7 +1578,7 @@ export class RuinCity {
         const u = Math.abs(Math.cos(angle)), v = Math.abs(Math.sin(angle));
         const fit = Math.min(w / (u * w + v * d), d / (v * w + u * d));
         const site = serviceRoof(centre, w * fit, d * fit, angle, seed ^ 113, true);
-        install(s, site);
+        install(section, site);
       }
     }
     return out;

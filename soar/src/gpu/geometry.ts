@@ -268,6 +268,7 @@ export class Geometry {
     const fishPaint = inputs.use(a.fishPaint);
     const colour = inputs.use(instanced?.instanceColor ?? fishPaint ?? a.aColour ?? (a.m0 && a.color));
     const fade = inputs.use(a.fade);
+    const mossBase = inputs.use(a.mossBase), mossAxes = inputs.use(a.mossAxes);
     const slabAbove = inputs.use(a.slabAbove);
     const washScale = inputs.use(a.washScale);
     const fields = instanceFields[kind];
@@ -299,6 +300,15 @@ export class Geometry {
         data[j + 15] = flowB.getY(i);
         data[j + 19] = flowB.getX(i);
         data[j + 23] = flowA.getZ(i);
+      }
+      // Outposts use vertex colour, leaving the instance tint and the
+      // unused row of the affine transform for the roof projection.
+      if (mossBase && mossAxes) {
+        read(data, j + 16, mossBase, i);
+        data[j + 3] = mossAxes.getX(i);
+        data[j + 7] = mossAxes.getY(i);
+        data[j + 11] = mossAxes.getZ(i);
+        data[j + 15] = mossAxes.getW(i);
       }
       // A positive affine w marks the crown. Otherwise carry the negated
       // half-width (zero for a podium) and the seat in the opaque tint.

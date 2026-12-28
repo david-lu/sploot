@@ -5,6 +5,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { SOLDIER_LAYER } from './actorShadows';
 import { charcoalMaterial, ROOFTOP_PAINT } from './charcoal';
+import type { City } from './city';
 import type { Gunners } from './npcs';
 import { capacity, SIZE, type PropKind } from './outpost';
 import { OUTPOST_MODELS, outpostMesh } from './outpostMesh';
@@ -17,6 +18,7 @@ interface Batch {
   mesh: THREE.InstancedMesh;
   bounds: THREE.Sphere[];
   fade: THREE.InstancedBufferAttribute;
+  moss?: THREE.InstancedInterleavedBuffer;
   moving: boolean;
   props: Prop[];
   poses: number[];
@@ -28,6 +30,7 @@ interface Batch {
 const STATIC = ['base', 'chest'] as const;
 const MOVING = ['dish', 'lid'] as const;
 type Model = PropKind | typeof MOVING[number] | typeof CRATE_LOOT.item;
+type RoofPaint = Pick<City, 'paint' | 'roofProjections'>;
 
 // A batch can span the whole city while a shadow tile covers just one roof.
 // Test the instances before submitting the batch to each camera.
@@ -70,12 +73,12 @@ export class RoofProps {
   private readonly pivot = new THREE.Matrix4();
   private readonly scale = new THREE.Vector3();
 
-  static async load(npcs: Gunners, url: string) {
+  static async load(npcs: Gunners, url: string, city?: RoofPaint) {
     const { scene } = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync(url);
-    return new RoofProps(npcs, scene);
+    return new RoofProps(npcs, scene, city);
   }
 
-  constructor(npcs: Gunners, models: THREE.Object3D) {
+  constructor(npcs: Gunners, models: THREE.Object3D, private readonly city?: RoofPaint) {
     this.group.name = 'Rooftop stations';
     this.sites = new Rooftops(npcs);
     // Store per-instance fades on geometry. Batches with the same textures
@@ -98,7 +101,7 @@ export class RoofProps {
       let paint = paints.get(key);
       if (!paint) {
         paint = charcoalMaterial(new THREE.MeshLambertMaterial({ color: ROOFTOP_PAINT, map, normalMap, vertexColors }),
-          { kind: 'outpost', paint: finish, edges });
+          { kind: 'outpost', paint: finish, edges, moss: city?.paint });
         paints.set(key, paint);
       }
       // (A camp's share on each crew's roof, and every one of the ruins' own.)
@@ -116,7 +119,16 @@ export class RoofProps {
       const bounds = cullProps(mesh);
       const fade = new THREE.InstancedBufferAttribute(new Float32Array(mesh.instanceMatrix.count * 4), 4);
       mesh.geometry.setAttribute('fade', fade.setUsage(THREE.DynamicDrawUsage));
-      this.batches.set(name, { mesh, bounds, fade, moving, props: [], poses: [], count: 0, dirty: false, fadeDirty: false });
+      let moss;
+      if (city) {
+        // A negative layer leaves detached lids, dishes and loot clean
+        // without splitting the materials they share with the fixed parts.
+        moss = new THREE.InstancedInterleavedBuffer(new Float32Array(mesh.instanceMatrix.count * 8).fill(-1), 8);
+        geometry.setAttribute('mossBase', new THREE.InterleavedBufferAttribute(moss, 4, 0));
+        geometry.setAttribute('mossAxes', new THREE.InterleavedBufferAttribute(moss, 4, 4));
+        if (!moving) moss.setUsage(THREE.DynamicDrawUsage);
+      }
+      this.batches.set(name, { mesh, bounds, fade, moss, moving, props: [], poses: [], count: 0, dirty: false, fadeDirty: false });
       this.group.add(mesh);
     };
     for (const far of [false, true]) {
@@ -144,6 +156,17 @@ export class RoofProps {
     const i = batch.count++;
     // Layout creates fresh prop objects if a crew changes floors.
     const replaced = batch.props[i] !== prop;
+    if (replaced && batch.moss && !batch.moving) {
+      const roof = this.city?.roofProjections.get(site.section ?? site.block);
+      const offset = i * batch.moss.stride;
+      if (roof) {
+        // Project the foot once in double precision. The shader only
+        // transforms short offsets from it, even far from the origin.
+        this.scale.set(...prop.foot).applyMatrix4(roof.toUV).toArray(batch.moss.array, offset);
+        const m = roof.toUV.elements;
+        batch.moss.array.set([roof.layer, m[0], m[8], Math.hypot(m[2], m[10]), m[5]], offset + 3);
+      } else batch.moss.array[offset + 3] = -1;
+    }
     // A lid only moves while it opens. Keep settled transforms and their
     // instance buffers even when the camera is changing the fade.
     if (replaced || batch.poses[i] !== pose) {
@@ -224,7 +247,7 @@ export class RoofProps {
     }
     let redraw = false;
     this.raysChanged = false;
-    for (const { mesh, props, moving, fade, count, dirty, fadeDirty } of this.batches.values()) {
+    for (const { mesh, props, moving, fade, moss, count, dirty, fadeDirty } of this.batches.values()) {
       props.length = count;
       const moved = dirty || count !== mesh.count;
       if (!moving && moved && (count || mesh.count)) {
@@ -236,6 +259,7 @@ export class RoofProps {
       if (!mesh.visible) continue;
       if (fadeDirty) uploadPrefix(fade, count * 4);
       if (!moved) continue;
+      if (moss && !moving && dirty) uploadPrefix(moss, count * moss.stride);
       mesh.boundingSphere = null;
       uploadPrefix(mesh.instanceMatrix, count * 16);
     }

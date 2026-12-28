@@ -1,3 +1,4 @@
+import { City } from '../src/city';
 import { beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import * as THREE from 'three';
 import { CHARCOAL_STENCIL, SOLDIER_LAYER } from '../src/actorShadows';
@@ -41,7 +42,7 @@ function local(p: Prop, x: number, y: number, z: number): Vec3 {
     .multiplyScalar(p.scale).add(new THREE.Vector3(...p.foot)).toArray();
 }
 
-function render(npcs: Gunners) {
+function render(npcs: Gunners, city?: City) {
   const kit = new THREE.Group();
   for (const kind of ['base', 'dish', 'chest', 'lid', 'metalScraps']) {
     const m = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
@@ -54,7 +55,7 @@ function render(npcs: Gunners) {
       kit.add(far);
     }
   }
-  const view = new RoofProps(npcs, kit);
+  const view = new RoofProps(npcs, kit, city);
   const mesh = (kind: string) => view.group.getObjectByName(kind) as THREE.InstancedMesh;
   const threshold = (kind: string, i = 0) => mesh(kind).geometry.getAttribute('fade').getX(i);
   const fade = (kind: string, i = 0) => {
@@ -492,6 +493,34 @@ describe('robot rooftops', () => {
     expect(mesh('cargoFar').visible).toBe(false);
     solid.focus(eye.setX(1700).toArray());
     expect(solid.roofReady(roof)).toBe(false);
+  });
+
+  it('projects both detail levels onto the same rotated slab and excludes moving parts', () => {
+    const city = new City(), npcs = new Gunners(town);
+    const toUV = new THREE.Matrix4().makeScale(1 / 60, 1 / 80, 1 / 70)
+      .multiply(new THREE.Matrix4().makeRotationY(Math.PI / 2)).setPosition(0.5, 0, 0.5);
+    city.roofProjections.set(roof, { toUV, layer: 10 });
+    const { view, mesh } = render(npcs, city);
+    const camera = new THREE.Vector3(...npcs.gunners[0].roofStart).add(new THREE.Vector3(115, 0, 0));
+    view.update(camera, ROOF_REACH, 0);
+    const attribute = (name: string, id = 'mossBase') => mesh(name).geometry.getAttribute(id) as THREE.InterleavedBufferAttribute;
+    const prop = view.sites.active[0].props.find(p => p.kind === 'cargo')!;
+    const expected = new THREE.Vector3(...prop.foot).applyMatrix4(toUV);
+    for (const suffix of ['', 'Far']) {
+      const base = attribute('cargo' + suffix), axes = attribute('cargo' + suffix, 'mossAxes');
+      expect(new THREE.Vector3().fromBufferAttribute(base, 0).distanceTo(expected)).toBeLessThan(1e-6);
+      expect(base.getW(0)).toBe(10);
+      expect(axes.getX(0)).toBeCloseTo(0);
+      expect(axes.getY(0)).toBeCloseTo(1 / 60);
+      expect(axes.getZ(0)).toBeCloseTo(1 / 70);
+      expect(axes.getW(0)).toBeCloseTo(1 / 80);
+      expect(attribute('lid' + suffix).getW(0)).toBe(-1);
+      expect(attribute('dish' + suffix).getW(0)).toBe(-1);
+    }
+    const version = attribute('cargo').data.version;
+    city.paint.gardens.value = false;
+    view.update(camera.setX(camera.x + 2), ROOF_REACH, 1);
+    expect(attribute('cargo').data.version).toBe(version);
   });
 
   it('keeps the far dissolve on the same pixels when a roof arrives during a detail change', () => {

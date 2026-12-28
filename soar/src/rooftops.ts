@@ -14,6 +14,7 @@ export interface Roof {
   /** A ruin roof's equipment (ruins.ts roofPlant): where the roof is. Its props are placed already, it has no crew,
    * and it's taken part in by distance alone. */
   decor?: Vec3;
+  section?: number;
   starts?: Vec3[];
   props: Prop[];
   release: (() => void)[];
@@ -233,7 +234,7 @@ export class Rooftops {
         block.min = [Math.min(block.min[0], foot[0] - r), block.min[1], Math.min(block.min[2], foot[2] - r)];
         block.max = [Math.max(block.max[0], foot[0] + r), Math.max(block.max[1], foot[1] + SIZE[kind][1]), Math.max(block.max[2], foot[2] + r)];
       }
-      this.roofs.push({ block, crew: [], decor: site.centre, props, release: [], active: false, distance: Infinity, entered: 0 });
+      this.roofs.push({ block, crew: [], decor: site.centre, section: site.section, props, release: [], active: false, distance: Infinity, entered: 0 });
     }
   }
 

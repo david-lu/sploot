@@ -39,6 +39,26 @@ it('uploads rooftop fades and their anchors even when the same mesh casts shadow
   expect(writeBuffer.mock.calls[0][2][20]).toBe(0.5);
 });
 
+it('uploads roof contact coordinates and preserves the prop transform and fade', () => {
+  const { gpu, writeBuffer } = recorder();
+  const geometry = new THREE.BoxGeometry();
+  const bed = new THREE.InstancedInterleavedBuffer(new Float32Array([.25, 1, .5, 534, 0, .5, .25, .125]), 8);
+  geometry.setAttribute('mossBase', new THREE.InterleavedBufferAttribute(bed, 4, 0));
+  geometry.setAttribute('mossAxes', new THREE.InterleavedBufferAttribute(bed, 4, 4));
+  geometry.setAttribute('fade', new THREE.InstancedBufferAttribute(new Float32Array([.5, 4, 5, 6]), 4));
+  const mesh = new THREE.InstancedMesh(geometry, new THREE.MeshLambertMaterial(), 1);
+  mesh.setMatrixAt(0, new THREE.Matrix4().makeTranslation(11, 22, 33));
+  gpu.instance(mesh, 1, Kind.Solid);
+  const data = writeBuffer.mock.lastCall![2];
+  expect([data[3], data[7], data[11], data[15]]).toEqual([0, .5, .25, .125]);
+  expect(Array.from(data.subarray(12, 15))).toEqual([11, 22, 33]);
+  expect(Array.from(data.subarray(16, 24))).toEqual([.25, 1, .5, 534, .5, 4, 5, 6]);
+  bed.array[3] = -1;
+  bed.needsUpdate = true;
+  gpu.instance(mesh, 1, Kind.Solid);
+  expect(writeBuffer.mock.lastCall![2][19]).toBe(-1);
+});
+
 it('distinguishes exposed crowns from joined floors and offset podiums', () => {
   const { gpu, writeBuffer } = recorder();
   const geometry = new THREE.BoxGeometry();

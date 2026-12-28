@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { MOSS_COORDS, MOSS_COLOUR } from './moss';
+import { bindMoss, SATURATION, type MossPaint } from './plaster';
 
 export type OutpostFinish = 'panel' | 'case' | 'dish';
 
@@ -79,18 +81,74 @@ const finish = /* glsl */ `
 }
 `;
 
-export function bindOutpostFinish(shader: THREE.WebGLProgramParametersWithUniforms, paint: OutpostFinish) {
+// Project each point onto the supporting slab. On a long container the
+// two ends can meet different beds, with bare metal between them.
+const climbingMoss = /* glsl */ `
+  float bareMetal = 1.;
+  if (gardens && vBed.w >= 0.) {
+    vec3 p = vPropPoint.xyz;
+    float rise = max(0., vPropPoint.w);
+    vec3 foot = vec3(p.x, p.y - vPropPoint.w, p.z);
+    vec3 patchUV = washCoords(foot, vPropFacade.xy, vBed.y);
+    vec3 climbUV = patchUV + rise * vec3(0.015, 0.042, 0.);
+    vec3 climbX = dFdx(climbUV), climbY = dFdy(climbUV);
+    ${MOSS_COORDS}
+    if (rise < 2.5 && all(lessThanEqual(abs(vBed.xz - 0.5), vec2(0.5)))) {
+      // Resolve the contact at full resolution. A distant mip must not
+      // move the slab, fill a hole, or reach a dish mounted on cargo.
+      vec2 size = vec2(textureSize(gardenMap, 0).xy);
+      float rows = size.y / size.x;
+      vec2 uv = clamp(vBed.xz * size.x, vec2(0.5), vec2(size.x - 0.5));
+      uv.y += mod(vBed.w, rows) * size.x;
+      vec2 bed = gardenSample(textureLod(gardenMap, vec3(uv / size, floor(vBed.w / rows)), 0.));
+      if (bed.x > 0. && abs(bed.y - vBed.y) < 0.10 * vPropFacade.z + 0.00001) {
+        vec3 root = mossWash(patchUV, patchX, patchY, farPaint);
+        float source = mossCover(bed.x, root, farPaint);
+        if (source > 0.) {
+          // Keep contact continuous. Vary the reach along the base and
+          // break up the climbing edge with the same wash as the stone.
+          vec3 drift = mossWash(climbUV, climbX, climbY, farPaint);
+          float wet = smoothstep(-0.23, 0.3, root.b + 0.52 * root.g);
+          float reach = 0.12 + source * bed.x * (0.45 + 1.89 * wet);
+          float climb = rise / reach;
+          float growth = bed.x * (1. - smoothstep(0.12, 1., climb));
+          float cover = min(source, mossCover(growth, drift, farPaint));
+          if (cover > 0.) {
+            ${MOSS_COLOUR}
+            vec3 green = max(mix(vec3(luminance(moss)), moss, saturation), 0.) * 0.93;
+            diffuseColor.rgb = mix(diffuseColor.rgb, green, cover);
+            bareMetal = 1. - smoothstep(0., 0.18, cover);
+          }
+        }
+      }
+    }
+  }
+`;
+
+export function bindOutpostFinish(shader: THREE.WebGLProgramParametersWithUniforms, paint: OutpostFinish, moss?: MossPaint) {
+  if (moss) {
+    bindMoss(shader, moss);
+    shader.uniforms.saturation = SATURATION;
+    shader.fragmentShader = 'uniform float saturation;\n' + shader.fragmentShader;
+  }
   const { tint, grey, brush } = OUTPOST_FINISHES[paint];
   shader.uniforms.panelTint = { value: tint };
   shader.uniforms.panelGrey = { value: grey };
   shader.uniforms.panelBrush = { value: brush };
   const coordinates = /* glsl */ `
     varying vec3 vOffset;
+    #ifdef OUTPOST_MOSS
+      varying vec4 vPropPoint, vBed;
+      varying vec3 vPropFacade;
+    #endif
     #ifdef OUTPOST_EDGES
       varying vec4 vEdges;
     #endif
   `;
   shader.vertexShader = coordinates + `
+    #ifdef OUTPOST_MOSS
+      attribute vec4 mossBase, mossAxes;
+    #endif
     #ifdef OUTPOST_EDGES
       attribute vec4 edges;
     #endif
@@ -98,6 +156,16 @@ export function bindOutpostFinish(shader: THREE.WebGLProgramParametersWithUnifor
     // Instance translations survive detail swaps and turntable rotation.
     vec2 origin = instanceMatrix[3].xz;
     vOffset = fract(vec3(origin, origin.x - origin.y) * vec3(0.1781, 0.2791, 0.3847));
+    #ifdef OUTPOST_MOSS
+      vec3 delta = mat3(instanceMatrix) * position;
+      vPropPoint = vec4(instanceMatrix[3].xyz + delta, delta.y);
+      // The city turns and stretches each roof independently. The second
+      // roof axis is perpendicular to the first, with its own scale.
+      vec2 u = normalize(mossAxes.xy), v = vec2(-u.y, u.x);
+      vBed = mossBase;
+      vBed.xz += vec2(dot(delta.xz, mossAxes.xy), dot(delta.xz, v) * mossAxes.z);
+      vPropFacade = vec3(mat2(u, v) * (vBed.xz - 0.5), mossAxes.w);
+    #endif
     #ifdef OUTPOST_EDGES
       vEdges = edges;
     #endif
@@ -105,5 +173,5 @@ export function bindOutpostFinish(shader: THREE.WebGLProgramParametersWithUnifor
   `);
   shader.fragmentShader = coordinates + shader.fragmentShader
     .replace('void main() {', pigment + '\nvoid main() {')
-    .replace('#include <color_fragment>', '#include <color_fragment>\n' + finish);
+    .replace('#include <color_fragment>', '#include <color_fragment>\n' + finish + (moss ? climbingMoss : ''));
 }

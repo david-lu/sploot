@@ -199,15 +199,12 @@ fn inkAt(v: Pencil, surface: Surface, d: f32) -> Ink {
   if f.material.y>0. {
     let uv = plasterUV(v.p*v.paper.z,abs(v.normal.y)>.7);
     let broad = textureSampleLevel(plaster,repeatLinear,broadUV(uv),1.)-.5;
-    ground = washGround(broad,paintCover(recess,v.normal),v.p*v.paper.xyx);
+    ground = washGround(broad,v.p*v.paper.xyx);
   }
   var moss = vec4f(0);
-  if f.wall.z>0. && v.volume.y>.26 {
-    let roof = textureSampleLevel(garden,clampLinear,v.volume.xz,0.);
-    let growth = roof.r*(2.-roof.a);
-    let depth = abs(roof.g/max(roof.a,1e-5)-v.volume.y);
-    let reach = .017+.23*max(0.,growth-.25);
-    let cover = smoothstep(.15,.55,growth)*(1.-smoothstep(0.,reach,depth));
+  if f.wall.z>0. {
+    let growth = projectedGrowth(surface,recess,1.-abs(v.normal.y));
+    let cover = smoothstep(.15,.55,growth);
     moss = vec4f(mossGreen(.23*(growth-.67)),cover);
   }
   return Ink(ground,moss,recess,pencilJoint(v,surface,d));

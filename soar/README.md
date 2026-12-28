@@ -572,8 +572,11 @@ Every preset enables rooftop vegetation. You can turn it off under **Picture →
   Each plant takes its base green from the moss at its root. A smooth gradient
   brightens toward the leaf tips by a different amount on each plant. Light comes
   through the dry brush edges as the leaves bend in the wind.
-  A broad green wash forms soft moss cushions. A second wash breaks them into
-  smaller patches. **Picture → Brushwork** controls the dabs where greens meet
+  Moss spreads from roof edges and window sills in broad, uneven patches.
+  Each wall gets its own projection, so growth can turn a corner and trail
+  down several floors. Where rooftop equipment touches a bed, moss climbs
+  from the contact area and tapers off as it rises.
+  **Picture → Brushwork** controls the dabs where greens meet
   and the little tufts along the moss edges. **Picture → Plant shadows** blends a soft
   shadow from the moss up each stem and along the leaves. It starts off in every preset.
   The map stores no plants. As a roof comes into view, its position seeds the scatter over

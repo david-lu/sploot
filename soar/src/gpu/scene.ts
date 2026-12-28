@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { FrameSettings } from '../frameSettings';
 import { EDGE_LAYER, SEE_THROUGH_LAYER } from '../takram';
 import { SOLDIER_LAYER } from '../actorShadows';
-import { EDGE_UNIFORMS, wallSurfaces } from '../city';
+import { EDGE_UNIFORMS, rebarSurfaces, wallSurfaces } from '../city';
 import { bind, buffer } from '../../engine/device';
 import { Binding } from './binding';
 import type { SchoolLight } from '../fishLight';
@@ -76,6 +76,7 @@ export class SceneDraw {
   private readonly translucent: Item[] = [];
   private readonly uniform: GPUBuffer;
   private readonly values = new Float32Array((4096 * uniformStride) / 4);
+  private projections = new WeakMap<THREE.DataArrayTexture, GPUBuffer>();
   private bindings = new WeakMap<THREE.Material, WeakMap<GPUBuffer, Binding>>();
   private cursor = 0;
   private fast = false;
@@ -119,6 +120,7 @@ export class SceneDraw {
       { binding: 7, visibility: fragment, texture: {} },
       { binding: 8, visibility: vertex | fragment, texture: { viewDimension: '3d' } },
       { binding: 9, visibility: fragment, texture: {} },
+      { binding: 11, visibility: fragment, buffer: { type: 'read-only-storage' } },
     ];
     this.pencilMaterial = device.createBindGroupLayout({
       entries: [...common, { binding: 10, visibility: fragment, sampler: {} }],
@@ -127,7 +129,7 @@ export class SceneDraw {
       entries: [
         ...common,
         { binding: 10, visibility: fragment, texture: {} },
-        { binding: 11, visibility: fragment, buffer: { type: 'read-only-storage' } },
+        { binding: 12, visibility: fragment, buffer: { type: 'read-only-storage' } },
       ],
     });
     this.shadowLayout = device.createPipelineLayout({ bindGroupLayouts: [frame, this.material] });
@@ -404,6 +406,21 @@ export class SceneDraw {
     return this.schools?.output ?? (this.emptySchools ??= buffer(this.device, 'Empty school lighting', 8, GPUBufferUsage.STORAGE));
   }
 
+  // The pencil already uses all 16 sampled textures. Put the five RGBA
+  // projections and the three side-light layers in one read-only buffer per model.
+  // Prop batches use the same slot for all their roofs, in model order.
+  private projectionBuffer(atlas?: THREE.DataArrayTexture | null) {
+    if (!atlas) return this.schoolBuffer();
+    let gpu = this.projections.get(atlas);
+    if (!gpu) {
+      const beds = atlas.image.data as Uint8Array<ArrayBuffer>;
+      gpu = buffer(this.device, 'Moss and openings', beds.byteLength, GPUBufferUsage.STORAGE);
+      this.device.queue.writeBuffer(gpu, 0, beds);
+      this.projections.set(atlas, gpu);
+    }
+    return gpu;
+  }
+
   private binding(item: Item, map: THREE.Texture | undefined) {
     const { mesh, material } = item;
     const bones = this.geometry.bones(mesh);
@@ -426,7 +443,8 @@ export class SceneDraw {
     );
     const bump = this.textures.view(wisp?.uBristles.value ?? (charcoal ? paper.value : material.normalMap));
     const wall = wallSurfaces.get(material);
-    const relief = this.textures.view(outpost ? material.normalMap : wall && plasterTexture());
+    const projections = this.projectionBuffer(outpost ? surface.moss?.gardenMap.value : wall?.shelter.garden.atlas);
+    const relief = this.textures.view(outpost ? material.normalMap : (wall || rebarSurfaces.has(material)) ? plasterTexture() : undefined);
     let cache = this.bindings.get(material);
     if (!cache) this.bindings.set(material, (cache = new WeakMap()));
     let binding = cache.get(bones);
@@ -442,11 +460,13 @@ export class SceneDraw {
       // Outposts reuse the wall volume and plaster slots for pigment
       // and tangent-space relief. Keep the charcoal paper in its own slot.
       outpost ? this.outpostDabs : this.textures.shelter(wall?.shelter.texture),
-      this.textures.view(charcoal ? brushTexture('wet') : item.kind === Kind.Plant ? brushTexture() : wall?.shelter.garden.map),
+      this.textures.view(charcoal ? brushTexture('wet') : item.kind === Kind.Plant ? brushTexture() : undefined),
       bump,
       this.wash,
       relief,
-      ...(stroke ? [stroke] : [this.textures.view(wall && stippleTexture()), { buffer: this.schoolBuffer() }])
+      stroke ?? this.textures.view((wall || outpost) ? stippleTexture() : undefined),
+      { buffer: projections },
+      ...(stroke ? [] : [{ buffer: this.schoolBuffer() }])
     );
   }
 
@@ -514,7 +534,7 @@ export class SceneDraw {
     }
     d[at + 51] = +!!material.alphaMap;
     const wall = wallSurfaces.get(material);
-    d[at + 55] = +!!wall;
+    d[at + 55] = wall ? 1 : rebarSurfaces.has(material) ? -1 : 0;
     const surface = charcoalSurfaces.get(material);
     const defines = material.defines ?? {};
     d[at + 56] = +(surface !== undefined);

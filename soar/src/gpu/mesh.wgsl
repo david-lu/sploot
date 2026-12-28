@@ -7,7 +7,7 @@ struct Draw {
   fx: vec4f,
   params: vec4f,
   uv0: vec4f,
-  uv1: vec4f,
+  uv1: vec4f,  // w is 1 for concrete and -1 for exposed rebar
   charcoal: vec4f,  // painted, hair, skin, finish (1 metal, 2 prop, 3 outpost)
   features: vec4f,  // animal (1 Walrus, 2 whale), player, vertex colours, texture map
 }
@@ -82,7 +82,7 @@ struct ShadowVertex {
   if a<draw.flags.y { discard; }
 }
 
-@group(1) @binding(11) var<storage, read> schoolShade: array<vec2f>;
+@group(1) @binding(12) var<storage, read> schoolShade: array<vec2f>;
 
 fn dissolvePixel(centre: vec3f) -> vec2f {
   let c = f.vp*vec4f(centre,1);
@@ -112,6 +112,7 @@ fn wallScale(v: Vertex) -> vec3f {
     p += axes*vec3f(.29*tail*tail*wave,max(0.,abs(v.pos.x)-.084)*.32*sin(.5*beat),0);
   }
   var tint = v.tint;
+  if draw.charcoal.w==3. { tint = vec4f(1); }
   if kind==0 && v.m3.w<=0. { tint.a = 1.; }
   var colour = draw.base*tint*select(vec4f(1),v.colour,draw.features.z>0.);
   var paper = v.pos;
@@ -305,6 +306,18 @@ fn wallScale(v: Vertex) -> vec3f {
     let origin = v.m3.xz;
     extent = fract(vec3f(origin,origin.x-origin.y)*vec3f(.1781,.2791,.3847));
     face = vec3f(v.a.zw,0);
+    // Fixed gear projects in metres from the foot, including non-uniform
+    // building scales and quarter turns. A negative layer disables contact.
+    axis = vec2f(-1,0);
+    if v.m2.w>0. {
+      let delta = axes*v.pos;
+      let u = vec2f(v.m0.w,v.m1.w);
+      let x = normalize(u);
+      let z = vec2f(-x.y,x.x);
+      volume = v.tint.xyz+vec3f(dot(delta.xz,u),0,dot(delta.xz,z)*v.m2.w);
+      rootInfo = vec3f(mat2x2f(x,z)*(volume.xz-.5),delta.y);
+      axis = vec2f(v.tint.w,v.m3.w);
+    }
   }
   return Surface(clip,p,normal,tex,colour,fade,v.a.xy,volume,extent,face,paper,projection,axis,rootInfo,vec2f(v.tint.w,-v.m3.w));
 }
@@ -527,6 +540,17 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
     base = vec4f(base.rgb*pigment,base.a*facadeAlpha(facade));
   }
   let d = distance(v.p,f.eye.xyz);
+  if draw.uv1.w<0. && f.material.y>0. {
+    // Keep the cutouts in the imported rebar map, with the steel and
+    // near rust wash used by the WebGL building material in city.ts.
+    let steel = mix(.75,.86,smoothstep(70.,480.,d));
+    var paint = mix(base.rgb,v.colour.rgb*vec3f(.160,.166,.172),steel);
+    let wet = f.material.x*(1.-smoothstep(20.,145.,d));
+    let streak = textureSample(plaster,repeatLinear,vec2f(v.p.x-v.p.z,v.p.y)/5.).rg-.5;
+    let rust = vec3f(.168,.142,.119)*(1.+streak.r+vec3f(.64,.12,-.48)*streak.g);
+    paint = mix(paint,v.colour.rgb*rust,.72*wet);
+    base = vec4f(max(vec3f(0),mix(vec3f(dot(paint,luma)),paint,f.wall.y)),base.a);
+  }
   let footprint = max(length(dpdx(v.p)),length(dpdy(v.p)));
   var joint = vec3f(1.);
   var recess = 0.;
@@ -549,13 +573,12 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
     var paint = base.rgb;
     keep = keepHueConcrete;
     if f.material.y>0. {
-      paint = concrete(v,paint,d,paintCover(recess,n)).rgb;
+      paint = concrete(v,paint,d).rgb;
     }
     if f.wall.z>0. {
-      let roof = textureSample(garden,clampLinear,v.volume.xz);
-      let depth = abs(roof.g/max(roof.a,1e-5)-v.volume.y);
-      let cover = select(0.,smoothstep(.15,.58,roof.r)*(1.-smoothstep(.02,.12,depth))*smoothstep(.26,.29,v.volume.y),gardenSurface(v));
-      paint = mix(paint,mossGreen(roof.r-.67),cover);
+      let growth = projectedGrowth(v,recess,1.-abs(n.y));
+      let cover = smoothstep(.15,.58,growth);
+      paint = mix(paint,mossGreen(growth-.67),cover);
       keep = mix(keep,keepHueMoss,cover);
     }
     paint = rubblePaint(v,paint);
@@ -583,12 +606,12 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
     var paint = base.rgb;
     keep = keepHueConcrete;
     if f.material.y>0. {
-      let wash = concrete(v,paint,d,paintCover(recess,face));
+      let wash = concrete(v,paint,d);
       paint = wash.rgb;
       polish = wash.a;
     }
     if f.wall.z>0. {
-      let moss = roofPaint(v);
+      let moss = mossPaint(v,recess);
       paint = mix(paint,moss.rgb,moss.a);
       keep = mix(keep,keepHueMoss,moss.a);
       surfaceNormal = mix(surfaceNormal,v.normal,moss.a);

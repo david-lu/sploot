@@ -1503,7 +1503,7 @@ let mouseLook: HTMLInputElement;
   cloudGeneratorPanel(panel, world, mapClouds);
   const picture = panel.section('Picture');
   panel.toggle(picture, { label: SKY_KNOBS.paintedWalls, tip: 'Paint broad washes on the walls, worn plaster up close and broken brush strokes across distant façades and rooflines.', value: options.paintedWalls, set: (v) => { options.paintedWalls = v; applyOptions(); } });
-  panel.toggle(picture, { label: SKY_KNOBS.gardens, tip: 'Let moss spill over the ruined walls and grow patches of wildflowers on exposed roofs.', value: options.gardens, set: (v) => { options.gardens = v; applyOptions(); } });
+  panel.toggle(picture, { label: SKY_KNOBS.gardens, tip: 'Grow wildflowers on exposed roofs and let moss spread down walls and climb onto rooftop equipment.', value: options.gardens, set: (v) => { options.gardens = v; applyOptions(); } });
   panel.toggle(picture, { label: SKY_KNOBS.plantShadows, tip: 'Blend a soft shadow from the moss up each stem and along the bases of the leaves.', value: options.plantShadows, set: (v) => { options.plantShadows = v; applyOptions(); } });
   panel.number(picture, {
     label: SKY_KNOBS.washWidth, value: options.washWidth, min: 0.25, max: 2, step: 0.05, reset: CLEAR.washWidth,
@@ -2794,7 +2794,7 @@ export async function prepare(progress: (label: string, fraction: number) => voi
     ...(picture instanceof GameRenderer ? [picture.finish.ready] : []),
     city.loadStrokes(`${base}edges/pencil.png`),
     city.load(`${base}city/buildings.glb`, world), CitySolid.ready,
-    RoofProps.load(gunners, `${base}city/rooftops.glb`).then(props => { roofProps = props; }),
+    RoofProps.load(gunners, `${base}city/rooftops.glb`, city).then(props => { roofProps = props; }),
     gunnersView.loadFigures(`${base}characters/gunner-far.glb`),
     gunnerBodies.load(`${base}characters/gunner.glb`),
     mechsView.load(`${base}characters/mech.glb`),

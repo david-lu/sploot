@@ -5,7 +5,57 @@ import { PART, plantGeometry } from '../src/gardenPlants';
 import { leafStrokes, STROKE_ROWS } from '../src/brushstroke';
 import { mossDabs } from '../src/moss';
 
+import { mossAtlas, roofContacts, wallGardens } from '../src/mossProjection';
+import { buildingShelter } from '../src/shelter';
+
 const width = 48, height = 160;
+
+it('projects one roof contact down and sideways on just the adjoining wall', () => {
+  const garden = gardenMap(new Float32Array(width * width).fill(height), width, height);
+  const data = garden.map.image.data!;
+  for (let i = 0; i < width * width; i++) data[4 * i] = 0;
+  const depths = new Float32Array(4 * width * width);
+  const growth = (walls: Uint8Array, x: number, y: number) => walls[4 * (x + width * y)];
+  data[4 * (24 * width)] = 255;
+  const walls = wallGardens(garden, depths);
+  expect(growth(walls, 24, 47)).toBeGreaterThan(220);
+  expect(growth(walls, 21, 44)).toBeGreaterThan(0);
+  expect(growth(walls, 24, 30)).toBeLessThan(growth(walls, 24, 44));
+  expect(walls.some((v, i) => i % 4 === 0 && i >= 4 * width * width && v > 0)).toBe(false);
+  // A sill under an opening can start a separate patch below the crown.
+  data[4 * (24 * width)] = 0;
+  depths[24 + 20 * width] = Infinity;
+  const sill = wallGardens(garden, depths);
+  expect(growth(sill, 24, 19)).toBeGreaterThan(0);
+  expect(growth(sill, 24, 20)).toBe(0);
+  expect(growth(sill, 24, 47)).toBe(0);
+});
+
+it('keeps the four elevations and precise contact heights separate across models', () => {
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(18, 125, 32));
+  const a = buildingShelter(mesh).garden, b = buildingShelter(mesh, undefined, 1).garden;
+  const stride = 4 * width * width;
+  b.top[0] = 143.687;
+  const pixels = b.atlas.image.data as Uint8Array;
+  b.atlas = mossAtlas(b, pixels.subarray(stride, 5 * stride), pixels.subarray(5 * stride));
+  const models = Array.from({ length: 535 }, (_, i) => i === 534 ? b.atlas : a.atlas);
+  const contacts = roofContacts(models).image;
+  expect(contacts.depth).toBeLessThanOrEqual(256);
+  expect(contacts.height).toBe(3 * width);
+  for (const roof of [a, b]) {
+    const { data, depth } = roof.atlas.image;
+    expect(depth).toBe(8);
+    const start = roof === a ? 0 : 534 * stride;
+    expect(contacts.data!.subarray(start, start + stride)).toEqual(data!.subarray(0, stride));
+    const h = (256 * data![1] + data![2]) / 65535;
+    expect(Math.abs(h - roof.top[0] / height)).toBeLessThan(1 / 65535);
+    for (let i = 1; i <= 4; i++) {
+      const wall = data!.subarray(i * stride, (i + 1) * stride);
+      expect(wall.some((value, index) => index % 4 === 0 && value > 100)).toBe(true);
+      expect(wall[3]).toBe(255);
+    }
+  }
+});
 
 function makeView(shadows?: THREE.Uniform<boolean>, reach?: THREE.Uniform<number>) {
   const view = new RoofGarden(new THREE.MeshLambertMaterial(), shadows, reach);

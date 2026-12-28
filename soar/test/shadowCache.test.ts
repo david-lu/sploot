@@ -210,6 +210,8 @@ describe('saved shadows', () => {
       const data = texture.image.data as Uint8Array, ref = original[i].texture.image.data as Uint8Array;
       expect(data.every((v, j) => v === ref[j])).toBe(true);
       expect(garden.top).toEqual(original[i].garden.top);
+      expect(garden.atlas.image.data).toEqual(original[i].garden.atlas.image.data);
+      expect(garden.layer).toBe(i);
     }
     expect(restored[1].texture.image.data!.byteOffset).toBeGreaterThan(0);
   });

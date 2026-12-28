@@ -514,6 +514,11 @@ export function surfaceShadows(shader: THREE.WebGLProgramParametersWithUniforms)
         exposureToSun *= 1.0 - recessed(shelter);
         shelter = max(shelter, slabShelter());
         inside = recessed(shelter);
+        #ifdef CITY_PLASTER
+          // Return skylight through missing walls, including below the
+          // next storey. Keep direct sun and glints under the slab mask.
+          shelter *= 1.0 - 0.88 * openSide();
+        #endif
         // Carve the openings out of reflected light only. Let the added
         // definition give way to the old broad shadow before the skyline.
         float depth = mix(windowDepth, buildingAwayWindowDepth, away);
