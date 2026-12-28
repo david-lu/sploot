@@ -291,7 +291,7 @@ fn dissolvePixel(centre: vec3f) -> vec2f {
     extent = vec3f(length(x),length(y),length(z));
     axis = normalize(x.xz);
     let washScale = vec3f(v.m0.w,v.m1.w,v.m2.w);
-    paper = p*washScale/max(.01,f.wash.y);
+    paper = p*washScale.y/max(.01,f.wash.y);
     projection = vec3f((p.xz-v.data.yw)*washScale.xz,abs(normal.y));
     face = normalize((t*vec4f(v.normal,0)).xyz);
   } else if draw.charcoal.w==3. {
@@ -544,10 +544,7 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
     var paint = base.rgb;
     keep = keepHueConcrete;
     if f.material.y>0. {
-      let pools = textureSample(plaster,repeatLinear,plasterUV(v.p,v.projection.z>.7)/43.)-.5;
-      let coat = vec3f(.207,.201,.192)*(1.+f.wall.x*(pools.r*.44+pools.a*.16+vec3f(.22,-.04,-.29)*pools.g));
-      let colour = concreteGrain(base.rgb,1.-smoothstep(20.,145.,d),select(draw.base.rgb,v.colour.rgb,draw.features.z>0.));
-      paint = colour*mix(coat,vec3f(.122,.122,.125),.8*paintCover(recess,n));
+      paint = concrete(v,paint,d,paintCover(recess,n)).rgb;
     }
     if f.wall.z>0. {
       let roof = textureSample(garden,clampLinear,v.volume.xz);
@@ -573,7 +570,7 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
     joint = wallJoint(v,d);
     if draw.fx.x > 0 {
       let relief = textureSample(bump,filtering,v.uv).xy*2.-1.;
-      let weight = draw.fx.x*(1.-smoothstep(20.,145.,d));
+      let weight = draw.fx.x*(1.-smoothstep(4.,26.,d));
       surfaceNormal += reliefOffset(v,relief)*weight;
     }
     let face = normalize(select(-v.normal,v.normal,front));

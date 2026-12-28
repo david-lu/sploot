@@ -132,54 +132,47 @@ fn roofPaint(v: Surface) -> vec4f {
   return vec4f(mossGreen(mix(value,.24*crown,.30*far))*(1.+.22*dab),cover);
 }
 
-fn washPosition(paper: vec3f) -> vec3f {
-  return vec3f(paper.x-.23*paper.z,.46*paper.y,paper.z+.33*paper.x)/32.;
-}
 // The plaster's pools, projected on the face's own plane: a wall by its run and height, a floor or roof (level:
 // its normal more than .7 up, as ruinMeshes.ts lays its UVs) by x and z. The wall's projection on a roof barely
 // moves along one diagonal and drags the pools into streaks.
 fn plasterUV(paper: vec3f, level: bool) -> vec2f {
   return select(vec2f(paper.x-paper.z,paper.y),paper.xz+paper.y*vec2f(.31,.73),level);
 }
-fn washGround(pigment: vec2f, pools: vec3f, recess: f32) -> vec3f {
-  let pale = smoothstep(.015,.21,pigment.x);
-  let dark = 1.-smoothstep(-.235,-.04,pigment.x);
-  let cool = 1.-smoothstep(-.28,-.07,pigment.y);
-  let ochre = smoothstep(.07,.28,pigment.y);
-  let grey = vec3f(.207,.201,.192);
-  var ground = mix(grey,vec3f(.157,.166,.19),dark);
-  ground = mix(ground,vec3f(.271,.262,.222),pale);
-  ground *= 1.+ochre*vec3f(.19,-.14,-.32)+cool*vec3f(-.25,-.11,.23);
-  let chalk = smoothstep(.14,.36,pools.b+.24*pigment.x);
-  ground *= 1.+.21*pigment.x+.44*pools.r+.10*chalk;
-  ground = mix(grey,ground,f.wash.z);
-  ground = mix(ground,vec3f(.122,.122,.125),.8*recess);
-  return ground;
+fn broadUV(uv: vec2f) -> vec2f {
+  return uv*vec2f(.32,1.12)+vec2f(.047,-.16)*uv.yx;
 }
-// Filter the texture grain independently of the casting's vertex tint.
-// The concrete mix and the shadows under chipped edges survive at range.
-fn concreteGrain(base: vec3f, strength: f32, colour: vec3f) -> vec3f {
-  let grain = dot(base,luma)/max(.117*dot(colour,luma),.0001);
-  return select(base,colour*mix(1.,grain,.17*strength),draw.features.w>0.);
+// Jamie Owen's Soft Light, with the blend centred at zero.
+// MIT license in public/city/paint/concrete-credits.txt.
+fn softLight(base: vec3f, ink: vec3f) -> vec3f {
+  return base + 2.*ink*select(base-base*base,sqrt(base)-base,ink>=vec3f(0));
 }
-
+// Match Cozy Concrete's mean linear colour to the wall palette.
+const concreteMean = vec3f(.560,.530,.492);
+fn washGround(broad: vec4f, recess: f32) -> vec3f {
+  // Subtract the fine pressure marks packed into red for the broad wash.
+  let value = broad.r-.21*broad.a;
+  let ink = .28*value+vec3f(.16,-.025,-.18)*broad.g;
+  let ground = softLight(.38*concreteMean,f.wash.z*ink);
+  return mix(ground,vec3f(.122,.122,.125),.8*recess);
+}
+fn concreteGrain(base: vec3f, colour: vec3f, d: f32) -> vec3f {
+  let fine = 1.-smoothstep(4.,26.,d);
+  return select(base,mix(colour,base/concreteMean,fine),draw.features.w>0.);
+}
+const mediumStrength = .35;
 fn concrete(v: Surface, base: vec3f, d: f32, recess: f32) -> vec4f {
-  let q = washPosition(v.paper);
-  var pigment = textureSample(washField,repeatLinear,q).rg-.5;
-  pigment += .28*(textureSample(washField,repeatLinear,q*2.37).rg-.5);
-  let uv = plasterUV(v.paper,v.projection.z>.7);
-  let pools = textureSample(plaster,repeatLinear,uv*.48+vec2f(.018,.12)*pigment).rgb-.5;
-  let polish = .16+.84*smoothstep(-.14,.16,pools.r);
-  pigment += .53*pools.rg;
-  let ground = washGround(pigment,pools,recess);
-  let strength = 1.-smoothstep(20.,145.,d);
-  let colour = concreteGrain(base,strength,select(draw.base.rgb,v.colour.rgb,draw.features.z>0.));
-  let wall = textureSample(plaster,repeatLinear,vec2f(v.p.x-v.p.z,v.p.y)/12.+vec2f(.018,.12)*pigment);
-  let roof = textureSample(plaster,repeatLinear,(v.p.xz+v.p.y*vec2f(.31,.73))/9.+.12*pigment);
-  let coat = mix(wall,roof,smoothstep(.45,.85,v.projection.z))-.5;
-  let worn = smoothstep(.13,.34,coat.b+.21*pigment.x);
+  let level = v.projection.z>.7;
+  let uv = plasterUV(v.paper,level);
+  let broad = textureSampleBias(plaster,repeatLinear,broadUV(uv),.8)-.5;
+  let polish = .16+.84*smoothstep(-.14,.16,broad.r-.21*broad.a);
+  let paint = concreteGrain(base,v.colour.rgb,d)*washGround(broad,recess);
+  // A second coat in metres, independent of the width of the tower.
+  let p = plasterUV(v.p,level);
+  let coat = textureSample(plaster,repeatLinear,p/select(12.,9.,level)).rgb-.5;
+  let worn = smoothstep(.13,.34,coat.b);
   let tint = .72*coat.r+vec3f(.65,-.08,-.73)*coat.g+worn*vec3f(.16,.20,.24);
-  return vec4f(colour*ground*(1.+tint*f.wall.x*strength),polish);
+  let medium = mediumStrength*(1.-smoothstep(20.,145.,d));
+  return vec4f(paint*(1.+f.wall.x*medium*tint),polish);
 }
 
 // shadowColour.ts paints the same rim on WebGL with the cloud dabs. This

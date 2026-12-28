@@ -7,7 +7,7 @@
  * The towers are closed shells: walls and floors only where they can be seen, no hollow storeys. The look is the
  * massing's (service shafts, cantilevered blocks); the walls are blind slabs standing 1.5 m proud of the core behind
  * them, parted by deep channels, so they read at any distance without a busy grid. No windows.
- * The concrete is the pack's own texture, laid on in metres (TILE to a repeat) by each face's own direction.
+ * The concrete is the pack's own texture, laid on in metres (WALL_TILE_METRES to a repeat) by each face's own direction.
  */
 import * as THREE from 'three';
 import {
@@ -23,7 +23,7 @@ import { RuinDebris } from './ruinDebris';
 type V3 = [number, number, number];
 type P2 = [number, number];
 /** Metres to one repeat of the wall texture. */
-const TILE = 7;
+export const WALL_TILE_METRES = 7;
 
 /** Triangles with normals and UVs, every face its own corners (flat shading, hard creases). */
 class Geo {
@@ -51,7 +51,7 @@ class Geo {
     if (out && nx * out[0] + ny * out[1] + nz * out[2] < 0) { pts = [...pts].reverse(); nx = -nx; ny = -ny; nz = -nz; }
     const level = Math.abs(ny) > 0.7;
     const tl = Math.hypot(nz, nx) || 1, tx = nz / tl, tz = -nx / tl;
-    const uvOf = (q: V3): P2 => (level ? [q[0] / TILE, q[2] / TILE] : [(q[0] * tx + q[2] * tz) / TILE, q[1] / TILE]);
+    const uvOf = (q: V3): P2 => (level ? [q[0] / WALL_TILE_METRES, q[2] / WALL_TILE_METRES] : [(q[0] * tx + q[2] * tz) / WALL_TILE_METRES, q[1] / WALL_TILE_METRES]);
     for (let i = 1; i < pts.length - 1; i++) {
       if (pts.length > 3 && Math.abs(dot(cross(sub(pts[i], pts[0]), sub(pts[i + 1], pts[0])), [nx, ny, nz])) < this.minArea * 0.1) continue;
       for (const q of [pts[0], pts[i], pts[i + 1]]) {

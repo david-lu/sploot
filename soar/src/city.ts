@@ -37,7 +37,7 @@ import type { Model } from '../engine/instances';
 import type { SolidPiece } from './solid';
 import type { SkylineSource } from './skyline';
 import { random, type Block, type World } from './world';
-import { buildRuinKit, indexedRuin, loadKitTextures } from './ruinMeshes';
+import { buildRuinKit, indexedRuin, loadKitTextures, WALL_TILE_METRES } from './ruinMeshes';
 import type { RuinPlan, RuinSection } from './ruins';
 
 // Hysteresis at the draw distance keeps storeys from flickering in and out.
@@ -82,7 +82,7 @@ interface Storey {
    * A zero width marks a lower tier without a single centred slab above it. */
   slabAbove?: THREE.Vector2;
   garden?: { matrix: THREE.Matrix4; bounds: THREE.Box3; moss: Shelter['garden'] };
-  /** One scale for the whole stack, including its turned and inset storeys. */
+  /** XZ fit the reflection to this section. Y sets the brush size for the whole stack. */
   washScale: THREE.Vector3;
   /** The nearest version it's drawn as (-1: not at all, past the draw distance). */
   lod: number;
@@ -169,15 +169,21 @@ export class City {
   }
 
   /** The colour maps that have a painted version: each as the file has it (a photograph) and repainted. */
-  private readonly paints: { map: THREE.Texture; photo: unknown; paint: HTMLImageElement }[] = [];
+  private readonly paints: { map: THREE.Texture; photo: unknown; paint: HTMLImageElement; kitWall: boolean }[] = [];
   readonly paint = new BuildingPaint();
-  /** The buildings' colour maps as paint (scripts/paint_textures.py) or as the pack's photographs. */
+  /** Switch the colour and relief together when restoring the pack’s photographs. */
   setPainted(on: boolean) {
+    const changed = this.paint.paintConcrete.value !== on;
     this.paint.paintConcrete.value = on;
     for (const p of this.paints) {
       const want = on ? p.paint : p.photo;
-      if (p.map.image !== want) { p.map.image = want; p.map.needsUpdate = true; }
+      if (p.map.image === want) continue;
+      p.map.image = want;
+      // One Cozy Concrete tile spans two metres. The GLB has its own baked repeat.
+      if (p.kitWall) p.map.repeat.setScalar(on ? WALL_TILE_METRES / 2 : 1);
+      p.map.needsUpdate = true;
     }
+    if (changed) for (const material of this.materials) this.surfaceDetail(material);
   }
 
   setQuality(q: Quality) {
@@ -199,6 +205,10 @@ export class City {
       map.needsUpdate = true;
     }
     const bumps = this.quality.wallRelief ? relief(map) : null;
+    if (bumps && bumps.anisotropy !== samples) {
+      bumps.anisotropy = samples;
+      bumps.needsUpdate = true;
+    }
     if (bumps !== material.normalMap) {
       material.normalMap = bumps;
       material.normalScale.set(RELIEF, RELIEF);
@@ -230,18 +240,30 @@ export class City {
       if (map) maps.add(map);
     });
 
-    // The colour maps repainted (scripts/paint_textures.py: the pack's photographic concrete as flat touches of paint,
-    // public/city/paint/<the map's name>.webp), laid over the file's own where they're there. Before the materials
-    // are made, so the relief's taken from the paint: its strokes catch the light, not the photograph's grain.
-    {
-      await Promise.all([...maps].map((map) => new Promise<void>((done) => {
-        const img = new Image();
-        img.onload = () => { this.paints.push({ map, photo: map.image, paint: img }); done(); };
-        img.onerror = () => done();
-        img.src = url.replace(/[^/]+$/, '') + 'paint/' + map.name.replace(/[^A-Za-z0-9]+/g, '_') + '.webp';
-      })));
-      this.setPainted(this.paint.paintConcrete.value);
-    }
+    // Keep the kit UVs and its photographic option. The colour map is sRGB,
+    // the normal map is linear. The kit's V axis runs down the image.
+    const paintDir = url.replace(/[^/]+$/, '') + 'paint/';
+    await Promise.all([...maps].map(async map => {
+      const wall = map.name === 'TileFBX_BWalls_BaseColor.png';
+      const file = wall ? 'cozy-concrete_1k_basecolor.png' : map.name.replace(/[^A-Za-z0-9]+/g, '_') + '.webp';
+      const [paint, normal] = await Promise.all([
+        new THREE.ImageLoader().loadAsync(paintDir + file).catch(() => null),
+        wall ? new THREE.TextureLoader().loadAsync(paintDir + 'cozy-concrete_1k_normal_dx.png').catch(() => null) : null,
+      ]);
+      if (!paint) return;
+      const kitWall = wall && !!world.ruins;
+      this.paints.push({ map, photo: map.image, paint, kitWall });
+      if (normal) {
+        normal.flipY = map.flipY;
+        normal.wrapS = map.wrapS; normal.wrapT = map.wrapT;
+        if (kitWall) normal.repeat.setScalar(WALL_TILE_METRES / 2);
+        else normal.repeat.copy(map.repeat);
+        normal.offset.copy(map.offset); normal.center.copy(map.center); normal.rotation = map.rotation;
+        normal.channel = map.channel;
+        reliefs.set(paint, normal);
+      }
+    }));
+    this.setPainted(this.paint.paintConcrete.value);
 
     // Each building's meshes by its number and version; its materials lit as plainly as the rest of the world,
     // and able to dissolve (see `dissolving`).
@@ -460,6 +482,15 @@ export class City {
     this.horizon = plan.horizon?.map(stack => stack.map(s => ({
       kind: byId.get(plan.kinds[s.kind].id)!, matrix: placement(s),
     })));
+    // Keep the same brush size up the whole tower, even where the
+    // shaft narrows or a rooftop fitting has a much smaller footprint.
+    const spans = plan.buildings.map(() => 0);
+    for (const sec of plan.sections) {
+      if (!sec.column) continue;
+      const [w, , d] = plan.kinds[sec.kind].size;
+      const span = Math.sqrt(w * sec.scale[0] * d * sec.scale[2]);
+      spans[sec.building] = Math.max(spans[sec.building], span);
+    }
     plan.sections.forEach((sec) => {
       const spec = plan.kinds[sec.kind], kind = byId.get(spec.id);
       if (kind === undefined) return;
@@ -470,7 +501,7 @@ export class City {
       const building = plan.buildings[sec.building];
       const storey: Storey = {
         kind, matrix, box, centre: box.getCenter(new THREE.Vector3()), reach: box.getSize(size).length() / 2,
-        washScale: new THREE.Vector3(1 / fw, 1 / Math.sqrt(fw * fd), 1 / fd),
+        washScale: new THREE.Vector3(1 / fw, 1 / (spans[sec.building] || Math.sqrt(fw * fd)), 1 / fd),
         tint: RUIN_TINT[spec.role === 'ring' ? 'scifi' : spec.style].clone(), lod: -1, casting: false,
         // The launch complex should be visible only at the centre of the map.
         building: sec.building, column: sec.column && !!building && spec.role !== 'launch',
@@ -843,18 +874,20 @@ export const wallSurfaces = new WeakMap<THREE.Material, { shelter: Shelter; uv: 
 /** How rich the buildings' colours are drawn (1 keeps the full palette). */
 export const SATURATION = { value: 0.35 };
 
-/** How strongly the relief made from the concrete's colours tilts its surface. */
+/** How strongly the concrete relief tilts the surface. */
 const RELIEF = 0.5;
-const reliefs = new Map<THREE.Texture, THREE.Texture | null>();
+// A texture can switch between a painted and a photographic image.
+const reliefs = new WeakMap<object, THREE.Texture | null>();
 /**
  * A normal map made from a colour map (its darks read as hollows, the usual trick when there's no height map): the
  * gradient of its brightness, wrapped as the map tiles, laid on exactly as the map is (its repeat, offset and flip).
  */
 function relief(map: THREE.Texture): THREE.Texture | null {
-  if (reliefs.has(map)) return reliefs.get(map)!;
   const img = map.image as (CanvasImageSource & { width: number; height: number }) | undefined;
+  if (!img) return null;
+  if (reliefs.has(img)) return reliefs.get(img)!;
   let made: THREE.Texture | null = null;
-  if (img && img.width > 0 && typeof document !== 'undefined') {
+  if (img.width > 0 && typeof document !== 'undefined') {
     const w = Math.min(img.width, 1024), h = Math.max(1, Math.round(img.height * w / img.width));
     const c = document.createElement('canvas');
     c.width = w; c.height = h;
@@ -885,7 +918,7 @@ function relief(map: THREE.Texture): THREE.Texture | null {
     t.needsUpdate = true;
     made = t;
   }
-  reliefs.set(map, made);
+  reliefs.set(img, made);
   return made;
 }
 

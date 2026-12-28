@@ -1721,6 +1721,11 @@
     }
     const difference = (a, b) => a.reduce((sum, v, i) => sum + Math.abs(v - b[i]), 0) / a.length;
     const far = wall(300);
+    const concrete = buildings.group.children.find(m => m.isInstancedMesh && m.material?.map?.name === 'TileFBX_BWalls_BaseColor.png')?.material;
+    const colourMap = concrete?.map.image, reliefMap = concrete?.normalMap;
+    const cozy = colourMap?.src?.endsWith('cozy-concrete_1k_basecolor.png')
+      && reliefMap?.image.src?.endsWith('cozy-concrete_1k_normal_dx.png')
+      && reliefMap.repeat.equals(concrete.map.repeat) && reliefMap.flipY === concrete.map.flipY && reliefMap.colorSpace === THREE.NoColorSpace;
     const buffers = buildings.group.children.filter(m => m.isInstancedMesh && m.visible && m.count)
       .flatMap(m => [m.instanceMatrix, m.instanceColor, m.geometry.getAttribute('fade')]).filter(Boolean);
     const versions = buffers.map(b => b.version);
@@ -1728,7 +1733,14 @@
     const reused = buffers.length && buffers.every((b, i) => b.version === versions[i]) && !repeated;
     output.textContent += `${reused ? 'PASS' : 'FAIL'}  unchanged building buffers on a repeated frame\n`;
     const stable = difference(far, wall(160));
-    const halfway = difference(far, wall(80)), close = difference(far, wall(6));
+    // At 30 m the pores have faded but the medium strokes are still at
+    // nearly full strength. At 80 m only part of that coat remains.
+    const wallNear = wall(6), wallMid = wall(30);
+    const fineMarks = difference(wallNear, wallMid), mediumMarks = difference(wallMid, far);
+    const halfway = difference(far, wall(80)), close = difference(far, wallNear);
+    const scales = fineMarks > 0.1 * mediumMarks && mediumMarks > 1
+      && halfway > 0.35 * mediumMarks && halfway < 0.7 * mediumMarks;
+    output.textContent += `${scales ? 'PASS' : 'FAIL'}  concrete grain, medium strokes and fading strokes  ${[fineMarks, mediumMarks, halfway].map(v => v.toFixed(2)).join(' / ')}\n`;
     buildings.paint.washWidth.value = 0.5;
     const resized = difference(far, wall(300));
     buildings.paint.washStrength.value = 0;
@@ -1784,6 +1796,7 @@
     output.textContent += `${wallPass ? 'PASS' : 'FAIL'}  wall AO, smooth, brush, pigment, camera, zero and far  ${[shaded, shape, wet, pigment, fixed, zero, gone].map(v => v.toFixed(3))}\n`;
     contact.wallMask.value = false;
     buildings.setPainted(false);
+    const restored = concrete?.map.image !== colourMap && concrete?.normalMap !== reliefMap;
     const photo = wall(300), changedPaint = difference(far, photo), unpainted = difference(photo, wall(6));
     const layers = stable < 0.1 && close > 1 && halfway > 0.2 * close && halfway < 0.8 * close
       && changedPaint > 3 && unpainted < 0.1 && gl.getError() === gl.NO_ERROR;
@@ -1796,6 +1809,8 @@
     wallSun.position.set(1, 0.25, 1);
     world.add(wallSky, wallSun);
     buildings.setPainted(true);
+    const pair = cozy && restored && concrete.map.image === colourMap && concrete.normalMap === reliefMap;
+    output.textContent += `${pair ? 'PASS' : 'FAIL'}  concrete colour and normal maps switch together\n`;
     function compareWash() {
       contact.wallMode.value = 0;
       const bare = wall(6);

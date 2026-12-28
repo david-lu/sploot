@@ -735,14 +735,15 @@ Select a preset to adopt the new lighting and mist.
   Both views clear on reload. **Reset wall occlusion** restores the look's settings for this section.
   **Lighting → Sun height** changes the direct light across the same joints.
   **Picture → Ambient occlusion** controls the separate screen-space shading for contacts in the scene.
-- **Picture → Painted buildings** gives the concrete two layers (`src/plaster.ts`). **Wash width**
-  defaults to 100%, so the broad colour patches span a building's width. **Wash strength** defaults to
-  80%. The whole stack shares one scale, even when a section turns or changes level of detail.
-  Broad strokes run up and down the walls. Narrower brushes pick up the wet colour beneath them
-  and pull it into the next stroke. Roofs and floors use their own horizontal plane.
-  The fine plaster and rust fade in from 145 m to full strength at 20 m. The original painted
-  concrete adds a little grain through its brightness. Switching off **Painted buildings** restores the photographic maps.
-  Rerun `scripts/paint_textures.py` to rebuild `public/city/paint/` if the maps in `buildings.glb` change.
+- **Picture → Painted buildings** uses Grab3D’s [Cozy Concrete](https://grab3d.com/textures/concrete-tiles/cozy-concrete/)
+  colour and normal maps (CC0). The normal map follows the kit’s downward V axis.
+  [Soft Light](https://github.com/jamieowen/glsl-blend/blob/master/soft-light.glsl) blends a broad wash
+  across each tower in `src/plaster.ts` and `src/gpu/materials.wgsl`.
+  **Wash width** sets the brush size relative to the footprint and **Wash strength** sets the contrast.
+  **Brushwork** controls the medium strokes, which use 35% of the original strength and fade from 20 to 145 m.
+  The pores and their relief fade between 4 and 26 m. Turning off **Painted buildings** restores the
+  photographic maps. See [material credits and licenses](public/city/paint/concrete-credits.txt).
+  The steel and rebar still use the maps from `scripts/paint_textures.py`.
   The [building test](http://localhost:5181/test/building-lines.html) checks the wash controls and
   the detail transition by holding a patch of wall in frame as the camera moves.
 - **Paint filter** (takram.ts `PaintEffect`; *Paint filter*, *Paint from*): the same filter over the finished

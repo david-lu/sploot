@@ -83,8 +83,7 @@ fn lineUV(t: vec2f) -> vec2f {
     out.volume = (uv*vec4f(mix(v.pos,v.a.xyz,t),1)).xyz;
     out.extent = sqrt(scales)/max(abs(vec3f(uv[0].x,uv[1].y,uv[2].z)),vec3f(.0001));
     out.axis = normalize(m[0].xz);
-    let washScale = vec3f(v.m0.w,v.m1.w,v.m2.w);
-    out.paper = p*washScale/max(.01,f.wash.y);
+    out.paper = p*v.m1.w/max(.01,f.wash.y);
   }
   return out;
 }
@@ -198,11 +197,9 @@ fn inkAt(v: Pencil, surface: Surface, d: f32) -> Ink {
   let recess = skyCover(v.volume,v.normal);
   var ground = vec3f(1);
   if f.material.y>0. {
-    let q = washPosition(v.paper);
     let uv = plasterUV(v.paper,abs(v.normal.y)>.7);
-    let pigment = textureSampleLevel(washField,repeatLinear,q,0.).rg-.5;
-    let pools = textureSampleLevel(plaster,repeatLinear,uv*.48+vec2f(.018,.12)*pigment,1.).rgb-.5;
-    ground = washGround(pigment+.53*pools.rg,pools,paintCover(recess,v.normal));
+    let broad = textureSampleLevel(plaster,repeatLinear,broadUV(uv),1.)-.5;
+    ground = washGround(broad,paintCover(recess,v.normal));
   }
   var moss = vec4f(0);
   if f.wall.z>0. && v.volume.y>.26 {
@@ -223,7 +220,7 @@ fn pencilFace(surface: Surface, ink: Ink, n: vec3f, base: vec3f,
   let blocked = (1.-sun)*facing;
   if draw.params.x>0. { return vec4f(draw.base.rgb*(1.-.65*blocked),0.); }
   var paint = base;
-  if f.material.y>0. { paint = concreteGrain(base,1.-smoothstep(20.,145.,d),draw.base.rgb)*ink.ground; }
+  if f.material.y>0. { paint = concreteGrain(base,surface.colour.rgb,d)*ink.ground; }
   paint = mix(paint,ink.moss.rgb,ink.moss.a);
   let tint = max(vec3f(0),mix(vec3f(dot(paint,luma)),paint,f.wall.y));
   let colour = paintedSurface(surface,n,n,tint,d,ray,blocked,ink.recess,ink.joint,0.,0.,0.,keepHueConcrete);
@@ -260,6 +257,7 @@ fn pencilSample(v: Pencil) -> vec4f {
   let ray = normalize(v.p-f.eye.xyz);
   var surface: Surface;
   surface.p = v.p;
+  surface.colour = vec4f(v.colour,1);
   surface.volume = v.volume;
   surface.extent = v.extent;
   surface.axis = v.axis;

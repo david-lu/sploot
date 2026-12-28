@@ -195,7 +195,7 @@ export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, p
       vFacade = (vConcrete.xz - inst[3].xz) * washScale.xz;
     #endif
     vConcrete.w = inverseTransformDirection(transformedNormal, viewMatrix).y;
-    vWash = vConcrete.xyz * washScale / max(washWidth, 0.01);
+    vWash = vConcrete.xyz * washScale.y / max(washWidth, 0.01);
     #include <fog_vertex>`);
   shader.fragmentShader = varyings + `
     #define CITY_CONCRETE
@@ -204,6 +204,11 @@ export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, p
     uniform vec2 rain;
     uniform bool paintConcrete, gardens;
     uniform float washStrength;
+    // Jamie Owen's Soft Light, with the blend centred at zero.
+    // MIT license in public/city/paint/concrete-credits.txt.
+    vec3 softLight(vec3 base, vec3 ink) {
+      return base + 2.0 * ink * mix(base - base * base, sqrt(base) - base, step(vec3(0.), ink));
+    }
     ${DISTANT_PAINT}
     // Alpha is the fraction of the filter footprint on solid roof. Recover
     // its height without averaging in air. Ease the moss density to zero
@@ -296,60 +301,40 @@ const CONCRETE_PAINT = /* glsl */ `
   float bareConcrete = 1.0;
   vec3 mossTilt = vec3(0.);
   if (paintConcrete) {
-    // Carry the colour up through neighbouring storeys. Keep the
-    // horizontal coordinates independent of height on upright faces.
-    vec3 q = vec3(vWash.x - 0.23 * vWash.z, 0.46 * vWash.y, vWash.z + 0.33 * vWash.x) / ${WASH_SIZE}.0;
-    vec2 pigment = texture(washField, q).rg - 0.5;
-    pigment += 0.28 * (texture(washField, q * 2.37).rg - 0.5);
-
     #ifdef CITY_EDGE
       float up = abs(dot(viewMatrix[1].xyz, normal));
     #else
       float up = abs(vConcrete.w);
     #endif
-    // Lay the brush flat across the roof. On walls let the bristles
-    // follow the height, with the wash varying where they lift off.
+    // Remove the fine pressure marks packed into red for the broad wash.
     vec2 uv = up > 0.7 ? vWash.xz + vWash.y * vec2(0.31, 0.73)
                        : vec2(vWash.x - vWash.z, vWash.y);
-    vec3 pools = texture(plaster, uv * 0.48 + vec2(0.018, 0.12) * pigment).rgb - 0.5;
-    polish = 0.16 + 0.84 * smoothstep(-0.14, 0.16, pools.r);
-    pigment += 0.53 * pools.rg;
+    vec2 broadUV = uv * vec2(0.32, 1.12) + vec2(0.047, -0.16) * uv.yx;
+    vec4 broad = texture(plaster, broadUV, 0.8) - 0.5;
+    float value = broad.r - 0.21 * broad.a;
+    polish = 0.16 + 0.84 * smoothstep(-0.14, 0.16, value);
+    vec3 ink = 0.28 * value + vec3(0.16, -0.025, -0.18) * broad.g;
 
-    // Keep quiet areas of plaster between blue-grey and ivory patches.
-    float pale = smoothstep(0.015, 0.21, pigment.x);
-    float dark = 1.0 - smoothstep(-0.235, -0.04, pigment.x);
-    float cool = 1.0 - smoothstep(-0.28, -0.07, pigment.y);
-    float ochre = smoothstep(0.07, 0.28, pigment.y);
-    const vec3 base = vec3(0.207, 0.201, 0.192);
-    vec3 ground = mix(base, vec3(0.157, 0.166, 0.19), dark);
-    ground = mix(ground, vec3(0.271, 0.262, 0.222), pale);
-    ground *= 1.0 + ochre * vec3(0.19, -0.14, -0.32) + cool * vec3(-0.25, -0.11, 0.23);
-    float chalk = smoothstep(0.14, 0.36, pools.b + 0.24 * pigment.x);
-    ground *= 1.0 + 0.21 * pigment.x + 0.44 * pools.r + 0.10 * chalk;
-    ground = mix(base, ground, washStrength);
-    // The exposed faces weather most. Keep the recesses behind windows quiet,
-    // and every face that looks down: rain and sun never reach it.
+    // Match Cozy Concrete's mean linear colour to the wall palette.
+    // Let the pores and their relief disappear together.
+    float range = length(vViewPosition);
+    paintDetail = 1.0 - smoothstep(4.0, 26.0, range);
+    const vec3 mean = vec3(0.560, 0.530, 0.492);
+    vec3 ground = softLight(0.38 * mean, washStrength * ink);
     ground = mix(ground, vec3(0.122, 0.122, 0.125), 0.8 * max(wallShelter, faceDown()));
-
-    // Measure each point on the wall so a long facade fades continuously.
-    // Keep just the grain of the concrete map (mean linear luminance 0.117).
-    paintDetail = 1.0 - smoothstep(20.0, 145.0, length(vViewPosition));
     #ifdef USE_MAP
-      float grain = luminance(diffuseColor.rgb) / max(0.117 * luminance(diffuse), 0.0001);
-      diffuseColor.rgb = diffuse * mix(1.0, grain, 0.17 * paintDetail);
+      diffuseColor.rgb = mix(diffuse, diffuseColor.rgb / mean, paintDetail);
     #endif
     diffuseColor.rgb *= ground;
-    if (paintDetail > 0.0 && brushwork > 0.0) {
-      // Keep the bristles the same size in metres. A little chalk
-      // shows through the thinner parts of the brush mark.
-      vec3 p = vConcrete.xyz;
-      vec3 wall = texture(plaster, vec2(p.x - p.z, p.y) / 12.0 + vec2(0.018, 0.12) * pigment).rgb;
-      vec3 roof = texture(plaster, (p.xz + p.y * vec2(0.31, 0.73)) / 9.0 + 0.12 * pigment).rgb;
-      vec3 coat = mix(wall, roof, smoothstep(0.45, 0.85, up)) - 0.5;
+    if (brushwork > 0.0) {
+      // A second coat in metres, independent of the width of the tower.
+      vec2 p = up > 0.7 ? vConcrete.xz + vConcrete.y * vec2(0.31, 0.73)
+                        : vec2(vConcrete.x - vConcrete.z, vConcrete.y);
+      vec3 coat = texture(plaster, p / (up > 0.7 ? 9.0 : 12.0)).rgb - 0.5;
       vec3 tint = 0.72 * coat.r + vec3(0.65, -0.08, -0.73) * coat.g;
-      float worn = smoothstep(0.13, 0.34, coat.b + 0.21 * pigment.x);
-      tint += worn * vec3(0.16, 0.20, 0.24);
-      diffuseColor.rgb *= 1.0 + tint * brushwork * paintDetail;
+      tint += smoothstep(0.13, 0.34, coat.b) * vec3(0.16, 0.20, 0.24);
+      float medium = 0.35 * (1.0 - smoothstep(20.0, 145.0, range));
+      diffuseColor.rgb *= 1.0 + brushwork * medium * tint;
     }
   }
   if (gardens) {
