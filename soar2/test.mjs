@@ -167,10 +167,18 @@ try {
         wind.tWindPaint.value !== map || wind.windBrush !== amount ||
         bank.skyBrushwork !== amount || picture.air.uniforms.get('skyBrushwork') !== amount ||
         contact.get('brushwork') !== amount) return false;
-    let bound = false;
+    // Station pieces use the same pressure map as the sky and walls.
+    // Check the active batches rather than relying on a specific model.
+    let bound = false, panels = 0;
     picture.scene.traverse(o => {
       if (!o.isInstancedMesh || !o.count) return;
       const uniforms = renderer.properties.get(o.material).uniforms;
+      if (o.material.defines?.CHARCOAL_OUTPOST !== undefined && uniforms) {
+        if (o.material.defines.SOAR_PANEL === undefined || uniforms.tActorBrush?.value !== map) {
+          throw Error('Rooftop paint is missing on ' + o.name);
+        }
+        panels++;
+      }
       if (bound || !uniforms?.tCast || uniforms.brushwork !== amount) return;
       const weather = uniforms.tWeather.value;
       const { data } = map.image;
@@ -180,10 +188,10 @@ try {
     const { data } = map.image;
     const sums = [0, 0, 0, 0];
     for (let i = 0; i < data.length; i++) sums[i % 4] += data[i];
-    return bound && sums.every(sum => Math.abs(sum * 4 / data.length - 128) < 1)
+    return bound && panels > 0 && sums.every(sum => Math.abs(sum * 4 / data.length - 128) < 1)
       && data.some(byte => byte < 70) && data.some(byte => byte > 185);
   });
-  assert.ok(paint, 'Brushwork shares a centred pigment map across stone, hair, shawl, wind, air and cloud lighting');
+  assert.ok(paint, 'Brushwork shares a centred pigment map across stone, metal panels, hair, shawl, wind, air and cloud lighting');
   const ambient = page.getByLabel('Ambient source', { exact: true });
   for (const look of ['Clear day', 'Last embers', 'Blue hour', 'Apricot sky']) {
     await page.locator('[aria-label="Style preset"]').selectOption(look, { force: true });

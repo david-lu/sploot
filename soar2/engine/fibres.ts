@@ -68,8 +68,19 @@ const glancing = /* glsl */ `
 
 function paint(material: THREE.Material) {
   const kind = charcoalSurfaces.get(material);
-  if (kind !== 'shawl' && kind !== 'hair') return;
-  if (!(material instanceof THREE.MeshLambertMaterial) || material.defines?.SOAR_WOVEN !== undefined) return;
+  if (!(material instanceof THREE.MeshLambertMaterial)) return;
+  if (typeof kind === 'object' && kind.kind === 'outpost') {
+    if (material.defines?.SOAR_PANEL !== undefined) return;
+    material.defines = { ...material.defines, SOAR_PANEL: '' };
+    const charcoal = material.onBeforeCompile;
+    material.onBeforeCompile = function (shader, renderer) {
+      charcoal.call(this, shader, renderer);
+      shader.uniforms.tActorBrush.value = pigment();
+    };
+    material.needsUpdate = true;
+    return;
+  }
+  if (kind !== 'shawl' && kind !== 'hair' || material.defines?.SOAR_WOVEN !== undefined) return;
   material.defines = { ...material.defines, SOAR_WOVEN: '' };
   const charcoal = material.onBeforeCompile;
   material.onBeforeCompile = function (shader, renderer) {
@@ -82,7 +93,7 @@ function paint(material: THREE.Material) {
   material.needsUpdate = true;
 }
 
-export function paintFibres(root: THREE.Object3D) {
+export function paintCharcoalSurfaces(root: THREE.Object3D) {
   root.traverse(o => {
     if (!(o instanceof THREE.Mesh)) return;
     if (Array.isArray(o.material)) o.material.forEach(paint);

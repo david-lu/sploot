@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { skyline } from './skyline';
 import type { Quality } from '../../soar/src/quality';
 import { BED_HEIGHT, BED_WIDTH, CAST_DEPTH, CAST_HEIGHT, CAST_WIDTH, castMap, weatherMap } from './concreteMaps';
 
@@ -368,16 +369,8 @@ const lighting = /* glsl */ `
     spec *= 1. - 0.60 * plane;
     outgoingLight = (direct + indirect) * (1. - 0.035 * min(1., gain)) + spec + totalEmissiveRadiance;
   #endif
-  // Carry the broad wash down the length of a tower, across storeys.
-  // The common material premultiplies by dab.z after this hook.
-  if (paintConcrete && brushwork > 0. && !wallMask) {
-    vec3 viewRay = wallNormal(isOrthographic ? vec3(0., 0., 1.) : vViewPosition);
-    vec3 wash = distantPaint(vConcrete.xyz, (vShelter - 0.5) * vWallExtent, 0.5 * vWallExtent,
-      viewRay, vSlabAbove.x == 0., min(0.83, 0.91 * brushwork));
-    dab.z = wash.z;
-    float reach = 1. - smoothstep(1250., 3300., length(vViewPosition));
-    outgoingLight *= 1. + 1.25 * reach * (wash.x + vec3(0.93, -0.13, -1.12) * wash.y * saturation);
-  }
+  outgoingLight = mix(outgoingLight, skylineLight, skylineMix) * towerGlaze;
+  dab.z = towerAlpha;
   if (wallMask) outgoingLight = wallGray ? vec3(luminance(wallAO)) : wallAO;
   #include <opaque_fragment>`;
 
@@ -410,6 +403,7 @@ export class Concrete {
     shader.vertexShader = 'attribute float servicePipe;\n' + pipe + shader.vertexShader
       .replace('#include <begin_vertex>', '#include <begin_vertex>\n    vServicePipe = servicePipe;');
     shader.fragmentShader = '#define CONCRETE_RELIEF\n' + pipe + shader.fragmentShader
+      .replace('#include <map_fragment>', skyline + '\n#include <map_fragment>')
       .replace('#include <opaque_fragment>', lighting)
       .replace('void main() {', surface + '\nvoid main() {');
   };

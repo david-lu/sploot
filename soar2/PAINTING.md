@@ -42,6 +42,8 @@ The distance weight is `d / (d + h)`. On buildings, `d` is view depth and `h` is
 
 For buildings the base length factor grows from 0.70 to 1.85. For clouds it grows from 0.60 to 2.02. These are the starting sizes before the local treatment of a material, puff softness and brush pressure. A second change gives the wider strokes room. A deterministic selection fades some seeds, the short-brush error threshold rises, and its maximum load falls. The size and pressure curves are continuous. Where a single brush-map sample straddles a distant roofline, the four full-resolution depths disagree. The brush leaves more of the original outline visible there.
 
+[Skyline shading](engine/skyline.ts) starts blending in at 240 metres. On opaque painted walls with the city shadow map, this replaces the close material at 465 metres. Both receive the same tower glaze, contour coverage, instance tint, sky probe, sun and cloud transmission. The far shader reads a single broad pressure map in world metres and uses a wider brush on the sides than the roof. It samples the planted side of the tower for a moss wash. Local shelter and moss fade out from 1,030 to 1,850 metres. Fine relief, grazing reflections and individual tufts stay in the near material. Cutouts, the unpainted kit and the wall diagnostic keep their original shading. These ranges are local choices for Soar2.
+
 ### Flowers, moss and nearby geometry
 
 In the first lighting test the background strokes faded near the camera. This excluded the garden around Fey. [The brush map](engine/strokes.ts) now reads the game’s actor stencil. It protects the figure both when choosing the centre of a mark and at the final full-resolution pixel. Nearby stone, moss and flowers can take the full brush.
@@ -51,6 +53,8 @@ In the first lighting test the background strokes faded near the camera. This ex
 Where plant and opaque depths agree, that direction overrides the colour estimate. The vertex shader lays down the brush in the direction of growth, with less random rotation, a narrower footprint and a taper towards the tip. At the end of a leaf the strip stops following its neighbours as soon as they cease to be leaves. Pollen, moss and nearby stone use a two-scale colour structure tensor with the surface tangent. On flat areas the brush widens and gathers colour along the stroke.
 
 [Garden lighting](engine/surfaceLight.ts) uses the bent strip coordinates, width and normal of each leaf. The light transmitted through a blade changes towards its tip, with a wider, warmer glint across one side of its fold. The mark moves with the plant’s wind deformation. The normal, the actual solar colour and the shadow test still drive that light.
+
+On the rooftop equipment, [the panel shader](../soar/src/outpostFinish.ts) projects one map in three directions weighted by the local normal. The tool marks run down a vertical plate and across its lid. The pressure in that same mark breaks up the [half-tone](../soar/src/charcoal.ts), so the light boundary has no independent layer of fine graphite speckles. This applies the surface-coordinate idea from Meier and the treatment of painted materials described by Budsberg. Soar2 selects the panel variant in [its material setup](engine/fibres.ts). It reuses the three filtered samples for small flecks, stains and shading, replacing nine pigment and nine graphite samples on these surfaces.
 
 ### Painting the lit frame
 

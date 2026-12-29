@@ -17,7 +17,7 @@ import { SURFACE_LIGHT_GLSL } from './surfaceLight';
 import { FrameTargets } from './targets';
 import { StrokeField } from './strokes';
 import { paintWind } from './wind';
-import { paintFibres } from './fibres';
+import { paintCharcoalSurfaces } from './fibres';
 
 /** Forward HDR renderer. Three handles visibility, sorting, instancing,
  * skinned meshes, the light probe and the two directional shadow maps.
@@ -158,7 +158,7 @@ export class ForwardRenderer extends RasterScene {
   }
 
   override prepareShaders(roots: readonly THREE.Object3D[], layer = 0) {
-    for (const root of roots) paintFibres(root);
+    for (const root of roots) paintCharcoalSurfaces(root);
     super.prepareShaders(roots, layer);
   }
 

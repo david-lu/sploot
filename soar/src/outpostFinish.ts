@@ -27,6 +27,9 @@ const pigment = /* glsl */ `
 // All the paint, including dry highlights, receives the same light and
 // shadows as the underlying metal. No screen-space grain or emissive rim.
 const finish = /* glsl */ `
+#ifdef SOAR_PANEL
+  vec2 panelPressure;
+#endif
 {
   vec3 base = diffuseColor.rgb;
   float value = dot(base, vec3(0.27, 0.63, 0.1));
@@ -40,8 +43,24 @@ const finish = /* glsl */ `
   vec3 p = vPaper / 2.4;
   vec3 w = paperWeights;
   vec3 q = p * 0.143 + vOffset;
-  vec2 broad = outpostBrush(q, w, mat2(0.97, -0.24, 0.24, 0.97));
-  vec2 fleck = outpostBrush(2.36 * q + 0.37, w, mat2(0.76, 0.65, -0.65, 0.76));
+  #ifdef SOAR_PANEL
+    // On the sides pull down the panel, across a lid and around the
+    // shoulders of a pipe. The local projection follows moving props.
+    vec3 d = p * vec3(0.26, 0.17, 0.24) + vOffset;
+    mat2 tilt = mat2(0.99, -0.14, 0.14, 0.99);
+    vec4 pigment = w.x * texture2D(tActorBrush, tilt * d.yz)
+                 + w.y * texture2D(tActorBrush, tilt * d.xz)
+                 + w.z * texture2D(tActorBrush, tilt * d.yx) - 0.502;
+    vec2 broad = 0.59 * pigment.rg;
+    vec2 fleck = 0.49 * pigment.ba;
+    // Use the same pressure at the half-tone and on the lit metal. Keep
+    // a clear light side, even on a long, nearly grazing plane.
+    panelPressure = min(1., 1.35 * brushwork) * panelBrush
+      * vec2(pigment.a, 0.39 * pigment.r + 0.24 * pigment.b);
+  #else
+    vec2 broad = outpostBrush(q, w, mat2(0.97, -0.24, 0.24, 0.97));
+    vec2 fleck = outpostBrush(2.36 * q + 0.37, w, mat2(0.76, 0.65, -0.65, 0.76));
+  #endif
   float pool = textureSize(tDabs, 0).x > 1 ? texture(tDabs, q * 1.24).r - 0.5 : 0.0;
   // Keep the pale reflector and concrete quiet, with most of the colour
   // variation on the larger painted metal panels.
@@ -60,7 +79,11 @@ const finish = /* glsl */ `
                + vec3(-0.15, 0.0, 0.18) * smoothstep(0.04, 0.18, -warm);
   // Stains run down the panels in broken brush strokes. Work a few
   // short marks of old primer through the paint near joins and feet.
-  vec2 run = outpostBrush(q * vec3(2.6, 1.4, 2.6), w, mat2(0.03, 1.0, -1.0, 0.03));
+  #ifdef SOAR_PANEL
+    vec2 run = 0.65 * pigment.br;
+  #else
+    vec2 run = outpostBrush(q * vec3(2.6, 1.4, 2.6), w, mat2(0.03, 1.0, -1.0, 0.03));
+  #endif
   float stain = run.g * (1.0 - w.y) - 0.42 * load + 0.12 * foot;
   float rust = smoothstep(0.213, 0.35, stain);
   paint = mix(paint, vec3(0.201, 0.096, 0.052) * (0.87 + run.r), rust * 0.65);
@@ -78,6 +101,12 @@ const finish = /* glsl */ `
     paint = mix(paint, vec3(0.54, 0.49, 0.35), line * dry * (0.19 + 0.42 * steel));
   #endif
   diffuseColor.rgb = max(vec3(0.003), mix(body, paint, amount));
+  #if defined(SOAR_PANEL) && !defined(OUTPOST_IMPORTED)
+    // Removing the graphite brightens the bare panels, especially on
+    // the lid. Restore the cool slate undercoat before lighting.
+    vec3 slate = mix(vec3(0.86, 0.89, 0.95), vec3(0.78, 0.88, 1.08), w.y);
+    diffuseColor.rgb *= mix(vec3(1.), slate, min(1., 1.4 * amount));
+  #endif
 }
 `;
 

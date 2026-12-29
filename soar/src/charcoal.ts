@@ -128,16 +128,21 @@ const silver = /* glsl */ `
 // Retain Soar's directional light, sky irradiance and shadow maps. Break
 // the boundaries of the light and half-tone with the same dry grain.
 const shade = /* glsl */ `
-  float tooth = charcoal(vPaper * 1.24, paperWeights) - 0.5;
-  float smudge = charcoal(vPaper * 0.34 + 0.14, paperWeights) - 0.5;
-  vec3 drag = vPaper;
-  drag.x += drag.y * (0.52 * (1.0 - hair));
-  drag.z -= drag.y * (0.46 * (1.0 - hair));
-  float stroke = charcoal(drag * vec3(0.92, 0.062, 0.88) + 0.32, paperWeights) - 0.5;
-  #ifdef CHARCOAL_HAIR
-    float grain = 0.21 * tooth + 0.15 * smudge + 0.89 * stroke;
+  #ifdef SOAR_PANEL
+    float stroke = panelPressure.x;
+    float grain = panelPressure.y;
   #else
-    float grain = tooth * 0.61 + smudge * 0.31 + stroke * 0.52;
+    float tooth = charcoal(vPaper * 1.24, paperWeights) - 0.5;
+    float smudge = charcoal(vPaper * 0.34 + 0.14, paperWeights) - 0.5;
+    vec3 drag = vPaper;
+    drag.x += drag.y * (0.52 * (1.0 - hair));
+    drag.z -= drag.y * (0.46 * (1.0 - hair));
+    float stroke = charcoal(drag * vec3(0.92, 0.062, 0.88) + 0.32, paperWeights) - 0.5;
+    #ifdef CHARCOAL_HAIR
+      float grain = 0.21 * tooth + 0.15 * smudge + 0.89 * stroke;
+    #else
+      float grain = tooth * 0.61 + smudge * 0.31 + stroke * 0.52;
+    #endif
   #endif
   // Read the incident angle and the fraction of sunlight which survived
   // the shadow maps. A cast shadow should break up just like a form shadow.
