@@ -170,9 +170,7 @@ const analyse = /* glsl */ `
   }
 `;
 
-// One texel per persistent particle. A previous centre and view depth
-// give the camera motion vector. Keep only positions, never stale colour.
-// Retire a seed on disocclusion or after moving out of its neighbourhood.
+// Use the same seed coordinates in the update and draw passes.
 const jitter = /* glsl */ `
   vec2 jitter(uvec2 p) {
     uvec2 h = (p ^ (p.yx * 1597334677u)) * 2246822519u;
@@ -181,57 +179,101 @@ const jitter = /* glsl */ `
   }
 `;
 
+// Move the mark, its brush direction and its load together. These
+// textures are indexed by seed, so their size is the grid, not the screen.
 const advance = /* glsl */ `
-  varying vec2 vUv;
-  uniform sampler2D inputBuffer, tGuide, tRef, tPrevious;
+  uniform sampler2D inputBuffer, tGuide, tRef, tPrevious, tOldBrush, tOldPigment;
   uniform mat4 moveClip, previousInverse;
   uniform bool reset, fine, still;
+  uniform vec2 grid;
+  layout(location=1) out vec4 brush;
+  layout(location=2) out vec4 pigment;
   ${scaleByDepth}
   ${jitter}
   void main() {
     ivec2 id = ivec2(gl_FragCoord.xy);
-    vec2 spacing = vUv / gl_FragCoord.xy;
-    vec2 home = vUv + (jitter(uvec2(id)) - 0.5) * spacing;
-    vec2 uv = home;
-    // Stagger retirement across a plane. Fade an old mark out and the
-    // replacement back in instead of popping a whole row during a turn.
+    vec2 dice = jitter(uvec2(id));
+    vec2 home = (vec2(id) + dice) / grid;
+    vec2 offset = vec2(0.);
     float life = mix(0.11, 0.25, jitter(uvec2(id) + uvec2(79u, 101u)).y);
-    float pressure = 1.;
+    bool follow = false;
+    float motion = 0.;
     if (!reset) {
       vec4 last = texelFetch(tPrevious, id, 0);
-      if (still) uv += last.xy;
-      else {
-        vec2 old = home + last.xy;
+      vec2 old = home + last.xy;
+      vec2 next = old;
+      float distanceZ = abs(last.z);
+      if (!still) {
         vec3 ray = (previousInverse * vec4(2. * old - 1., 0., 1.)).xyz;
-        vec4 p = moveClip * vec4(ray * (abs(last.z) / -ray.z), 1.);
-        vec2 next = 0.5 + 0.5 * p.xy / max(0.001, p.w);
-        float z = textureLod(tGuide, next, 0.).z;
-        vec2 shift = abs(next - home);
-        if (all(lessThan(abs(next - 0.5), vec2(0.5))) && max(shift.x, shift.y) < life &&
-            sign(z) == sign(last.z) && abs(abs(z) - p.w) < 0.45 * abs(z)) {
-          uv = next;
-        } else {
-          pressure = 0.;
-        }
+        vec4 p = moveClip * vec4(ray * (distanceZ / -ray.z), 1.);
+        next = 0.5 + 0.5 * p.xy / max(0.001, p.w);
+        distanceZ = p.w;
       }
+      vec2 shift = abs(next - home);
+      float z = textureLod(tGuide, next, 0.).z;
+      follow = all(lessThan(abs(next - 0.5), vec2(0.5))) && max(shift.x, shift.y) < life &&
+               sign(z) == sign(last.z) && abs(abs(z) - distanceZ) < (z < 0. ? 0.45 : 0.12) * abs(z);
+      if (follow) offset = still ? last.xy : next - home;
+      motion = smoothstep(0.003, 0.036, length(next - old));
     }
-    float z = textureLod(tGuide, uv, 0.).z;
-    float load = 1.;
+    vec2 uv = home + offset;
+    vec4 guide = textureLod(tGuide, uv, 0.);
+    float z = guide.z;
+    // The filter footprint often straddles a roof or a moving leaf.
+    // Interpolate colour and direction only on this side of the edge.
+    ivec2 size = textureSize(tGuide, 0);
+    vec2 at = uv * vec2(size) - 0.5;
+    vec2 frac = fract(at);
+    vec4 ink = vec4(0.);
+    vec3 shape = vec3(0.);
+    float sum = 0.;
+    for (int i = 0; i < 4; i++) {
+      ivec2 corner = ivec2(i & 1, i >> 1);
+      ivec2 tap = clamp(ivec2(floor(at)) + corner, ivec2(0), size - 1);
+      vec4 g = texelFetch(tGuide, tap, 0);
+      vec2 w = mix(1. - frac, frac, vec2(corner));
+      float gap = abs(g.z - z) / max(abs(z), 0.1);
+      float k = w.x * w.y * (1. - smoothstep(0.025, z < 0. ? 0.55 : 0.12, gap));
+      if (dot(g.xy, guide.xy) < 0.) g.xy = -g.xy;
+      shape += vec3(g.xy, g.w) * k;
+      ink += texelFetch(tRef, tap, 0) * k;
+      sum += k;
+    }
+    shape /= max(0.001, sum);
+    ink /= max(0.001, sum);
+    if (ink.a >= -0.2 && dice.y <= 0.5) shape.xy = -shape.xy;
     if (fine) {
-      // Residual after the broad layer. Spend the short strokes only
-      // where the underpainting has lost part of the reference.
-      vec3 err = textureLod(inputBuffer, uv, 0.).rgb - textureLod(tRef, uv, 0.).rgb;
+      // Spend the short strokes where the broad ones lost detail.
+      vec3 err = textureLod(inputBuffer, uv, 0.).rgb - ink.rgb;
       float far = remoteness(z);
-      load = smoothstep(0.006 + 0.019*far, 0.057 + 0.066*far, length(err)) * (1. - 0.82*far);
+      shape.z *= smoothstep(0.006 + 0.019*far, 0.057 + 0.066*far, length(err)) * (1. - 0.82*far);
     }
-    vec2 shift = abs(uv - home);
+    // During fast pans broad highlights travel multiple bristle widths
+    // each frame. Ease their contrast while retaining the painted edges.
+    shape.z *= 1. - 0.48 * motion;
+    float age = reset ? 1. : 0.;
+    if (follow) {
+      vec4 prior = texelFetch(tOldBrush, id, 0);
+      vec4 oldInk = texelFetch(tOldPigment, id, 0);
+      // A tangent and its negative describe the same line, but swapping
+      // them flips the coloured tip and the lit face of the bristles.
+      if (dot(shape.xy, prior.xy) < 0.) shape.xy = -shape.xy;
+      shape = mix(prior.xyz, shape, 0.28);
+      // Follow slow shading changes. Release a new light or silhouette
+      // immediately rather than dragging pigment from the previous view.
+      ink = mix(oldInk, ink, mix(0.28, 1., smoothstep(0.065, 0.28, length(oldInk.rgb - ink.rgb))));
+      age = min(1., prior.w + 0.25);
+    }
+    vec2 shift = abs(offset);
     float fade = 1. - smoothstep(0.72 * life, life, max(shift.x, shift.y));
-    gl_FragColor = vec4(uv - home, z, load * pressure * fade);
+    brush = vec4(shape, age);
+    pigment = ink;
+    gl_FragColor = vec4(offset, z, shape.z * fade * smoothstep(0., 1., age));
   }
 `;
 
 const place = /* glsl */ `
-  uniform sampler2D tGuide, tRef, tParticles;
+  uniform sampler2D tGuide, tRef, tParticles, tBrush, tPigment;
   uniform vec2 pixel;
   uniform bool fine;
   uniform float pressure;
@@ -249,20 +291,19 @@ const place = /* glsl */ `
     vec2 dice = jitter(uvec2(cell));
     vec4 state = texelFetch(tParticles, cell, 0);
     vec2 centre = (vec2(cell) + dice) / vec2(grid) + state.xy;
-    vec4 guide = textureLod(tGuide, centre, 0.);
-    float a = guide.w * pressure * state.w;
+    float a = pressure * state.w;
     // Thin out the grid gradually as the footprint grows. Independent
     // jitter gives distant strokes room to read as separate patches.
-    float far = remoteness(guide.z);
+    float far = remoteness(state.z);
     float keep = jitter(uvec2(cell) + uvec2(283u, 119u)).x;
     a *= 1. - smoothstep(1.05 - 0.91*far, 1.35 - 0.91*far, keep);
     if (a < 0.01) { gl_Position = vec4(2., 2., 2., 1.); return; }
-    vec4 pigment = textureLod(tRef, centre, 0.);
-    float oil = guide.z < 0. ? pigment.a : 0.;
-    float growth = guide.z > 0. ? max(0., -pigment.a) : 0.;
-    vec2 dir = guide.xy * (growth > 0.2 || dice.y > 0.5 ? 1. : -1.);
+    vec4 pigment = texelFetch(tPigment, cell, 0);
+    float oil = state.z < 0. ? pigment.a : 0.;
+    float growth = state.z > 0. ? max(0., -pigment.a) : 0.;
+    vec2 dir = texelFetch(tBrush, cell, 0).xy;
     vec2 side = vec2(-dir.y, dir.x);
-    dir += (dice.x - 0.5) * mix(guide.z < 0. ? 0.16 : 0.56, 0.075, smoothstep(0.,0.42,growth)) * side;
+    dir += (dice.x - 0.5) * mix(state.z < 0. ? 0.16 : 0.56, 0.075, smoothstep(0.,0.42,growth)) * side;
     float span = (fine ? 14. : 34.) * (0.72 + 0.58 * dice.y);
     float width = (fine ? 5.2 : 10.) * (0.72 + 0.53 * dice.x);
     width *= (1. + 0.33*far) * (1. - 0.45*growth);
@@ -275,8 +316,12 @@ const place = /* glsl */ `
     width *= 1. - oil * (fine ? 0.14 : 0.25);
     // Bend a segmented strip along the two neighbouring brush tangents.
     float t = position.x;
-    vec2 along = textureLod(tGuide, centre + t * span * dir * pixel, 0.).xy;
-    if (dot(along, dir) < 0.) along = -along;
+    vec4 end = textureLod(tGuide, centre + t * span * dir * pixel, 0.);
+    vec2 along = dot(end.xy, dir) < 0. ? -end.xy : end.xy;
+    float gap = abs(end.z - state.z) / max(0.1, abs(state.z));
+    float bend = 1. - smoothstep(0.04, state.z < 0. ? 0.68 : 0.18, gap);
+    bend *= smoothstep(0., 0.28, dot(along, dir));
+    along = mix(dir, along, bend);
     if (growth > 0.) {
       // A narrow tip can end over moss or sky. Bend the strip only
       // towards another leaf sample that continues this direction.
@@ -286,7 +331,7 @@ const place = /* glsl */ `
     vec2 stepUV = mix(dir, along, (0.50 + 0.50 * oil + growth) * abs(t)) * (span * t) + side * (width * position.y);
     gl_Position = vec4(2. * (centre + pixel * stepUV) - 1., 0., 1.);
     stamp = vec2(t + 0.5, position.y + 0.5);
-    layer = vec2(guide.z, floor(${STROKE_ROWS}. * min(0.99999, dice.x)));
+    layer = vec2(state.z, floor(${STROKE_ROWS}. * min(0.99999, dice.x)));
     load = vec4(pigment.rgb, a);
   }
 `;
@@ -359,7 +404,7 @@ function screen(fragmentShader: string, uniforms: Record<string, THREE.Uniform>)
 
 function layer(fine: boolean) {
   const state = new THREE.WebGLRenderTarget(1, 1, {
-    type: THREE.HalfFloatType, depthBuffer: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
+    type: THREE.HalfFloatType, depthBuffer: false, count: 3, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
   });
   return { fine, state, next: state.clone() };
 }
@@ -390,12 +435,16 @@ export class StrokeField {
   private readonly read: ShaderPass;
   private readonly step: ShaderPass;
   private readonly strip: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;
+  private readonly page = new THREE.Vector2();
   private readonly uniforms = {
+    grid: new THREE.Uniform(new THREE.Vector2()),
     depthWeight: this.depthWeight,
     pixel: new THREE.Uniform(new THREE.Vector2()), invSize: new THREE.Uniform(new THREE.Vector2()),
     pressure: new THREE.Uniform(1), fine: new THREE.Uniform(false),
     still: new THREE.Uniform(false), reset: new THREE.Uniform(true), moveClip: new THREE.Uniform(new THREE.Matrix4()),
     previousInverse: new THREE.Uniform(new THREE.Matrix4()), tPrevious: new THREE.Uniform<THREE.Texture | null>(null),
+    tOldBrush: new THREE.Uniform<THREE.Texture | null>(null), tOldPigment: new THREE.Uniform<THREE.Texture | null>(null),
+    tBrush: new THREE.Uniform<THREE.Texture | null>(null), tPigment: new THREE.Uniform<THREE.Texture | null>(null),
     tParticles: new THREE.Uniform<THREE.Texture | null>(null), tGuide: new THREE.Uniform(this.map.textures[0]),
     tRef: new THREE.Uniform(this.map.textures[1]),
   };
@@ -470,9 +519,12 @@ export class StrokeField {
     const { width, height } = input, u = this.uniforms;
     const amount = this.strength * Math.min(1, 1.6 * this.brush.value);
     if (amount <= 0) { this.invalidate(); return false; }
-    const scale = Math.max(0.78, height / 800);
+    // Anchor the grid in page pixels. A pacing step changes the raster
+    // resolution, but should not reseed every stroke or shift the rows.
+    const page = renderer.getSize(this.page);
+    const scale = Math.max(0.78, page.y / 800);
     u.invSize.value.set(1 / width, 1 / height);
-    u.pixel.value.copy(u.invSize.value).multiplyScalar(scale);
+    u.pixel.value.set(scale / page.x, scale / page.y);
     [this.map, this.lastMap] = [this.lastMap, this.map];
     u.tGuide.value = this.map.textures[0];
     u.tRef.value = this.map.textures[1];
@@ -486,7 +538,7 @@ export class StrokeField {
     // Reuse the previous projection only for continuous camera moves.
     // Reject teleports, resizes and first frames after edits. The FOV
     // varies with airspeed every frame. Keep both projections for zoom.
-    const reset = u.reset.value || width !== history.width || height !== history.height ||
+    const cut = u.reset.value ||
       this.view.position.distanceToSquared(this.previousPosition) > 28 * 28 ||
       Math.abs(this.view.quaternion.dot(this.previousRotation)) < 0.99;
     this.previousPosition.copy(this.view.position);
@@ -495,14 +547,15 @@ export class StrokeField {
       // A sparse correction layer still resolves the same residual,
       // with fewer nearly transparent strips over flat washes.
       const pitch = scale * (this.detailed ? (layer.fine ? 4.2 : 7.2) : (layer.fine ? 6.4 : 8.8));
-      const x = Math.ceil(width / pitch), y = Math.ceil(height / pitch);
-      u.reset.value = reset || layer.state.width !== x || layer.state.height !== y;
+      const x = Math.ceil(page.x / pitch), y = Math.ceil(page.y / pitch);
+      u.grid.value.set(x, y);
+      u.reset.value = cut || layer.state.width !== x || layer.state.height !== y;
       layer.next.setSize(x, y);
       layer.state.setSize(x, y);
       u.fine.value = layer.fine;
-      u.tPrevious.value = layer.state.texture;
+      [u.tPrevious.value, u.tOldBrush.value, u.tOldPigment.value] = layer.state.textures;
       this.step.render(renderer, input, layer.next);
-      u.tParticles.value = layer.next.texture;
+      [u.tParticles.value, u.tBrush.value, u.tPigment.value] = layer.next.textures;
       u.pressure.value = amount * (layer.fine ? 0.86 : 0.92);
       this.strip.geometry.instanceCount = x * y;
       renderer.setRenderTarget(input);
@@ -510,6 +563,7 @@ export class StrokeField {
       [layer.next, layer.state] = [layer.state, layer.next];
     }
     // Use the inverse motion for colour. Never read the target we draw.
+    const reset = cut || width !== history.width || height !== history.height;
     u.reset.value = reset;
     this.toLastClip.value.multiplyMatrices(this.previousVP, this.view.matrixWorld);
     this.lastGuide.value = reset ? null : this.lastMap.textures[0];

@@ -273,8 +273,20 @@ try {
     const { camera, picture, renderer } = window.soar;
     const { dabs, targets } = picture;
     const pose = camera.quaternion.clone(), fov = camera.fov;
+    const read = (target, attachment) => {
+      const pixels = new Uint16Array(target.width * target.height * 4);
+      renderer.readRenderTargetPixels(target, 0, 0, target.width, target.height, pixels, undefined, attachment);
+      return pixels;
+    };
+    const half = bits => {
+      const exp = bits >> 10 & 31;
+      const n = exp ? (1 + (bits & 1023) / 1024) * 2 ** (exp - 15) : (bits & 1023) * 2 ** -24;
+      return bits & 0x8000 ? -n : n;
+    };
     try {
+      dabs.invalidate();
       picture.render(0);
+      const directions = dabs.layers.map(layer => read(layer.state, 1));
       const prior = targets.history;
       const guide = dabs.map.textures[0];
       camera.fov += 0.35;
@@ -283,6 +295,24 @@ try {
       if (dabs.lastPaint.value !== prior.texture || dabs.lastGuide.value !== guide ||
           targets.history === prior || dabs.map.textures[0] === guide ||
           targets.history === targets.a || targets.history === targets.b) return false;
+      // The zoom moves centres across the half-size guide. A surviving
+      // mark must keep its signed direction. A new one starts unloaded.
+      for (const [index, layer] of dabs.layers.entries()) {
+        const old = directions[index], brush = read(layer.state, 1);
+        const state = read(layer.state, 0), ink = read(layer.state, 2);
+        if ([state, brush, ink].some(data => data.some(v => (v & 0x7c00) === 0x7c00))) return false;
+        let kept = 0;
+        for (let i = 0; i < brush.length; i += 4) {
+          if (brush[i + 3] === 0) {
+            if (state[i + 3] !== 0) return false;
+            continue;
+          }
+          if (brush[i + 3] !== 0x3c00 ||
+              half(old[i]) * half(brush[i]) + half(old[i+1]) * half(brush[i+1]) < -0.001) return false;
+          kept++;
+        }
+        if (kept < 0.75 * brush.length / 4) return false;
+      }
       camera.rotateY(Math.PI / 2);
       camera.updateMatrixWorld();
       picture.render(0);
@@ -296,7 +326,7 @@ try {
       dabs.invalidate();
       picture.render(0);
     }
-  }), 'Keep strokes through flight zoom and discard colour history at camera cuts');
+  }), 'Keep brush direction through flight zoom, fade in new marks and discard colour history at camera cuts');
   // The environment is sampled asynchronously. Its upper hemisphere
   // must vary in azimuth, even when the camera looks straight ahead.
   await page.waitForFunction(() => window.soar.picture.environment.valid);
