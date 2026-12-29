@@ -115,6 +115,49 @@ try {
     }) && material.brushwork === picture.clouds.uniforms.get('skyBrushwork');
   });
   assert.ok(building, 'Raised moss and both concrete layers have independent height and slopes');
+  // The projections should use one mip chain. A shifted mean
+  // would change the preset light or tint as a surface recedes.
+  const paint = await page.evaluate(() => {
+    const { picture, renderer } = window.soar;
+    const map = picture.air.uniforms.get('tSkyPaint').value;
+    const amount = picture.clouds.uniforms.get('skyBrushwork');
+    const bank = picture.volume.pass.fullscreenMaterial.uniforms;
+    const wind = picture.scene.getObjectByName('Wind streaks').material.uniforms;
+    const { root, wings } = window.soar.fey;
+    const woven = material => {
+      const uniforms = renderer.properties.get(material).uniforms;
+      return uniforms?.tFibrePaint?.value === map && uniforms.brushwork === amount;
+    };
+    let hair = false, other = false;
+    root.traverse(o => {
+      if (!o.isMesh) return;
+      for (const m of [o.material].flat()) {
+        if (m.defines?.CHARCOAL_HAIR !== undefined) hair ||= woven(m);
+        else if (m !== wings.material && woven(m)) other = true;
+      }
+    });
+    if (!hair || !woven(wings.material) || other) return false;
+    const contact = picture.contact.uniforms;
+    if (contact.get('tActorMask') !== picture.cloudShadows.u('tActorMask') ||
+        contact.get('sunWorld') !== picture.clouds.uniforms.get('sunWorld') ||
+        contact.get('shadowStrength') !== picture.clouds.uniforms.get('hazeShadowStrength')) return false;
+    if (bank.tBankPaint.value !== map || !map.generateMipmaps ||
+        wind.tWindPaint.value !== map || wind.windBrush !== amount ||
+        bank.skyBrushwork !== amount || picture.air.uniforms.get('skyBrushwork') !== amount ||
+        contact.get('brushwork') !== amount) return false;
+    let bound = false;
+    picture.scene.traverse(o => {
+      if (!o.isInstancedMesh || !o.count) return;
+      const uniforms = renderer.properties.get(o.material).uniforms;
+      if (uniforms?.tStonePaint?.value === map && uniforms.brushwork === amount) bound = true;
+    });
+    const { data } = map.image;
+    const sums = [0, 0, 0, 0];
+    for (let i = 0; i < data.length; i++) sums[i % 4] += data[i];
+    return bound && sums.every(sum => Math.abs(sum * 4 / data.length - 128) < 1)
+      && data.some(byte => byte < 70) && data.some(byte => byte > 185);
+  });
+  assert.ok(paint, 'Brushwork shares a centred pigment map across stone, hair, shawl, wind, air and cloud lighting');
   const ambient = page.getByLabel('Ambient source', { exact: true });
   for (const look of ['Clear day', 'Last embers', 'Blue hour', 'Apricot sky']) {
     await page.locator('[aria-label="Style preset"]').selectOption(look, { force: true });
@@ -133,6 +176,71 @@ try {
         && get('hazeAwayCount') === -1 && get('cloudHazeTint').equals(get('awayHazeTint'));
     }), look);
   }
+  // Exercise the actual incident light independent of the final strokes.
+  // Keep the camera and meter fixed and restore the rig before presenting.
+  assert.ok(await page.evaluate(() => {
+    const { picture, renderer } = window.soar;
+    const { camera, lighting, dabs, canopy, volume, air, contact, clouds, cloudShadows } = picture;
+    const { cityWide: sun, cityNear: near } = cloudShadows;
+    const sky = picture.scene.getObjectByProperty('isLightProbe', true);
+    const prior = lighting.strength, brush = clouds.uniforms.get('skyBrushwork'), paint = brush.value;
+    const measure = amount => {
+      lighting.strength = amount;
+      picture.light(sun, sky, 0, near);
+      return [sun.intensity, clouds.uniforms.get('hazeFill').value.length(), picture.exposure];
+    };
+    try {
+      brush.value = 0;
+      const [beam, fill, exposure] = measure(0);
+      const [key, ambient, same] = measure(1);
+      if (key < 1.05 * beam || key > 1.18 * beam || ambient < 0.85 * fill || ambient > 1.08 * fill || same !== exposure) return false;
+    } finally {
+      brush.value = paint;
+      measure(prior);
+    }
+    const light = lighting.directionality;
+    if (camera.reversedDepth || canopy.visibility.keyShape !== light || contact.uniforms.get('keyShape') !== light ||
+        volume.pass.fullscreenMaterial.uniforms.keyShape !== light || air.uniforms.get('keyShape') !== light) return false;
+    const read = (target, attachment = 0) => {
+      const data = new Uint16Array(target.width * target.height * 4);
+      renderer.readRenderTargetPixels(target, 0, 0, target.width, target.height, data, undefined, attachment);
+      return data;
+    };
+    const field = read(dabs.map);
+    const reference = read(dabs.map, 1);
+    // The wisps draw reuses the opaque scene's render list. Catch a
+    // plant guide collected too late, or rejected by the depth test.
+    // A strong negative alpha marks a plant. A positive one loads oil.
+    if (!dabs.plants.active.value ||
+        !reference.some((a, i) => i % 4 === 3 && a > 0xb800 && field[i] > 0)) return false;
+    // Apricot has both quiet cloud faces and raised contours. A weak
+    // oil load alone can indicate thin mist, so also check pressure.
+    // Half floats 0x3000 and 0x3800 represent 0.125 and 0.5.
+    const cloud = i => i % 4 === 3 && field[i - 1] > 0x8000;
+    if (!reference.some((a, i) => cloud(i) && a > 0 && a < 0x3000 && field[i] < 0x3800) ||
+        !reference.some((a, i) => cloud(i) && a > 0x3800 && a < 0x8000 && field[i] > 0x3800)) return false;
+    const fine = read(dabs.layers[1].state);
+    // The rooftop contains both the character and the garden at close
+    // range. Check for masked pixels and loaded brush centres inside
+    // eleven metres (0x4980 in half float). A distance fade would leave
+    // both the figure and flowers with little or no coverage.
+    const nearPixel = (v, i) => i % 4 === 2 && v > 0 && v < 0x4980;
+    if (!field.some((v, i) => nearPixel(v, i) && field[i + 1] > 0x3b00) ||
+        !field.some((v, i) => nearPixel(v, i) && field[i + 1] === 0)) return false;
+    // Far towers carry marks longer than a unit in at least one
+    // direction. Even a flat patch of stone near the camera must
+    // stay below that size. 0x3c00 encodes 1, 0x6400 encodes 1024 m.
+    const longest = i => Math.max(field[i - 2] & 0x7fff, field[i - 1] & 0x7fff);
+    if (field.some((z, i) => nearPixel(z, i) && longest(i) >= 0x3c00) ||
+        !field.some((z, i) => i % 4 === 2 && z > 0x6400 && z < 0x8000 && longest(i) > 0x3c00)) return false;
+    // Half-float signs separate sky and world. Zero alpha in the fine layer
+    // leaves a low-error area at the first, broad brush size.
+    return field.every(v => (v & 0x7c00) !== 0x7c00)
+      && field.some((v, i) => i % 4 === 2 && v > 0x8000)
+      && field.some((v, i) => i % 4 === 2 && v > 0 && v < 0x8000)
+      && fine.some((v, i) => i % 4 === 3 && v > 0x3400)
+      && fine.some((v, i) => i % 4 === 3 && v === 0);
+  }), 'A small sun boost preserves most sky fill and holds exposure with Brushwork off. Strokes follow plants, carry oil on clouds, grow on far towers and protect the player.');
   // The environment is sampled asynchronously. Its upper hemisphere
   // must vary in azimuth, even when the camera looks straight ahead.
   await page.waitForFunction(() => window.soar.picture.environment.valid);

@@ -94,6 +94,7 @@ export const DROPLETS_GLSL = /* glsl */ `
 
 export const CANOPY_GLSL = /* glsl */ `
   uniform sampler2D tCanopy;
+  uniform float keyShape;
   uniform mat3 lightFrame;
   // R follows the narrow beam. G includes light scattered through small
   // angles, which can still light a surface but cannot form a sharp ray.
@@ -227,18 +228,21 @@ export class CloudLight {
   private readonly paint = new THREE.Vector2(-1, -1);
   private readonly softness = new THREE.Data3DTexture();
   readonly uniforms = {
+    keyShape: new THREE.Uniform(0),
     tPuffSoft: new THREE.Uniform(this.softness),
     lightFrame: new THREE.Uniform(new THREE.Matrix3()),
     tCanopy: new THREE.Uniform(this.target.texture),
   };
   readonly visibility: Record<string, THREE.Uniform>;
 
-  constructor(private readonly clouds: CloudsEffect) {
+  constructor(private readonly clouds: CloudsEffect, directionality: THREE.Uniform<number>) {
+    this.uniforms.keyShape = directionality;
     this.softness.format = THREE.RedFormat;
     this.softness.minFilter = this.softness.magFilter = THREE.LinearFilter;
     this.softness.unpackAlignment = 1;
     const u = clouds.uniforms;
     this.visibility = {
+      keyShape: directionality,
       lightFrame: this.uniforms.lightFrame, tCanopy: this.uniforms.tCanopy,
       tPuff: u.get('tPuff')!, densityScale: u.get('densityScale')!,
       puffMin: u.get('puffMin')!, puffMax: u.get('puffMax')!,

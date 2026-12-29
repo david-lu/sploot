@@ -15,6 +15,9 @@ import type { Look } from '../../soar/src/looks';
 import { Sunlight } from './sunlight';
 import { SURFACE_LIGHT_GLSL } from './surfaceLight';
 import { FrameTargets } from './targets';
+import { StrokeField } from './strokes';
+import { paintWind } from './wind';
+import { paintFibres } from './fibres';
 
 /** Forward HDR renderer. Three handles visibility, sorting, instancing,
  * skinned meshes, the light probe and the two directional shadow maps.
@@ -27,6 +30,7 @@ export class ForwardRenderer extends RasterScene {
   override setLightColours(look: Look) {
     this.lighting.set(look);
     this.environment.setPalette(look);
+    this.air.setPalette(look);
     this.clouds.uniforms.get('atmosphereTint')!.value.copy(this.lighting.tint);
   }
 
@@ -66,6 +70,7 @@ export class ForwardRenderer extends RasterScene {
     sky.sh.scale(0.80 + 0.38 * this.lightSoftness + 0.16 * THREE.MathUtils.smoothstep(elevation, 0.06, 0.26));
     const afterglow = this.twilight(sky, elevation);
     this.lighting.apply(sun.color, sky.sh, this.groundIrradiance + afterglow, this.environment.distribution);
+    this.lighting.shape(sun, sky.sh, this.sunDir, elevation);
     this.contact.setLight(sun, sky);
   }
 
@@ -103,7 +108,7 @@ export class ForwardRenderer extends RasterScene {
   get luminous() { return this.highlights.value; }
   set luminous(on: boolean) { this.highlights.value = on; }
 
-  private readonly canopy = new CloudLight(this.clouds);
+  private readonly canopy = new CloudLight(this.clouds, this.lighting.directionality);
   private readonly volume = new CloudVolume(this.clouds, this.canopy);
   readonly paint = new PaintEffect(this.clouds);
   private readonly smaa = new SMAAEffect();
@@ -117,6 +122,7 @@ export class ForwardRenderer extends RasterScene {
   private readonly glow = new EffectPass(this.camera, this.bloom, this.tone);
   private readonly grade = new EffectPass(this.camera, this.air, this.tone);
   private readonly brush = new EffectPass(this.camera, this.paint);
+  private readonly dabs = new StrokeField(this.camera, this.clouds, this.targets.depth, this.cloudShadows, this.canopy);
   private readonly smooth = new EffectPass(this.camera, this.smaa);
   private readonly postEffects = [this.horizontal, this.vertical, this.shafts, this.glow, this.grade, this.brush, this.smooth];
   private readonly effects = [this.illumination, this.sky, ...this.postEffects];
@@ -149,6 +155,16 @@ export class ForwardRenderer extends RasterScene {
     }
     this.edges.setDepthTexture(this.targets.depth);
     this.wisps.setDepthTexture(this.targets.depth);
+  }
+
+  override prepareShaders(roots: readonly THREE.Object3D[], layer = 0) {
+    for (const root of roots) paintFibres(root);
+    super.prepareShaders(roots, layer);
+  }
+
+  override prepareActors(...roots: THREE.Object3D[]) {
+    for (const root of roots) paintWind(root, this.clouds);
+    super.prepareActors(...roots);
   }
 
   /** Plain Lambert scenery, such as the movement park, also receives the
@@ -215,6 +231,10 @@ export class ForwardRenderer extends RasterScene {
     const r = this.renderer, { a, b, world } = this.targets;
     this.targets.drawWorld(r, this.scene, this.worldCamera ?? this.camera);
 
+    // Read the opaque plant batches now. Drawing wisps later reuses
+    // the same scene and replaces its render list with another layer.
+    if (this.brush.enabled) this.dabs.capturePlants(r, this.scene, world);
+
     // Contact light and air see the opaque depth. The cloud composite needs
     // the lit scene, then translucent geometry tests both cloud and world depth.
     this.illumination.render(r, world, a, dt);
@@ -228,6 +248,8 @@ export class ForwardRenderer extends RasterScene {
     const last = this.smooth.enabled ? this.smooth : this.brush.enabled ? this.brush : this.glow.enabled ? this.glow : this.grade;
     for (const pass of this.postEffects) {
       if (!pass.enabled) continue;
+      // Both tone paths have resolved to a single-sample target by now.
+      if (pass === this.brush) this.dabs.render(r, input);
       pass.renderToScreen = pass === last;
       const output = input === a ? b : a;
       pass.render(r, input, output, dt);

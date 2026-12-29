@@ -1,10 +1,11 @@
 import * as THREE from 'three';
 import type { Quality } from '../../soar/src/quality';
+import { pigment } from './pigment';
 import { BED_HEIGHT, BED_WIDTH, CAST_DEPTH, CAST_HEIGHT, CAST_WIDTH, castMap, mossMap, weatherMap } from './concreteMaps';
 
 const surface = /* glsl */ `
   uniform highp sampler2DArray tCast;
-  uniform sampler2D tWeather, tMossBed;
+  uniform sampler2D tWeather, tMossBed, tStonePaint;
   uniform bool deepRelief;
   struct ConcreteSample {
     vec3 slope;
@@ -15,6 +16,7 @@ const surface = /* glsl */ `
     float moisture;
     float moss;
     float tips;
+    vec4 paint;
   };
 
   // Find the first crossing along the eye ray, then interpolate within
@@ -35,7 +37,7 @@ const surface = /* glsl */ `
   ConcreteSample sampleConcrete(vec3 p, vec3 n) {
     vec3 eye = cameraPosition - p;
     float range = length(eye);
-    ConcreteSample result = ConcreteSample(vec3(0.), vec3(1.), 0.8, 1., 1., 0., 0., 0.);
+    ConcreteSample result = ConcreteSample(vec3(0.), vec3(1.), 0.8, 1., 1., 0., 0., 0., vec4(0.));
     // Project in world metres. Repeated instances can be rotated and
     // stretched independently, even within one continuous wall.
     vec3 X = vec3(1., 0., 0.), Y = X.zxy, Z = X.yzx;
@@ -49,6 +51,31 @@ const surface = /* glsl */ `
     vec2 uv = pos / span + vec2(0.13, 0.07);
     vec2 dx = dFdx(uv), dy = dFdy(uv);
     result.pigment = vec3(1.19, 1.20, 1.17);
+    // Drag a loaded brush down a wall and across a roof. A single
+    // projection spans the storeys, even over a change of mesh LOD.
+    float wet = min(1., 1.45 * brushwork) * (1. - smoothstep(850., 2450., range));
+    if (wet > 0.) {
+      mat2 along = roof ? mat2(0.84, 0.54, -0.54, 0.84) : mat2(0., 1., -1., 0.);
+      vec2 face = along * pos + dot(p, cross(a, b)) * vec2(0.26, 0.46);
+      vec2 fx = along * (dx * span), fy = along * (dy * span);
+      vec2 size = roof ? vec2(12., 8.) : vec2(144., 79.);
+      vec4 base = textureGrad(tStonePaint, face / size, fx / size, fy / size) - 0.502;
+      vec2 mid = roof ? vec2(2.62, 2.34) : vec2(18., 10.);
+      vec4 scuff = textureGrad(tStonePaint, face / mid + 0.28, fx / mid, fy / mid) - 0.502;
+      // Merge the marks on a single storey into long pulls before
+      // the windows narrow to a few pixels.
+      float merge = roof ? 0. : smoothstep(80., 480., range);
+      vec4 mark = mix(base + 0.75 * scuff, 1.22 * base, merge);
+      if (!roof && range < 60.) {
+        mark += 0.6 * (1. - smoothstep(12., 60., range))
+          * (textureGrad(tStonePaint, face / 2.6, fx / 2.6, fy / 2.6) - 0.502);
+      }
+      result.paint = wet * mark;
+      vec3 temper = vec3(0.43, 0.015, -0.42) * mark.g + vec3(0.36 * mark.r);
+      result.pigment *= max(vec3(0.55), 1. + wet * temper);
+      pos += wet * vec2(0.09, 0.21) * mark.ba;
+      uv += wet * 0.019 * mark.ba;
+    }
     // The ruin kit batches service pipes and broken edges with walls.
     // On those faces use the kit's vertex colours and aggregate texture
     // to leave exposed aggregate on the fractures and enamel on pipes.
@@ -134,7 +161,9 @@ const surface = /* glsl */ `
     value *= mix(1., max(0.2, 1. + (skin.b - 0.53) * 2.7), fine);
     vec3 tint = mix(vec3(0.85, 0.93, 1.05), vec3(1.16, 1.045, 0.88), exposed);
     tint *= vec3(1.) - vec3(0.18, 0.093, 0.03) * moisture;
-    result.pigment *= mix(vec3(1.), value * tint, age);
+    // Let the colour of the pour show through, but group the pinholes
+    // and weathering into the ground colour between strokes.
+    result.pigment *= mix(vec3(1.), mix(value * tint, vec3(0.94, 0.96, 0.98), 0.56 * wet), age);
     // The cast stores physical slopes. Sample a coarser octave as well
     // so a grazing reflection breaks up across a slab from flight distance.
     vec2 wide = vec2(0.17, 0.12);
@@ -143,7 +172,8 @@ const surface = /* glsl */ `
     slope = slope * fine * (1.26 + exposed) + (reliefSlope * 255. - 128.) / 75. * middle;
     vec2 turn = 0.17 * (vec2(mineral.b, weather.g) - 0.5) + 0.095 * (pour.gb - 0.5);
     slope += turn * age;
-    result.slope = u * slope.x + v * slope.y;
+    result.slope = (u * slope.x + v * slope.y) * (1. - 0.7 * wet)
+      + 0.14 * (u * result.paint.b + v * result.paint.a);
     result.cavity = 1. - age * (0.35 * pit + 0.30 * fracture + 0.13 * moisture);
     float roughness = (roof ? 0.66 : 0.69) + 0.32 * (lime.b - 0.5) + 0.16 * pit + 0.12 * exposed - 0.33 * moisture;
     result.roughness = mix(0.76, clamp(roughness, 0.32, 0.94), age);
@@ -175,7 +205,7 @@ const surface = /* glsl */ `
     mat2x3 plane = mat2x3(a, b);
     const float span = ${BED_WIDTH};
     const float height = ${BED_HEIGHT};
-    vec2 uv = (p * plane + 0.087 * p.yz) / span;
+    vec2 uv = (p * plane + 0.087 * p.yz) / span + 0.048 * s.paint.ba;
     vec2 dx = (px * plane + 0.087 * px.yz) / span;
     vec2 dy = (py * plane + 0.087 * py.yz) / span;
     vec3 eye = normalize(cameraPosition - p);
@@ -191,7 +221,9 @@ const surface = /* glsl */ `
     vec2 slope = ((bed.rg * 255. - 128.) + 0.19 * ((bud.rg * 255. - 128.) * turn)) / 72.;
     float crest = 0.73 * bed.a + 0.27 * bud.a;
     float leaf = bed.b - 0.28 + 0.24 * (bud.b - 0.28);
-    float clump = crest - 0.41 + 0.27 * leaf;
+    float wet = min(1., 1.45 * brushwork);
+    leaf = mix(leaf, 0.22 * leaf + 0.58 * s.paint.r, wet);
+    float clump = crest - 0.41 + 0.27 * leaf + 0.18 * s.paint.g;
     // Let moisture and pockets in the concrete shape the perimeter.
     // Retain the garden footprint under the existing stems.
     float edge = cover + 0.96 * clump + 0.32 * s.moisture + 0.26 * (1. - s.cavity);
@@ -208,7 +240,8 @@ const surface = /* glsl */ `
       }
     }
     float crown = smoothstep(0.10, 0.85, crest + 0.29 * leaf);
-    float tone = 1.24 * drift.r + 0.62 * drift.g + 0.11 * (growth - 0.67) - 0.22 * s.moisture;
+    float tone = 1.24 * drift.r + 0.62 * drift.g + 0.11 * (growth - 0.67) - 0.22 * s.moisture
+      + 0.42 * s.paint.g;
     vec3 base = mix(vec3(0.024, 0.077, 0.042), vec3(0.090, 0.158, 0.043), smoothstep(-0.24, 0.12, tone));
     vec3 shoots = mix(vec3(0.066, 0.226, 0.054), vec3(0.266, 0.365, 0.062), smoothstep(-0.19, 0.21, tone));
     float tip = smoothstep(0.23, 0.82, bed.b);
@@ -221,7 +254,8 @@ const surface = /* glsl */ `
     s.tips = max(tip, crown);
     s.moss = amount;
     s.roughness = mix(s.roughness, 0.94, amount);
-    s.slope = mix(s.slope, 1.38 * (u * slope.x + v * slope.y), amount);
+    s.slope = mix(s.slope, (1.38 - 0.87 * wet) * (u * slope.x + v * slope.y)
+      + 0.28 * (u * s.paint.r + v * s.paint.g), amount);
     s.sun = mix(s.sun, 1. - relief * shade * 0.59, amount);
     s.cavity = mix(s.cavity, 0.72 + 0.28 * crown, amount);
     return moss;
@@ -265,7 +299,9 @@ const lighting = /* glsl */ `
     float visibility = smoothstep(0., 0.085, facing) * stone.sun;
     // Shadow projection is clamped near sunset for stability. Shade the
     // surface with the visible sun, even when it is lower than that.
-    vec3 beam = directionalLights[0].color * visibility * (1. - soarCast);
+    // Shift only the penumbra. A fully blocked beam stays blocked.
+    float penumbra = soarCast + soarCast * (1. - soarCast) * clamp(2.4 * stone.paint.b, -0.9, 0.9);
+    vec3 beam = directionalLights[0].color * visibility * (1. - penumbra);
     // Rough diffuse reflection with retroreflection at grazing light.
     float nl = max(0., dot(n, sun));
     float grazing = max(0., dot(eye, sun) - dot(n, eye) * nl);
@@ -289,18 +325,56 @@ const lighting = /* glsl */ `
       float fresnel = 0.043 + (0.957 - rough * 0.88) * edge;
       vec3 reflected = reflect(-eye, n);
       vec3 env = max(shGetIrradianceAt(reflected, lightProbe), 0.) * skyAccess;
-      spec = concreteReflection(n, eye, beam, sun, rough);
+      if (paintConcrete && brushwork > 0. && planeNormal.y > 0.76 && distanceM < 36.
+          && vServicePipe < 0.5 && vRubble.x + vRubble.y == 0.) {
+        // Collect small reflections into the raised side of a brush mark.
+        // The sky and the film of rain still reflect off the original bump.
+        float top = smoothstep(0.76, 0.94, planeNormal.y) * (1. - smoothstep(9., 36., distanceM));
+        float coat = min(1., 1.45 * brushwork) * top * (1. - 0.85 * min(1., surfaceWetness));
+        float ridge = smoothstep(-0.055, 0.20, stone.paint.a + 0.52 * stone.paint.r);
+        vec3 tilt = vec3(stone.paint.b, 0., -stone.paint.a);
+        vec3 facet = normalize(mix(n, planeNormal + 0.26 * tilt, 0.84 * coat));
+        // As the reflection swings into view, spread its peak across
+        // the stroke so that the bristles do not flash one by one.
+        float peak = smoothstep(0.86, 1., dot(reflect(-eye, planeNormal), sun));
+        float width = mix(rough, 0.66 - (0.16 - 0.07 * peak) * ridge, coat);
+        spec = concreteReflection(facet, eye, beam, sun, width);
+        spec *= 1. + coat * ((2.8 - 1.25 * peak) * ridge - 0.31);
+      } else {
+        spec = concreteReflection(n, eye, beam, sun, rough);
+      }
       spec *= 1. + 1.7 * stone.moisture;
       spec += mix(env, sky, rough * rough) * RECIPROCAL_PI * fresnel * occlusion * (1. + stone.moisture);
-      spec *= gain;
+      spec *= gain * (1. - 0.43 * min(1., 1.45 * brushwork) + 0.77 * stone.paint.a);
       if (surfaceWetness > 0.) {
         float film = 0.32 + 1.25 * (1. - rough);
         if (n.y > 0.85 && distanceM < 55.) film *= roofGloss(vConcrete.xz, distanceM);
         spec += wetReflection(n, eye, sky * occlusion, beam, film * (1. - stone.moss), 0.);
       }
     }
+    // With high sunlight, the cloud deck can fill a whole wall with
+    // reflected sky. Separate that broad plane from the sunlit stone
+    // while it is still in front of the pale horizon. Keep the colours
+    // of both incident lights and the actual visibility of the beam.
+    float rangeWeight = smoothstep(75., 425., distanceM) * (1. - smoothstep(1600., 3500., distanceM));
+    float wall = 1. - smoothstep(0.22, 0.71, abs(planeNormal.y));
+    float daylight = smoothstep(0., 0.32, luminance(directionalLights[0].color));
+    float plane = rangeWeight * wall * daylight * smoothstep(0.39, 0.74, sun.y) * min(1., 1.4 * brushwork);
+    indirect *= 1. - 0.65 * plane;
+    direct *= 1. + 0.475 * plane;
+    spec *= 1. - 0.60 * plane;
     outgoingLight = (direct + indirect) * (1. - 0.035 * min(1., gain)) + spec + totalEmissiveRadiance;
   #endif
+  // Carry the broad wash down the length of a tower, across storeys.
+  // The common material premultiplies by dab.z after this hook.
+  if (paintConcrete && brushwork > 0. && !wallMask) {
+    vec3 viewRay = wallNormal(isOrthographic ? vec3(0., 0., 1.) : vViewPosition);
+    vec3 wash = distantPaint(vConcrete.xyz, (vShelter - 0.5) * vWallExtent, 0.5 * vWallExtent,
+      viewRay, vSlabAbove.x == 0., min(0.83, 0.91 * brushwork));
+    dab.z = wash.z;
+    float reach = 1. - smoothstep(1250., 3300., length(vViewPosition));
+    outgoingLight *= 1. + 1.25 * reach * (wash.x + vec3(0.93, -0.13, -1.12) * wash.y * saturation);
+  }
   if (wallMask) outgoingLight = wallGray ? vec3(luminance(wallAO)) : wallAO;
   #include <opaque_fragment>`;
 
@@ -324,6 +398,7 @@ export class Concrete {
   }
 
   readonly bind = (shader: THREE.WebGLProgramParametersWithUniforms) => {
+    shader.uniforms.tStonePaint = { value: pigment() };
     shader.uniforms.tCast = { value: this.cast ??= castMap() };
     shader.uniforms.tWeather = { value: this.weather ??= weatherMap() };
     shader.uniforms.tMossBed = { value: this.moss ??= mossMap() };

@@ -21,6 +21,7 @@ export class ContactLight extends Effect {
       uniform vec3 skyLight[9];
       uniform float shadowStrength;
       uniform float aoIntensity, aoRadius;
+      uniform float brushwork;
       uniform bool luminous;
       ${SURFACE_NORMAL_GLSL}
       ${ACTOR_SHADOW_GLSL}
@@ -151,7 +152,8 @@ export class ContactLight extends Effect {
         vec3 face = mat3(viewToWorld) * normalize(n + 1.35 * turn);
         float incidence = max(dot(sunWorld, face), 0.);
         float visibility = 1.;
-        if ((cosine > 0. || rounded > 0.01) && shadowStrength > 0.) {
+        bool figure = mask.g > 0.5 && brushwork > 0.;
+        if ((cosine > 0. || rounded > 0.01 || figure) && shadowStrength > 0.) {
           visibility = cityVisibility(world, normal);
           if (playerOn > 0.5 && mask.g < 0.5) visibility = min(visibility, pastActors(world));
           visibility *= cloudSun(world, sunWorld, 0.7).y;
@@ -182,6 +184,36 @@ export class ContactLight extends Effect {
         vec3 glint = edge * (0.078 * rounded) + reflectedSky * (0.016 * rim + 0.008 * rounded);
         result.rgb = (result.rgb + (glint + bounce) * fade) * occlusion;
 
+        // A light stroke inside the silhouette. Look toward the sun and
+        // to either side of it. The brush presses down on the shoulders
+        // of a curve and lifts as the light runs parallel to the edge.
+        if (figure && visibility > 0.) {
+          vec3 key = mat3(worldToView) * sunWorld;
+          float facing = smoothstep(-0.14, 0.77, dot(normalize(p), key));
+          vec2 towards = key.xy / max(0.26, length(key.xy));
+          vec2 radiusUV = texelSize * clamp(0.010 / metres, 1., 3.5);
+          vec2 offset = towards * radiusUV;
+          vec2 fan = vec2(-towards.y, towards.x) * radiusUV * 2.;
+          float inside = textureLod(tActorMask, uv - 1.55 * offset, 0.).g;
+          float contour = 1. - 0.68 * textureLod(tActorMask, uv + 0.78 * offset, 0.).g
+                             - 0.32 * textureLod(tActorMask, uv + 1.64 * offset, 0.).g;
+          vec2 centre = uv + 1.4 * offset;
+          float openArc = 1. - 0.5 * (textureLod(tActorMask, centre + fan, 0.).g
+                                    + textureLod(tActorMask, centre - fan, 0.).g);
+          // Leave gaps between the locks. A grazing normal alone can't
+          // distinguish an exposed outline from the side of a tiny fold.
+          // The lower sun can hold a longer stroke of amber. Keep the
+          // stronger high key just on the turns that face it directly.
+          float highSun = smoothstep(0.36, 0.77, sunWorld.y);
+          float lift = smoothstep(0.10 + 0.19 * highSun, 0.96, openArc);
+          float glancing = rim * smoothstep(-0.32, 0.58, dot(n, key));
+          float catchLight = max(contour * (0.17 + 0.69 * lift), glancing * (0.12 + 0.42 * lift));
+          catchLight *= 0.29 + 0.71 * inside;
+          float touch = facing * min(1., 1.6 * brushwork) * visibility * (1. - contactShadow);
+          float strength = 0.146 - 0.09 * highSun;
+          result.rgb += directLight * (strength * touch * catchLight) * occlusion;
+        }
+
         // Estimate the visible beam's share before aerial scattering.
         // Filter out the residual skylight in penumbrae and ease into
         // the far skyline as the depth normals lose precision.
@@ -211,6 +243,7 @@ export class ContactLight extends Effect {
         ...casts.map(name => [name, shadows.u(name)] as const),
         ...Object.entries(canopy.visibility),
         ['sunWorld', clouds.uniforms.get('sunWorld')!],
+        ['brushwork', clouds.uniforms.get('skyBrushwork')!],
         ['shadowStrength', clouds.uniforms.get('hazeShadowStrength')!],
         ['clipToView', new THREE.Uniform(camera.projectionMatrixInverse)],
         ['aoIntensity', controls.uniforms.get('aoIntensity')!],

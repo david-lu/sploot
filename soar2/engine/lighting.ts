@@ -97,6 +97,38 @@ export class EnvironmentLighting {
     }
   }
 
+  // Art direction in incident light. The meter has already seen the physical
+  // sky, so a change in key to fill survives auto exposure. The new lobe is
+  // the diffuse response of a hemisphere opposite the sun. In irradiance
+  // space it is E * (1 + dot(n, axis)) / 2 and needs only the first band.
+  // A flat ambient swatch must stay flat, including between the poles.
+  readonly directionality = new THREE.Uniform(0);
+  strength = 1;
+  private readonly returnLight = new THREE.Vector3();
+  private readonly returnAxis = new THREE.Vector3();
+
+  shape(sun: THREE.DirectionalLight, probe: THREE.SphericalHarmonics3, direction: THREE.Vector3, elevation: number) {
+    const day = THREE.MathUtils.smoothstep(elevation, 0.005, 0.17);
+    const power = this.strength * day * THREE.MathUtils.smoothstep(sun.intensity, 0, 0.65)
+      * THREE.MathUtils.smoothstep(Math.max(sun.color.r, sun.color.g, sun.color.b), 0, 0.08);
+    this.directionality.value = power;
+    if (!power) return;
+    const high = THREE.MathUtils.smoothstep(elevation, 0.4, 0.8);
+    sun.intensity *= 1 + power * (0.12 - 0.04 * high);
+    const c = probe.coefficients;
+    const axis = this.returnAxis.copy(direction).normalize().multiplyScalar(-1).setY(0.64).normalize();
+    const back = probe.getIrradianceAt(axis, this.returnLight).max(ZERO);
+    probe.scale(1 - power * 0.12);
+    if (this.source === 'Colour') return;
+    // Leave a cool opening high in the shade. Reuse the selected sky's
+    // channels so an artist can still remove any of them entirely.
+    back.multiply(COOL).multiplyScalar(0.105 * power);
+    c[0].addScaledVector(back, 1 / 0.886227);
+    c[1].addScaledVector(back, axis.y / 1.023328);
+    c[2].addScaledVector(back, axis.z / 1.023328);
+    c[3].addScaledVector(back, axis.x / 1.023328);
+  }
+
   filterBeam(sun: THREE.Color) {
     return sun.multiply(this.beam);
   }
@@ -115,3 +147,6 @@ export class EnvironmentLighting {
     sky.scale(this.intensity);
   }
 }
+
+const ZERO = new THREE.Vector3();
+const COOL = new THREE.Vector3(0.45, 0.73, 1);

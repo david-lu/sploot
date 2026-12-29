@@ -1,0 +1,465 @@
+import * as THREE from 'three';
+import type { CloudLight } from './cloudLight';
+import { GrowthField } from './growth';
+import { FORM_GLSL } from './brushTangents';
+import { ShaderPass } from 'postprocessing';
+import type { CloudsEffect, CloudShadowEffect } from '../../soar/src/cloudvol';
+import { brushStrokes, STROKE_ROWS } from '../../soar/src/brushstroke';
+
+// A continuous change in screen-space brush size and detail. The half
+// distance is shorter for architecture than for the high cloud banks.
+const scaleByDepth = /* glsl */ `
+  uniform float depthWeight;
+  float remoteness(float z) {
+    float d = abs(z);
+    float f = d / (d + (z > 0. ? 225. : 840.));
+    // Zero holds size, spacing and refinement at a middle value for
+    // comparison. Local changes of medium and edge detail remain.
+    return mix(0.34, f, depthWeight);
+  }
+`;
+
+// Capture the lit scene before making any marks. The second attachment is
+// the reference painting for both layers. The first holds a projected
+// tangent (its length is brush size), signed view depth and opacity.
+// Positive depths are surfaces, negative depths are clouds / open sky.
+const analyse = /* glsl */ `
+  varying vec2 vUv;
+  uniform sampler2D inputBuffer, tCloudDist, tCloudNear, tOpaque, tActors;
+  uniform sampler2D tGrowth;
+  uniform bool havePlants;
+  uniform float playerOn, closePaint, growthWeight;
+  ${scaleByDepth}
+  uniform mat4 clipToView, viewToWorld;
+  layout(location=1) out vec4 reference;
+  float distanceAt(vec2 uv) {
+    float z = textureLod(tOpaque, uv, 0.).r;
+    #ifdef USE_REVERSED_DEPTH_BUFFER
+      z = 1. - z;
+    #endif
+    if (z >= 1.) return 0.;
+    vec4 p = clipToView * vec4(uv * 2. - 1., 2. * z - 1., 1.);
+    return -p.z / p.w;
+  }
+  float valueAt(vec2 uv) {
+    return sqrt(max(0., dot(textureLod(inputBuffer, uv, 0.).rgb, vec3(0.2126, 0.7152, 0.0722))));
+  }
+  vec2 unit(vec2 d) { return d * inversesqrt(max(1.e-8, dot(d, d))); }
+  ${FORM_GLSL}
+  // Petals and moss can have the same value on either side of a fold.
+  // Integrate colour gradients at two scales in a structure tensor.
+  // Its smaller eigenvector follows a stem or the rim of a leaf. Keep
+  // the surface direction where the signal is weak or changes rapidly.
+  vec3 tensor(vec2 at, vec2 r) {
+    vec3 dx = textureLod(inputBuffer, at + vec2(r.x, 0.), 0.).rgb
+            - textureLod(inputBuffer, at - vec2(r.x, 0.), 0.).rgb;
+    vec3 dy = textureLod(inputBuffer, at + vec2(0., r.y), 0.).rgb
+            - textureLod(inputBuffer, at - vec2(0., r.y), 0.).rgb;
+    return vec3(dot(dx, dx), dot(dx, dy), dot(dy, dy));
+  }
+  void main() {
+    vec2 px = 1. / vec2(textureSize(inputBuffer, 0));
+    vec2 uv = vUv;
+    float z = distanceAt(uv);
+    vec3 ray = (clipToView * vec4(uv * 2. - 1., 0., 1.)).xyz;
+    ray /= -ray.z;
+    vec4 bank = textureLod(tCloudDist, uv, 0.);
+    float range = bank.x / max(0.001, bank.w);
+    float alpha = 1.;
+    float size = 1.;
+    vec2 axis;
+    vec4 front = textureLod(tCloudNear, uv, 0.);
+    // Opaque depth still contains towers hidden inside the bank. Paint
+    // the nearer layer once droplets dominate the ray. Use the same
+    // distance for motion and for the density normal.
+    float frontRange = front.y > 0.012 ? front.x / front.y : range;
+    float opaque = z * length(ray);
+    if (z > 0. && bank.a > 0.54 && frontRange + 3. < opaque &&
+        (front.y > 0.53 || range + 3. < opaque)) z = 0.;
+    if (z > 0.) {
+      axis = onSolid(uv, px, z, ray);
+      size = mix(0.70, 1.85, remoteness(z));
+      // A large footprint covers the same pixel with many broad
+      // strokes. Thin their paint as they grow so distant cornices
+      // and the cool plane of each facade still show through.
+      alpha = 0.88 * smoothstep(5., 16., z) * (1. - 0.76 * smoothstep(42., 245., z));
+      if (z > 11.) {
+        // A guide texel covers four display pixels. Unload the brush
+        // where those pixels straddle a distant roofline, so the
+        // resolved outline can show through the larger marks.
+        vec2 h = px * 0.5;
+        vec2 a = vec2(distanceAt(uv - h), distanceAt(uv + h));
+        vec2 b = vec2(distanceAt(uv + vec2(-h.x, h.y)), distanceAt(uv + vec2(h.x, -h.y)));
+        vec2 gap = max(abs(a - z), abs(b - z));
+        float contour = smoothstep(0.035, 0.16, max(gap.x, gap.y) / z);
+        alpha *= 1. - 0.76 * contour * smoothstep(11., 42., z);
+      }
+    } else {
+      vec2 flow = front.zw;
+      vec2 horizon = vec2(viewToWorld[1].y, -viewToWorld[0].y);
+      axis = unit(horizon + 8. * flow + vec2(0.13, 0.13));
+      z = -mix(15000., frontRange / length(ray), smoothstep(0., 0.9, bank.w));
+      float solidBank = smoothstep(0.015, 0.27, bank.a);
+      size = mix(1.05, mix(0.60, 2.02, remoteness(-frontRange)), solidBank);
+      alpha = mix(0.38, 1., smoothstep(0., 0.64, bank.w));
+    }
+    // Turn towards an isophote where the value gradient is decisive.
+    vec2 r = px * 4.;
+    vec2 g = vec2(valueAt(uv + vec2(r.x, 0.)) - valueAt(uv - vec2(r.x, 0.)),
+                  valueAt(uv + vec2(0., r.y)) - valueAt(uv - vec2(0., r.y)));
+    vec2 tangent = unit(vec2(-g.y, g.x));
+    if (dot(tangent, axis) < 0.) tangent = -tangent;
+    axis = unit(mix(axis, tangent, (z > 0. ? 0.64 : 0.86) * smoothstep(0.02, 0.15, length(g))));
+    reference = vec4(textureLod(inputBuffer, uv, 0.).rgb, 0.);
+    if (z < 0.) onCloud(uv, px, ray, bank, front, tangent, length(g), axis, size, alpha, reference);
+    if (z > 0. && z < 42. && closePaint > 0.) {
+      float close = closePaint * (1. - smoothstep(11., 42., z));
+      vec3 m = tensor(uv, 1.55 * px) + 0.63 * tensor(uv, 3.55 * px);
+      float trace = m.x + m.z;
+      vec2 doubleAngle = vec2(m.z - m.x, -2. * m.y);
+      float coherence = length(doubleAngle) / max(0.0001, trace);
+      float angle = 0.5 * atan(doubleAngle.y, doubleAngle.x + 1.e-9);
+      vec2 leaf = vec2(cos(angle), sin(angle));
+      if (dot(leaf, axis) < 0.) leaf = -leaf;
+      float turn = coherence * smoothstep(0.003, 0.031, trace);
+      axis = unit(mix(axis, leaf, 0.86 * close * turn));
+      // Draw flat passages with a loaded brush and narrow it at small
+      // flowers and architectural edges. Mix the colour along the axis
+      // before laying it down to collect small, sharp glints into masses.
+      size *= 1. - 0.31 * close * smoothstep(0.02, 0.43, trace);
+      if (havePlants && growthWeight > 0.) {
+        vec4 plant = textureLod(tGrowth, uv, 0.);
+        // Test the guide against the opaque depth before admitting a
+        // direction. A leaf behind a parapet must never paint the wall.
+        float gap = abs(plant.z - z);
+        float same = 1. - smoothstep(0.009, 0.035, gap / max(0.2, z));
+        float follows = growthWeight * close * same * smoothstep(0.25, 0.5, length(plant.xy));
+        if (follows > 0.) {
+          vec2 stem = unit(plant.xy);
+          if (dot(axis, stem) < 0.) axis = -axis;
+          axis = unit(mix(axis, stem, follows));
+          float width = length(plant.xy);
+          size = mix(size, 0.44 + 0.30 * width - 0.15 * plant.w, follows);
+          // Negative reference alpha encodes a stroke from root to tip.
+          reference.a = -follows * (0.60 + 0.40 * plant.w);
+        }
+      }
+      vec2 stride = axis * px * size * 2.7;
+      vec3 a = textureLod(inputBuffer, uv + stride, 0.).rgb;
+      vec3 b = textureLod(inputBuffer, uv - stride, 0.).rgb;
+      vec3 c = reference.rgb;
+      vec2 delta = vec2(length(a - c), length(b - c));
+      vec2 w = 0.32 / (1. + 42. * delta * delta);
+      reference.rgb = mix(c, (c + w.x * a + w.y * b) / (1. + w.x + w.y), close);
+      // Protect the figure by stencil instead of leaving the entire
+      // garden unpainted at the same distance as the player.
+      alpha = mix(alpha, 0.93, close);
+      if (playerOn > 0.5 && textureLod(tActors, uv, 0.).g > 0.5) alpha = 0.;
+    }
+    gl_FragColor = vec4(axis * size, z, alpha);
+  }
+`;
+
+// One texel per persistent particle. A previous centre and view depth
+// give the camera motion vector. Keep only positions, never stale colour.
+// Retire a seed on disocclusion or after moving out of its neighbourhood.
+const jitter = /* glsl */ `
+  vec2 jitter(uvec2 p) {
+    uvec2 h = (p ^ (p.yx * 1597334677u)) * 2246822519u;
+    h = (h ^ (h >> 16u)) * 3266489917u;
+    return vec2(h ^ (h >> 13u)) * (1. / 4294967296.);
+  }
+`;
+
+const advance = /* glsl */ `
+  varying vec2 vUv;
+  uniform sampler2D inputBuffer, tGuide, tRef, tPrevious;
+  uniform mat4 moveClip, previousInverse;
+  uniform bool reset, fine, still;
+  ${scaleByDepth}
+  ${jitter}
+  void main() {
+    ivec2 id = ivec2(gl_FragCoord.xy);
+    vec2 spacing = vUv / gl_FragCoord.xy;
+    vec2 home = vUv + (jitter(uvec2(id)) - 0.5) * spacing;
+    vec2 uv = home;
+    if (!reset) {
+      vec4 last = texelFetch(tPrevious, id, 0);
+      if (still) uv += last.xy;
+      else {
+        vec2 old = home + last.xy;
+        vec3 ray = (previousInverse * vec4(2. * old - 1., 0., 1.)).xyz;
+        vec4 p = moveClip * vec4(ray * (abs(last.z) / -ray.z), 1.);
+        vec2 next = 0.5 + 0.5 * p.xy / max(0.001, p.w);
+        float z = textureLod(tGuide, next, 0.).z;
+        vec2 shift = abs(next - home);
+        if (all(lessThan(abs(next - 0.5), vec2(0.5))) && max(shift.x, shift.y) < 0.19 &&
+            sign(z) == sign(last.z) && abs(abs(z) - p.w) < 0.45 * abs(z)) {
+          uv = next;
+        }
+      }
+    }
+    float z = textureLod(tGuide, uv, 0.).z;
+    float load = 1.;
+    if (fine) {
+      // Residual after the broad layer. Spend the short strokes only
+      // where the underpainting has lost part of the reference.
+      vec3 err = textureLod(inputBuffer, uv, 0.).rgb - textureLod(tRef, uv, 0.).rgb;
+      float far = remoteness(z);
+      load = smoothstep(0.006 + 0.019*far, 0.057 + 0.066*far, length(err)) * (1. - 0.82*far);
+    }
+    gl_FragColor = vec4(uv - home, z, load);
+  }
+`;
+
+const place = /* glsl */ `
+  uniform sampler2D tGuide, tRef, tParticles;
+  uniform vec2 pixel;
+  uniform bool fine;
+  uniform float pressure;
+  uniform vec3 sunWorld;
+  uniform mat4 viewToWorld;
+  flat out vec3 impasto;
+  ${scaleByDepth}
+  flat out vec4 load;
+  flat out vec2 layer;
+  varying vec2 stamp;
+  ${jitter}
+  void main() {
+    ivec2 grid = textureSize(tParticles, 0);
+    ivec2 cell = ivec2(gl_InstanceID % grid.x, gl_InstanceID / grid.x);
+    vec2 dice = jitter(uvec2(cell));
+    vec4 state = texelFetch(tParticles, cell, 0);
+    vec2 centre = (vec2(cell) + dice) / vec2(grid) + state.xy;
+    vec4 guide = textureLod(tGuide, centre, 0.);
+    float a = guide.w * pressure * state.w;
+    // Thin out the grid gradually as the footprint grows. Independent
+    // jitter gives distant strokes room to read as separate patches.
+    float far = remoteness(guide.z);
+    float keep = jitter(uvec2(cell) + uvec2(283u, 119u)).x;
+    a *= 1. - smoothstep(1.05 - 0.91*far, 1.35 - 0.91*far, keep);
+    if (a < 0.01) { gl_Position = vec4(2., 2., 2., 1.); return; }
+    vec4 pigment = textureLod(tRef, centre, 0.);
+    float oil = guide.z < 0. ? pigment.a : 0.;
+    float growth = guide.z > 0. ? max(0., -pigment.a) : 0.;
+    vec2 dir = guide.xy * (growth > 0.2 || dice.y > 0.5 ? 1. : -1.);
+    vec2 side = vec2(-dir.y, dir.x);
+    dir += (dice.x - 0.5) * mix(guide.z < 0. ? 0.16 : 0.56, 0.075, smoothstep(0.,0.42,growth)) * side;
+    float span = (fine ? 14. : 34.) * (0.72 + 0.58 * dice.y);
+    float width = (fine ? 5.2 : 10.) * (0.72 + 0.53 * dice.x);
+    width *= (1. + 0.33*far) * (1. - 0.45*growth);
+    span *= 1. + 0.37*growth;
+    // Long filbert strokes follow the turn of a bank. Tilt each band of
+    // bristles towards the projected sun before shading its relief.
+    vec3 sun = sunWorld * mat3(viewToWorld);
+    impasto = vec3(oil, dot(side, sun.xy) / max(0.01, length(side)), dice.x - 0.5);
+    span *= 1. + oil * (fine ? 0.27 : 0.51);
+    width *= 1. - oil * (fine ? 0.14 : 0.25);
+    // Bend a segmented strip along the two neighbouring brush tangents.
+    float t = position.x;
+    vec2 along = textureLod(tGuide, centre + t * span * dir * pixel, 0.).xy;
+    if (dot(along, dir) < 0.) along = -along;
+    if (growth > 0.) {
+      // A narrow tip can end over moss or sky. Bend the strip only
+      // towards another leaf sample that continues this direction.
+      float leaf = -textureLod(tRef, centre + t * span * dir * pixel, 0.).a;
+      along = mix(dir, along, smoothstep(0.2, 0.6, leaf) * smoothstep(0.06, 0.21, dot(dir,along)));
+    }
+    vec2 stepUV = mix(dir, along, (0.50 + 0.50 * oil + growth) * abs(t)) * (span * t) + side * (width * position.y);
+    gl_Position = vec4(2. * (centre + pixel * stepUV) - 1., 0., 1.);
+    stamp = vec2(t + 0.5, position.y + 0.5);
+    layer = vec2(guide.z, floor(${STROKE_ROWS}. * min(0.99999, dice.x)));
+    load = vec4(pigment.rgb, a);
+  }
+`;
+const deposit = /* glsl */ `
+  uniform sampler2D tGuide, tMarks, tActors, tRef;
+  uniform float playerOn, closePaint;
+  uniform vec2 invSize;
+  flat in vec4 load;
+  flat in vec3 impasto;
+  flat in vec2 layer;
+  varying vec2 stamp;
+  void main() {
+    // Separate depth layers before a foreground stroke can leave its edge.
+    vec4 here = textureLod(tGuide, gl_FragCoord.xy * invSize, 0.);
+    float separation = abs(here.z - layer.x) / max(0.01, abs(layer.x));
+    float depth = 1. - smoothstep(0.04, layer.x > 0. ? 0.21 : 0.94, separation);
+    vec2 at = vec2(stamp.x, (layer.y + stamp.y) / ${STROKE_ROWS}.);
+    vec2 mark = texture(tMarks, at).rg;
+    float paint = mark.r;
+    // The loaded middle of an oil mark can just break the contour
+    // into more distant sky. Never carry it over a nearer bank or wall.
+    if (impasto.x > 0. && here.z < layer.x) {
+      float belly = 1. - smoothstep(0.08, 0.34, abs(stamp.x - 0.5));
+      depth = max(depth, 0.46 * impasto.x * belly * paint);
+    }
+    float near = closePaint * step(0., layer.x) * (1. - smoothstep(11., 42., layer.x));
+    if (near > 0.) {
+      // Only the wet middle of a stroke can leave a small broken edge.
+      // A foreground mark may project over a deeper surface, never the
+      // reverse. A full-resolution stencil test protects narrow locks.
+      if (playerOn > 0.5 && texelFetch(tActors, ivec2(gl_FragCoord.xy), 0).g > 0.5) discard;
+      float behind = here.z < 0. || here.z > layer.x ? 1. : 0.;
+      float tip = 1. - smoothstep(0.11, 0.30, abs(stamp.x - 0.5));
+      float curl = smoothstep(0.3, 0.9, paint) * tip * near;
+      depth = max(depth, 0.44 * behind * curl);
+    }
+    // Keep a sliver of the underlying paint at abrupt changes of value.
+    // This preserves a bright lip on a petal or the crest of a sunlit bank.
+    vec3 base = textureLod(tRef, gl_FragCoord.xy * invSize, 0.).rgb;
+    float change = abs(dot(load.rgb - base, vec3(0.2126, 0.7152, 0.0722)));
+    float dry = smoothstep(0.07, 0.39, change);
+    float pressure = load.a * paint * depth * min(1., 2. * here.w);
+    vec3 pigment = load.rgb;
+    if (impasto.x > 0.001 && here.z < 0.) {
+      // Height, independent of coverage, is stored in the green channel.
+      // Difference across the bristles, shading only the raised paint.
+      vec2 shift = vec2(0., 0.12 / ${STROKE_ROWS}.);
+      float r = textureLod(tMarks, at + shift, 2.5).g;
+      float l = textureLod(tMarks, at - shift, 2.5).g;
+      float ridge = (l-r) * impasto.y;
+      float crest = max(0., ridge);
+      float thickness = mark.g - 0.34*paint;
+      float stroke = 0.09 * impasto.z + 0.69 * ridge + 0.45 * thickness;
+      vec3 drag = vec3(0.065,0.01,-0.055) * impasto.z;
+      vec3 sheen = vec3(1.0,0.89,0.72) * 0.21 * crest * (0.21 + pigment.g);
+      pigment = max(vec3(0.), pigment * (1. + impasto.x * (stroke + drag)) + impasto.x * sheen);
+      pressure = min(1., pressure * (1. + impasto.x * 0.48));
+    }
+    gl_FragColor = vec4(pigment, pressure * (1. - 0.66 * dry));
+  }
+`;
+
+function screen(fragmentShader: string, uniforms: Record<string, THREE.Uniform>) {
+  return new ShaderPass(new THREE.ShaderMaterial({
+    uniforms, depthTest: false, depthWrite: false,
+    vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }',
+    fragmentShader,
+  }));
+}
+
+function layer(fine: boolean) {
+  const state = new THREE.WebGLRenderTarget(1, 1, {
+    type: THREE.HalfFloatType, depthBuffer: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
+  });
+  return { fine, state, next: state.clone() };
+}
+
+export class StrokeField {
+  strength = 1;
+  private readonly plants = new GrowthField();
+  readonly growthWeight = new THREE.Uniform(1);
+  readonly depthWeight = new THREE.Uniform(1);
+  readonly formFollow = new THREE.Uniform(1);
+  // Both media are present together. These independent gains let
+  // comparison captures isolate the contribution of each one.
+  readonly oilPower = new THREE.Uniform(1);
+  readonly washPower = new THREE.Uniform(1);
+  readonly closePaint = new THREE.Uniform(1);
+  private readonly map = new THREE.WebGLRenderTarget(1, 1, {
+    type: THREE.HalfFloatType, depthBuffer: false, count: 2,
+    minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
+  });
+  private readonly layers = [layer(false), layer(true)];
+  private readonly read: ShaderPass;
+  private readonly step: ShaderPass;
+  private readonly strip: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;
+  private readonly uniforms = {
+    depthWeight: this.depthWeight,
+    pixel: new THREE.Uniform(new THREE.Vector2()), invSize: new THREE.Uniform(new THREE.Vector2()),
+    pressure: new THREE.Uniform(1), fine: new THREE.Uniform(false),
+    still: new THREE.Uniform(false), reset: new THREE.Uniform(true), moveClip: new THREE.Uniform(new THREE.Matrix4()),
+    previousInverse: new THREE.Uniform(new THREE.Matrix4()), tPrevious: new THREE.Uniform<THREE.Texture | null>(null),
+    tParticles: new THREE.Uniform<THREE.Texture | null>(null), tGuide: new THREE.Uniform(this.map.textures[0]),
+    tRef: new THREE.Uniform(this.map.textures[1]),
+  };
+  // Three switches any drawing camera to reversed depth in the world
+  // pass. The gameplay camera must keep its conventional projection.
+  private readonly canvas = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  private readonly last = new THREE.Matrix4();
+  private readonly brush: THREE.Uniform<number>;
+
+  constructor(private readonly view: THREE.PerspectiveCamera, clouds: CloudsEffect, depth: THREE.DepthTexture, shadows: CloudShadowEffect,
+              canopy: CloudLight) {
+    const near = { tActors: shadows.u('tActorMask'), playerOn: shadows.u('playerOn'), closePaint: this.closePaint };
+    const u = this.uniforms;
+    this.map.textures[1].minFilter = this.map.textures[1].magFilter = THREE.LinearFilter;
+    this.brush = clouds.uniforms.get('skyBrushwork')!;
+    const cloud = (name: string) => clouds.uniforms.get(name)!;
+    this.read = screen(analyse, {
+      tGrowth: this.plants.texture, havePlants: this.plants.active, growthWeight: this.growthWeight,
+      tPuff: cloud('tPuff'), tSoftness: canopy.uniforms.tPuffSoft, tDabs: cloud('tDabs'),
+      puffMin: cloud('puffMin'), puffMax: cloud('puffMax'), edgeWash: cloud('edgeWash'), foldWash: clouds.foldWash,
+      textureScale: cloud('textureScale'), textureStrength: cloud('textureStrength'),
+      depthWeight: this.depthWeight, formFollow: this.formFollow, oilPower: this.oilPower, washPower: this.washPower,
+      ...near, inputBuffer: new THREE.Uniform(null), tOpaque: new THREE.Uniform(depth),
+      clipToView: new THREE.Uniform(view.projectionMatrixInverse), viewToWorld: new THREE.Uniform(view.matrixWorld),
+      tCloudDist: clouds.uniforms.get('tCloudDist')!, tCloudNear: clouds.uniforms.get('tCloudNear')!,
+    });
+    this.step = screen(advance, { ...u, inputBuffer: new THREE.Uniform(null) });
+    const marks = brushStrokes();
+    const atlas = new THREE.DataTexture(marks.data, marks.size, marks.size);
+    atlas.minFilter = THREE.LinearMipmapLinearFilter;
+    atlas.magFilter = THREE.LinearFilter;
+    atlas.generateMipmaps = atlas.needsUpdate = true;
+    const geometry = new THREE.InstancedBufferGeometry();
+    const plane = new THREE.PlaneGeometry(1, 1, 4, 1);
+    geometry.setAttribute('position', plane.getAttribute('position'));
+    geometry.setIndex(plane.index);
+    this.strip = new THREE.Mesh(geometry, new THREE.ShaderMaterial({
+      uniforms: {
+        ...u, ...near, tMarks: new THREE.Uniform(atlas),
+        viewToWorld: new THREE.Uniform(view.matrixWorld), sunWorld: cloud('sunWorld'),
+      },
+      vertexShader: place, fragmentShader: deposit,
+      depthTest: false, depthWrite: false, transparent: true,
+      blending: THREE.CustomBlending, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+      blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
+    }));
+    this.strip.frustumCulled = false;
+  }
+
+  capturePlants(renderer: THREE.WebGLRenderer, scene: THREE.Scene, target: THREE.WebGLRenderTarget) {
+    if (this.strength * this.brush.value <= 0 || this.growthWeight.value <= 0 || this.closePaint.value <= 0) {
+      this.plants.active.value = false;
+      return;
+    }
+    this.plants.render(renderer, scene, this.view, Math.ceil(target.width / 2), Math.ceil(target.height / 2));
+  }
+
+  render(renderer: THREE.WebGLRenderer, input: THREE.WebGLRenderTarget) {
+    const { width, height } = input, u = this.uniforms;
+    const amount = this.strength * Math.min(1, 1.6 * this.brush.value);
+    if (amount <= 0) { u.reset.value = true; return; }
+    const scale = Math.max(0.78, height / 800);
+    u.invSize.value.set(1 / width, 1 / height);
+    u.pixel.value.copy(u.invSize.value).multiplyScalar(scale);
+    this.map.setSize(Math.ceil(width / 2), Math.ceil(height / 2));
+    this.read.render(renderer, input, this.map);
+    // Camera motion in clip space. A stationary camera uses the same
+    // centres down to the last bit, even if the lights are edited.
+    u.moveClip.value.multiplyMatrices(this.view.projectionMatrix, this.view.matrixWorldInverse).multiply(this.last);
+    u.still.value = this.last.equals(this.view.matrixWorld) && u.previousInverse.value.equals(this.view.projectionMatrixInverse);
+    const reset = u.reset.value;
+    for (const layer of this.layers) {
+      const pitch = scale * (layer.fine ? 4.2 : 7.2);
+      const x = Math.ceil(width / pitch), y = Math.ceil(height / pitch);
+      u.reset.value = reset || layer.state.width !== x || layer.state.height !== y;
+      layer.next.setSize(x, y);
+      layer.state.setSize(x, y);
+      u.fine.value = layer.fine;
+      u.tPrevious.value = layer.state.texture;
+      this.step.render(renderer, input, layer.next);
+      u.tParticles.value = layer.next.texture;
+      u.pressure.value = amount * (layer.fine ? 0.86 : 0.92);
+      this.strip.geometry.instanceCount = x * y;
+      renderer.setRenderTarget(input);
+      renderer.render(this.strip, this.canvas);
+      [layer.next, layer.state] = [layer.state, layer.next];
+    }
+    this.last.copy(this.view.matrixWorld);
+    u.previousInverse.value.copy(this.view.projectionMatrixInverse);
+    u.reset.value = false;
+  }
+}

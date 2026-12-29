@@ -4,7 +4,21 @@
 
 Soar2 draws [Soar](../soar/README.md) with a WebGL2 forward renderer. It uses the same game entry points, city, actors, physics, controls, HUD and save format.
 
-![Fey at the starting rooftop in the Apricot sky preset](preview.jpg)
+![Fey at the edge of the rooftop in the Apricot sky preset](comparison/painted/pilot.webp)
+
+## Painted light
+
+In **Apricot sky**, [compare the three rooftop directions with Soar1](http://localhost:5182/compare/?pair=classic-painted#toward) or [compare the previous lighting with this revision](http://localhost:5182/compare/?pair=cast-painted#toward). Turn from the gold horizon through the rose band to the cooler sky behind the garden.
+
+[Compare eight views](http://localhost:5182/compare/?pair=undercoat-painted#rooftop) with the earlier Soar2 renderer at `edbf167`. Start at the garden, then look at the light on Fey’s shoulder, the wall and the clouds from below. Use **Split** to move the dividing line across the same view. **Grayscale** separates changes in brightness from changes in colour.
+
+The sun and skylight now stay close to the earlier Soar2 balance. Light passing through the actual cloud banks shapes the shafts in the mist. In Apricot sky, gold near the horizon gives way to rose and violet overhead. Set **Brushwork** to zero to see the lighting on its own. With paint active, curved strokes follow changes in cloud coverage and light. A thin wash joins the quieter areas inside each bank.
+
+**Style → Picture → Brushwork** controls the new marks along with the existing ones. Near the camera, the brush runs from the attachment of each leaf or petal towards its tip and follows the bend in the wind. The actor mask protects Fey while light catches one side of each folded blade. Long strokes run down walls and shorter strokes cross the roof. Turn toward the sun and its reflection spreads over the raised paint. Every cloud combines a translucent watercolor wash and raised oil strokes. They curve around the density of each billow. Distant buildings and clouds receive larger patches with fewer small strokes. A short glint picks out the turn of Fey’s shoulder. It tapers as the fabric turns away from the sun. Strokes follow the silver hair and the weave of the shawl as it opens into wings. Wind ribbons taper and pick up the colour of the sky. The original palettes and game controls are unchanged.
+
+In **Clear day**, look down between the towers. A broad ridge of cloud casts blue shade over several smaller curls. On the stone, long strokes join the floors into sunlit and shaded faces before the tower fades into the haze.
+
+[Read about the methods and sources](PAINTING.md), including production talks on *11-11 Memories Retold*, *The Wild Robot*, *Sea of Thieves*, *INSIDE*, *Firewatch* and *Far Cry 6*.
 
 ## Run the game
 

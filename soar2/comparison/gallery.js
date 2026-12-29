@@ -62,9 +62,21 @@ const sunlight = [
   ['edge', 'Golden hour', 'Look for a narrow line of light on the right edge of the nearest tower.'],
   ['shadowcheck', 'In shade', 'Compare the central tower in shade with the sunlit edges on the left.'],
 ];
+const paintedLight = [
+  ['rooftop', 'The last step', 'Follow the distant towers into the warm horizon. Look at the light that reaches the roof and the cooler shadow on the moss.'],
+  ['pilot', 'At the edge', 'Follow the strokes down the silver hair into the cloak. Follow the light grazing the crown and shoulder.'],
+  ['below', 'Between banks', 'Trace the oil strokes over the translucent wash where the left bank turns from gold to lilac.'],
+  ['wall', 'Climbing wall', 'Trace the paint down the wall and into the short touches in the moss.'],
+  ['sky', 'From below', 'Follow the bright curve of the cloud on the left, then the shorter stroke of light on Fey’s shoulder.'],
+  ['day', 'Open air', 'Compare the small curved marks on the nearest clouds with the broad patches around the distant towers.'],
+  ['gold', 'The lower sea', 'Look down at the cloud tops. The brightest strokes follow the sunlit ridges.'],
+  ['dusk', 'Afterglow', 'Switch to grayscale and follow the towers as they fade into the evening light.'],
+];
 const images = import.meta.glob('./*/*.webp', { eager: true, query: '?url', import: 'default' });
 export const image = (version, key) => images['./' + version + '/' + key + '.webp'];
 export const labels = {
+  undercoat: 'Soar2 · original',
+  painted: 'Soar2 · painted light study',
   classic: 'Soar · WebGPU',
   before: 'Soar2 · two palettes',
   palette: 'Soar2 · single palette',
@@ -82,6 +94,9 @@ export const labels = {
   after: 'Soar2 · new lighting',
 };
 export const pairs = [
+  ['undercoat', 'painted', 'Soar2 painted light', paintedLight],
+  ['classic', 'painted', 'Apricot sky · Soar vs Soar2', [scenes[0], scenes[1], scenes[2]]],
+  ['cast', 'painted', 'Apricot sky · previous lighting', [scenes[0], scenes[2]]],
   ['classic', 'after', 'Soar vs Soar2'],
   ['soft', 'billows', 'Soar2 cloud blending', billows],
   ['sun', 'after', 'Soar2 sunlight on meshes', sunlight],
