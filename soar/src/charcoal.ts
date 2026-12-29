@@ -318,7 +318,8 @@ export function charcoalMaterial(material: THREE.MeshLambertMaterial, surface: s
         shader.fragmentShader = shader.fragmentShader.replace(`#include <${fs}>`, THREE.ShaderChunk[fs].replaceAll('varying ', 'centroid varying '));
       }
     }
-    if (name === 'hair' || (detail && detail.kind !== 'fish')) {
+    const figure = player && material.defines?.SOAR_FIGURE !== undefined;
+    if (!figure && (name === 'hair' || (detail && detail.kind !== 'fish'))) {
       shader.uniforms.tActorBrush = { value: brushTexture('wet') };
       shader.fragmentShader = brush + shader.fragmentShader;
     }
@@ -340,11 +341,17 @@ export function charcoalMaterial(material: THREE.MeshLambertMaterial, surface: s
       bindOutpostFinish(shader, detail.paint, detail.moss);
       bindDissolve(shader);
     }
-    shader.uniforms.tCharcoal = paper;
     if (!metal && name !== 'hair') {
       shader.uniforms.skin = { value: name === 'portrait' ? 1 : /^(skin|feet|face)$/.test(name) ? 0.72 : 0 };
     }
     shader.vertexShader = coordinates + shader.vertexShader.replace('#include <begin_vertex>', vertex + '\n#include <begin_vertex>');
+    // A renderer can supply the complete finish for Fey. Keep the same
+    // rig, crown normals, paper coordinates and shadow receiver in both.
+    if (figure) {
+      shader.fragmentShader = coordinates + shader.fragmentShader;
+      return;
+    }
+    shader.uniforms.tCharcoal = paper;
     shader.fragmentShader = coordinates + marks + shader.fragmentShader
       .replace('#include <map_fragment>', projection + (detail?.kind === 'whale' ? whalePaint : '#include <map_fragment>'))
       .replace('#include <color_fragment>', '#include <color_fragment>\n' + (detail?.kind === 'walrus' ? hideWash : armor + silver))

@@ -115,28 +115,33 @@ try {
   assert.ok(building, 'Raised moss and both concrete layers have independent height and slopes');
   // Check *linked* programs even on GPUs with 32 texture units.
   // directionalShadowMap[0] counts twice when both cascades are active.
-  const checkCitySamplers = async () => {
+  const checkSurfaceSamplers = async () => {
     const counts = await page.evaluate(() => {
       const { renderer } = window.soar;
       const gl = renderer.getContext();
       const types = new Set([gl.SAMPLER_2D, gl.SAMPLER_2D_ARRAY, gl.SAMPLER_3D, gl.SAMPLER_CUBE,
         gl.SAMPLER_2D_SHADOW, gl.SAMPLER_2D_ARRAY_SHADOW, gl.SAMPLER_CUBE_SHADOW]);
-      const counts = [];
+      const counts = { city: [], fey: [] };
       for (const { program } of renderer.info.programs) {
-        if (!program || gl.getUniformLocation(program, 'tCast') === null) continue;
+        if (!program) continue;
+        const city = gl.getUniformLocation(program, 'tCast') !== null;
+        if (!city && gl.getUniformLocation(program, 'tFeyPaint') === null) continue;
         let count = 0;
         const n = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS);
         for (let i = 0; i < n; i++) {
           const u = gl.getActiveUniform(program, i);
           if (types.has(u.type)) count += u.size;
         }
-        counts.push(count);
+        (city ? counts.city : counts.fey).push(count);
       }
       return counts;
     });
-    assert.ok(counts.length && Math.max(...counts) <= 16, 'City material exceeds WebGL 2 sampler budget: ' + counts);
+    for (const [surface, units] of Object.entries(counts)) {
+      assert.ok(units.length, 'Missing visible ' + surface + ' material');
+      assert.ok(Math.max(...units) <= 16, surface + ' exceeds WebGL 2 sampler budget: ' + units);
+    }
   };
-  await checkCitySamplers();
+  await checkSurfaceSamplers();
   // The projections should use the same pigment data. A shifted mean
   // would change the preset light or tint as a surface recedes.
   const paint = await page.evaluate(() => {
@@ -146,19 +151,24 @@ try {
     const bank = picture.volume.pass.fullscreenMaterial.uniforms;
     const wind = picture.scene.getObjectByName('Wind streaks').material.uniforms;
     const { root, wings } = window.soar.fey;
-    const woven = material => {
-      const uniforms = renderer.properties.get(material).uniforms;
-      return uniforms?.tFibrePaint?.value === map && uniforms.brushwork === amount;
-    };
-    let hair = false, other = false;
+    const figure = new Set([wings.material]);
     root.traverse(o => {
       if (!o.isMesh) return;
       for (const m of [o.material].flat()) {
-        if (m.defines?.CHARCOAL_HAIR !== undefined) hair ||= woven(m);
-        else if (m !== wings.material && woven(m)) other = true;
+        if (m.defines?.CHARCOAL_PLAYER !== undefined) figure.add(m);
+        else if (m.defines?.SOAR_FIGURE !== undefined) throw Error('Player lighting leaked to ' + o.name);
       }
     });
-    if (!hair || !woven(wings.material) || other) return false;
+    let hair = false, face = false, cloth = false;
+    for (const m of figure) {
+      const uniforms = renderer.properties.get(m).uniforms;
+      if (m.defines?.SOAR_FIGURE === undefined || uniforms?.tFeyPaint?.value !== map ||
+          uniforms.brushwork !== amount || uniforms.tCharcoal) return false;
+      if (m.defines.CHARCOAL_HAIR !== undefined) hair = true;
+      if (m.defines.SOAR_PORTRAIT !== undefined) face = uniforms.skin?.value === 1;
+      if (uniforms.acrossWeave?.value === 1) cloth = true;
+    }
+    if (!hair || !face || !cloth || wings.material.defines.SOAR_SHAWL === undefined) return false;
     const contact = picture.contact.uniforms;
     if (contact.get('tActorMask') !== picture.cloudShadows.u('tActorMask') ||
         contact.get('sunWorld') !== picture.clouds.uniforms.get('sunWorld') ||
@@ -191,7 +201,7 @@ try {
     return bound && panels > 0 && sums.every(sum => Math.abs(sum * 4 / data.length - 128) < 1)
       && data.some(byte => byte < 70) && data.some(byte => byte > 185);
   });
-  assert.ok(paint, 'Brushwork shares a centred pigment map across stone, metal panels, hair, shawl, wind, air and cloud lighting');
+  assert.ok(paint, 'Brushwork shares a centred pigment map across stone, metal panels, Fey’s portrait and costume, wind, air and cloud lighting');
   const ambient = page.getByLabel('Ambient source', { exact: true });
   for (const look of ['Clear day', 'Last embers', 'Blue hour', 'Apricot sky']) {
     await page.locator('[aria-label="Style preset"]').selectOption(look, { force: true });
@@ -618,7 +628,7 @@ try {
       window.soar.picture.setPaint(quality === 'Low' ? 0 : 1, 45);
     }, quality);
     await checkFrame();
-    await checkCitySamplers();
+    await checkSurfaceSamplers();
     assert.equal(await page.locator('[aria-label="Wall relief"]').inputValue(), i ? 'Detailed' : 'Standard');
   }
   // The style panel captures keystrokes while a tab or editor has focus.

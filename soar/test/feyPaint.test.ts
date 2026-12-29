@@ -1,0 +1,62 @@
+import * as THREE from 'three';
+import { describe, expect, it } from 'vitest';
+import { charcoalMaterial, charcoalSurfaces, paper } from '../src/charcoal';
+import { paintCharcoalSurfaces } from '../../soar2/engine/fibres';
+import { pigment } from '../../soar2/engine/pigment';
+import { useCharacter } from './character';
+
+function shaderOf(material: THREE.Material) {
+  const shader = { ...THREE.ShaderLib.lambert, uniforms: {} } as THREE.WebGLProgramParametersWithUniforms;
+  material.onBeforeCompile(shader, {} as THREE.WebGLRenderer);
+  return shader;
+}
+
+describe('Soar2 character finish', () => {
+  const fey = useCharacter();
+
+  it('leaves the original Soar drawing and non-player materials alone', () => {
+    const original = charcoalMaterial(new THREE.MeshLambertMaterial(), 'portrait', true);
+    const other = charcoalMaterial(new THREE.MeshLambertMaterial(), 'hair');
+    paintCharcoalSurfaces(new THREE.Mesh(undefined, other));
+    for (const m of [original, other]) {
+      const { uniforms } = shaderOf(m);
+      expect(uniforms.tCharcoal).toBe(paper);
+      expect(uniforms.tFeyPaint).toBeUndefined();
+      expect(m.defines?.SOAR_FIGURE).toBeUndefined();
+    }
+  });
+
+  it('keeps one painted finish per material even on repeated scene preparation', () => {
+    const parts = new Map<string, THREE.MeshLambertMaterial>();
+    for (const root of [fey.root, fey.wings]) {
+      root.traverse(o => {
+        if (!(o instanceof THREE.Mesh)) return;
+        for (const material of [o.material].flat()) {
+          const name = charcoalSurfaces.get(material);
+          if (typeof name === 'string' && material.defines?.CHARCOAL_PLAYER !== undefined) parts.set(name, material);
+        }
+      });
+      paintCharcoalSurfaces(root);
+    }
+    const versions = [...parts.values()].map(m => m.version);
+    for (const root of [fey.root, fey.wings]) paintCharcoalSurfaces(root);
+    expect([...parts.values()].map(m => m.version)).toEqual(versions);
+    expect(parts.get('portrait')?.defines?.SOAR_PORTRAIT).toBeDefined();
+    expect(parts.get('portrait')?.map).toBeInstanceOf(THREE.Texture);
+    expect(parts.get('hair')?.defines?.CHARCOAL_HAIR).toBeDefined();
+    expect(parts.get('shawl')?.defines?.SOAR_SHAWL).toBeDefined();
+    const bands: string[] = [];
+    for (const [name, m] of parts) {
+      const { fragmentShader, uniforms } = shaderOf(m);
+      expect(uniforms.tFeyPaint.value).toBe(pigment());
+      expect(uniforms.tCharcoal).toBeUndefined();
+      expect(uniforms.tActorBrush).toBeUndefined();
+      if (uniforms.acrossWeave.value) bands.push(name);
+      expect(uniforms.tPlayer).toBeDefined();
+      expect(fragmentShader.match(/uniform sampler2D tFeyPaint;/g)).toHaveLength(1);
+      expect(fragmentShader.match(/#include <opaque_fragment>/g)).toHaveLength(1);
+      expect(fragmentShader).toMatch(/feyTangent\(normal[\s\S]+#include <lights_fragment_begin>/);
+    }
+    expect(bands.sort()).toEqual(['armbands', 'cord', 'sash', 'wraps']);
+  });
+});
