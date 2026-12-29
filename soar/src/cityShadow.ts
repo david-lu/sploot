@@ -150,6 +150,33 @@ export class CityShadow extends CityShadowScene {
     renderer.domElement.addEventListener('webglcontextrestored', () => this.reset());
   }
 
+  // A camera jump can request many tiles at once. Keep the two transfer
+  // programs alive across tiles, including while asynchronous reads finish.
+  private readonly tileView = new THREE.Camera();
+  private readonly tilePlane = new THREE.PlaneGeometry(2, 2);
+  private readonly packDepth = new THREE.ShaderMaterial({
+    uniforms: { source: { value: null as THREE.Texture | null } }, depthTest: false, depthWrite: false,
+    vertexShader: 'void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }',
+    fragmentShader: `
+      #include <packing>
+      uniform highp sampler2D source;
+      void main() { gl_FragColor = packDepthToRGBA(texelFetch(source, ivec2(gl_FragCoord.xy), 0).r); }`,
+  });
+  private readonly unpackDepth = new THREE.ShaderMaterial({
+    uniforms: { saved: { value: null as THREE.Texture | null } }, colorWrite: false, depthFunc: THREE.AlwaysDepth,
+    vertexShader: 'void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }',
+    fragmentShader: `
+      #include <packing>
+      uniform sampler2D saved;
+      void main() { gl_FragDepth = unpackRGBAToDepth(texelFetch(saved, ivec2(gl_FragCoord.xy) % textureSize(saved, 0), 0)); }`,
+  });
+
+  private drawTile(material: THREE.ShaderMaterial) {
+    const quad = new THREE.Mesh(this.tilePlane, material);
+    quad.frustumCulled = false;
+    this.renderer.render(quad, this.tileView);
+  }
+
   /** Read the already rasterised depth. A second pass with a cropped
    * camera rounds vertices differently, especially along thin silhouettes.
    * Blit just the tile to a non-comparison depth texture for packing. */
@@ -159,52 +186,32 @@ export class CityShadow extends CityShadowScene {
       format: THREE.RedFormat, depthTexture: new THREE.DepthTexture(size, size, THREE.UnsignedShortType),
     });
     const copy = new THREE.WebGLRenderTarget(size, size, { depthBuffer: false });
-    const material = new THREE.ShaderMaterial({
-      uniforms: { source: { value: source.depthTexture } }, depthTest: false, depthWrite: false,
-      vertexShader: 'void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }',
-      fragmentShader: `
-        #include <packing>
-        uniform highp sampler2D source;
-        void main() { gl_FragColor = packDepthToRGBA(texelFetch(source, ivec2(gl_FragCoord.xy), 0).r); }`,
-    });
-    const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
-    quad.frustumCulled = false;
+    this.packDepth.uniforms.source.value = source.depthTexture;
     try {
       r.setRenderTarget(source);
       const region = new THREE.Box2(new THREE.Vector2(x, y), new THREE.Vector2(x + size, y + size));
       r.copyTextureToTexture(this.target.depthTexture!, source.depthTexture!, region);
       r.setRenderTarget(copy);
-      r.render(quad, new THREE.Camera());
+      this.drawTile(this.packDepth);
       const pixels = new Uint8Array(size * size * 4);
       return r.readRenderTargetPixelsAsync(copy, 0, 0, size, size, pixels)
         .then(() => pixels)
         .finally(() => copy.dispose());
     } finally {
+      this.packDepth.uniforms.source.value = null;
       source.dispose();
-      quad.geometry.dispose();
-      material.dispose();
     }
   }
 
   private restore(data: Uint8Array<ArrayBuffer>, size: number) {
     const texture = new THREE.DataTexture(data, size, size);
     texture.needsUpdate = true;
-    const material = new THREE.ShaderMaterial({
-      uniforms: { saved: { value: texture } }, colorWrite: false, depthFunc: THREE.AlwaysDepth,
-      vertexShader: 'void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }',
-      fragmentShader: `
-        #include <packing>
-        uniform sampler2D saved;
-        void main() { gl_FragDepth = unpackRGBAToDepth(texelFetch(saved, ivec2(gl_FragCoord.xy) % textureSize(saved, 0), 0)); }`,
-    });
-    const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
-    quad.frustumCulled = false;
+    this.unpackDepth.uniforms.saved.value = texture;
     try {
-      this.renderer.render(quad, new THREE.Camera());
+      this.drawTile(this.unpackDepth);
     } finally {
-      quad.geometry.dispose();
+      this.unpackDepth.uniforms.saved.value = null;
       texture.dispose();
-      material.dispose();
     }
   }
 

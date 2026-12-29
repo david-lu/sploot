@@ -13,6 +13,8 @@ cd soar
 npm run dev          # http://localhost:5181
 ```
 
+[Soar2](../soar2/README.md) runs this game with a conventional WebGL2 forward renderer. Use [the same city with Soar2](http://localhost:5181/?renderer=soar2) on this server, or run `npm run dev:soar2` from the repository root for a second server on port 5182.
+
 ### Compare the lighting
 
 [Compare eight views](http://localhost:5181/compare/) side by side, or drag the divider in Split mode. Original uses the previous WebGPU renderer at `363b829`. Luminous uses the new renderer with its optional lighting treatment enabled. Each pair uses the same camera, sun and exposure on High at 1600 × 900. The gallery loads separately from gameplay.
@@ -21,9 +23,9 @@ npm run dev          # http://localhost:5181
 
 ### WebGPU on this branch
 
-The city and movement park try WebGPU first. When the main checkout is using port 5181, run `npm run dev -- --port 5182` here. Compare [the WebGPU city](http://localhost:5182/) with [the WebGL city](http://localhost:5182/?renderer=webgl). Use `?debug=1` for the sidebar and `?renderer=webgl&debug=1` to open it in WebGL.
+The original city and movement park try WebGPU first. Compare [the WebGPU city](http://localhost:5181/) with [the WebGL city](http://localhost:5181/?renderer=webgl). Use `?debug=1` for the sidebar and `?renderer=webgl&debug=1` to open it in WebGL.
 
-[Play on High at native resolution](http://localhost:5182/?performance=high) or [try Low](http://localhost:5182/?performance=1). Both links turn adaptive sharpness off, use full pixel density for the world and clouds, and show the FPS counter. They leave saved preferences untouched. The desktop pixel ratio limit is 2×, which draws 3024 × 1964 pixels on a 1512 × 982 Retina screen in full screen mode. Windowed mode uses the available area.
+[Play on High at native resolution](http://localhost:5181/?performance=high) or [try Low](http://localhost:5181/?performance=1). Both links turn adaptive sharpness off, use full pixel density for the world and clouds, and show the FPS counter. They leave saved preferences untouched. The desktop pixel ratio limit is 2×, which draws 3024 × 1964 pixels on a 1512 × 982 Retina screen in full screen mode. Windowed mode uses the available area.
 
 High keeps the detailed building paint, roof gardens, normal maps, four-sample coverage, eight-sector Kuwahara filter and SMAA. It uses 4× wall filtering, halves the automatic building mesh and pencil distances, and draws exposed rebar only on nearby meshes. Manual mesh distances still override the automatic setting.
 
@@ -38,7 +40,7 @@ In the city, open **Pause → Settings** to see the active renderer beside **Sho
 
 Both maps use [GameRenderer](engine/gameRenderer.ts). It traces local bounced light against building storeys, nearby rooftop props and park scenery. Moving characters receive this light and cast shadows. The painterly material, pencil, cloud and finishing passes in `src/gpu/` keep the same palette and controls. See the [engine guide](engine/README.md) for the ray budget, limitations and example views.
 
-The [movement park](http://localhost:5182/course/) uses High with Clear day lighting, shorter haze distances and its own cloud banks. Its scenery casts static shadows while Fey’s shadow follows her. The [WebGL park](http://localhost:5182/course/?renderer=webgl) keeps the simpler materials, lighting and mesh clouds.
+The [movement park](http://localhost:5181/course/) uses High with Clear day lighting, shorter haze distances and its own cloud banks. Its scenery casts static shadows while Fey’s shadow follows her. The [WebGL park](http://localhost:5181/course/?renderer=webgl) keeps the simpler materials, lighting and mesh clouds.
 
 Visual parity is still in progress. The native renderer uses a painted sky where WebGL can blend in atmospheric scattering at night. Some outpost materials, shadow edges and brushwork can differ. **Effect smoothing** selects one or four samples for WebGPU effects. World and cloud geometry keep four samples at both settings.
 

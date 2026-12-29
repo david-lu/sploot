@@ -1,0 +1,237 @@
+import * as THREE from 'three';
+import { BlendFunction, EffectPass, SMAAEffect } from 'postprocessing';
+import type { FrameSettings } from '../../soar/src/frameSettings';
+import type { CloudHaze } from '../../soar/src/cloudHaze';
+import { bindSunFilter, surfaceShadows } from '../../soar/src/shadowColour';
+import { HazeBlur } from '../../soar/src/haze';
+import { conventionalDepth, PaintEffect, RasterScene } from '../../soar/src/takram';
+import { ContactLight } from './contact';
+import { CloudLight } from './cloudLight';
+import { CloudVolume } from './clouds';
+import { Concrete } from './concrete';
+import { SkyEnvironment } from './sky';
+import { EnvironmentLighting } from './lighting';
+import type { Look } from '../../soar/src/looks';
+import { Sunlight } from './sunlight';
+import { SURFACE_LIGHT_GLSL } from './surfaceLight';
+import { FrameTargets } from './targets';
+
+/** Forward HDR renderer. Three handles visibility, sorting, instancing,
+ * skinned meshes, the light probe and the two directional shadow maps.
+ * There is no second copy of the world for a ray tracer or probe grid. */
+export class ForwardRenderer extends RasterScene {
+  override get naturalLight() { return true; }
+  private readonly environment = new SkyEnvironment(this.lowExtinction, this.highExtinction);
+  private readonly lighting = new EnvironmentLighting();
+
+  override setLightColours(look: Look) {
+    this.lighting.set(look);
+    this.environment.setPalette(look);
+    this.clouds.uniforms.get('atmosphereTint')!.value.copy(this.lighting.tint);
+  }
+
+  protected override lightSky(probe: THREE.SphericalHarmonics3) {
+    this.environment.update(this.renderer, this.camera, this.aerial, this.sunDir);
+    this.environment.apply(probe);
+  }
+
+  // Extra path through the haze above the cloud layer, in vertical
+  // optical depths. Attenuate the beam before computing deck bounce,
+  // exposure or scattering. The view direction never enters this step.
+  protected override filterSun(beam: THREE.Color) {
+    const elevation = this.sunDir.y / this.sunDir.length();
+    const haze = this.clouds.uniforms.get('hazeBeta')!.value;
+    const path = Math.min(1.2, haze * 7500) * Math.max(0, 1 / Math.max(0.31, elevation) - 1);
+    beam.r *= Math.exp(-0.024 * path);
+    beam.g *= Math.exp(-0.128 * path);
+    beam.b *= Math.exp(-0.29 * path);
+  }
+
+  private sunPower(elevation: number) {
+    return this.sunIntensity * THREE.MathUtils.smoothstep(elevation, -0.012, 0.035);
+  }
+
+  private readonly deckBeam = new THREE.Color();
+  protected override seaIrradiance(beam: THREE.Color, up: number) {
+    // The automatic probe should not reflect white sunlight from the deck
+    // when the beam is tinted or off. Leave the exposure reference alone.
+    const incident = this.lighting.filterBeam(this.deckBeam.copy(beam)).multiplyScalar(this.sunPower(up));
+    return super.seaIrradiance(incident, up);
+  }
+
+  protected override illuminate(sun: THREE.DirectionalLight, sky: THREE.LightProbe, elevation: number) {
+    sun.intensity = this.sunPower(elevation);
+    // Restore the softer daylight fill on walls and in cloud shadows.
+    // Leave the twilight contribution independent of daytime exposure.
+    sky.sh.scale(0.80 + 0.38 * this.lightSoftness + 0.16 * THREE.MathUtils.smoothstep(elevation, 0.06, 0.26));
+    const afterglow = this.twilight(sky, elevation);
+    this.lighting.apply(sun.color, sky.sh, this.groundIrradiance + afterglow, this.environment.distribution);
+    this.contact.setLight(sun, sky);
+  }
+
+  private twilight(sky: THREE.LightProbe, elevation: number) {
+    // In twilight the visible horizon and cloud deck still emit light
+    // after the solar disc sets. Integrate them as two diffuse hemispheres
+    // in the probe, in the same scene-linear units as the sky backdrop.
+    const twilight = 1 - THREE.MathUtils.smoothstep(elevation, -0.045, 0.075);
+    const scatter = this.clouds.uniforms.get('skyScatter')!.value as THREE.Vector3;
+    scatter.setScalar(0);
+    if (twilight <= 0) return 0;
+    const deep = this.clouds.toon.ramp[0];
+    const deck = this.clouds.toon.ramp[1];
+    scatter.set(deck.r, deck.g, deck.b).multiplyScalar(0.82 * twilight);
+    const upper = this.dome.copy(deep).lerp(deck, 0.55).multiplyScalar(this.skyLightScale * twilight);
+    const lower = this.deck.copy(deck).multiplyScalar(0.56 * twilight);
+    const [constant, vertical] = sky.sh.coefficients;
+    constant.x += 1.7725 * (upper.r + lower.r);
+    constant.y += 1.7725 * (upper.g + lower.g);
+    constant.z += 1.7725 * (upper.b + lower.b);
+    vertical.x += 1.535 * (upper.r - lower.r);
+    vertical.y += 1.535 * (upper.g - lower.g);
+    vertical.z += 1.535 * (upper.b - lower.b);
+    // The manual ambient modes supply their own colour. Retain the
+    // irradiance of the glowing sky when the sun drops below the horizon.
+    return Math.PI * (0.2126 * upper.r + 0.7152 * upper.g + 0.0722 * upper.b);
+  }
+  private readonly dome = new THREE.Color();
+  private readonly deck = new THREE.Color();
+
+  readonly concrete = new Concrete();
+  private readonly targets = new FrameTargets(!!this.worldCamera);
+  protected get worldTarget() { return this.targets.world; }
+  private readonly highlights = new THREE.Uniform(false);
+  get luminous() { return this.highlights.value; }
+  set luminous(on: boolean) { this.highlights.value = on; }
+
+  private readonly canopy = new CloudLight(this.clouds);
+  private readonly volume = new CloudVolume(this.clouds, this.canopy);
+  readonly paint = new PaintEffect(this.clouds);
+  private readonly smaa = new SMAAEffect();
+  private readonly contact = new ContactLight(this.camera, this.ao, this.clouds, this.highlights, this.cloudShadows, this.canopy);
+  private readonly illumination = new EffectPass(this.camera, this.contact, this.aerial);
+  private readonly sky = new EffectPass(this.camera, this.clouds);
+  private readonly horizontal = new EffectPass(this.camera, new HazeBlur(true, this.hazeRatio));
+  private readonly vertical = new EffectPass(this.camera, new HazeBlur(false, this.hazeRatio));
+  private readonly air = new Sunlight(this.clouds, this.highlights, this.canopy);
+  private readonly shafts = new EffectPass(this.camera, this.air);
+  private readonly glow = new EffectPass(this.camera, this.bloom, this.tone);
+  private readonly grade = new EffectPass(this.camera, this.air, this.tone);
+  private readonly brush = new EffectPass(this.camera, this.paint);
+  private readonly smooth = new EffectPass(this.camera, this.smaa);
+  private readonly postEffects = [this.horizontal, this.vertical, this.shafts, this.glow, this.grade, this.brush, this.smooth];
+  private readonly effects = [this.illumination, this.sky, ...this.postEffects];
+
+  private multisampleEffects = false;
+  private radius = 0;
+  private from = 40;
+
+  constructor(...args: ConstructorParameters<typeof RasterScene>) {
+    super(...args);
+    // Use one world palette. Only lighting, scattering and reflections
+    // should respond to the angle between the view and the sun.
+    this.painted.singlePalette.value = true;
+    this.aerial.defines.set('SOAR_SUN_COVERAGE', '1');
+    this.tone.defines.set('SOFT_GAMUT', '1');
+    bindSunFilter({ glsl: SURFACE_LIGHT_GLSL, uniforms: this.canopy.visibility });
+    this.clouds.uniforms.set('tSkyView', this.environment.texture);
+    this.clouds.uniforms.set('skyAzimuth', this.environment.azimuth);
+    this.clouds.setVolume(this.volume);
+    this.renderer.autoClear = false;
+    this.smaa.blendMode.blendFunction = BlendFunction.NORMAL;
+    this.setBloom(false);
+    this.brush.enabled = false;
+    for (const pass of this.effects) {
+      pass.initialize(this.renderer, true, THREE.HalfFloatType);
+      if (pass.needsDepthTexture) {
+        pass.setDepthTexture(this.targets.depth);
+        if (this.worldCamera) conventionalDepth(pass);
+      }
+    }
+    this.edges.setDepthTexture(this.targets.depth);
+    this.wisps.setDepthTexture(this.targets.depth);
+  }
+
+  /** Plain Lambert scenery, such as the movement park, also receives the
+   * moving character shadow. Leave authored materials and cutouts alone. */
+  prepareScenery(root: THREE.Object3D) {
+    root.traverse(object => {
+      if (!(object instanceof THREE.Mesh) || !object.receiveShadow) return;
+      const material = object.material;
+      if (material instanceof THREE.MeshLambertMaterial && !material.transparent &&
+          material.onBeforeCompile === THREE.Material.prototype.onBeforeCompile) {
+        material.onBeforeCompile = surfaceShadows;
+        material.needsUpdate = true;
+      }
+    });
+  }
+
+  setFrameSettings({ quality, nativeClouds, nearCloudRange, multisampleEffects }: FrameSettings) {
+    this.concrete.setQuality(quality);
+    this.clouds.sharp = nativeClouds;
+    this.volume.setQuality(quality);
+    this.clouds.setQuality(quality, nearCloudRange);
+    this.paint.setPerformanceMode(!quality.richPaint);
+    this.multisampleEffects = multisampleEffects;
+    this.smooth.enabled = quality.smaa;
+  }
+
+  setBloom(on: boolean) {
+    // Resolve air and display colour in one pass unless the bloom pyramid
+    // needs the complete HDR image, including the scattered sunlight.
+    this.shafts.enabled = this.glow.enabled = on;
+    this.grade.enabled = !on;
+  }
+
+  override setCloudHaze(look: CloudHaze) {
+    super.setCloudHaze(look);
+    // The volume now includes the low-density outskirts of the bank.
+    // Reserve the extra layer for suspended mist above those droplets.
+    const layer = this.clouds.uniforms.get('cloudHazeLayer')!.value as THREE.Vector4;
+    layer.x *= 0.23;
+    layer.y *= 0.23;
+  }
+
+  setPaint(radius: number, from: number) {
+    this.radius = radius;
+    this.from = from;
+    this.brush.enabled = radius > 0.05;
+    this.paint.set(radius * this.renderer.getPixelRatio(), from);
+  }
+
+  private readonly size = new THREE.Vector2();
+  protected resize() {
+    const { x, y } = this.renderer.getDrawingBufferSize(this.size);
+    this.targets.resize(x, y);
+    for (const pass of this.effects) pass.setSize(x, y);
+    this.smaa.blendMode.opacity.value = 0.25 * Math.min(1, this.renderer.getPixelRatio());
+    this.setPaint(this.radius, this.from);
+  }
+
+  protected updateCamera() {
+    for (const pass of this.effects) pass.mainCamera = this.camera;
+  }
+
+  protected draw(dt: number) {
+    const r = this.renderer, { a, b, world } = this.targets;
+    this.targets.drawWorld(r, this.scene, this.worldCamera ?? this.camera);
+
+    // Contact light and air see the opaque depth. The cloud composite needs
+    // the lit scene, then translucent geometry tests both cloud and world depth.
+    this.illumination.render(r, world, a, dt);
+    let input = this.multisampleEffects ? world : b;
+    this.sky.render(r, a, input, dt);
+    if (this.wisps.enabled) this.wisps.render(r, input);
+
+    // Only the final enabled pass converts to display colour. Once the
+    // particles are drawn, no fullscreen pass needs multisampling.
+    this.horizontal.enabled = this.vertical.enabled = this.clouds.haze.uniforms.hazeHasBlur.value;
+    const last = this.smooth.enabled ? this.smooth : this.brush.enabled ? this.brush : this.glow.enabled ? this.glow : this.grade;
+    for (const pass of this.postEffects) {
+      if (!pass.enabled) continue;
+      pass.renderToScreen = pass === last;
+      const output = input === a ? b : a;
+      pass.render(r, input, output, dt);
+      input = output;
+    }
+  }
+}

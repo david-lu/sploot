@@ -230,7 +230,7 @@ export function cloudGradientPanel(panel: Panel, section: HTMLElement, options: 
     compare.title = saved?.enabled ? 'Compare with the original shading without losing your edits.'
       : 'Restore your last gradient. Editing the preset replaces those points.';
     reset.textContent = reflected ? 'Reset bounce gradient' : 'Reset cloud gradient';
-    reset.title = 'Restore the preset colours and shading for this direction at the current sun height.';
+    reset.title = 'Restore the preset colours and shading at the current sun height.';
     reset.disabled = !saved && sources().every(key => options[key] === preset[key]);
     const colours = stops.map(s => stopColour(options, s, side, channel));
     // Sample each interval separately so even a short, sharp band is visible.
@@ -268,7 +268,7 @@ export function cloudGradientPanel(panel: Panel, section: HTMLElement, options: 
     add.disabled = stops.length === MAX_CLOUD_STOPS;
     scale.style.cursor = preview.style.cursor = add.disabled ? 'pointer' : 'copy';
     scale.title = preview.title = add.disabled ? 'Eight points in use. Remove a point to add another.' : 'Click to add a colour at this value.';
-    input.setAttribute('aria-label', (side === 'away' ? 'Away' : 'Toward sun') + (reflected ? ' bounce' : ' cloud') + ' colour at ' + percent(selected));
+    input.setAttribute('aria-label', (panel.singlePalette ? '' : side === 'away' ? 'Away ' : 'Toward sun ') + (reflected ? 'bounce' : 'cloud') + ' colour at ' + percent(selected));
     input.value = hex.value = colours[selected];
     const key = sourceKey();
     relink.disabled = stops[selected][side] === null && (!key || options[key] === preset[key]);

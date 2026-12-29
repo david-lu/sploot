@@ -132,7 +132,11 @@ export class City {
   private edges = { on: true, reach: 300, materials: [] as THREE.MeshLambertMaterial[], layer: -1 };
   get hasEdges() { return this.kinds.some(k => k.edges?.lines.visible); }
 
-  constructor(private readonly suns: THREE.DirectionalLight[] = [], private readonly cityShadow?: CityShadowScene) {
+  constructor(
+    private readonly suns: THREE.DirectionalLight[] = [],
+    private readonly cityShadow?: CityShadowScene,
+    private readonly concreteFinish?: (shader: THREE.WebGLProgramParametersWithUniforms) => void,
+  ) {
     suns.forEach((sun, i) => sun.shadow.camera.layers.enable(SHADOW_LAYER + i));
   }
 
@@ -206,7 +210,8 @@ export class City {
       map.anisotropy = samples;
       map.needsUpdate = true;
     }
-    const bumps = this.quality.wallRelief ? relief(map) : null;
+    // A renderer supplying its own concrete normals only needs the colour map.
+    const bumps = this.quality.wallRelief && !(this.concreteFinish && wallSurfaces.has(material)) ? relief(map) : null;
     if (bumps && bumps.anisotropy !== samples) {
       bumps.anisotropy = samples;
       bumps.needsUpdate = true;
@@ -250,7 +255,7 @@ export class City {
       const file = wall ? 'cozy-concrete_1k_basecolor.png' : map.name.replace(/[^A-Za-z0-9]+/g, '_') + '.webp';
       const [paint, normal] = await Promise.all([
         new THREE.ImageLoader().loadAsync(paintDir + file).catch(() => null),
-        wall ? new THREE.TextureLoader().loadAsync(paintDir + 'cozy-concrete_1k_normal_dx.png').catch(() => null) : null,
+        wall && !this.concreteFinish ? new THREE.TextureLoader().loadAsync(paintDir + 'cozy-concrete_1k_normal_dx.png').catch(() => null) : null,
       ]);
       if (!paint) return;
       const kitWall = wall && !!world.ruins;
@@ -280,7 +285,7 @@ export class City {
           map: s.map, alphaMap: s.alphaMap, color: this.tone.clone(), vertexColors: s.vertexColors,
           alphaToCoverage: concrete,
           alphaTest: s.alphaMap ? s.alphaTest : cut ? 0.5 : 0, side: cut ? THREE.DoubleSide : THREE.FrontSide,
-        }), shelter, m.matrixWorld, this.paint, concrete);
+        }), shelter, m.matrixWorld, this.paint, concrete, this.concreteFinish);
         if (concrete) wallSurfaces.set(made, { shelter, uv: shelter.toUV.clone().multiply(m.matrixWorld) });
         else rebarSurfaces.add(made);
         this.surfaceDetail(made);
@@ -947,8 +952,9 @@ const BUILDING_COLOUR = /* glsl */ `
  * the screen are left out, in a pattern too fine to see as one. Positive, that share of them is kept; negative,
  * the others are: so one version at `t` and another at `-t` fill each other's holes exactly.
  */
-function dissolving<T extends THREE.Material>(m: T, shelter: Shelter, unpack: THREE.Matrix4, painted: BuildingPaint, concrete: boolean, untile = false): T {
-  m.customProgramCacheKey = () => `city:${concrete}:${untile}`;
+function dissolving<T extends THREE.Material>(m: T, shelter: Shelter, unpack: THREE.Matrix4, painted: BuildingPaint, concrete: boolean,
+  finish?: (shader: THREE.WebGLProgramParametersWithUniforms) => void, untile = false): T {
+  m.customProgramCacheKey = () => `city:${concrete}:${untile}${concrete && finish ? ':finish' : ''}`;
   m.onBeforeCompile = (shader) => {
     surfaceShadows(shader);
     bindShelter(shader, shelter, unpack);
@@ -971,9 +977,10 @@ function dissolving<T extends THREE.Material>(m: T, shelter: Shelter, unpack: TH
       .replace('void main() {', 'uniform float saturation;\nvoid main() {');
     if (concrete) {
       bindConcrete(shader, painted);
-      if (m instanceof THREE.MeshLambertMaterial && m.alphaMap) {
+      if (!finish && m instanceof THREE.MeshLambertMaterial && m.alphaMap) {
         bindFacadePaint(shader, 'paintConcrete ? brushwork * bareConcrete : 0.0');
       }
+      finish?.(shader);
     } else {
       // The exposed bars use a separate photographic rust map. Keep its
       // cutouts and a little variation over a common steel undercoat.

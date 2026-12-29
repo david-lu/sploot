@@ -55,7 +55,7 @@ import { SKY_SIDES, validSkyStops, type SkyStop } from './skyGradient';
 import { skyGradientPanel } from './skyGradientPanel';
 import { cloudGeneratorPanel } from './cloudGeneratorPanel';
 import { CLOUD_LIGHT_KNOBS, cloudLightPanel } from './cloudLightPanel';
-import { BUILDING_LIGHT_KNOBS, buildingLightPanel, LIGHT_KNOBS, lightPanel } from './lightPanel';
+import { BUILDING_LIGHT_KNOBS, buildingLightPanel, ENVIRONMENT_KNOBS, environmentPanel, LIGHT_KNOBS, lightPanel } from './lightPanel';
 import { WALL_KNOBS, wallPanel } from './wallPanel';
 import { buildingLevels, validLodDistance, validReduction, type BuildingLevels } from './buildingLod';
 import { City, NEAR_SHADOW_FILTER, SATURATION as BUILDING_SATURATION } from './city';
@@ -66,10 +66,10 @@ import { Mechs } from './mech';
 import { MechHealth, MechsView, partLabel } from './mechView';
 import { Spiders } from './spider';
 import { SpiderHealth, SpidersView, spiderPartLabel } from './spiderView';
-import { GpuRenderer, fallback, takeGpuFailure } from '../engine/device';
-import { GameRenderer } from '../engine/gameRenderer';
+import { fallback } from '../engine/device';
+import { renderBackend } from './renderBackend';
 import { OPTIMIZATIONS, OPTIMIZATION_KEYS, optimizationControls, optimized, setOptimized } from './optimizations';
-import { EDGE_LAYER, SEE_THROUGH_LAYER, Picture, createRenderer } from './takram';
+import { EDGE_LAYER, SEE_THROUGH_LAYER, RasterScene } from './takram';
 import { ActionSounds } from './actionSounds';
 import { AMBIENT_SOUNDS, Sound, validAmbientSound } from './sound';
 import { blockBelow, makeWorld, type Block, type Vec3 } from './world';
@@ -230,11 +230,7 @@ function showNoclip() { panel.show('Noclip', flyer.noclip); hudClock = 1; }
 const sound = new Sound(import.meta.env.BASE_URL);
 const actions = new ActionSounds(sound);
 // --- Rendering ---
-const gpuFailure = takeGpuFailure();
-const gpu = gpuFailure || query.get('renderer') === 'webgl' ? null : await GpuRenderer.create();
-const renderer = gpu ?? createRenderer();
-if (renderer instanceof THREE.WebGLRenderer) renderer.shadowMap.enabled = true;
-const rendererName = gpu ? 'WebGPU' : 'WebGL';
+const { gpu, gpuFailure, renderer, rendererName, createPicture } = await renderBackend(query);
 renderer.domElement.dataset.renderer = rendererName.toLowerCase();
 document.getElementById('renderer-name')!.textContent = rendererName;
 gpu?.device.pushErrorScope('validation');
@@ -307,14 +303,12 @@ sky.mesh.visible = false;
 scene.add(sky.mesh);
 // (And what looking at the sun does: its glare over the picture. glare.ts.)
 const glare = new SunGlare(document.getElementById('app')!, world);
-// Both backends share the atmospheric tables, exposure and palette solver.
-// The WebGPU pass graph and the WebGL composer own separate drawing resources.
-const picture = renderer instanceof GpuRenderer
-  ? new GameRenderer(renderer, scene, camera, skySun, import.meta.env.BASE_URL, await skyReady)
-  : new Picture(renderer, scene, camera, skySun, import.meta.env.BASE_URL, await skyReady);
+// Every renderer draws the same scene with the same sky and palette.
+const picture = createPicture(scene, camera, skySun, await skyReady);
+const native = picture instanceof RasterScene ? undefined : picture;
 skyReady = undefined; // Allow replaced cloud volumes to be reclaimed.
 const luminous = document.querySelector<HTMLInputElement>('#setting-luminous')!;
-if (picture instanceof GameRenderer) {
+if ('luminous' in picture) {
   luminous.checked = picture.luminous = luminousLighting();
   luminous.onchange = () => {
     picture.luminous = luminous.checked;
@@ -324,7 +318,7 @@ if (picture instanceof GameRenderer) {
 const mapClouds = picture.clouds;
 const rain = makeRain(world.blocks, picture.wisps.uniforms, picture.cloudShadows.u('shadowSky'));
 rain.mesh.layers.set(SEE_THROUGH_LAYER);
-if (picture instanceof GameRenderer) picture.rain = rain.mesh.material.uniforms;
+if (native) native.rain = rain.mesh.material.uniforms;
 scene.add(rain.mesh);
 
 const view = new WorldView(world);
@@ -355,8 +349,8 @@ const whale = await whaleReady;
 world.movingFloor = whale.floor;
 const walrus = new WalrusView();
 scene.add(fish, whale, walrus);
-const city = new City([sun, sunNear], picture.cityShadow);
-if (picture instanceof GameRenderer) picture.buildings = city.paint;
+const city = new City([sun, sunNear], picture.cityShadow, 'concrete' in picture ? picture.concrete.bind : undefined);
+if (native) native.buildings = city.paint;
 const MID_GREY = new THREE.Color(0.5, 0.5, 0.5), midGreyScene = new THREE.Color();
 const EDGE_RED = new THREE.Color(0.85, 0.01, 0.01), edgeScene = new THREE.Color();
 scene.add(city.group);
@@ -1213,6 +1207,7 @@ const flightLook = new FlightLook(options.steerWithCamera);
 /** Curves and cloud colours refresh through their editors instead of individual controls. */
 const SKY_KNOBS: Record<Exclude<keyof Look, 'hazeProfile' | CloudColourKey>, string> = {
   ...LIGHT_KNOBS,
+  ...ENVIRONMENT_KNOBS,
   ...BUILDING_LIGHT_KNOBS,
   ...CLOUD_LIGHT_KNOBS,
   ...WALL_KNOBS,
@@ -1237,7 +1232,7 @@ const SKY_KNOBS: Record<Exclude<keyof Look, 'hazeProfile' | CloudColourKey>, str
   skySingle: 'Single colour', skyMid: 'Base middle sky', skyZenith: 'Base overhead', skyHorizon: 'Base horizon',
   directionalSky: 'Sun–shade contrast', directionalHaze: 'Directional haze',
   sunSpread: 'Sunward spread', horizonScale: 'Horizon band height',
-  skySun: 'Sun disc colour', sunSize: 'Disc diameter', sunGlow: 'Halo strength', skyGlow: 'Sunward tint', skyAnti: 'Away tint',
+  skySun: picture.painted.singlePalette.value ? 'Glare colour' : 'Sun disc colour', sunSize: 'Disc diameter', sunGlow: 'Halo strength', skyGlow: 'Sunward tint', skyAnti: 'Away tint',
   localShadowFade: 'Shadow fade end', localShadowOpacity: 'Local shadow opacity',
   matchShadowsToSky: 'Blend surfaces with sky', skyShadowDarkenFactor: 'Darken distant shade',
   lightSkyBlend: 'Sky tint in sunlight', shadowByHeight: 'Tint by world height',
@@ -1323,8 +1318,8 @@ function applyOptions() {
   walrus.fullDetail = q.walrusDetail;
   if (gunnerBodies.setDetail(q.npcDetail)) prepareActors();
   fey.wings.setPerformanceMode(!q.shawlDetail);
-  city.setEdges(options.edges && options.edgeOpacity > 0, options.edgeReach * q.fullEdges / 100);
-  city.setPainted(options.paintedWalls);
+  city.setEdges(!picture.naturalLight && options.edges && options.edgeOpacity > 0, options.edgeReach * q.fullEdges / 100);
+  city.setPainted(picture.naturalLight || options.paintedWalls);
   city.paint.gardens.value = options.gardens;
   city.paint.plantShadows.value = options.plantShadows;
   city.paint.washWidth.value = options.washWidth;
@@ -1354,7 +1349,7 @@ function applyOptions() {
   if (sharing.previewing) return;
   try { if (!nativeRun) localStorage.setItem('soar.options', JSON.stringify(options)); } catch { /* (not kept, then) */ }
 }
-const panel = new Panel(debug);
+const panel = new Panel(debug, picture.painted.singlePalette.value);
 /** Debug mode on or off while playing: the sidebar, readouts and debug drawing,
  * and ?debug in the address bar so a reload keeps it. */
 function setDebug(on: boolean) {
@@ -1384,7 +1379,8 @@ let mouseLook: HTMLInputElement;
     value: skyNow(), choices: Object.keys(SKIES),
     set: name => { applyLook(options, name); refreshLook(); },
   });
-  syncQualityPanel = qualityPanel(panel, options, applyOptions, refreshLook, city.facades);
+  syncQualityPanel = qualityPanel(panel, options, applyOptions, refreshLook, city.facades, rendererName === 'Soar2');
+  const syncEnvironment = panel.singlePalette ? environmentPanel(panel, options, applyOptions) : undefined;
 
   const display = panel.section('Display', false);
   panel.percentSlider(display, {
@@ -1502,23 +1498,26 @@ let mouseLook: HTMLInputElement;
 
   cloudGeneratorPanel(panel, world, mapClouds);
   const picture = panel.section('Picture');
-  panel.toggle(picture, { label: SKY_KNOBS.paintedWalls, tip: 'Paint broad washes on the walls, worn plaster up close and broken brush strokes across distant façades and rooflines.', value: options.paintedWalls, set: (v) => { options.paintedWalls = v; applyOptions(); } });
+  if (!panel.singlePalette) panel.toggle(picture, { label: SKY_KNOBS.paintedWalls, tip: 'Paint broad washes on the walls, worn plaster up close and broken brush strokes across distant façades and rooflines.', value: options.paintedWalls, set: (v) => { options.paintedWalls = v; applyOptions(); } });
   panel.toggle(picture, { label: SKY_KNOBS.gardens, tip: 'Grow wildflowers on exposed roofs and let moss spread down walls and climb onto rooftop equipment.', value: options.gardens, set: (v) => { options.gardens = v; applyOptions(); } });
   panel.toggle(picture, { label: SKY_KNOBS.plantShadows, tip: 'Blend a soft shadow from the moss up each stem and along the bases of the leaves.', value: options.plantShadows, set: (v) => { options.plantShadows = v; applyOptions(); } });
-  panel.number(picture, {
-    label: SKY_KNOBS.washWidth, value: options.washWidth, min: 0.25, max: 2, step: 0.05, reset: CLEAR.washWidth,
-    tip: 'Size of the broad colour patches. At 100% a wash spans the width of the building.',
-    format: (v) => `${Math.round(v * 100)}%`, parse: (t) => parseFloat(t) / 100,
-    set: (v) => { options.washWidth = v; applyOptions(); },
-  });
-  panel.percentSlider(picture, {
-    label: SKY_KNOBS.washStrength, value: options.washStrength,
-    tip: 'Contrast of the building-wide colour. The nearby plaster keeps its fine texture at 0%.',
-    set: (v) => { options.washStrength = v; applyOptions(); },
-  });
+  {
+    const paint = panel.paired(picture);
+    panel.number(paint, {
+      label: SKY_KNOBS.washWidth, value: options.washWidth, min: 0.25, max: 2, step: 0.05, reset: CLEAR.washWidth,
+      tip: 'Size of the broad colour patches. At 100% a wash spans the width of the building.',
+      format: (v) => `${Math.round(v * 100)}%`, parse: (t) => parseFloat(t) / 100,
+      set: (v) => { options.washWidth = v; applyOptions(); },
+    });
+    panel.percentSlider(paint, {
+      label: SKY_KNOBS.washStrength, value: options.washStrength,
+      tip: 'Contrast of the building-wide colour. The nearby plaster keeps its fine texture at 0%.',
+      set: (v) => { options.washStrength = v; applyOptions(); },
+    });
+  }
   panel.percentSlider(picture, {
     label: SKY_KNOBS.brushwork, value: options.brushwork,
-    tip: 'Adjust the strokes in building reflections, dabs in other highlights and brush marks on Fey’s hair, moss, plaster, distant façades and silhouettes, rooftop equipment, the sky, updraft wisps, the whale, the walrus, shadow edges and cloud transitions. Bounce texture controls cloud bounce separately.',
+    tip: panel.singlePalette ? 'Control the texture of clouds, foliage, characters and props.' : 'Adjust the strokes in building reflections, dabs in other highlights and brush marks on Fey’s hair, moss, plaster, distant façades and silhouettes, rooftop equipment, the sky, updraft wisps, the whale, the walrus, shadow edges and cloud transitions. Bounce texture controls cloud bounce separately.',
     set: (v) => { options.brushwork = v; applyOptions(); },
   });
   panel.number(picture, { label: SKY_KNOBS.paintFilter, tip: 'Width of the paint filter in pixels. Choose the filter in Quality. Set to zero to skip the pass.', value: options.paintFilter, min: 0, max: 8, step: 0.5, reset: CLEAR.paintFilter, format: (v) => `${v.toFixed(1)} px`, set: (v) => { options.paintFilter = v; applyOptions(); } });
@@ -1532,22 +1531,24 @@ let mouseLook: HTMLInputElement;
   panel.toggle(picture, { label: SKY_KNOBS.bloomOn, tip: 'The glow round what\'s far brighter than the rest (the sun, mostly). Off by default: it\'s a good share of the frame for a faint glow', value: options.bloomOn, set: (v) => { options.bloomOn = v; applyOptions(); } });
   panel.number(picture, { label: SKY_KNOBS.bloom, tip: 'The glow round what\'s far brighter than the rest (the sun, mostly)', value: options.bloom, min: 0, max: 2, step: 0.01, reset: 0.05, format: (v) => v.toFixed(2), set: (v) => { options.bloom = v; applyOptions(); } });
   panel.number(picture, { label: SKY_KNOBS.punch, tip: 'AgX\'s look: 0 is its deliberately flat base, 100% its Punchy look (more contrast and colour, as it\'s meant to be seen)', value: options.punch, min: 0, max: 1.5, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.punch = v; applyOptions(); } });
-  panel.number(picture, { label: SKY_KNOBS.skyFill, tip: 'How strong the sky\'s blue light in the shade is, against takram\'s (100%: its physical sky alone, which leaves shade nearly black)', value: options.skyFill, min: 0.5, max: 5, step: 0.05, reset: CLEAR.skyFill, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.skyFill = v; applyOptions(); } });
-  panel.number(picture, { label: SKY_KNOBS.shadowEven, tip: 'How evenly the sky lights different surfaces. At 100% a wall and a roof receive the same fill. At 0% each receives light according to the direction it faces.', value: options.shadowEven, min: 0, max: 1, step: 0.05, reset: CLEAR.shadowEven, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.shadowEven = v; applyOptions(); } });
+  panel.number(panel.paired(picture), { label: SKY_KNOBS.skyFill, tip: 'How strong the sky\'s blue light in the shade is, against takram\'s (100%: its physical sky alone, which leaves shade nearly black)', value: options.skyFill, min: 0.5, max: 5, step: 0.05, reset: CLEAR.skyFill, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.skyFill = v; applyOptions(); } });
+  panel.number(panel.paired(picture), { label: SKY_KNOBS.shadowEven, tip: 'How evenly the sky lights different surfaces. At 100% a wall and a roof receive the same fill. At 0% each receives light according to the direction it faces.', value: options.shadowEven, min: 0, max: 1, step: 0.05, reset: CLEAR.shadowEven, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.shadowEven = v; applyOptions(); } });
   panel.number(picture, { label: SKY_KNOBS.ao, tip: 'How dark the corners, the floors under the slabs and the gaps between buildings go, in the sky\'s light (100%); above it, in the sun\'s too. 0: off', value: options.ao, min: 0, max: 2, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.ao = v; applyOptions(); } });
   panel.number(picture, { label: SKY_KNOBS.aoRadius, tip: 'How far the occlusion reaches from what casts it (m)', value: options.aoRadius, min: 0.5, max: 20, step: 0.5, reset: 2, format: (v) => `${v.toFixed(1)} m`, set: (v) => { options.aoRadius = v; applyOptions(); } });
   syncWallPanel = wallPanel(panel, options, inspectWalls, applyOptions);
-  const edgePanel = panel.section('Edges');
-  panel.toggle(edgePanel, { label: SKY_KNOBS.edges, tip: 'Trace open rims and outside corners in coloured pencil. The strokes follow the light and shadow on the building.', value: options.edges, set: (v) => { options.edges = v; applyOptions(); } });
-  panel.number(edgePanel, { label: SKY_KNOBS.edgeWidth, tip: 'Width in page pixels up close. The pencil narrows as the building recedes.', value: options.edgeWidth, min: 0.5, max: 8, step: 0.1, reset: CLEAR.edgeWidth, format: (v) => `${v.toFixed(1)} px`, set: (v) => { options.edgeWidth = v; applyOptions(); } });
-  panel.percentSlider(edgePanel, {
-    label: SKY_KNOBS.edgeOpacity, value: options.edgeOpacity,
-    tip: 'At 0% lines disappear. At 50% you get the original pencil texture. At 100% each stroke has a solid centre.',
-    set: (v) => { options.edgeOpacity = v; applyOptions(); },
-  });
-  panel.number(edgePanel, { label: SKY_KNOBS.edgeWobble, tip: 'How far the pencil strays from the corner in metres. At zero the centre stays on the edge while the grain and pressure vary.', value: options.edgeWobble, min: 0, max: 2, step: 0.01, reset: CLEAR.edgeWobble, format: (v) => `${v.toFixed(2)} m`, set: (v) => { options.edgeWobble = v; applyOptions(); } });
-  panel.number(edgePanel, { label: SKY_KNOBS.edgeSketch, tip: 'Adds extra pencil passes and breaks between the corners. At 0% the pencil draws one continuous stroke.', value: options.edgeSketch, min: 0, max: 3, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.edgeSketch = v; applyOptions(); } });
-  panel.number(edgePanel, { label: SKY_KNOBS.edgeReach, tip: 'Pencil lines fade over the last third of this distance. Quality can shorten this distance to a quarter. Lines stop at the limit of full building detail.', value: options.edgeReach, min: 50, max: 900, step: 10, reset: 300, format: (v) => `${Math.round(v)} m`, set: (v) => { options.edgeReach = v; applyOptions(); } });
+  {
+    const edgePanel = panel.singlePalette ? el('div') : panel.section('Edges');
+    panel.toggle(edgePanel, { label: SKY_KNOBS.edges, tip: 'Trace open rims and outside corners in coloured pencil. The strokes follow the light and shadow on the building.', value: options.edges, set: (v) => { options.edges = v; applyOptions(); } });
+    panel.number(edgePanel, { label: SKY_KNOBS.edgeWidth, tip: 'Width in page pixels up close. The pencil narrows as the building recedes.', value: options.edgeWidth, min: 0.5, max: 8, step: 0.1, reset: CLEAR.edgeWidth, format: (v) => `${v.toFixed(1)} px`, set: (v) => { options.edgeWidth = v; applyOptions(); } });
+    panel.percentSlider(edgePanel, {
+      label: SKY_KNOBS.edgeOpacity, value: options.edgeOpacity,
+      tip: 'At 0% lines disappear. At 50% you get the original pencil texture. At 100% each stroke has a solid centre.',
+      set: (v) => { options.edgeOpacity = v; applyOptions(); },
+    });
+    panel.number(edgePanel, { label: SKY_KNOBS.edgeWobble, tip: 'How far the pencil strays from the corner in metres. At zero the centre stays on the edge while the grain and pressure vary.', value: options.edgeWobble, min: 0, max: 2, step: 0.01, reset: CLEAR.edgeWobble, format: (v) => `${v.toFixed(2)} m`, set: (v) => { options.edgeWobble = v; applyOptions(); } });
+    panel.number(edgePanel, { label: SKY_KNOBS.edgeSketch, tip: 'Adds extra pencil passes and breaks between the corners. At 0% the pencil draws one continuous stroke.', value: options.edgeSketch, min: 0, max: 3, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.edgeSketch = v; applyOptions(); } });
+    panel.number(edgePanel, { label: SKY_KNOBS.edgeReach, tip: 'Pencil lines fade over the last third of this distance. Quality can shorten this distance to a quarter. Lines stop at the limit of full building detail.', value: options.edgeReach, min: 50, max: 900, step: 10, reset: 300, format: (v) => `${Math.round(v)} m`, set: (v) => { options.edgeReach = v; applyOptions(); } });
+  }
   const grade = panel.section('Grade');
   panel.number(grade, { label: SKY_KNOBS.gradeContrast, tip: 'The finished picture\'s contrast', value: options.gradeContrast, min: 0.5, max: 2, step: 0.01, reset: CLEAR.gradeContrast, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.gradeContrast = v; applyOptions(); } });
   panel.number(grade, { label: SKY_KNOBS.gradeSat, tip: 'The finished picture\'s saturation: how rich all its colours are', value: options.gradeSat, min: 0, max: 2.5, step: 0.01, reset: CLEAR.gradeSat, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.gradeSat = v; applyOptions(); } });
@@ -1559,7 +1560,7 @@ let mouseLook: HTMLInputElement;
   const towardSky = panel.only(skyView, 'toward'), awaySky = panel.only(skyView, 'away');
   const flatNote = el('p', { className: 'tip' }, 'Single colour is on. Switch it off in General → Shared sky settings to see the gradients.');
   panel.toggle(heavens, { label: SKY_KNOBS.skySingle, value: options.skySingle,
-    tip: 'Use one colour in every direction. Turn this off to return to both gradients with all edits intact.',
+    tip: 'Fill the sky with one colour. Switching this off restores your gradient edits.',
     set: (v) => { options.skySingle = v; applyOptions(); } });
   const flat = el('div'), gradients = el('div', { className: 'sky-gradients' });
   heavens.append(flat);
@@ -1569,8 +1570,9 @@ let mouseLook: HTMLInputElement;
     tip: 'Fill the sky and horizon. The sun disc keeps its own colour.',
     set: v => { options.skyFlat = v; applyOptions(); },
   });
+  if (panel.singlePalette) panel.tip(gradients, 'The atmosphere follows the sun. Pin a colour here to override part of the sky. Reset removes the overrides.');
   panel.tip(gradients, 'Click to add a stop. Drag it or type its angle above the horizon.');
-  const showGradients = skyGradientPanel(gradients, options, applyOptions);
+  const showGradients = skyGradientPanel(gradients, options, applyOptions, panel.singlePalette);
   syncSky = ramps => {
     flat.hidden = !options.skySingle;
     flatNote.hidden = !options.skySingle;
@@ -1578,89 +1580,96 @@ let mouseLook: HTMLInputElement;
     flatColour.value = options.skyFlat ?? options.skyMid;
     if (!options.skySingle) showGradients(ramps);
   };
-  panel.tip(gradients, 'Follow sun adjusts this colour as the sun rises or sets. Picking a colour pins it. The two skies blend overhead.');
-  panel.slider(heavens, {
+  panel.tip(gradients, 'Follow sun adjusts this colour as the sun rises or sets. Picking a colour pins it.' + (panel.singlePalette ? '' : ' The two skies blend overhead.'));
+  panel.slider(panel.paired(heavens), {
     label: SKY_KNOBS.sunSpread, value: options.sunSpread,
     min: 15, max: 80, step: 1, suffix: '°',
     tip: 'How far the sunward colours spread sideways across sky and haze. A smaller angle narrows the bright side.',
     set: v => { options.sunSpread = v; applyOptions(); },
   });
   const base = el('details', { className: 'sky-base' }, el('summary', {}, 'Shared colours for linked stops'));
-  heavens.append(base);
-  panel.tip(base, 'These colours shape linked stops in both directions. Use the Towards and Away tabs to edit one side.');
+  if (!panel.singlePalette) heavens.append(base);
+  panel.tip(base, panel.singlePalette ? 'These colours shape the sky from the horizon to overhead.' : 'These colours shape linked stops in both directions. Use the Towards and Away tabs to edit one side.');
   const skyPicker = (into: HTMLElement, key: keyof SkyPalette, tip: string) => panel.colour(into, {
     label: SKY_KNOBS[key], value: options[key], tip, set: (v) => { options[key] = v; applyOptions(); },
   });
-  skyPicker(base, 'skyHorizon', 'Starting colour at eye level before the sunward and away tints.');
+  skyPicker(base, 'skyHorizon', 'Base colour at eye level.');
   skyPicker(base, 'skyMid', 'Middle band between the horizon and overhead. Also supplies twilight fill on surfaces.');
-  skyPicker(base, 'skyZenith', 'Colour directly above you, shared by both sides until edited.');
+  skyPicker(base, 'skyZenith', 'Colour directly above you.');
   panel.slider(base, {
     label: SKY_KNOBS.horizonScale, value: options.horizonScale,
     min: 40, max: 180, step: 1, scale: 100, suffix: '%',
     tip: 'How far the horizon tints reach above and below the horizon. Edited stop positions stay fixed.',
     set: v => { options.horizonScale = v; applyOptions(); },
   });
-  panel.percentSlider(base, {
+  panel.percentSlider(panel.paired(base), {
     label: SKY_KNOBS.directionalSky, value: options.directionalSky,
     tip: 'Brighten linked colours toward the sun and deepen them facing away. At zero the two horizon tints remain.',
     set: v => { options.directionalSky = v; applyOptions(); },
   });
   const disc = panel.viewSection('Sun disc and glare');
-  disc.parentElement!.classList.add('toward-only');
-  skyPicker(disc, 'skySun', 'Colour of the visible disc and camera glare. Sunlight colour under Lighting controls the light on surfaces.');
-  skyPicker(towardSky, 'skyGlow', 'Tint of the halo, linked sky colours toward the sun, distance haze and cloud-top mist.');
+  if (!panel.singlePalette) disc.parentElement!.classList.add('toward-only');
+  if (panel.singlePalette) {
+    skyPicker(disc, 'skySun', 'Tint of the optional camera glare. The atmosphere determines the colour of the sun.');
+  } else skyPicker(disc, 'skySun', 'Colour of the visible disc and camera glare. Sunlight colour under Lighting controls the light on surfaces.');
+  if (!panel.singlePalette) skyPicker(towardSky, 'skyGlow', 'Tint of the halo, linked sky colours toward the sun, distance haze and cloud-top mist.');
   skyPicker(awaySky, 'skyAnti', 'Tint opposite the sun. Also colours the mist and reflected light on shaded clouds and walls.');
   panel.tip(awaySky, 'This tint colours linked sky stops, haze and reflected light on shaded clouds and walls.');
-  panel.tip(towardSky, 'This tint colours linked sky stops, haze and the halo around the sun.');
+  if (!panel.singlePalette) panel.tip(towardSky, 'This tint colours linked sky stops, haze and the halo around the sun.');
   panel.slider(disc, {
     label: SKY_KNOBS.sunSize, value: options.sunSize, min: 0, max: 500, step: 5, scale: 100, suffix: '%',
-    tip: 'Diameter of the sun. At 100% it spans 1.7°. At 0% it disappears while the world stays lit.',
+    tip: panel.singlePalette ? 'At 100% the sun spans about 0.53°. At 0% the disc disappears while the world stays lit.'
+      : 'Diameter of the sun. At 100% it spans 1.7°. At 0% it disappears while the world stays lit.',
     set: (v) => { options.sunSize = v; applyOptions(); },
   });
-  panel.slider(disc, {
+  panel.slider(panel.paired(disc), {
     label: SKY_KNOBS.sunGlow, value: options.sunGlow, min: 0, max: 300, step: 1, scale: 100, suffix: '%',
     tip: 'Strength of the soft halo around the sun. Set to 0% for the disc alone. Bloom and Sun glare are separate.',
     set: (v) => { options.sunGlow = v; applyOptions(); },
   });
-  heavens.append(el('h3', { className: 'sky-subhead' }, 'Sky colour on surfaces'));
-  panel.percentSlider(heavens, {
-    label: SKY_KNOBS.localShadowOpacity, value: options.localShadowOpacity,
-    tip: 'How strongly nearby shadows darken the surface’s own colour.',
-    set: (v) => { options.localShadowOpacity = v; applyOptions(); },
-  });
-  panel.toggle(heavens, {
-    label: SKY_KNOBS.matchShadowsToSky, value: options.matchShadowsToSky,
-    tip: 'Fade from local shadows to sky shadows with distance. Turn off for local shadows everywhere and no added sky colour in the light.',
-    set: (v) => { options.matchShadowsToSky = v; applyOptions(); },
-  });
-  skyBlendControls.push(
-    panel.slider(heavens, {
-      label: SKY_KNOBS.localShadowFade, value: options.localShadowFade, min: 100, max: 20000, step: 20, suffix: ' m',
-      tip: 'Shadows reach the full sky colour here. Set Shadow fade start in Light and shade to control where the transition begins.',
-      set: (v) => { options.localShadowFade = v; applyOptions(); },
-    }),
-    panel.percentSlider(heavens, {
-      label: SKY_KNOBS.skyShadowDarkenFactor, value: options.skyShadowDarkenFactor,
-      tip: 'Darken the sky colour mixed into shadows. At 0% it keeps its brightness. Sunlit surfaces and the sky stay unchanged.',
-      set: (v) => { options.skyShadowDarkenFactor = v; applyOptions(); },
-    }),
-    panel.percentSlider(heavens, {
-      label: SKY_KNOBS.lightSkyBlend, value: options.lightSkyBlend,
-      tip: 'How much sky colour reaches bright, sunlit surfaces. At 0% highlights keep their usual colour.',
-      set: (v) => { options.lightSkyBlend = v; applyOptions(); },
-    }),
-    panel.toggle(heavens, {
-      label: SKY_KNOBS.shadowByHeight, value: options.shadowByHeight,
-      tip: 'Use the horizon colour near the clouds and deeper sky colour higher up. Turn off to match the sky directly behind each surface.',
-      set: (v) => { options.shadowByHeight = v; applyOptions(); },
-    }),
-  );
+  {
+    const shadowSky = panel.paired(heavens);
+    shadowSky.append(el('h3', { className: 'sky-subhead' }, 'Sky colour on surfaces'));
+    panel.percentSlider(shadowSky, {
+      label: SKY_KNOBS.localShadowOpacity, value: options.localShadowOpacity,
+      tip: 'How strongly nearby shadows darken the surface’s own colour.',
+      set: (v) => { options.localShadowOpacity = v; applyOptions(); },
+    });
+    panel.toggle(shadowSky, {
+      label: SKY_KNOBS.matchShadowsToSky, value: options.matchShadowsToSky,
+      tip: 'Fade from local shadows to sky shadows with distance. Turn off for local shadows everywhere and no added sky colour in the light.',
+      set: (v) => { options.matchShadowsToSky = v; applyOptions(); },
+    });
+    skyBlendControls.push(
+      panel.slider(shadowSky, {
+        label: SKY_KNOBS.localShadowFade, value: options.localShadowFade, min: 100, max: 20000, step: 20, suffix: ' m',
+        tip: 'Shadows reach the full sky colour here. Set Shadow fade start in Light and shade to control where the transition begins.',
+        set: (v) => { options.localShadowFade = v; applyOptions(); },
+      }),
+      panel.percentSlider(shadowSky, {
+        label: SKY_KNOBS.skyShadowDarkenFactor, value: options.skyShadowDarkenFactor,
+        tip: 'Darken the sky colour mixed into shadows. At 0% it keeps its brightness. Sunlit surfaces and the sky stay unchanged.',
+        set: (v) => { options.skyShadowDarkenFactor = v; applyOptions(); },
+      }),
+      panel.percentSlider(shadowSky, {
+        label: SKY_KNOBS.lightSkyBlend, value: options.lightSkyBlend,
+        tip: 'How much sky colour reaches bright, sunlit surfaces. At 0% highlights keep their usual colour.',
+        set: (v) => { options.lightSkyBlend = v; applyOptions(); },
+      }),
+      panel.toggle(shadowSky, {
+        label: SKY_KNOBS.shadowByHeight, value: options.shadowByHeight,
+        tip: 'Use the horizon colour near the clouds and deeper sky colour higher up. Turn off to match the sky directly behind each surface.',
+        set: (v) => { options.shadowByHeight = v; applyOptions(); },
+      }),
+    );
+  }
   disc.append(el('h3', { className: 'sky-subhead' }, 'Camera glare'));
   panel.toggle(disc, { label: SKY_KNOBS.glare, tip: 'soar\'s own glare overlay looking toward the sun (a bloom, a wash-out and lens ghosts)', value: options.glare, set: (v) => { options.glare = v; applyOptions(); } });
   panel.number(disc, { label: SKY_KNOBS.glareBloom, tip: 'Looking toward the sun: how strong the bloom round it over the picture is', value: options.glareBloom, min: 0, max: 3, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.glareBloom = v; applyOptions(); } });
   panel.number(disc, { label: SKY_KNOBS.glareWash, tip: 'Looking straight into the sun: how much the whole picture is washed out', value: options.glareWash, min: 0, max: 2, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.glareWash = v; applyOptions(); } });
   panel.number(disc, { label: SKY_KNOBS.glareGhosts, tip: 'How strong the faint rings strung across the picture from the sun are', value: options.glareGhosts, min: 0, max: 4, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.glareGhosts = v; applyOptions(); } });
-  syncLightPanel = lightPanel(panel, options, applyOptions);
+  const syncShadows = lightPanel(panel, options, applyOptions);
+  syncLightPanel = () => { syncEnvironment?.(); syncShadows(); };
   const showHaze = hazePanel(panel, options, applyOptions);
   syncCloudGradient = cloudLightPanel(panel, options, applyOptions);
   buildingLightPanel(panel, options, applyOptions);
@@ -1758,14 +1767,15 @@ let mouseLook: HTMLInputElement;
   panel.number(clouds, { label: SKY_KNOBS.cloudDensity, tip: 'How thick the clouds are: denser, more solid and darker in their shade', value: options.cloudDensity, min: 0.2, max: 3, step: 0.05, reset: 1, format: (v) => `${Math.round(v * 100)}%`, parse: (t) => { const v = parseFloat(t); return Number.isFinite(v) ? v / 100 : undefined; }, set: (v) => { options.cloudDensity = v; applyOptions(); } });
   const light = panel.section('Lighting');
   const deg = (v: number) => `${Math.round(v)}°`;
-  panel.number(light, { label: SKY_KNOBS.sunHeight, tip: 'Low sun reaches beneath clouds. High banks catch the last light after sunset. Building and character shadows lengthen down to 16°.', value: options.sunHeight, min: -8, max: 90, step: 1, reset: CLEAR.sunHeight, format: deg, set: (v) => {
+  panel.number(light, { label: SKY_KNOBS.sunHeight, tip: panel.singlePalette ? 'The sky, direct light and shadows follow the sun down to the horizon.' : 'Low sun reaches beneath clouds. High banks catch the last light after sunset. Building and character shadows lengthen down to 16°.', value: options.sunHeight, min: -8, max: 90, step: 1, reset: CLEAR.sunHeight, format: deg, set: (v) => {
     setSunHeight(options, v);
     for (const k of SKY_COLOURS) panel.show(SKY_KNOBS[k], options[k]);
     applyOptions();
   } });
   panel.number(light, { label: SKY_KNOBS.sunTurn, tip: 'Which way the sun is, round the horizon (degrees)', value: options.sunTurn, min: 0, max: 360, step: 1, reset: CLEAR.sunTurn, format: deg, set: (v) => { options.sunTurn = v; applyOptions(); } });
   function lightColour(colour: 'sunlightColour' | 'ambientBounceColour', mix: 'sunlightMix' | 'ambientBounceMix', tip: string) {
-    panel.colour(light, {
+    const target = panel.paired(light);
+    panel.colour(target, {
       label: SKY_KNOBS[colour], value: options[colour], tip,
       set: v => {
         options[colour] = v;
@@ -1776,7 +1786,7 @@ let mouseLook: HTMLInputElement;
         applyOptions();
       },
     });
-    panel.percentSlider(light, {
+    panel.percentSlider(target, {
       label: SKY_KNOBS[mix], value: options[mix],
       tip: 'Blend from the natural light at this hour to the chosen colour, keeping the light level.',
       set: v => { options[mix] = v; applyOptions(); },
@@ -2725,7 +2735,7 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   whale.update(Math.max(0, clock - STEP));
   roofProps.update(camera.position, Math.min(ROOF_REACH, options.draw), clock, frameSettings.quality);
   if (roofProps.refreshShadows(camera.position, clock)) sun.shadow.needsUpdate = sunNear.shadow.needsUpdate = true;
-  if (roofProps.raysChanged && picture instanceof GameRenderer) picture.transport.invalidateInstances();
+  if (roofProps.raysChanged) native?.transport.invalidateInstances();
   // Let Three set up the rooftop buffers even for batches with zero instances.
   // The next update hides them again until there's something to draw.
   if (warmProps) {
@@ -2762,7 +2772,7 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   soldierHealth.update(soldiers.nearby, camera);
   mechHealth.update(mechs, camera);
   spiderHealth.update(spiders, camera);
-  if (picture instanceof GameRenderer) picture.time = clock;
+  if (native) native.time = clock;
   fish.update(clock, camera, rp, flyer.vel, !flyer.noclip && (flyer.mode === 'flying' || flyer.mode === 'mounted'));
   rain.update(clock, camera.position, flyer.vel);
   city.wind.value = clock;
@@ -2791,7 +2801,7 @@ export async function prepare(progress: (label: string, fraction: number) => voi
     sharing.openLink(),
     walrus.loadDetail(`${base}characters/walrus-lods.bin`),
     picture.atmosphere, picture.clouds.brushes, loadCharcoal(),
-    ...(picture instanceof GameRenderer ? [picture.finish.ready] : []),
+    ...(native ? [native.finish.ready] : []),
     city.loadStrokes(`${base}edges/pencil.png`),
     city.load(`${base}city/buildings.glb`, world), CitySolid.ready,
     RoofProps.load(gunners, `${base}city/rooftops.glb`, city).then(props => { roofProps = props; }),
@@ -2822,9 +2832,9 @@ export async function prepare(progress: (label: string, fraction: number) => voi
   flyer.sprintSpeed = fey.pace.sprint;
   setUpCity();
   scene.add(roofProps.group);
-  if (picture instanceof Picture) picture.batchPlayerShadow(fey.root);
-  // Upload static walls and pencil ribbons before a new building enters view.
-  if (picture instanceof GameRenderer) {
+  if (picture instanceof RasterScene) picture.batchPlayerShadow(fey.root);
+  else {
+    // Upload static walls and pencil ribbons before a new building enters view.
     picture.setRayScene(city.rayModels, roofProps.rayMeshes());
     picture.prepareShaders([city.group]);
   }

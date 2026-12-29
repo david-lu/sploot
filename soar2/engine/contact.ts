@@ -1,0 +1,230 @@
+import * as THREE from 'three';
+import { BlendFunction, Effect, EffectAttribute } from 'postprocessing';
+import { SURFACE_NORMAL_GLSL } from '../../soar/src/cloudDepth';
+import { ACTOR_SHADOW_GLSL } from '../../soar/src/actorShadows';
+import type { CloudsEffect, CloudShadowEffect } from '../../soar/src/cloudvol';
+import type { OcclusionEffect } from '../../soar/src/takram';
+import { CLOUD_SUN_GLSL, type CloudLight } from './cloudLight';
+
+/** Horizon-based occlusion on the indirect light. Keep one horizon per
+ * direction so a continuous wall doesn't block the same light three times.
+ * Sample the painted surface at that horizon for a little reflected colour. */
+export class ContactLight extends Effect {
+  constructor(camera: THREE.PerspectiveCamera, controls: OcclusionEffect, clouds: CloudsEffect,
+    luminous: THREE.Uniform<boolean>, private readonly shadows: CloudShadowEffect, canopy: CloudLight) {
+    const casts = ['tActorMask', 'tPlayer', 'playerViewProj', 'soldierViewProj', 'playerOn', 'soldiersOn',
+      'playerBias', 'sunShare', 'tCityNear', 'cityNearOn', 'cityNearBias', 'cityNearNormalBias',
+      'cityNearMatrix', 'tCityWide', 'cityWideOn', 'cityWideBias', 'cityWideMatrix'];
+    super('ContactLight', /* glsl */ `
+      uniform mat4 clipToView, worldToView, viewToWorld;
+      uniform vec3 sunWorld, directLight;
+      uniform vec3 skyLight[9];
+      uniform float shadowStrength;
+      uniform float aoIntensity, aoRadius;
+      uniform bool luminous;
+      ${SURFACE_NORMAL_GLSL}
+      ${ACTOR_SHADOW_GLSL}
+      ${CLOUD_SUN_GLSL}
+
+      // Same cosine convolution as Three's irradiance probe in the forward
+      // materials. Resolve only the relative light on the geometric normal.
+      vec3 skyAt(vec3 n) {
+        return max(vec3(0.), 0.886227 * skyLight[0]
+          + 1.023328 * (n.y * skyLight[1] + n.z * skyLight[2] + n.x * skyLight[3])
+          + 0.858086 * (n.x * n.y * skyLight[4] + n.y * n.z * skyLight[5] + n.x * n.z * skyLight[7])
+          + (0.743125 * n.z * n.z - 0.247708) * skyLight[6]
+          + 0.429043 * (n.x * n.x - n.y * n.y) * skyLight[8]);
+      }
+
+      // A short, fixed ray fills the shadow-map bias at feet, leaves
+      // and narrow ledges. Quantize taps to texel centres and reject a
+      // surface behind the local horizon or too far in front of the ray.
+      float contact(vec3 p, vec3 n, float pixel) {
+        vec3 sun = mat3(worldToView) * sunWorld;
+        float facing = dot(n, sun);
+        if (shadowStrength <= 0. || sunWorld.y <= 0. || facing <= 0.05 || p.z < -35.) return 0.;
+        float block = 0.;
+        vec2 scale = 0.5 / vec2(clipToView[0][0], clipToView[1][1]);
+        float reach = min(1.2, 0.39 + pixel * 26.);
+        for (int i = 1; i <= 10; i++) {
+          float t = float(i) * 0.1;
+          vec3 q = p + sun * (reach * t * t + pixel);
+          if (q.z > -0.10) break;
+          vec2 uv = 0.5 + scale * q.xy / -q.z;
+          if (any(lessThan(uv, vec2(0.))) || any(greaterThanEqual(uv, vec2(1.)))) break;
+          uv = (floor(uv * resolution) + 0.5) * texelSize;
+          vec3 hit = surfaceViewAt(uv, readDepth(uv), clipToView);
+          float dz = hit.z - q.z;
+          float thickness = 0.055 + 3. * pixel + t * t * 0.26;
+          float above = smoothstep(0.45 * pixel, 1.8 * pixel, dot(hit - p, n));
+          float overlap = smoothstep(0., pixel, dz) * (1. - smoothstep(0.35 * thickness, thickness, dz));
+          block = max(block, overlap * above * (1. - t * t));
+        }
+        return block * smoothstep(0.05, 0.44, facing) * smoothstep(0., 0.14, sunWorld.y)
+          * (1. - smoothstep(17., 35., -p.z)) * shadowStrength;
+      }
+
+      // A convex turn in the actual depth field exposes the neighbouring
+      // face to the light. Reject silhouette gaps and coplanar triangles.
+      // Work in metres, with a pixel footprint for subpixel corners.
+      vec3 roll(vec3 p, vec3 n, vec2 uv, float width) {
+        vec3 d = surfaceViewAt(uv, readDepth(uv), clipToView) - p;
+        float lengthD = max(1e-5, length(d));
+        float slope = dot(n, d) / lengthD;
+        float edge = smoothstep(0.10, 0.73, -slope) * (1. - smoothstep(2., 6., lengthD / width));
+        return edge * (d / lengthD - n * slope);
+      }
+
+      // Light returned by a nearby bright bank. Sample the same volume
+      // used for clouds and their shadows, along a broad downward cone.
+      float nearbyBank(vec3 p, vec3 n) {
+        vec3 uv = (p - puffMin) / (puffMax - puffMin);
+        vec3 d = (0.68 * n - vec3(0., 0.92, 0.)) / (puffMax - puffMin);
+        float close = textureLod(tPuff, (uv + 62. * d).yxz, 1.).r;
+        float far = textureLod(tPuff, (uv + 208. * d).yxz, 2.7).r;
+        return smoothstep(0.09, 0.52, max(close, far)) * clamp(densityScale, 0., 1.);
+      }
+
+      void mainImage(const in vec4 colour, const in vec2 uv, const in float depth, out vec4 result) {
+        result = colour;
+        // In the resolved HDR buffer the lower half of alpha stores
+        // coverage. Fully covered surfaces have the upper half free
+        // for the direct share of their lighting, through to litHaze.
+        result.a *= 0.5;
+        if (depth >= 1.0 || colour.a < 1.) return;
+        vec3 p = surfaceViewAt(uv, depth, clipToView);
+        float distanceM = length(p);
+        if (distanceM >= 4200.) return;
+        float metres = max(0.001, -p.z * clipToView[1][1] * 2.0 * texelSize.y);
+        float radius = min(aoRadius / metres, 0.1 * resolution.y);
+        vec3 n = surfaceViewNormal(uv, depth, clipToView);
+        vec3 world = (viewToWorld * vec4(p, 1.)).xyz;
+        vec3 normal = mat3(viewToWorld) * n;
+        vec2 mask = playerOn > 0.5 ? texelFetch(tActorMask, ivec2(gl_FragCoord.xy), 0).rg : vec2(0.);
+        // Unlit attachments are the only geometry without a shadow receiver.
+        if (mask.r > 0.5) {
+          float light = pastSoldiers(world) * cloudSun(world, sunWorld, 0.7).y;
+          result.rgb *= 1. - (1. - light) * sunShare;
+        }
+        float contactShadow = contact(p, n, metres);
+        bool ambient = radius >= 1.5 && aoIntensity > 0. && -p.z < 400.;
+        float reach = metres * radius;
+        float shade = 0.0;
+        vec3 reflected = vec3(0.0);
+        vec3 sky = skyAt(normal);
+        vec3 bent = vec3(0.);
+        // Fixed opposed spokes, with closer spacing near the point of contact.
+        // No jitter or history to trail the wings during a fast turn.
+        vec2 axis = vec2(0.9659258, 0.258819);
+        for (int i = 0; ambient && i < 6; ++i) {
+          float horizon = 0.0;
+          vec2 source = uv;
+          for (int j = 1; j <= 4; ++j) {
+            float fraction = float(j) * 0.25;
+            float stride = max(float(j), radius * fraction * fraction * fraction);
+            vec2 tap = uv + round(axis * stride) * texelSize;
+            if (any(lessThanEqual(tap, vec2(0.0))) || any(greaterThanEqual(tap, vec2(1.0)))) continue;
+            vec3 ray = surfaceViewAt(tap, readDepth(tap), clipToView) - p;
+            float d = max(length(ray), 0.001);
+            float elevation = max((dot(n, ray) - 0.25 * metres) / d - 0.06, 0.0);
+            float block = elevation * (1.0 - smoothstep(0.06 * reach, 1.08 * reach, d));
+            if (block > horizon) { horizon = block; source = tap; }
+          }
+          shade += horizon;
+          if (horizon > 0.0) {
+            vec4 hit = textureLod(inputBuffer, source, 0.0);
+            bent -= horizon * vec3(axis, 0.);
+            // Compare the neighbour's actual outgoing radiance to the sky
+            // that it replaces. Never reflect across a mixed-coverage edge.
+            vec3 incoming = max(hit.rgb, 0.) * 3.141593;
+            reflected += horizon * step(0.999, hit.a) * incoming / max(incoming + sky, vec3(1e-6));
+          }
+          axis = mat2(0.5, 0.8660254, -0.8660254, 0.5) * axis;
+        }
+        float cosine = max(dot(sunWorld, normal), 0.);
+        float fade = 1. - smoothstep(1350., 2600., -p.z);
+        vec2 width = vec2(clamp(0.065 / metres, 1., 7.), 0.);
+        float span = width.x * metres;
+        vec3 turn = roll(p, n, uv + width * texelSize, span) + roll(p, n, uv - width * texelSize, span)
+                  + roll(p, n, uv + width.yx * texelSize, span) + roll(p, n, uv - width.yx * texelSize, span);
+        float rounded = min(1., length(turn)) / (1. + 3. * metres);
+        vec3 face = mat3(viewToWorld) * normalize(n + 1.35 * turn);
+        float incidence = max(dot(sunWorld, face), 0.);
+        float visibility = 1.;
+        if ((cosine > 0. || rounded > 0.01) && shadowStrength > 0.) {
+          visibility = cityVisibility(world, normal);
+          if (playerOn > 0.5 && mask.g < 0.5) visibility = min(visibility, pastActors(world));
+          visibility *= cloudSun(world, sunWorld, 0.7).y;
+          visibility = mix(1., visibility, shadowStrength);
+        }
+        vec3 beam = directLight * cosine * visibility;
+        float weight = smoothstep(1.5, 5.0, radius) * (1.0 - smoothstep(250.0, 400.0, -p.z));
+        vec3 loss = vec3(shade) - reflected * (luminous ? 0.80 : 0.64);
+        vec3 blocked = clamp(loss * (2.6 / 6.0) * weight * aoIntensity, 0.0, 0.87);
+        // Estimate the sky fraction before shadowing. This prevents
+        // contact darkening from increasing when the beam is unblocked.
+        vec3 skyFraction = sky / max(0.5 * directLight * cosine + sky, vec3(1e-6));
+        vec3 beamFraction = beam / max(beam + sky, vec3(1e-6));
+        vec3 open = normalize(normal + 0.38 * mat3(viewToWorld) * bent);
+        vec3 returnLight = skyAt(open) / max(sky, vec3(1e-6));
+        vec3 occlusion = (1. - blocked * skyFraction) * (1. - 0.87 * contactShadow * beamFraction);
+        occlusion *= mix(vec3(1.), clamp(returnLight, 0.55, 1.35), weight * min(1., shade) * skyFraction);
+        // Let sunlit corners catch a thin highlight. A recess, a flat
+        // painted detail or an isolated silhouette casts no such light.
+        vec3 edge = directLight * max(0., incidence - cosine) * visibility;
+        edge += max(vec3(0.), skyAt(face) - sky);
+        vec3 reflectedSky = skyAt(reflect(mat3(viewToWorld) * normalize(p), face));
+        float rim = pow(1. - clamp(dot(-normalize(p), n), 0., 1.), 4.);
+        float bank = nearbyBank(world, normal) * (1. - smoothstep(0.05, 0.95, normal.y));
+        vec3 under = skyAt(vec3(0., -1., 0.));
+        vec3 upper = skyAt(vec3(0., 1., 0.));
+        vec3 bounce = mix(under, upper, 0.32) * (0.06 * bank);
+        vec3 glint = edge * (0.078 * rounded) + reflectedSky * (0.016 * rim + 0.008 * rounded);
+        result.rgb = (result.rgb + (glint + bounce) * fade) * occlusion;
+
+        // Estimate the visible beam's share before aerial scattering.
+        // Filter out the residual skylight in penumbrae and ease into
+        // the far skyline as the depth normals lose precision.
+        const vec3 y = vec3(0.2126, 0.7152, 0.0722);
+        float power = dot(beam, y);
+        if (power > 0.) {
+          float sun = power / max(1e-6, power + dot(sky, y));
+          sun *= visibility * (1. - contactShadow) * (1. - smoothstep(1950., 4200., distanceM));
+          result.a += 0.5 * sun;
+          // Return only the coloured part of the incident light.
+          // Neutral illumination is unchanged, and no channel loses
+          // energy when the sun comes out from behind a cloud.
+          float peak = max(directLight.r, max(directLight.g, directLight.b));
+          vec3 tint = directLight / max(peak, 1e-6);
+          float neutral = min(tint.r, min(tint.g, tint.b));
+          float strength = mix(0.54, 1.10, smoothstep(1.5, 12., distanceM));
+          result.rgb *= 1. + (tint - neutral) * (strength * sun);
+        }
+      }`, {
+      blendFunction: BlendFunction.SRC,
+      attributes: EffectAttribute.DEPTH,
+      uniforms: new Map<string, THREE.Uniform>([
+        ['worldToView', new THREE.Uniform(camera.matrixWorldInverse)],
+        ['viewToWorld', new THREE.Uniform(camera.matrixWorld)],
+        ['directLight', new THREE.Uniform(new THREE.Vector3())],
+        ['skyLight', new THREE.Uniform(new THREE.SphericalHarmonics3().coefficients)],
+        ...casts.map(name => [name, shadows.u(name)] as const),
+        ...Object.entries(canopy.visibility),
+        ['sunWorld', clouds.uniforms.get('sunWorld')!],
+        ['shadowStrength', clouds.uniforms.get('hazeShadowStrength')!],
+        ['clipToView', new THREE.Uniform(camera.projectionMatrixInverse)],
+        ['aoIntensity', controls.uniforms.get('aoIntensity')!],
+        ['aoRadius', controls.uniforms.get('aoRadius')!],
+        ['luminous', luminous],
+      ]),
+    });
+  }
+
+  setLight(sun: THREE.DirectionalLight, sky: THREE.LightProbe) {
+    this.uniforms.get('directLight')!.value.setFromColor(sun.color).multiplyScalar(sun.intensity);
+    this.uniforms.get('skyLight')!.value = sky.sh.coefficients;
+  }
+
+  override setDepthTexture(depth: THREE.Texture | null) { this.shadows.setDepthTexture(depth); }
+  override update(renderer: THREE.WebGLRenderer) { this.shadows.update(renderer); }
+}

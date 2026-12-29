@@ -1,8 +1,75 @@
 import { SKIES, type Look } from './looks';
-import type { Panel } from './panel';
+import { el, type Panel } from './panel';
+import { AMBIENT_SOURCES, ENVIRONMENT_FIELDS, ENVIRONMENT_LIGHT, type EnvironmentLight } from './environmentLight';
 import { BUILDING_LIGHT_DEFAULTS, LIGHT_AND_SHADE, SHADOW_FROM } from './shadowColour';
 
 type BuildingLight = typeof BUILDING_LIGHT_DEFAULTS;
+export const ENVIRONMENT_KNOBS: Record<keyof EnvironmentLight, string> = {
+  lightColour: 'Light colour',
+  skyTint: 'Sky tint',
+  ambientSource: 'Ambient source',
+  ambientIntensity: 'Ambient intensity',
+  ambientSky: 'Sky colour',
+  ambientEquator: 'Equator colour',
+  ambientGround: 'Ground colour',
+  ambientColour: 'Ambient colour',
+};
+
+export function environmentPanel(panel: Panel, options: Look & { cloudPalette: string }, apply: () => void) {
+  const section = panel.section('Environment lighting');
+  const colour = (into: HTMLElement, key: Exclude<keyof EnvironmentLight, 'ambientIntensity' | 'ambientSource'>, tip: string) =>
+    panel.colour(into, {
+      label: ENVIRONMENT_KNOBS[key], value: options[key], tip,
+      set: value => { options[key] = value; apply(); },
+    });
+  colour(section, 'lightColour', 'Filter the direct sunlight on surfaces, clouds and haze. White keeps the natural sunlight.');
+  panel.slider(section, {
+    label: LIGHT_KNOBS.sunIntensity, value: options.sunIntensity, min: 0, max: 200, step: 1, scale: 100, suffix: '%',
+    tip: 'Strength of direct sunlight. Set to zero to see only the ambient light.',
+    set: value => { options.sunIntensity = value; apply(); },
+  });
+  colour(section, 'skyTint', 'Filter the atmospheric sky and distant mist. White keeps the original sky. Pinned colours take priority.');
+  panel.choice(section, {
+    label: ENVIRONMENT_KNOBS.ambientSource, value: options.ambientSource, choices: [...AMBIENT_SOURCES], none: false,
+    tip: 'Sample the sky, light surfaces from three directions or use a single colour.',
+    set: value => {
+      const source = AMBIENT_SOURCES.find(s => s === value);
+      if (source) { options.ambientSource = source; apply(); }
+    },
+  });
+  const natural = el('div'), gradient = el('div', { className: 'ambient-gradient' }), flat = el('div');
+  panel.tip(natural, 'Choose Gradient to set the sky, equator and ground colours separately.');
+  const strip = el('div', { className: 'ambient-ramp' });
+  gradient.append(strip);
+  colour(gradient, 'ambientSky', 'Light arriving from above, strongest on roofs and upward-facing surfaces.');
+  colour(gradient, 'ambientEquator', 'Light arriving from the horizon, strongest on vertical walls.');
+  colour(gradient, 'ambientGround', 'Light reflected from below, strongest under ledges and overhangs.');
+  colour(flat, 'ambientColour', 'Use the same indirect light on surfaces facing every direction.');
+  section.append(natural, gradient, flat);
+  panel.slider(section, {
+    label: ENVIRONMENT_KNOBS.ambientIntensity, value: options.ambientIntensity,
+    min: 0, max: 300, step: 1, scale: 100, suffix: '%',
+    tip: 'Scale the indirect light in the scene. The visible sky keeps its brightness.',
+    set: value => { options.ambientIntensity = value; apply(); },
+  });
+  panel.button(section, {
+    label: 'Reset environment lighting', tip: 'Restore the natural sky, ambient light and preset sun intensity.',
+    click: () => {
+      Object.assign(options, ENVIRONMENT_LIGHT);
+      options.sunIntensity = (Object.hasOwn(SKIES, options.cloudPalette) ? SKIES[options.cloudPalette] : LIGHT_AND_SHADE).sunIntensity;
+      panel.show(LIGHT_KNOBS.sunIntensity, options.sunIntensity);
+      for (const key of ENVIRONMENT_FIELDS) panel.show(ENVIRONMENT_KNOBS[key], options[key]);
+      apply();
+    },
+  });
+  return () => {
+    natural.hidden = options.ambientSource !== 'Atmosphere';
+    flat.hidden = options.ambientSource !== 'Colour';
+    gradient.hidden = options.ambientSource !== 'Gradient';
+    if (!gradient.hidden) strip.style.background = `linear-gradient(to right, ${options.ambientSky}, ${options.ambientEquator}, ${options.ambientGround})`;
+  };
+}
+
 export const BUILDING_LIGHT_KNOBS: Record<keyof BuildingLight, string> = {
   facadeContrast: 'Facade contrast',
   directionalBuildings: 'Directional buildings',
@@ -21,7 +88,7 @@ export function buildingLightPanel(panel: Panel, options: Look & { cloudPalette:
   const view = panel.viewSection('Buildings');
   const away = panel.only(view, 'away'), toward = panel.only(view, 'toward');
   const slider = (key: Exclude<keyof BuildingLight, 'buildingAwayLit' | 'buildingAwayShade' | 'windowFadeDistance'>, tip: string, max = 100) =>
-    panel.slider(key === 'facadeContrast' ? section : key === 'windowDepth' ? toward : away, {
+    panel.slider(key === 'facadeContrast' ? panel.paired(section) : key === 'windowDepth' ? toward : away, {
       label: BUILDING_LIGHT_KNOBS[key], value: options[key], tip,
       min: 0, max, step: 1, scale: 100, suffix: '%',
       set: value => { options[key] = value; apply(); },
@@ -43,11 +110,11 @@ export function buildingLightPanel(panel: Panel, options: Look & { cloudPalette:
   panel.slider(section, {
     label: BUILDING_LIGHT_KNOBS.windowFadeDistance, value: options.windowFadeDistance,
     min: 200, max: 12000, step: 10, suffix: ' m',
-    tip: 'Distance where both window depth settings return to the usual distant shade. Lower this to group distant windows sooner.',
+    tip: 'Distance where window depth returns to the usual distant shade. Lower this to group distant windows sooner.',
     set: value => { options.windowFadeDistance = value; apply(); },
   });
   panel.button(section, {
-    label: 'Reset building lighting', tip: 'Restore facade contrast, window depth, fade and away lighting for this preset.',
+    label: 'Reset building lighting', tip: 'Restore the preset’s building lighting and window settings.',
     click: () => {
       const defaults = Object.hasOwn(SKIES, options.cloudPalette) ? SKIES[options.cloudPalette] : BUILDING_LIGHT_DEFAULTS;
       const lighting: BuildingLight = options;
@@ -86,8 +153,10 @@ export const LIGHT_KNOBS: Record<Control, string> = {
 
 export function lightPanel(panel: Panel, options: Look & { cloudPalette: string }, apply: () => void) {
   const section = panel.section('Light and shade');
+  const painted = panel.paired(section);
+  const shared: Control[] = ['buildingSpecular', 'cloudShadowStrength', 'skyHazeMix', 'hazeLiftLimit', 'hazeHighlightFade'];
   function slider(key: Exclude<Control, 'shadowBrush'>, tip: string, max = 100, metres = false) {
-    return panel.slider(section, {
+    return panel.slider(shared.includes(key) ? section : painted, {
       label: LIGHT_KNOBS[key], value: options[key], tip,
       min: key === 'lightSkyFade' ? 100 : key === 'shadowBrushSize' ? 25 : 0, max,
       step: metres ? 20 : 1, scale: metres ? 1 : 100, suffix: metres ? ' m' : '%',
@@ -95,11 +164,11 @@ export function lightPanel(panel: Panel, options: Look & { cloudPalette: string 
     });
   }
 
-  slider('sunIntensity', 'Direct sunlight on the city, characters and haze. Exposure and the painted sky stay fixed.', 200);
+  if (!panel.singlePalette) slider('sunIntensity', 'Direct sunlight on the city, characters and haze. Exposure and the painted sky stay fixed.', 200);
   const distant = slider('distantSunlight', `Extra sunlight on distant buildings. Rises from zero at ${SHADOW_FROM} m to the full amount where the skyline starts to fade. At 100% the direct sunlight doubles.`, 400);
   const specular = slider('buildingSpecular', 'Strength of sunlight reflected by buildings. Fly past a sunlit wall in Last embers to see the highlight move.', 200);
   slider('buildingBounce', 'Light reflected onto shaded concrete from the opposite sky and cloud banks: walls, ramps and floors under a cast shadow alike. Recesses and downward faces receive less, and sunlit roofs stay unchanged.');
-  const brush = panel.toggle(section, {
+  const brush = panel.toggle(painted, {
     label: LIGHT_KNOBS.shadowBrush, value: options.shadowBrush,
     tip: 'Soften the edges of building and character shadows with overlapping watercolour dabs. Turn off for smooth edges and keep your settings.',
     set: value => { options.shadowBrush = value; apply(); },
@@ -111,7 +180,7 @@ export function lightPanel(panel: Panel, options: Look & { cloudPalette: string 
   const clouds = slider('cloudShadowStrength', 'How much sunlight clouds block on surfaces and in the air. Skylight still fills the haze.');
   slider('cloudShadeMix', 'Pull shaded walls and cast shadows toward the cloud shadow colours while keeping their brightness. At 0% the colours are independent.');
   slider('localShadowDepth', 'Adds contrast to local shadows. At 0% they keep their natural depth. Use Local shadow opacity in Sky to fade them out.');
-  const start = panel.number(section, {
+  const start = panel.number(painted, {
     label: LIGHT_KNOBS.localShadowStart, value: options.localShadowStart, min: 0, max: 20000, step: 20,
     tip: 'Keep local colour up to here. The fade ends at Shadow fade end in Sky.',
     format: v => Math.round(v) + ' m',
@@ -123,6 +192,7 @@ export function lightPanel(panel: Panel, options: Look & { cloudPalette: string 
   slider('skyHazeMix', 'At 100% the city picks up the same sky colour as clouds in that direction. At 0% only sky brightness comes through. Distance tints apply on top.');
   const haze = slider('hazeLiftLimit', 'Cap the extra shadow lift from distance haze and cloud-top mist together, as a percentage of daylight. At 0% the base haze remains.', 10);
   slider('hazeHighlightFade', 'Let bright cloud crests and reflections fade into the air sooner. Keeps dark silhouettes and clear air unchanged.');
+  if (panel.singlePalette) return () => { clouds.disabled = !options.shadows || options.shadowStrength === 0; };
   panel.button(section, {
     label: 'Reset light and shade', tip: 'Restore the controls in this section to the values in the selected preset.',
     click: () => {

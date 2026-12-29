@@ -1,4 +1,5 @@
 import { layout } from './mobile';
+import { ENVIRONMENT_FIELDS, ENVIRONMENT_LIGHT, validEnvironmentField } from './environmentLight';
 import { keepQuality, QUALITY_LABELS, QUALITY_RANGES } from './quality';
 import { GROUND_HAZE, HAZE_HEIGHT, presetHaze as haze, validHazeProfile, type HazeProfile, type ViewHaze } from './haze';
 import { usesGradient, type DirectionalGradients } from './cloudGradient';
@@ -26,6 +27,7 @@ const WATERCOLOUR = {
 // and the bank layer for the air around its lower storeys. Cloud brushwork
 // breaks up the colour transitions. Keep grain and the all-over stroke pass off.
 const BASE = {
+  ...ENVIRONMENT_LIGHT,
   ...QUALITY_RANGES, sharp: Math.min(globalThis.devicePixelRatio ?? 1, layout ? 1 : 2), cloudSharp: false,
   paintedWalls: true, gardens: true, plantShadows: false, paintFilter: 1, paintFrom: 45, washWidth: 1, washStrength: 0.8,
   edges: true, edgeDebug: false, edgeWidth: 5, edgeOpacity: 0.5, edgeWobble: 0, edgeSketch: 1, edgeReach: 300,
@@ -615,8 +617,27 @@ const apricotLight = {
   sunHeight: 23, cloudDensity: 0.85, cloudAOAmount: 0.45, cloudBounceAmount: 0.9,
   cloudSkylight: 0.48, cloudShadowSoftness: 0.35,
 };
-export const SKIES: Record<string, Look> = {
+const skiesV17: Record<string, Look> = {
   ...skiesV16, 'Apricot sky': { ...skiesV16['Apricot sky'], ...apricotLight },
+};
+// Soar2 reads these as incident light. The original renderer continues
+// to use the painted colours already stored in the preset.
+const environmentPresets = {
+  'Apricot sky': {
+    ambientSource: 'Gradient', ambientIntensity: 1.24,
+    ambientSky: '#c8baff', ambientEquator: '#9486b0', ambientGround: '#c084a6',
+    lightColour: '#ffdf8d', skyTint: '#ffbfd1',
+  },
+  'Last embers': {
+    ambientSource: 'Gradient', ambientIntensity: 1.42,
+    ambientSky: '#bfa6ff', ambientEquator: '#a4a7cc', ambientGround: '#c489a5',
+    lightColour: '#ffe9d2', skyTint: '#493b9f',
+  },
+} as const;
+export const SKIES: Record<string, Look> = {
+  ...skiesV17,
+  'Apricot sky': { ...skiesV17['Apricot sky'], ...environmentPresets['Apricot sky'] },
+  'Last embers': { ...skiesV17['Last embers'], ...environmentPresets['Last embers'] },
 };
 export const CLEAR = SKIES['Clear day'];
 
@@ -650,7 +671,7 @@ export function setSunHeight(look: Pick<Look, 'sunHeight' | typeof ORIGINAL_KEYS
   look.sunHeight = height;
 }
 
-export const PALETTE_REV = 17;
+export const PALETTE_REV = 18;
 const rainV13 = {
   cloudShadowStrength: 0.38, buildingSat: 0.21, gradeContrast: 1.08, gradeSat: 0.22, gradeTintAmount: 0.68,
   cloudAOAmount: 0.64, cloudBounceAmount: 0.52, cloudSkylight: 0.19,
@@ -947,7 +968,20 @@ const previousLighting: Record<string, Partial<Look> | Partial<Look>[]> = {
   ],
 };
 
+// Lighting revisions preserve custom skies and haze, even when the
+// preset sliders themselves still have their original values.
+function untouchedLight(saved: Record<string, unknown>, name: string, look: Look) {
+  return matchesLook(saved as Look, look, true) && !saved.skyToward && !saved.skyFlat && !usesGradient(saved)
+    && (saved.skyAway === undefined || (validSkyStops(saved.skyAway)
+      && sameSky(saved.skyAway, makeViews(look, AWAY[name]).skyAway)))
+    && (saved.awayHaze === undefined || (validViewHaze(saved.awayHaze as ViewHaze)
+      && sameAir(saved.awayHaze as ViewHaze, views[name].awayHaze)));
+}
+
 export function upgradeLighting(saved: Record<string, unknown>) {
+  // Older lighting revisions compare whole presets. Fill in the neutral
+  // filters before that comparison so untouched skies still migrate.
+  for (const k of ENVIRONMENT_FIELDS) if (!validEnvironmentField(k, saved[k])) saved[k] = ENVIRONMENT_LIGHT[k];
   // Revision 16 changed only the cloud shadow strength. An unedited preset
   // takes the new strength. Otherwise a revision 15 save is current as is.
   if (saved.cloudRev === 15) {
@@ -961,14 +995,18 @@ export function upgradeLighting(saved: Record<string, unknown>) {
     const name = 'Apricot sky';
     // The opposite horizon stores the original sun angle with every
     // painted stop. Move those stops together with the default light.
-    if (saved.cloudPalette === name && matchesLook(saved as Look, skiesV16[name], true)
-        && !saved.skyToward && !saved.skyFlat && !usesGradient(saved)
-        && (saved.skyAway === undefined || (validSkyStops(saved.skyAway)
-          && sameSky(saved.skyAway, makeViews(skiesV16[name], AWAY[name]).skyAway)))
-        && (saved.awayHaze === undefined || (validViewHaze(saved.awayHaze as ViewHaze)
-          && sameAir(saved.awayHaze as ViewHaze, views[name].awayHaze)))) {
+    if (saved.cloudPalette === name && untouchedLight(saved, name, skiesV16[name])) {
       Object.assign(saved, apricotLight);
       if (saved.skyAway) saved.skyAway = presetViews(name).skyAway;
+    }
+    saved.cloudRev = 17;
+  }
+  if (saved.cloudRev === 17) {
+    // Match the whole previous preset, including the old neutral filters.
+    // Retain hand-edited lighting, gradients and custom skies.
+    const name = saved.cloudPalette;
+    if ((name === 'Apricot sky' || name === 'Last embers') && untouchedLight(saved, name, skiesV17[name])) {
+      Object.assign(saved, environmentPresets[name]);
     }
     saved.cloudRev = PALETTE_REV;
   }

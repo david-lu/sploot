@@ -1,0 +1,12 @@
+{
+  "name": "soar2",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "npm --prefix ../soar run dev -- --mode soar2",
+    "build": "npm --prefix ../soar run build -- --mode soar2",
+    "preview": "npm --prefix ../soar run preview -- --mode soar2",
+    "typecheck": "npm --prefix ../soar run typecheck",
+    "test": "node test.mjs"
+  }
+}

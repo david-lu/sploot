@@ -11,7 +11,11 @@
     "skipLibCheck": true,
     "noEmit": true,
     "isolatedModules": true,
-    "paths": { "sploot": ["../src/index.ts"] }
+    "paths": {
+      "sploot": ["../src/index.ts"],
+      "three": ["./node_modules/@types/three"],
+      "postprocessing": ["./node_modules/postprocessing/build/types/index.d.ts"]
+    }
   },
   "include": ["src", "test", "course", "maker"]
 }

@@ -11,7 +11,8 @@ import { areas, courseGeometry, courseWorld } from '../src/course';
 import { coursePicture } from '../src/coursePicture';
 import { courseView } from '../src/courseView';
 import { staticModels } from '../engine/instances';
-import { fallback, GpuRenderer, takeGpuFailure } from '../engine/device';
+import { fallback } from '../engine/device';
+import { renderBackend } from '../src/renderBackend';
 import { Flyer, PHYSICS_STEP as STEP } from '../src/flight';
 import { controlHints, movementHints, movementState, playerHud, setReadout } from '../src/hud';
 import { connectedPads, Gamepads, heldControls } from '../src/input';
@@ -28,12 +29,11 @@ const keys = new Set<string>(), pads = new Gamepads();
 const sound = new Sound(import.meta.env.BASE_URL), actions = new ActionSounds(sound);
 
 async function start() {
-  const gpuFailure = takeGpuFailure();
-  const gpu = gpuFailure || query.get('renderer') === 'webgl' ? null : await GpuRenderer.create();
   const placeholder = el('game') as HTMLCanvasElement;
-  const renderer = gpu ?? new T.WebGLRenderer({ canvas: placeholder, antialias: true });
+  const backend = await renderBackend(query, placeholder);
+  const { gpu, gpuFailure, renderer, rendererName } = backend;
   const canvas = renderer.domElement;
-  canvas.dataset.renderer = gpu ? 'webgpu' : 'webgl';
+  canvas.dataset.renderer = rendererName.toLowerCase();
   if (gpu) {
     canvas.id = placeholder.id;
     canvas.ariaLabel = placeholder.ariaLabel;
@@ -42,7 +42,7 @@ async function start() {
   }
   const scene = new T.Scene(), camera = new T.PerspectiveCamera(53, 1, 0.05, 380);
   const chase = new ChaseCamera();
-  const parkReady = coursePicture(renderer, scene, camera);
+  const parkReady = coursePicture(backend, scene, camera);
   let resized = false;
   function resize() {
     const limit = gpu ? Math.min(gpu.device.limits.maxTextureDimension2D / Math.max(innerWidth, innerHeight),
@@ -64,7 +64,7 @@ async function start() {
   await Promise.all([CitySolid.ready, park.ready, model]);
   // The basic WebGL fallback has no city uniforms. Keep the original
   // charcoal materials registered with the native renderer.
-  if (!gpu) for (const actor of actors) {
+  if (!park.picture) for (const actor of actors) {
     actor.traverse(m => {
       if (m instanceof T.Mesh) {
         m.material = m.material.clone();
@@ -73,8 +73,9 @@ async function start() {
     });
   }
   const parts = courseGeometry();
-  courseView(scene, parts, !gpu);
-  park.picture?.setRayScene(staticModels(scene));
+  courseView(scene, parts, !park.picture);
+  if (park.picture && 'setRayScene' in park.picture) park.picture.setRayScene(staticModels(scene));
+  else park.picture?.prepareScenery(scene);
   scene.add(...actors);
   park.picture?.playerShadow(actors);
   park.picture?.prepareShaders([scene]);

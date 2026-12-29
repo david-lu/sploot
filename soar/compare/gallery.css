@@ -82,3 +82,13 @@ footer { text-align: center; border-top: 1px solid var(--line); padding-top: 16p
   header svg { width: 30px; }
   header { gap: 10px; }
 }
+
+.renderers img { aspect-ratio: 8 / 5; }
+.renderers .tools { flex-wrap: wrap; }
+.tools select {
+  font: 550 13px/1.5 system-ui, sans-serif; cursor: pointer; color: var(--gold);
+  border: 1px solid var(--line); background: #252331; border-radius: 20px; padding: 8px 12px;
+}
+@media(max-width: 680px) {
+  .tools select { width: 100%; }
+}

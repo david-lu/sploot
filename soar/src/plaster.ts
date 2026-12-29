@@ -270,6 +270,9 @@ export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, p
         normal = normalize(mix(flatNormal, normal, paintDetail));
       #endif
       #ifndef CITY_EDGE
+        #ifdef CONCRETE_RELIEF
+          normal = normalize(normal + mat3(viewMatrix) * stone.slope);
+        #endif
         if (dot(mossTilt, mossTilt) > 0.) {
           vec3 tilt = mat3(viewMatrix) * mossTilt;
           normal = normalize(normal + tilt - normal * dot(normal, tilt));
@@ -314,6 +317,19 @@ const CONCRETE_PAINT = /* glsl */ `
   float polish = 0.5;
   float bareConcrete = 1.0;
   vec3 mossTilt = vec3(0.);
+  #ifdef CONCRETE_RELIEF
+    vec3 planeNormal = normalize(vNormal) * mat3(viewMatrix);
+    ConcreteSample stone = sampleConcrete(vConcrete.xyz, planeNormal);
+    if (paintConcrete) {
+      #ifdef USE_MAP
+        float detail = 1. - smoothstep(4., 36., length(vViewPosition));
+        diffuseColor.rgb = mix(diffuse, diffuseColor.rgb / vec3(0.560, 0.530, 0.492), 0.62 * detail);
+      #endif
+      diffuseColor.rgb *= vec3(0.215, 0.212, 0.205);
+    }
+    diffuseColor.rgb *= stone.pigment;
+    polish = 1.0 - stone.roughness;
+  #else
   if (paintConcrete) {
     #ifdef CITY_EDGE
       float up = abs(dot(viewMatrix[1].xyz, normal));
@@ -353,6 +369,7 @@ const CONCRETE_PAINT = /* glsl */ `
       diffuseColor.rgb *= 1.0 + brushwork * medium * tint;
     }
   }
+  #endif
   if (gardens) {
     vec3 p = vConcrete.xyz;
     // Match the roof axes used by stems and prop feet even on inset storeys.
@@ -384,6 +401,10 @@ const CONCRETE_PAINT = /* glsl */ `
       vec3 drift = mossWash(patchUV, patchX, patchY, farPaint);
       float cover = mossCover(growth, drift, farPaint);
       if (cover > 0.0) {
+        #ifdef CONCRETE_RELIEF
+          vec3 moss = growMoss(stone, p, planeNormal, pX, pY, drift, cover, growth, footprint);
+          cover = stone.moss;
+        #else
         ${MOSS_COLOUR}
         #ifndef CITY_EDGE
           float distanceM = length(vViewPosition);
@@ -402,6 +423,7 @@ const CONCRETE_PAINT = /* glsl */ `
             mossTilt *= relief * 0.065;
           }
         #endif
+        #endif
         diffuseColor.rgb = mix(diffuseColor.rgb, moss, cover);
         materialKeepHue = mix(materialKeepHue, KEEP_HUE_MOSS, cover);
         // Lose the concrete relief under moss. End both the broad reflection
@@ -413,9 +435,11 @@ const CONCRETE_PAINT = /* glsl */ `
   }
   #ifndef CITY_EDGE
     vec3 dab = vec3(0.0, 0.0, 1.0);
+    #ifndef CONCRETE_RELIEF
     if (paintConcrete && brushwork > 0.0 && !wallMask) {
       vec3 eye = wallNormal(isOrthographic ? vec3(0.0, 0.0, 1.0) : vViewPosition);
       dab = distantPaint(vConcrete.xyz, (vShelter - 0.5) * vWallExtent, 0.5 * vWallExtent,
         eye, vSlabAbove.x == 0.0, brushwork);
     }
+    #endif
   #endif`;

@@ -5,6 +5,7 @@ import { currentQuality, QUALITY_KEYS, QUALITY_PRESETS } from '../src/quality';
 import { presetViews, SKIES } from '../src/looks';
 import { openSettingsCode, openSettingsFile, PERSONAL, settingsCode, settingsFile, type InRange, type Options } from '../src/share';
 import { initialSkyStops } from '../src/skyGradient';
+import { ENVIRONMENT_FIELDS, ENVIRONMENT_LIGHT } from '../src/environmentLight';
 
 const range: InRange = (k, n) => k === 'edgeOpacity' || k === 'cloudRoundness' || k === 'cloudColourOpacity'
   ? n >= 0 && n <= 1 : k !== 'draw' || (n >= 1500 && n <= 16000);
@@ -18,6 +19,17 @@ function settings(cloudPalette = 'Apricot sky'): Options {
 }
 
 describe('sharing Soar settings', () => {
+  it('shares the forward lighting controls and opens older files with the natural sky', async () => {
+    const source = settings();
+    const file = JSON.parse(settingsFile(source, true));
+    for (const field of ENVIRONMENT_FIELDS) delete file.soar.look[field];
+    expect(openSettingsFile(JSON.stringify(file), range)).toEqual({ ...source, ...ENVIRONMENT_LIGHT });
+    Object.assign(source, { ambientSource: 'Gradient', ambientIntensity: 1.7, lightColour: '#fedcba',
+      skyTint: '#aabbff', ambientSky: '#deebff', ambientEquator: '#66aaff', ambientGround: '#ffccaa' });
+    expect(openSettingsFile(settingsFile(source, true), range)).toEqual(source);
+    expect(await openSettingsCode(await settingsCode(source, true), range)).toEqual(source);
+  });
+
   it('keeps colour strokes optional and remembers opacity independently of contours', async () => {
     const source = settings();
     for (const look of Object.values(SKIES)) {
@@ -292,6 +304,9 @@ describe('sharing Soar settings', () => {
       (s: Options) => { s.cloudRoundness = -0.01; },
       (s: Options) => { s.wallPigment = 'constructor'; },
       (s: Options) => { s.skyAnti = 'grey'; },
+      (s: Options) => { s.ambientSky = 'navy'; },
+      (s: Options) => { s.ambientIntensity = 3.1; },
+      (s: Options) => { Object.assign(s, { ambientSource: 'invalid' }); },
       (s: Options) => { s.skyAway = []; },
       (s: Options) => { s.awayHaze.cloudHazeFar = 0; },
       (s: Options) => { s.hazeProfile!.keys = []; },

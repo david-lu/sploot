@@ -4,6 +4,7 @@ import { BUILDING_DEFAULTS } from '../src/buildingLod';
 import { applyQuality, currentQuality, QUALITY_KEYS, QUALITY_NAMES, QUALITY_PRESETS, QUALITY_RANGES } from '../src/quality';
 import { AWAY_KEYS, CLOUD_LIGHT_DEFAULTS, awayColoursAt } from '../src/lookColours';
 import { CLOUD_HAZE } from '../src/cloudHaze';
+import { ENVIRONMENT_LIGHT } from '../src/environmentLight';
 import { newCloudGradient } from '../src/cloudGradient';
 import { GROUND_HAZE, HAZE_HEIGHT, hazeFromDensity, presetHaze, validHazeProfile } from '../src/haze';
 import * as v3 from '../src/looksV3';
@@ -587,6 +588,20 @@ describe('painted presets', () => {
     for (const [name, look] of Object.entries(SKIES)) expect(look.cloudSpecularOn).toBe(name === 'Rain');
   });
 
+  it.each(['Apricot sky', 'Last embers'])('upgrades neutral %s lighting once and preserves edits', name => {
+    const old = { ...SKIES[name], ...ENVIRONMENT_LIGHT, ...presetViews(name), cloudPalette: name, cloudRev: 17 };
+    const saved = { ...old, draw: 4100 };
+    upgradeLighting(saved);
+    expect(saved).toMatchObject({ ambientSource: 'Gradient', cloudRev: PALETTE_REV, draw: 4100 });
+    expect(currentLook(saved)).toBe(name);
+    for (const edit of [{ lightColour: '#abcdef' }, { ambientIntensity: 0 }, { sunHeight: 12 },
+      { skyFlat: '#123456' }, { cloudRev: PALETTE_REV }]) {
+      const custom = structuredClone({ ...old, ...edit });
+      upgradeLighting(custom);
+      expect(custom).toEqual({ ...old, ...edit, cloudRev: PALETTE_REV });
+    }
+  });
+
   it('gives an untouched revision 15 preset the stronger cloud shadows and keeps hand edits', () => {
     const before = { ...apricotV16(), cloudShadowStrength: 0.3 };
     const saved: Record<string, unknown> = { ...before, cloudRev: 15, volume: 0.35 };
@@ -710,7 +725,7 @@ describe('painted presets', () => {
     const original = structuredClone(options);
     upgradeLighting(options);
     expect(options).toEqual({ ...original, cloudPalette: 'v3:Morning mist', rain: 0, wetness: 0,
-      ...GROUND_HAZE,
+      ...GROUND_HAZE, ...ENVIRONMENT_LIGHT,
       specularity: 1, upperAtmosphere: 0, upperAltitude: 650, ...textureDefaults, edgeOpacity: 0.5, ...HAZE_HEIGHT,
       ...BUILDING_LIGHT_DEFAULTS, ...CLOUD_LIGHT_DEFAULTS, ...awayColoursAt(original.sunHeight),
       directionalSky: 0, directionalHaze: 0, sunSpread: 60, horizonScale: 1, hazeHighlightFade: 0, buildingBounce: 0, distantWisps: 1 });
@@ -787,7 +802,7 @@ describe('painted presets', () => {
       const custom = { ...previous, ...edit };
       upgradeLighting(custom);
       expect(custom).toEqual({ ...previous, ...edit, cloudPalette: 'v3:Clear day', rain: 0, wetness: 0,
-        ...GROUND_HAZE,
+        ...GROUND_HAZE, ...ENVIRONMENT_LIGHT,
         specularity: 1, upperAtmosphere: 0, upperAltitude: 650, ...textureDefaults, edgeOpacity: 0.5, ...HAZE_HEIGHT,
         ...BUILDING_LIGHT_DEFAULTS, ...CLOUD_LIGHT_DEFAULTS, ...awayColoursAt(previous.sunHeight),
         directionalSky: 0, directionalHaze: 0, sunSpread: 60, horizonScale: 1, hazeHighlightFade: 0, buildingBounce: 0, distantWisps: 1 });

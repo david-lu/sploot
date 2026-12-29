@@ -40,7 +40,7 @@ export function cloudLightPanel(panel: Panel, options: Options, apply: () => voi
     set: value => { options.cloudFadeDistance = value; apply(); },
   });
   panel.button(section, {
-    label: 'Reset cloud lighting', tip: 'Restore the preset lighting and softness for both sides. Keeps painted colours.',
+    label: 'Reset cloud lighting', tip: 'Restore the preset lighting and softness. Keeps painted colours.',
     click: () => {
       const defaults = Object.hasOwn(SKIES, options.cloudPalette) ? SKIES[options.cloudPalette] : CLOUD_LIGHT_DEFAULTS;
       for (const k of Object.keys(CLOUD_LIGHT_DEFAULTS) as Setting[]) {

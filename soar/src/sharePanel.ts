@@ -27,7 +27,7 @@ export function sharePanel(panel: Panel, options: Options, inRange: InRange, ref
   const preview = el('div', { className: 'share-preview', hidden: true });
   panel.header.after(preview);
 
-  panel.tip(menu, 'The link stores the full look for both directions. No upload needed.');
+  panel.tip(menu, 'The link stores the full look. No upload needed.');
   const personal = panel.toggle(menu, {
     label: 'Include personal settings', value: true, set: clearMessage,
     tip: 'Include flight and camera controls, readouts, rendering quality, resolution and sound in links and files.',

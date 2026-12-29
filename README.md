@@ -26,6 +26,10 @@ npm run dev
 
 `npm run typecheck` checks the TypeScript code. `npm run build:demo` builds the static site. [All scripts and tests](docs/reference.md#scripts)
 
+## Soar
+
+[Play Soar2](https://gsploot.com/soar2) or [play the original Soar](https://gsploot.com/soar). Both run the same wingsuit game. [Soar2](soar2/README.md) uses a WebGL2 forward renderer. Start it locally with `npm run dev:soar2` after installing [Soar’s dependencies](soar/README.md).
+
 ## Use sploot in your app
 
 The `sploot` package on npm is a different project. Install this one from a local checkout.

@@ -1,6 +1,7 @@
 import { keepQuality, NEAR_CLOUD_DEFAULTS, QUALITY_KEYS, QUALITY_PRESETS, readQuality, validNearCloudRange, type Quality } from './quality';
 import { decodeLook, diff, encodeLook, readSettings, settingsJson } from '../../demo/share';
 import { validCloudGradient, type CloudGradient, type GradientSettings } from './cloudGradient';
+import { ENVIRONMENT_FIELDS, ENVIRONMENT_LIGHT, validEnvironmentField, type EnvironmentLight } from './environmentLight';
 import type { ViewHaze } from './haze';
 import { CLEAR, copyViewHaze, validViewHaze, type Look } from './looks';
 import { PIGMENTS, WALL_MODES } from './wallAO';
@@ -82,6 +83,7 @@ const COLOUR_STROKE_FIELDS = ['cloudColourStrokes', 'cloudColourOpacity'] as con
 const STROKE_FIELDS = [...ROUNDNESS_FIELDS, ...COLOUR_STROKE_FIELDS] as const;
 const GROUND_HAZE_FIELDS = ['groundHaze', 'groundHazeStart', 'groundHazeCeiling'] as const;
 const LINK_FIELDS = [...STROKE_FIELDS, ...GROUND_HAZE_FIELDS] as const;
+const ENVIRONMENT_LINK_FIELDS = [...LINK_FIELDS, ...ENVIRONMENT_FIELDS] as const;
 
 // Only the settings themselves travel. The editor's restore history, storage
 // metadata and unrelated debug fields all stay on the sender's device.
@@ -108,7 +110,8 @@ export function settingsFile(o: Options, personal: boolean) {
 }
 export async function settingsCode(o: Options, personal: boolean) {
   const state = snapshot(o, personal);
-  const keys = GROUND_HAZE_FIELDS.some(k => o[k] !== CLEAR[k]) ? LINK_FIELDS
+  const keys = ENVIRONMENT_FIELDS.some(k => o[k] !== CLEAR[k]) ? ENVIRONMENT_LINK_FIELDS
+    : GROUND_HAZE_FIELDS.some(k => o[k] !== CLEAR[k]) ? LINK_FIELDS
     : COLOUR_STROKE_FIELDS.some(k => o[k] !== CLEAR[k]) ? STROKE_FIELDS
     : o.cloudRoundness !== CLEAR.cloudRoundness ? ROUNDNESS_FIELDS
     : o.plantShadows ? PLANT_FIELDS
@@ -144,7 +147,9 @@ function readSnapshot(data: Record<string, unknown> | null, inRange: InRange) {
     for (const [key, value] of Object.entries(fields)) {
       if (!Object.hasOwn(target, key) || key === 'customHaze') return false;
       const k = key as keyof Look;
-      if (k !== 'hazeProfile') {
+      if (Object.hasOwn(ENVIRONMENT_LIGHT, k)) {
+        if (!validEnvironmentField(k as keyof EnvironmentLight, value)) return false;
+      } else if (k !== 'hazeProfile') {
         const example = CLEAR[k];
         if (typeof value !== typeof example ||
             (typeof value === 'number' && (!Number.isFinite(value) || !inRange(k as NumericLookKey, value))) ||
@@ -164,7 +169,7 @@ function readSnapshot(data: Record<string, unknown> | null, inRange: InRange) {
   if (!('edgeOpacity' in fields)) fields.edgeOpacity = 0.5;
   if (!('plantShadows' in fields)) fields.plantShadows = CLEAR.plantShadows;
   if (!('cloudRoundness' in fields)) fields.cloudRoundness = CLEAR.cloudRoundness;
-  for (const group of [GROUND_HAZE_FIELDS, COLOUR_STROKE_FIELDS, LIGHTING_FIELDS]) {
+  for (const group of [ENVIRONMENT_FIELDS, GROUND_HAZE_FIELDS, COLOUR_STROKE_FIELDS, LIGHTING_FIELDS]) {
     if (group.every(k => !(k in fields))) {
       for (const k of group) fields[k] = CLEAR[k];
     }
@@ -238,7 +243,7 @@ export async function openSettingsCode(code: string, inRange: InRange) {
   const values = data.soar.look;
   if (!Array.isArray(values)) return null;
   const keys = [LINK_FIELDS_V1, WEATHER_FIELDS, LIT_FIELDS, FACADE_FIELDS, EDGE_FIELDS, PLANT_FIELDS,
-    ROUNDNESS_FIELDS, STROKE_FIELDS, LINK_FIELDS].find(fields => fields.length === values.length);
+    ROUNDNESS_FIELDS, STROKE_FIELDS, LINK_FIELDS, ENVIRONMENT_LINK_FIELDS].find(fields => fields.length === values.length);
   if (!keys) return null;
   data.soar.look = Object.fromEntries(keys.map((key, i) => [key, values[i]]));
   return restore(data, inRange);

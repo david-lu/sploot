@@ -74,7 +74,16 @@ export const CLOUD_LAYERS_GLSL = /* glsl */ `
     return splitCloud(cloud, textureLod(tCloudNear, uv, 0.0).rg);
   }
   float layerContact(vec4 layers, float here, float span) {
-    return dot(layers.zw, clamp((here - layers.xy) / span, 0.0, 1.0));
+    vec2 coverage = clamp((here - layers.xy) / span, 0.0, 1.0);
+    #ifdef CLOUD_VOLUME
+      // A marched layer reports the mean distance of the droplets.
+      // Some already cover the surface before it reaches that mean.
+      // Keep the near field precise and resolve each bank separately.
+      float width = clamp(0.09 * here, 1., 4. * span);
+      vec2 volume = smoothstep(-width, width, here - layers.xy);
+      coverage = mix(coverage, volume, smoothstep(60., 360., here));
+    #endif
+    return dot(layers.zw, coverage);
   }`;
 
 /** For lines and particles drawn after the clouds. */

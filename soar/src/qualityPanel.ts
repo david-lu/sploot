@@ -12,8 +12,13 @@ export const buildingLabels = {
   buildingReduction: 'Triangle reduction', simplifyAt: 'Simplify at', lowPolyAt: 'Low poly at',
 };
 
-export function qualityPanel(panel: Panel, options: Options, applyOptions: () => void, refreshLook: () => void, facades: BakedFacades) {
+export function qualityPanel(panel: Panel, options: Options, applyOptions: () => void, refreshLook: () => void, facades: BakedFacades, parallax = false) {
   const { body, preset } = panel.qualityPanel;
+  const controls = parallax ? {
+    ...QUALITY_CONTROLS,
+    wallRelief: { label: 'Wall relief', low: 'Standard', high: 'Detailed',
+      tip: 'Trace the concrete with more depth samples and keep relief farther into the distance.' },
+  } : QUALITY_CONTROLS;
   const container = el('div', { id: 'quality-options', className: 'panel-scroll' });
   body.append(container);
   const section = (title: string) => panel.section(title, false, container, 'quality.' + title);
@@ -29,7 +34,7 @@ export function qualityPanel(panel: Panel, options: Options, applyOptions: () =>
   const qualityGroup = (title: string, keys: QualityKey[]) => {
     const group = section(title);
     for (const key of keys) {
-      const control = QUALITY_CONTROLS[key];
+      const control = controls[key];
       const { label, tip } = control;
       const set = (value: number | boolean) => {
         options.quality = { ...options.quality, [key]: value };
@@ -169,7 +174,7 @@ export function qualityPanel(panel: Panel, options: Options, applyOptions: () =>
   return (levels: BuildingLevels) => {
     panel.show('Quality preset', currentQuality(options));
     for (const key of QUALITY_KEYS) {
-      const control = QUALITY_CONTROLS[key], value = options.quality[key];
+      const control = controls[key], value = options.quality[key];
       panel.show(control.label, 'min' in control ? value : value ? control.high : control.low);
     }
     panel.show(nearLabel, options.nearCloudRange);

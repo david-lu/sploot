@@ -245,6 +245,7 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
     blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
   });
   leafBrush.set(material, brush);
+  material.defines = { ...material.defines, GARDEN_SURFACE: '' };
   const viewport = new THREE.Vector4(), viewportHeight = new THREE.Uniform(1);
   material.onBeforeRender = renderer => {
     viewportHeight.value = renderer.getCurrentViewport(viewport).w;
@@ -313,10 +314,20 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
       .replace('#include <lights_fragment_end>', /* glsl */ `
         #include <lights_fragment_end>
         #if NUM_DIR_LIGHTS > 0
-          float towardSun = max(0., -dot(geometryViewDir, directionalLights[0].direction));
           float thin = blade ? t : smoothstep(0.34, 0.94, t);
           if (abs(part - ${PART.stem}.0) < 0.5) thin = 0.;
-          reflectedLight.directDiffuse *= 1. + vec3(0.68, 0.43, 0.06) * thin * (0.45 + 0.55 * abs(side)) * towardSun * towardSun;
+          #ifdef SOAR_FIBRES
+            vec3 l = directionalLights[0].direction;
+            vec2 fibre = fibreResponse(normal, geometryViewDir, l);
+            vec3 incident = directionalLights[0].color * (1. - soarCast);
+            float through = max(0., -dot(normal, l));
+            vec3 pigment = sqrt(max(diffuseColor.rgb, 0.)) * diffuseColor.rgb;
+            reflectedLight.directDiffuse += incident * thin * (0.45 + 0.55 * abs(side))
+              * (pigment * (0.1 + through) * fibre.y + 0.13 * fibre.x * surfaceSpecularity);
+          #else
+            float towardSun = max(0., -dot(geometryViewDir, directionalLights[0].direction));
+            reflectedLight.directDiffuse *= 1. + vec3(0.68, 0.43, 0.06) * thin * (0.45 + 0.55 * abs(side)) * towardSun * towardSun;
+          #endif
         #endif
       `);
     shader.vertexShader = varyings + /* glsl */ `

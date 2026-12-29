@@ -18,8 +18,9 @@
   "sideEffects": false,
   "scripts": {
     "dev": "vite",
+    "dev:soar2": "npm run dev --prefix soar -- --mode soar2",
     "build": "vite build && tsc -p tsconfig.build.json",
-    "build:demo": "vite build --mode demo && vite build monet --mode site && npm ci --prefix soar && npm run build --prefix soar -- --mode site",
+    "build:demo": "vite build --mode demo && vite build monet --mode site && npm ci --prefix soar && npm run build --prefix soar -- --mode site && npm run build --prefix soar -- --mode soar2-site",
     "typecheck": "tsc --noEmit",
     "test:brushes": "node scripts/test-brushes.mjs",
     "test:camera": "node scripts/test-camera.mjs",

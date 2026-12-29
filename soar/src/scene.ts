@@ -343,6 +343,7 @@ const UPDRAFT_VISIBILITY = /* glsl */ `
   #ifdef AFTER_CLOUDS
     #include <logdepthbuf_pars_fragment>
     ${CLOUD_VISIBILITY_GLSL}
+    uniform bool singlePalette;
     ${HAZE_GLSL}
     ${CLOUD_HAZE_GLSL}
     uniform vec2 uRes;

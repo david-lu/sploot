@@ -1844,11 +1844,23 @@ function blockGeometry(k: KindSpec, lod: number, debris: boolean) {
       paint(broken ? fracture : tint);
     }
   };
-  const pipe = (run: ServicePipe) => servicePipe(g, run, lod, cuts, paint);
+  // Keep pipes in the same draw and collision mesh. Mark their vertices
+  // so surface shaders can keep the masonry off the elbows and collars.
+  const pipes: [number, number][] = [];
+  const pipe = (run: ServicePipe) => {
+    const from = g.p.length / 3;
+    servicePipe(g, run, lod, cuts, paint);
+    if (g.p.length / 3 > from) pipes.push([from, g.p.length / 3]);
+  };
   k.blocks!.forEach((b, i) => detailBlock(b, k.seed + i * 7919, lod, pour, pipe));
   const structure = g.p.length / 3;
   const solid = damage?.finish(() => g.p.length / 3);
   const geometry = g.geometry();
+  if (pipes.length) {
+    const mask = new Uint8Array(g.p.length / 3);
+    for (const [from, to] of pipes) mask.fill(1, from, to);
+    geometry.setAttribute('servicePipe', new THREE.BufferAttribute(mask, 1));
+  }
   if (marks.length) {
     const weights = new Uint8Array(g.p.length / 3 * 2);
     for (const { from, to, amount, fade } of marks) {

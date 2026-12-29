@@ -73,7 +73,7 @@ export class Panel {
   private readonly collapse = el('button', { id: 'collapse', type: 'button' });
   private mounted = false;
 
-  constructor(mount: boolean) {
+  constructor(mount: boolean, readonly singlePalette = false) {
     this.debugPanel.body.append(this.debug);
     this.collapse.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>';
     this.header.append(el('div', { className: 'title' }, el('h1', { className: 'title-name' }, aboutButton()), this.collapse));
@@ -132,10 +132,15 @@ export class Panel {
     this.stylePanel.body.append(list, this.pages);
     const views = [
       { id: 'general', name: 'General', pane: this.style, tip: 'Shared style and gameplay settings.' },
-      { id: 'toward', name: 'Towards', pane: this.directional, tip: 'Edit the view facing the sun.' },
-      { id: 'away', name: 'Away', pane: this.directional, tip: 'Edit the view with the sun behind you.' },
+      ...(this.singlePalette ? [
+        { id: 'palette', name: 'Palette', pane: this.directional, tip: 'Edit sky, clouds, haze and buildings for the whole scene.' },
+      ] : [
+        { id: 'toward', name: 'Towards', pane: this.directional, tip: 'Edit the view facing the sun.' },
+        { id: 'away', name: 'Away', pane: this.directional, tip: 'Edit the view with the sun behind you.' },
+      ]),
     ];
-    const saved = read(KEY + '.tab', { id: 'general' });
+    const tabKey = this.singlePalette ? 'soar2.panel.tab' : KEY + '.tab';
+    const saved = read(tabKey, { id: 'general' });
     let active = -1;
     const scroll = views.map(() => 0);
     const select = (i: number) => {
@@ -155,7 +160,7 @@ export class Panel {
         for (const sync of this.changes) sync();
       }
       this.pages.scrollTop = scroll[i];
-      write(KEY + '.tab', { id });
+      write(tabKey, { id });
     };
     const tabs = views.map(({ id, pane, tip, name }, i) => {
       const tab = el('button', { type: 'button', role: 'tab', id: 'view-' + id, title: tip }, name);
@@ -194,7 +199,12 @@ export class Panel {
     return this.section(title, true, this.debug, 'debug.' + title);
   }
 
+  // Imported looks use each slider's range for validation. Register the
+  // old controls off the page so Soar links still work in Soar2.
+  paired(into: HTMLElement) { return this.singlePalette ? el('div') : into; }
+
   only(into: HTMLElement, side: Direction) {
+    if (this.singlePalette && side === 'away') return el('div');
     const content = el('div', { className: side + '-only' });
     into.append(content);
     return content;

@@ -63,6 +63,7 @@ export class DistanceHaze {
   private readonly points = Array.from({ length: 2 * MAX_HAZE_POINTS }, () => new THREE.Vector4(0, 0, 0, 0));
   private readonly colours = Array.from({ length: 2 * MAX_HAZE_POINTS }, () => new THREE.Color());
   readonly uniforms = {
+    singlePalette: new THREE.Uniform(false),
     hazePoints: new THREE.Uniform(this.points), hazeColours: new THREE.Uniform(this.colours),
     hazeCount: new THREE.Uniform(0), hazeBlend: new THREE.Uniform(0),
     hazeExposure: new THREE.Uniform(1), hazeHasBlur: new THREE.Uniform(false),
@@ -136,6 +137,7 @@ export const HAZE_GLSL = /* glsl */ `
   uniform float hazeAwayBeta;
   uniform vec3 hazeSun;
   float hazeAway(vec3 ray) {
+    if (singlePalette) return 0.0;
     float span = length(ray.xz) * length(hazeSun.xz);
     float x = dot(ray.xz, hazeSun.xz) / max(span, 1e-5);
     return mix(0.5, smoothstep(-1.0, 1.0, -x), smoothstep(0.0, 0.45, span));

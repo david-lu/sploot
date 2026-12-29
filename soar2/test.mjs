@@ -1,0 +1,448 @@
+import assert from 'node:assert/strict';
+import { resolve } from 'node:path';
+import { chromium } from 'playwright';
+import { createServer } from 'vite';
+
+// Run the real game in an isolated browser profile. A scene rendered in a
+// standalone demo would miss the city loader, material bindings and input.
+const root = resolve(import.meta.dirname, '../soar');
+const server = await createServer({
+  root, mode: 'soar2', cacheDir: 'node_modules/.vite-soar2-test', logLevel: 'error',
+  server: { host: '127.0.0.1', port: 5382, strictPort: false, hmr: false, watch: null },
+});
+let browser;
+try {
+  await server.listen();
+  browser = await chromium.launch({
+    channel: process.env.CHROME_PATH ? undefined : 'chrome', executablePath: process.env.CHROME_PATH,
+    args: ['--enable-gpu', ...(process.platform === 'darwin' ? ['--use-angle=metal'] : [])],
+  });
+  const page = await browser.newPage({ viewport: { width: 1100, height: 640 } });
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('console', message => {
+    if (/Shader Error|WebGL: INVALID|GL_INVALID_|Could not (start Soar|load the park)/.test(message.text())) errors.push(message.text());
+  });
+  const open = async (path, backend) => {
+    await page.goto(new URL(path, server.resolvedUrls.local[0]).href);
+    await page.locator('#loading').waitFor({ state: 'hidden', timeout: 240_000 });
+    assert.deepEqual(errors, []);
+    assert.equal(await page.evaluate(() => window.soar.renderer.domElement.dataset.renderer), backend);
+  };
+
+  // Check the resolved depth/stencil and the actor mask after an actual frame.
+  const checkFrame = async () => {
+    const result = await page.evaluate(async () => {
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+      const { renderer, picture } = window.soar;
+      const target = picture.cloudShadows.u('tActorMask').value.renderTarget;
+      const { width, height } = target;
+      const pixels = new Uint8Array(width * height * 4);
+      renderer.readRenderTargetPixels(target, 0, 0, width, height, pixels);
+      const gl = renderer.getContext();
+      return {
+        matchesCanvas: width === gl.drawingBufferWidth && height === gl.drawingBufferHeight,
+        player: pixels.some((x, i) => i % 4 === 1 && x > 0),
+        error: gl.getError(),
+      };
+    });
+    assert.deepEqual(errors, []);
+    assert.deepEqual(result, { matchesCanvas: true, player: true, error: 0 });
+  };
+
+  await open('?debug=1', 'soar2');
+  assert.equal(await page.locator('#renderer-name').textContent(), 'Soar2');
+  assert.equal(await page.locator('#view-toward, #view-away, .away-only').count(), 0);
+  assert.equal(await page.locator('[aria-label="Even shadows"], [aria-label="Watercolour shadows"], [aria-label="Facade contrast"]').count(), 0);
+  assert.ok(await page.evaluate(() => window.soar.picture.naturalLight));
+  await page.locator('#view-palette').click();
+  assert.equal(await page.locator('.sky-ramp').count(), 1);
+  // A custom sky still has one elevation ramp, even with a legacy Away
+  // gradient in the saved preset. Applying a new preset clears the edit.
+  await page.locator('.sky-ramp input[type=color]').evaluate(input => {
+    input.value = '#74bcee';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  assert.ok(await page.evaluate(() => window.soar.picture.painted.uniforms.get('paintRamps').value.x > 0));
+  await page.locator('#view-general').click();
+  assert.ok(await page.evaluate(() => {
+    const { flyer, world, gunners, mechs, spiders, fey } = window.soar;
+    return !!(gunners && mechs && spiders && fey && world.blocks.length > 5000 && flyer.mode === 'ground');
+  }));
+  await checkFrame();
+  // Both paths must present one complete frame. The normal path fuses
+  // scattering and tone mapping, while bloom needs the HDR light first.
+  const initialBloom = await page.evaluate(() => window.soar.picture.glow.enabled);
+  for (const on of [!initialBloom, initialBloom]) {
+    await page.evaluate(on => window.soar.picture.setBloom(on), on);
+    await checkFrame();
+    assert.ok(await page.evaluate(on => {
+      const { shafts, grade, glow, air, tone } = window.soar.picture;
+      const passes = [shafts, glow, grade].filter(pass => pass.enabled);
+      const effects = passes.flatMap(pass => pass.effects);
+      return passes.length === (on ? 2 : 1) && effects[0] === air && effects.at(-1) === tone
+        && effects.filter(effect => effect === air).length === 1;
+    }, on));
+  }
+  // Check the live material bindings. A missing array layer can leave
+  // every roof black even though the WebGL shader still compiles.
+  const building = await page.evaluate(() => {
+    const { renderer, picture } = window.soar;
+    let material;
+    picture.scene.traverse(o => {
+      if (material || !o.isInstancedMesh || !o.count) return;
+      const uniforms = renderer.properties.get(o.material).uniforms;
+      if (uniforms?.tCast) material = uniforms;
+    });
+    const tile = material?.tCast.value;
+    const moss = material?.tMossBed?.value;
+    if (!moss?.isDataTexture || !moss.generateMipmaps || !material.naturalLight.value) return false;
+    if (material.tCanopy !== picture.canopy.uniforms.tCanopy
+      || material.tPuff !== picture.clouds.uniforms.get('tPuff')) return false;
+    const bed = moss.image.data;
+    if (!bed.some((x, i) => i % 4 === 3 && x > 165) ||
+        !bed.some((x, i) => i % 4 === 3 && x < 68) ||
+        !bed.some((x, i) => i % 4 < 2 && Math.abs(x - 128) > 25)) return false;
+    if (!tile?.isDataArrayTexture || tile.image.depth !== 2) return false;
+    const { data, width, height } = tile.image;
+    const stride = 4 * width * height;
+    return [0, stride].every(offset => {
+      const layer = data.subarray(offset, offset + stride);
+      return layer.some((x, i) => i % 4 === 3 && x > 155)
+        && layer.some((x, i) => i % 4 === 3 && x < 40)
+        && layer.some((x, i) => i % 4 < 2 && Math.abs(x - 128) > 30);
+    }) && material.brushwork === picture.clouds.uniforms.get('skyBrushwork');
+  });
+  assert.ok(building, 'Raised moss and both concrete layers have independent height and slopes');
+  const ambient = page.getByLabel('Ambient source', { exact: true });
+  for (const look of ['Clear day', 'Last embers', 'Blue hour', 'Apricot sky']) {
+    await page.locator('[aria-label="Style preset"]').selectOption(look, { force: true });
+    await checkFrame();
+    const matched = look === 'Apricot sky' || look === 'Last embers';
+    assert.equal(await ambient.inputValue(), matched ? 'Gradient' : 'Atmosphere', look);
+    assert.ok(await page.evaluate(() => {
+      const { painted, clouds, shadowDir, sunDir } = window.soar.picture;
+      const get = key => clouds.uniforms.get(key).value;
+      if (sunDir.y > 0 && shadowDir.angleTo(sunDir) > 1e-5) return false;
+      return get('paintOn') === 0 && painted.singlePalette.value && get('singlePalette')
+        && get('paintRamps').x === 0 && get('paintRamps').y === 0
+        && get('paintDirection').lengthSq() === 0 && get('paintAnti').equals(get('paintMid'))
+        && get('directionalBuildings') === 0 && get('directionalClouds') === 0
+        && get('awayBandCount') === 0 && get('awayBounceCount') === 0
+        && get('hazeAwayCount') === -1 && get('cloudHazeTint').equals(get('awayHazeTint'));
+    }), look);
+  }
+  // The environment is sampled asynchronously. Its upper hemisphere
+  // must vary in azimuth, even when the camera looks straight ahead.
+  await page.waitForFunction(() => window.soar.picture.environment.valid);
+  assert.ok(await page.evaluate(() => {
+    const { environment, painted, clouds, scene } = window.soar.picture;
+    const c = environment.sh.coefficients;
+    const applied = scene.children.find(light => light.isLightProbe).sh.coefficients;
+    return painted.uniforms.get('paintOn').value === 0
+      && clouds.uniforms.get('tSkyView').value === environment.texture.value
+      && c.every(v => v.toArray().every(Number.isFinite))
+      && applied[2].lengthSq() + applied[3].lengthSq() > 1e-8
+      && c[2].lengthSq() + c[3].lengthSq() > 1e-8;
+  }), 'The measured sky remains directional in the gradient actually lighting the scene');
+  assert.ok(await page.evaluate(() => {
+    const { environment, aerial } = window.soar.picture;
+    const { width, height } = environment.texture.value.image;
+    const data = environment.samples;
+    // Compare positive half-float channels by their bit patterns. Apricot
+    // should have a warm horizon and a blue sky overhead in the same map.
+    const horizon = 4 * Math.floor(width / 2);
+    const zenith = horizon + 4 * width * (height - 1);
+    return data[horizon] > data[horizon + 2] && data[zenith] < data[zenith + 2]
+      && ['lowExtinctionRGB', 'highExtinctionRGB'].every(key =>
+        aerial.uniforms.get(key).value === environment.material.uniforms[key].value);
+  }), 'The sky, haze and skylight share the Apricot horizon and upper sky');
+  assert.ok(await page.evaluate(() => {
+    const { renderer, picture: { environment, aerial, camera, clouds, sunDir } } = window.soar;
+    const offset = clouds.uniforms.get('skyAzimuth');
+    const revision = environment.revision;
+    const direction = sunDir.clone(), up = direction.clone().set(0, 1, 0);
+    // No frame boundary between changes. A new GPU read would not have
+    // time to complete, and all subsequent angles would lose the probe.
+    for (let i = 1; i <= 36; ++i) {
+      direction.copy(sunDir).applyAxisAngle(up, i * Math.PI / 18);
+      environment.update(renderer, camera, aerial, direction);
+      const c = environment.sh.coefficients;
+      const azimuth = Math.atan2(direction.z, direction.x);
+      const light = Math.atan2(c[2].y, c[3].y);
+      if (!environment.valid || environment.revision !== revision
+        || offset.value !== azimuth || Math.cos(light - azimuth) < 0.9999) return false;
+    }
+    environment.update(renderer, camera, aerial, sunDir);
+    return true;
+  }), 'Skylight and atmospheric haze turn with the sun without another readback');
+  assert.ok(await page.evaluate(() => {
+    const get = key => window.soar.picture.clouds.uniforms.get(key).value;
+    const sun = get('hazeBeam'), top = get('hazeFill'), ground = get('hazeBelow');
+    return sun.x > sun.y && sun.y > sun.z && top.z > top.x && ground.x > ground.z;
+  }), 'Apricot sky defaults to golden sunlight, lavender skylight and warm ground bounce');
+  const swatch = (label, value) => page.getByLabel(label, { exact: true }).evaluate((input, hex) => {
+    input.value = hex;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }, value);
+  await swatch('Light colour', '#ff0000');
+  await swatch('Sky tint', '#ccccff');
+  await swatch('Sky colour', '#6699ff');
+  await swatch('Equator colour', '#7090aa');
+  await swatch('Ground colour', '#ff9966');
+  await checkFrame();
+  assert.ok(await page.evaluate(() => {
+    const { picture } = window.soar;
+    const u = key => picture.clouds.uniforms.get(key).value;
+    const sun = u('hazeBeam'), top = u('hazeFill'), ground = u('hazeBelow');
+    return sun.x > 0 && sun.y === 0 && sun.z === 0 && top.z > top.x && ground.x > ground.z
+      && u('atmosphereTint').z > u('atmosphereTint').x;
+  }), 'Sun filter, sky tint, upper light and ground light reach the atmosphere');
+  const code = await page.evaluate(async () => {
+    const { settingsCode } = await import('/src/share.ts');
+    return settingsCode(JSON.parse(localStorage.getItem('soar.options')), true);
+  });
+  await ambient.selectOption('Colour', { force: true });
+  await swatch('Ambient colour', '#abcdef');
+  await checkFrame();
+  assert.ok(await page.evaluate(() => {
+    const u = window.soar.picture.clouds.uniforms;
+    return u.get('hazeFill').value.distanceTo(u.get('hazeBelow').value) < 1e-6;
+  }), 'Uniform ambient light reaches all directions');
+  await page.evaluate(code => { location.hash = 'settings=' + code; }, code);
+  await page.locator('.share-preview:not([hidden])').waitFor({ timeout: 5000 });
+  assert.equal(await ambient.inputValue(), 'Gradient');
+  assert.equal(await page.getByLabel('Equator colour', { exact: true }).inputValue(), '#7090aa');
+  await page.locator('.share-actions button').filter({ hasText: 'Revert' }).click();
+  assert.equal(await ambient.inputValue(), 'Colour');
+  await page.getByRole('button', { name: 'Reset environment lighting' }).click();
+  assert.equal(await ambient.inputValue(), 'Atmosphere');
+  assert.equal(await page.getByLabel('Light colour', { exact: true }).inputValue(), '#ffffff');
+  await checkFrame();
+  const sampleDeckLight = () => page.evaluate(() => {
+    const p = window.soar.picture;
+    return { light: p.clouds.uniforms.get('hazeBelow').value.toArray(), reference: p.groundIrradiance };
+  });
+  const white = await sampleDeckLight();
+  await swatch('Light colour', '#ff0000');
+  await checkFrame();
+  const red = await sampleDeckLight();
+  assert.ok(red.light[1] < white.light[1] && red.light[2] < white.light[2]
+    && Math.abs(red.light[0] - white.light[0]) < 0.001 && Math.abs(red.reference - white.reference) < 0.001,
+    'Automatic deck bounce follows the solar filter without moving the meter');
+  await swatch('Light colour', '#ffffff');
+  await checkFrame();
+  // The volume must respond to changes in the two sunlit palette stops
+  // without changing the geometry or opacity of the cloud.
+  assert.ok(await page.evaluate(() => {
+    const { renderer, picture: { clouds } } = window.soar;
+    const read = () => {
+      clouds.prepare(renderer, 0);
+      const target = clouds.drawn.dist.renderTarget;
+      const data = new Uint16Array(target.width * target.height * 4);
+      renderer.readRenderTargetPixels(target, 0, 0, target.width, target.height, data);
+      return data;
+    };
+    const original = read();
+    const ramp = clouds.toon.ramp;
+    const saved = ramp.map(c => c.clone());
+    try {
+      ramp[2].setScalar(0);
+      ramp[3].setScalar(0);
+      const changed = read();
+      return original.some((x, i) => i % 4 === 0 && x > changed[i] + 80)
+        && original.every((x, i) => i % 4 !== 3 || x === changed[i]);
+    } finally {
+      ramp.forEach((c, i) => c.copy(saved[i]));
+      clouds.prepare(renderer, 0);
+    }
+  }), 'Cloud palette changes affect radiance and preserve opacity');
+  // Hold the marched textures and opaque input fixed. Isolate the
+  // surfaces from the distant cloud sea, which also uses the ramp.
+  assert.ok(await page.evaluate(() => {
+    const { renderer, picture } = window.soar;
+    const { targets, sky, clouds } = picture;
+    const { world, a, b } = targets;
+    const read = target => {
+      const data = new Uint16Array(target.width * target.height * 4);
+      renderer.readRenderTargetPixels(target, 0, 0, target.width, target.height, data);
+      return data;
+    };
+    const sea = clouds.uniforms.get('seaOn'), distant = sea.value;
+    const [deep, , , crest] = clouds.toon.ramp;
+    const shadeColour = deep.clone(), sunColour = crest.clone();
+    const previous = renderer.getRenderTarget();
+    const depth = renderer.state.buffers.depth, reversed = depth.getReversed();
+    try {
+      // Match RasterScene's world pass so distant walls have their true depth.
+      if (picture.worldCamera) depth.setReversed(true);
+      targets.drawWorld(renderer, picture.scene, picture.worldCamera ?? picture.camera);
+      picture.illumination.render(renderer, world, a, 0);
+      const surface = read(a);
+      sea.value = false;
+      const sample = (stop, red) => {
+        const power = Math.max(stop.r, stop.g, stop.b);
+        stop.setRGB(red ? power : 0, 0, red ? 0 : power);
+        sky.render(renderer, a, b, 0);
+        return read(b);
+      };
+      const red = sample(deep, true), blue = sample(deep, false);
+      deep.copy(shadeColour);
+      const warm = sample(crest, true), cool = sample(crest, false);
+      let shaded = 0, lit = 0;
+      for (let i = 0; i < surface.length; i += 4) {
+        // Half-float 0.5 marks a fully covered pixel with no direct sun.
+        if (surface[i + 3] === 0x3800) {
+          if (warm[i] !== cool[i] || warm[i + 1] !== cool[i + 1] || warm[i + 2] !== cool[i + 2]) return false;
+          if (red[i] > blue[i] + 4 && blue[i + 2] > red[i + 2] + 4) shaded++;
+        } else if (surface[i + 3] > 0x3800 && warm[i] > cool[i] + 4 && cool[i + 2] > warm[i + 2] + 4) lit++;
+      }
+      return shaded > 100 && lit > 100;
+    } finally {
+      deep.copy(shadeColour);
+      crest.copy(sunColour);
+      sea.value = distant;
+      depth.setReversed(reversed);
+      renderer.setRenderTarget(previous);
+    }
+  }), 'Mesh shadows follow the deep stop and only sunlit surfaces respond to the cloud crest');
+  // The cloud field is integrated along the view ray. Thinning it must
+  // transmit more light at wispy edges without moving the camera.
+  const cloud = await page.evaluate(() => {
+    const { renderer, picture } = window.soar;
+    const { clouds } = picture;
+    const density = clouds.uniforms.get('densityScale');
+    const paint = clouds.uniforms.get('skyBrushwork');
+    const brushwork = paint.value;
+    const prior = density.value;
+    const read = () => {
+      const target = clouds.drawn.dist.renderTarget;
+      const { width, height } = target;
+      const data = new Uint16Array(width * height * 4);
+      renderer.readRenderTargetPixels(target, 0, 0, width, height, data, undefined, 1);
+      return data;
+    };
+    const full = read();
+    try {
+      paint.value = 0;
+      clouds.prepare(renderer, 0);
+      const plain = read();
+      const strokes = full.some((v, i) => i % 4 === 3 && Math.abs(v - plain[i]) > 100);
+      paint.value = brushwork;
+      density.value = prior * 0.25;
+      clouds.prepare(renderer, 0);
+      const thin = read();
+      let wisps = 0, thick = 0, transmitted = 0, invalid = 0;
+      for (let i = 0; i < full.length; i += 4) {
+        const alpha = full[i + 3];
+        if (alpha > 0x3000 && alpha < 0x3b00) wisps++;
+        if (alpha > 0x3b00) thick++;
+        if (thin[i + 3] + 64 < alpha) transmitted++;
+        if (alpha > 0x3c00 || full[i] >= 0x7c00 || full[i + 2] > alpha + 1) invalid++;
+      }
+      return { strokes, wisps, thick, transmitted, invalid };
+    } finally {
+      paint.value = brushwork;
+      density.value = prior;
+      clouds.prepare(renderer, 0);
+    }
+  });
+  assert.ok(cloud.strokes && cloud.wisps > 0 && cloud.thick > 0 && cloud.transmitted > 0 && cloud.invalid === 0, JSON.stringify(cloud));
+  // Read all three half-float attachments in the actual city. For positive
+  // half floats the stored bits sort in the same order as the values.
+  const volume = await page.evaluate(() => {
+    const { renderer, picture } = window.soar;
+    const air = picture.air;
+    const target = air.uniforms.get('tSunlight').value.renderTarget;
+    const { width, height } = target;
+    const read = attachment => {
+      const values = new Uint16Array(width * height * 4);
+      renderer.readRenderTargetPixels(target, 0, 0, width, height, values, undefined, attachment);
+      return values;
+    };
+    const light = read(0), loss = read(1), scattered = read(2);
+    const valid = field => field.every((x, i) => x <= 0x3c00 && (i % 4 === 0 || x >= field[i - 1]));
+    const shadows = picture.clouds.uniforms.get('hazeShadowStrength');
+    const strength = shadows.value;
+    try {
+      shadows.value = 0;
+      air.update(renderer);
+      const clear = read(0), clearLoss = read(1), clearScattered = read(2);
+      return {
+        integrated: valid(light) && valid(loss) && valid(scattered) && loss.some(x => x > 0x3400),
+        occluded: light.some((x, i) => x + 32 < clear[i]) && light.every((x, i) => x <= clear[i] + 1),
+        transported: scattered.some((x, i) => x > light[i] + 32)
+          && scattered.every((x, i) => light[i] <= x + 1 && x <= loss[i] + 1),
+        clear: clear.every((x, i) => x === clearScattered[i] && Math.abs(x - loss[i]) <= 1),
+        sameDensity: loss.every((x, i) => x === clearLoss[i]),
+      };
+    } finally {
+      shadows.value = strength;
+      air.update(renderer);
+    }
+  });
+  assert.deepEqual(volume, { integrated: true, occluded: true, transported: true, clear: true, sameDensity: true });
+  for (const [i, quality] of ['Low', 'High'].entries()) {
+    await page.setViewportSize({ width: 1170 + i * 60, height: 680 });
+    await page.evaluate(quality => {
+      const preset = document.querySelector('[aria-label="Quality preset"]');
+      preset.value = quality;
+      preset.dispatchEvent(new Event('change', { bubbles: true }));
+      window.soar.picture.setBloom(quality === 'High');
+      window.soar.picture.setPaint(quality === 'Low' ? 0 : 1, 45);
+    }, quality);
+    await checkFrame();
+    assert.equal(await page.locator('[aria-label="Wall relief"]').inputValue(), i ? 'Detailed' : 'Standard');
+  }
+  // The style panel captures keystrokes while a tab or editor has focus.
+  const start = await page.evaluate(() => {
+    document.activeElement.blur();
+    return window.soar.where().pos;
+  });
+  await page.keyboard.down('KeyW');
+  await page.waitForFunction(([x, , z]) => {
+    const p = window.soar.flyer.pos;
+    return Math.hypot(p[0] - x, p[2] - z) > 0.25;
+  }, start);
+  await page.keyboard.up('KeyW');
+  // Move the shadow cache between the upper skyline and the low deck.
+  // Let the renderer transfer several tiles before jumping again.
+  for (const pos of [[-640, 530, -490], [-235, 265, -246], [-697, 265, -600]]) {
+    await page.evaluate(async pos => {
+      window.soar.goTo({ pos, heading: 41, noclip: true, vel: [0, 0, 0], camera: { orbit: [41, 4, 1] } });
+      for (let frame = 0; frame < 20; frame++) await new Promise(requestAnimationFrame);
+    }, pos);
+    await checkFrame();
+  }
+  console.log('Soar2 atmospheric sky, directional skylight, concrete, moss, cloud colours and transmission, volumetric shadows, palette edits, player, quality, resize and flight passed');
+
+  await open('course/', 'soar2');
+  await checkFrame();
+  assert.equal(await page.locator('nav a').count(), 7);
+  await page.keyboard.press('Digit6');
+  await page.waitForFunction(() => window.soar.flyer.pos[1] > 10);
+  await checkFrame();
+  const deck = await page.evaluate(() => window.soar.flyer.pos);
+  await open('course/?renderer=webgl', 'webgl');
+  await page.keyboard.press('Digit6');
+  await page.waitForFunction(() => window.soar.flyer.pos[1] > 10);
+  const classicDeck = await page.evaluate(() => window.soar.flyer.pos);
+  assert.ok(deck.every((n, i) => Math.abs(n - classicDeck[i]) < 0.01));
+  assert.deepEqual(errors, []);
+  console.log('Soar2 and classic WebGL share the movement park and flight deck');
+
+  await open('?debug=1&renderer=webgl', 'webgl');
+  assert.equal(await page.locator('[aria-label="Ambient source"]').count(), 0);
+  assert.equal(await page.locator('#view-toward, #view-away').count(), 2);
+  assert.equal(await page.locator('.sky-ramp').count(), 2);
+  assert.ok(await page.evaluate(() => {
+    const { painted, clouds } = window.soar.picture;
+    return !window.soar.picture.naturalLight && !painted.singlePalette.value && painted.uniforms.get('paintRamps').value.y > 0
+      && clouds.haze.uniforms.hazeAwayCount.value > 0;
+  }));
+  console.log('Original Soar still loads both palettes from the same save');
+} finally {
+  await browser?.close();
+  await server.close();
+}

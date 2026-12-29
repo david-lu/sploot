@@ -5,9 +5,10 @@ import { moveSkyStop, SKY_SIDES, SKY_STOP_GAP, SKY_STOP_LIMIT, type SkyGradients
 
 type Ramp = ReturnType<typeof skyRamp>;
 
-export function skyGradientPanel(into: HTMLElement, options: SkyGradients & { cloudPalette: string }, apply: () => void) {
-  const editors = SKY_SIDES.map(side => {
-    const name = side === 'skyToward' ? 'Toward the sun' : 'Away from the sun';
+export function skyGradientPanel(into: HTMLElement, options: SkyGradients & { cloudPalette: string }, apply: () => void, singlePalette = false) {
+  const sides = singlePalette ? SKY_SIDES.slice(0, 1) : SKY_SIDES;
+  const editors = sides.map(side => {
+    const name = singlePalette ? 'Elevation' : side === 'skyToward' ? 'Toward the sun' : 'Away from the sun';
     const label = (control: HTMLElement, what: string, tip: string) => {
       control.setAttribute('aria-label', name + ' · ' + what);
       control.title = tip;
@@ -20,7 +21,7 @@ export function skyGradientPanel(into: HTMLElement, options: SkyGradients & { cl
     let selected = 0, ramp: Ramp;
     const defaults = () => side === 'skyAway' && Object.hasOwn(SKIES, options.cloudPalette)
       ? presetViews(options.cloudPalette).skyAway : null;
-    const reset = button('Reset', 'Restore this side of the sky for the current preset and sun height.', () => {
+    const reset = button('Reset', 'Restore the gradient for the current preset and sun height.', () => {
       options[side] = defaults();
       selected = 0;
       apply();
@@ -66,7 +67,7 @@ export function skyGradientPanel(into: HTMLElement, options: SkyGradients & { cl
       el('div', { className: 'sky-edit' }, el('label', {}, 'Colour', colour), hex, el('label', {}, follow, 'Follow sun')));
     card.setAttribute('role', 'group');
     card.setAttribute('aria-label', name + ' sky gradient');
-    card.classList.add(side === 'skyToward' ? 'toward-only' : 'away-only');
+    if (!singlePalette) card.classList.add(side === 'skyToward' ? 'toward-only' : 'away-only');
     into.append(card);
 
     function commit() {
@@ -166,5 +167,5 @@ export function skyGradientPanel(into: HTMLElement, options: SkyGradients & { cl
       showSelection();
     };
   });
-  return (ramps: Record<typeof SKY_SIDES[number], Ramp>) => editors.forEach((sync, i) => sync(ramps[SKY_SIDES[i]]));
+  return (ramps: Record<typeof SKY_SIDES[number], Ramp>) => editors.forEach((sync, i) => sync(ramps[sides[i]]));
 }

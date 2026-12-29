@@ -23,8 +23,7 @@ import { shapeSkyFill } from './skyFill';
 // A floating-point reversed depth buffer keeps that precision while letting the GPU
 // reject hidden walls before running their fragment shaders. Keep logarithmic depth
 // where either zero-to-one clipping or the multisampled depth/stencil format is absent.
-export function createRenderer() {
-  const canvas = document.createElement('canvas');
+export function createRenderer(canvas = document.createElement('canvas')) {
   // The world and cloud targets have their own MSAA. Only the final
   // full-screen triangle reaches the canvas, with no edges to resolve.
   const context = canvas.getContext('webgl2', { antialias: false, alpha: true, powerPreference: 'high-performance' });
@@ -66,6 +65,11 @@ class WorldCamera extends THREE.PerspectiveCamera {
         float soarFar = smoothstep(100.0, 116.0, length(geometryPosition));
         #ifdef SOAR_CAST_RECEIVER
           float soarFacing = dot(geometryNormal, directionalLights[0].direction);
+          #ifdef SOAR_FIBRES
+            // Light can reach both sides. Keep the shadow lookup on the
+            // reverse face too. The BRDF still uses the actual normal.
+            soarFacing = 1.0;
+          #endif
         #endif`)
       .replace(light, `${light}
         #if NUM_DIR_LIGHTS > 1
@@ -205,8 +209,21 @@ class WorldCamera extends THREE.PerspectiveCamera {
 
 /** How high (m) above the ellipsoid soar's y = 0 is (the sea of cloud, at y -90, is then a little above the ground). */
 export const ALTITUDE = 200;
+export { SkyMaterial, type AerialPerspectiveEffect } from '@takram/three-atmosphere';
+// The horizon and the upper sky have different optical paths. Apply the
+// same spectral attenuation to the visible atmosphere and the probe map.
+// Radiance, including the bright region around the sun, comes from the LUT.
+export const SKY_TRANSMISSION = /* glsl */ `
+  uniform vec3 lowExtinctionRGB, highExtinctionRGB;
+  vec3 skyTransmission(float elevation) {
+    float h = max(0., elevation);
+    float low = 1. / (1. + 11. * h * h);
+    return exp(-mix(highExtinctionRGB, lowExtinctionRGB, low));
+  }
+`;
 const PLAYER_REACH = 4, PLAYER_NEAR = 37, PLAYER_FAR = 190;
 const MIN_SHADOW_SLOPE = Math.tan(THREE.MathUtils.degToRad(16));
+const HORIZON_SLOPE = Math.tan(THREE.MathUtils.degToRad(0.5));
 
 export interface ExposureSettings { auto: boolean; compensation: number; manual: number; speed: number }
 
@@ -329,6 +346,8 @@ class FinalPass extends EffectPass {
  * WebGL effects also own the live values edited by the style panel. The native
  * renderer reads those values without creating a WebGL context or a composer. */
 export class Lighting {
+  /** Renderers using the atmosphere's incident light skip the painted shadow model. */
+  get naturalLight(): boolean { return false; }
   /** soar's clouds (cloudvol.ts), and their shadows on the world. */
   readonly clouds: CloudsEffect;
   readonly cloudShadows: CloudShadowEffect;
@@ -345,9 +364,11 @@ export class Lighting {
    * blue). An artistic fill, kept the sky's colour.
    */
   skyLightScale = 3.2;
-  private sunIntensity = LIGHT_AND_SHADE.sunIntensity;
+  protected sunIntensity = LIGHT_AND_SHADE.sunIntensity;
   private cloudShadeMix = LIGHT_AND_SHADE.cloudShadeMix;
   private readonly hazeLiftLimit = new THREE.Uniform(LIGHT_AND_SHADE.hazeLiftLimit);
+  protected readonly lowExtinction = new THREE.Vector3();
+  protected readonly highExtinction = new THREE.Vector3();
   private readonly sunlight = new THREE.Vector3();
   private readonly bounce = new THREE.Vector3();
   private sunlightMix = 0;
@@ -384,7 +405,7 @@ export class Lighting {
   shadowsStale = true;
 
   /** The Ghibli look's painted sky (paintsky.ts). */
-  readonly painted = new PaintedSky();
+  readonly painted: PaintedSky;
 
   constructor(readonly camera: THREE.PerspectiveCamera, readonly sunDir: THREE.Vector3,
               base: string, clouds: readonly Cloud[] | CloudBake, private readonly gl?: THREE.WebGLRenderer,
@@ -425,7 +446,8 @@ export class Lighting {
 
     const field = new CloudField(clouds);
     this.clouds = new CloudsEffect(camera, field, sunDir, city?.uniforms);
-    bindShadowSky(this.painted, sunDir);
+    this.painted = new PaintedSky(this.clouds.haze.uniforms.singlePalette);
+    bindShadowSky(this.painted, sunDir, this.naturalLight);
     this.cloudShadows = new CloudShadowEffect(camera, field, this.shadowDir);
 
     this.ao = new OcclusionEffect(camera);
@@ -442,6 +464,12 @@ export class Lighting {
     this.clouds.uniforms.set('hazeLiftLimit', this.hazeLiftLimit);
     aerialUniforms.set('soarFadeFrom', SHADOW_UNIFORMS.soarFadeFrom);
     aerialUniforms.set('soarFadeTo', new THREE.Uniform(6000));
+    aerialUniforms.set('skyScatter', new THREE.Uniform(new THREE.Vector3()));
+    this.clouds.uniforms.set('skyScatter', aerialUniforms.get('skyScatter')!);
+    aerialUniforms.set('atmosphereTint', new THREE.Uniform(new THREE.Vector3(1, 1, 1)));
+    this.clouds.uniforms.set('atmosphereTint', aerialUniforms.get('atmosphereTint')!);
+    aerialUniforms.set('lowExtinctionRGB', new THREE.Uniform(this.lowExtinction));
+    aerialUniforms.set('highExtinctionRGB', new THREE.Uniform(this.highExtinction));
   }
 
   setCloudHaze(look: CloudHaze, away = look) {
@@ -469,18 +497,20 @@ export class Lighting {
 
   setLightAndShade(look: typeof LIGHT_AND_SHADE & Partial<typeof BUILDING_LIGHT_DEFAULTS & Pick<Look, 'wetness' | 'specularity'>>) {
     this.sunIntensity = look.sunIntensity;
+    if (this.naturalLight) SHADOW_UNIFORMS.localBounceGain.value.setScalar(1);
     this.cloudShadeMix = look.cloudShadeMix;
     this.cloudShadows.u('cloudShade').value = look.cloudShadowStrength;
     this.clouds.uniforms.get('skyHazeMix')!.value = look.skyHazeMix;
     this.clouds.uniforms.get('hazeHighlightFade')!.value = look.hazeHighlightFade;
     this.hazeLiftLimit.value = look.hazeLiftLimit;
-    SHADOW_UNIFORMS.shadowBrushAmount.value = look.shadowBrush ? look.shadowBrushAmount : 0;
+    SHADOW_UNIFORMS.shadowBrushAmount.value = !this.naturalLight && look.shadowBrush ? look.shadowBrushAmount : 0;
     SHADOW_UNIFORMS.surfaceWetness.value = look.wetness ?? 0;
     SHADOW_UNIFORMS.surfaceSpecularity.value = look.specularity ?? 1;
     for (const key of ['shadowBrushSize', 'shadowBrushSoft', 'shadowBrushVariation', 'buildingSpecular', 'buildingBounce', 'distantSunlight', 'localShadowDepth', 'localShadowStart', 'lightSkyFade', 'skyShadowContrast', 'skyShadowFill'] as const) {
       SHADOW_UNIFORMS[key].value = look[key];
     }
     for (const key of Object.keys(BUILDING_LIGHT_DEFAULTS) as (keyof typeof BUILDING_LIGHT_DEFAULTS)[]) {
+      if (this.painted.singlePalette.value && (key === 'directionalBuildings' || key.startsWith('buildingAway'))) continue;
       if (key === 'buildingAwayLit' || key === 'buildingAwayShade') {
         unitColour(look[key] ?? BUILDING_LIGHT_DEFAULTS[key], SHADOW_UNIFORMS[key].value);
       } else SHADOW_UNIFORMS[key].value = look[key] ?? BUILDING_LIGHT_DEFAULTS[key];
@@ -532,9 +562,11 @@ export class Lighting {
   light(sun: THREE.DirectionalLight, sky: THREE.LightProbe, dt: number, nearSun?: THREE.DirectionalLight) {
     this.cloudShadows.cityWide = sun;
     this.cloudShadows.cityNear = nearSun;
-    // Keep the city and actor shadow maps on a stable projection at dusk.
+    // Follow the visible sun down to the horizon in Soar2. Keep a small
+    // positive slope as the beam fades out to avoid a singular ground plane.
     const dir = this.shadowDir.copy(this.sunDir);
-    dir.y = Math.max(dir.y, MIN_SHADOW_SLOPE * Math.hypot(dir.x, dir.z));
+    const slope = this.naturalLight ? HORIZON_SLOPE : MIN_SHADOW_SLOPE;
+    dir.y = Math.max(dir.y, slope * Math.hypot(dir.x, dir.z));
     dir.normalize();
     // Trace cloud cover on surfaces and in the air toward the visible sun.
     // After sunset only directional skylight casts shadows on the city.
@@ -553,14 +585,17 @@ export class Lighting {
     this.sunCalc.update();
     this.skyCalc.update();
     sun.color.copy(this.sunCalc.color);
+    this.filterSun(sun.color);
     sun.intensity = 1;
     sky.sh.copy(this.skyCalc.sh).scale(this.skyLightScale);
+    this.lightSky(sky.sh);
     sky.intensity = 1;
     // (takram's sky light is the sky's alone, over a dark ground. soar's ground is the sea of cloud, nearly white:
     // its light, bounced up, added as the radiance of the lower half: albedo times the light on it, over pi.)
     {
-      const e = this.seaIrradiance(sun);
-      const k = SEA_ALBEDO / Math.PI;
+      const e = this.seaIrradiance(sun.color, Math.max(this.sunDir.y / this.sunDir.length(), 0));
+      // Broken cloud cover returns less energy than a solid white deck.
+      const k = SEA_ALBEDO * (this.naturalLight ? 0.54 : 1) / Math.PI;
       // (A constant radiance over the lower hemisphere, projected: only the first two harmonics aren't nought.)
       sky.sh.coefficients[0].addScaledVector(TMP.set(e.r, e.g, e.b), k * 1.7725);
       sky.sh.coefficients[1].addScaledVector(TMP.set(e.r, e.g, e.b), -k * 1.5350);
@@ -604,25 +639,8 @@ export class Lighting {
     this.clouds.haze.uniforms.hazeExposure.value = this.exposure / Math.pow(2, this.exposureSettings.compensation);
     this.clouds.uniforms.get('resolveKnee')!.value = 0.25 / this.exposure;
     this.ghibliPalette();
-    // (Under the painted sky, as the sun goes: the world lit by that sky's glow, so the buildings and she aren't cut
-    // out black against it, as takram's twilight alone leaves them.)
-    {
-      const dusk = 1 - THREE.MathUtils.smoothstep(elevation, -0.02, 0.14);
-      const mid = this.painted.uniforms.get('paintMid')!.value as THREE.Color, low = this.painted.uniforms.get('paintHorizon')!.value as THREE.Color;
-      const c0 = sky.sh.coefficients[0];
-      c0.x += (mid.r + low.r) * 1.1 * dusk; c0.y += (mid.g + low.g) * 1.1 * dusk; c0.z += (mid.b + low.b) * 1.1 * dusk;
-    }
-    // Shift the balance toward skylight after metering so the eye doesn't darken the
-    // whole picture in response.
-    sky.sh.scale(1 + 1.8 * this.lightSoftness);
-    sun.intensity = this.sunIntensity * (1 - 0.12 * this.lightSoftness);
-    // Keep the lit planes warm against the extra blue fill. Low sun is already warm.
-    const warmth = this.lightSoftness * THREE.MathUtils.smoothstep(elevation, 0.08, 0.6);
-    sun.color.r *= 1 + 0.22 * warmth;
-    sun.color.b *= 1 - 0.6 * warmth;
     this.clouds.lightSoftness = this.lightSoftness;
-    shapeSkyFill(sky.sh, dir, this.shadowEven);
-    this.colourLights(sun, sky);
+    this.illuminate(sun, sky, elevation);
     // Separate the value lost in a cast shadow from the colour painted into it.
     const { r, g, b } = sun.color;
     const fill = this.cloudShadows.u('shadowSky').value as THREE.Vector3;
@@ -636,7 +654,7 @@ export class Lighting {
     this.ao.skyShare = Math.max(0.395, 1 - sunShare);
     // A silhouette still blocks directional skylight after sunset. Apply the
     // strength slider last so the user can fade it all the way to zero.
-    this.cloudShadows.u('sunShare').value = Math.max(0.77, sunShare) * sun.shadow.intensity;
+    this.cloudShadows.u('sunShare').value = (this.naturalLight ? sunShare : Math.max(0.77, sunShare)) * sun.shadow.intensity;
     SHADOW_UNIFORMS.castStrength.value = sun.shadow.intensity;
     // Use the finished diffuse fill and beam, including softness, colour
     // edits and dusk fill. Reference the same ungraded light as the meter.
@@ -651,7 +669,7 @@ export class Lighting {
     // Apply only the remaining difference in hue to the painted shadow.
     const shift = SHADOW_UNIFORMS.bounceShift.value.setScalar(0);
     const upperY = fill.dot(LUMA), lowerY = below.dot(LUMA);
-    if (this.shadowEven < 1 && this.bounceMix < 1 && Math.min(upperY, lowerY) > 1e-6) {
+    if (!this.naturalLight && this.shadowEven < 1 && this.bounceMix < 1 && Math.min(upperY, lowerY) > 1e-6) {
       shift.copy(below).multiplyScalar(upperY / lowerY).divide(TMP.copy(fill).clampScalar(1e-6, Infinity));
       shift.subScalar(1).clampScalar(-0.5, 1).multiplyScalar(Math.min(1, lowerY / upperY));
     }
@@ -695,7 +713,7 @@ export class Lighting {
     const lift = this.clouds.shadowLift, mid = k.ramp[2];
     const lifted = (v: number[], n: number) => (n < 2 ? v.map((x, i) => x + (mid[i] - x) * lift) : v);
     k.ramp.forEach((v, n) => (this.clouds.customColours ? solve(PAL.copy(this.clouds.custom[n]), t.ramp[n]) : at(lifted(v, n), t.ramp[n])));
-    this.clouds.awayColours.forEach((c, i) => solve(c, this.clouds.awayRamp[i]));
+    if (!this.painted.singlePalette.value) this.clouds.awayColours.forEach((c, i) => solve(c, this.clouds.awayRamp[i]));
     this.clouds.bandPalette.solve(solve, t.ramp, this.clouds.awayRamp);
     // The palette already follows the hour and the tone curve. Share its
     // shadow chromaticity at unit luminance, including hand-edited colours.
@@ -707,38 +725,65 @@ export class Lighting {
       } else out.set(1, 1, 1, 0);
     };
     shadowTint(t.ramp, SHADOW_UNIFORMS.cloudShadowColour.value, this.cloudShadeMix);
-    shadowTint(this.clouds.awayRamp, SHADOW_UNIFORMS.awayShadowColour.value, this.clouds.uniforms.get('directionalClouds')!.value);
+    if (!this.painted.singlePalette.value) shadowTint(this.clouds.awayRamp, SHADOW_UNIFORMS.awayShadowColour.value, this.clouds.uniforms.get('directionalClouds')!.value);
     at(k.blue, t.blue);
     at(k.white, t.white);
     this.painted.update(true, elev, solve, ex);
+    // Keep an explicit single-colour backdrop as an artist override.
+    if (this.naturalLight && !this.painted.uniforms.get('paintSingle')!.value)
+      this.painted.uniforms.get('paintOn')!.value = 0;
     this.clouds.oppositeSky.copy(this.painted.uniforms.get('paintAnti')!.value);
   }
 
+  protected lightSky(_probe: THREE.SphericalHarmonics3) {}
+  protected filterSun(_beam: THREE.Color) {}
+
+  protected illuminate(sun: THREE.DirectionalLight, sky: THREE.LightProbe, elevation: number) {
+    // (Under the painted sky, as the sun goes: the world lit by that sky's glow, so the buildings and she aren't cut
+    // out black against it, as takram's twilight alone leaves them.)
+    {
+      const dusk = 1 - THREE.MathUtils.smoothstep(elevation, -0.02, 0.14);
+      const mid = this.painted.uniforms.get('paintMid')!.value as THREE.Color, low = this.painted.uniforms.get('paintHorizon')!.value as THREE.Color;
+      const c0 = sky.sh.coefficients[0];
+      c0.x += (mid.r + low.r) * 1.1 * dusk; c0.y += (mid.g + low.g) * 1.1 * dusk; c0.z += (mid.b + low.b) * 1.1 * dusk;
+    }
+    // Shift the balance toward skylight after metering so the eye doesn't darken the
+    // whole picture in response.
+    sky.sh.scale(1 + 1.8 * this.lightSoftness);
+    sun.intensity = this.sunIntensity * (1 - 0.12 * this.lightSoftness);
+    // Keep the lit planes warm against the extra blue fill. Low sun is already warm.
+    const warmth = this.lightSoftness * THREE.MathUtils.smoothstep(elevation, 0.08, 0.6);
+    sun.color.r *= 1 + 0.22 * warmth;
+    sun.color.b *= 1 - 0.6 * warmth;
+    shapeSkyFill(sky.sh, this.shadowDir, this.shadowEven);
+    this.colourLights(sun, sky);
+  }
+
   /** The light on the sea of cloud: the sun's by its height and the sky's from above (before the bounce is added). */
-  private seaIrradiance(sun: THREE.DirectionalLight): THREE.Color {
-    const up = Math.max(this.sunDir.y / this.sunDir.length(), 0);
+  protected seaIrradiance(beam: THREE.Color, up: number): THREE.Color {
     const v = SKY_UP.set(0, 0, 0);
     this.skyCalc.sh.getIrradianceAt(UP, v);
-    return SEA.setRGB(sun.color.r * up + v.x, sun.color.g * up + v.y, sun.color.b * up + v.z, THREE.LinearSRGBColorSpace);
+    return SEA.setRGB(beam.r * up + v.x, beam.g * up + v.y, beam.b * up + v.z, THREE.LinearSRGBColorSpace);
   }
 
 }
 
-export class Picture extends Lighting {
-  readonly composer: EffectComposer;
-  private readonly worldCamera?: WorldCamera;
-  private readonly worldPass: WorldPass;
+/** Prepare the shared Three.js scene, actor atlas and cloud geometry once per
+ * frame. Each raster backend owns its targets, scene draw and finishing passes. */
+export abstract class RasterScene extends Lighting {
+  protected readonly worldCamera?: WorldCamera;
+  protected abstract get worldTarget(): THREE.WebGLRenderTarget;
+  protected abstract resize(width: number, height: number): void;
+  protected abstract updateCamera(): void;
+  protected abstract draw(dt: number): void;
+  abstract setBloom(on: boolean): void;
+  abstract setPaint(radius: number, from: number): void;
+  abstract setFrameSettings(settings: FrameSettings): void;
   readonly cityShadow: CityShadow;
   schoolLight?: SchoolLight;
-  /** The pass the tone curve is in, with the bloom when that's on (see setBloom). */
-  private tonePass: ColourPass;
-  private bloomOn = false;
   readonly edges: LayerPass;
   readonly wisps: LayerPass;
-  private readonly hazeRatio = new THREE.Uniform(1);
-  private readonly cloudPass: ColourPass;
-  private readonly hazeBlur: ColourPass[];
-
+  protected readonly hazeRatio = new THREE.Uniform(1);
   /** The same roots mask the building lines and cast the independent player shadow. */
   private player?: { roots: THREE.Object3D[]; at: THREE.Vector3; on: boolean };
   private readonly actors: ActorShadows;
@@ -749,127 +794,27 @@ export class Picture extends Lighting {
   // her shadow starts at her feet even under a low sun.)
   private readonly playerCam = new THREE.OrthographicCamera(-PLAYER_REACH, PLAYER_REACH, PLAYER_REACH, -PLAYER_REACH, PLAYER_NEAR, PLAYER_FAR);
 
-  constructor(private renderer: THREE.WebGLRenderer, private scene: THREE.Scene, camera: THREE.PerspectiveCamera, sunDir: THREE.Vector3, base: string, clouds: readonly Cloud[] | CloudBake) {
+  constructor(protected readonly renderer: THREE.WebGLRenderer, protected readonly scene: THREE.Scene, camera: THREE.PerspectiveCamera, sunDir: THREE.Vector3, base: string, clouds: readonly Cloud[] | CloudBake) {
     const city = new CityShadow(renderer);
     super(camera, sunDir, base, clouds, renderer, city);
     this.cityShadow = city;
     // (The world's frame cleared to nothing, alpha too: where there's no world, only what's see-through is in it.)
     renderer.setClearColor(0x000000, 0);
-    // (4x MSAA on the world: its rebar, window grids and far towers are finer than a pixel, and shimmer without it.)
-    this.composer = new EffectComposer(renderer, { frameBufferType: THREE.HalfFloatType, multisampling: 4, stencilBuffer: true });
-    // The composer alternates buffers. Lighting and tone mapping write only full-screen
-    // pixels to the second one. At full detail wisps use the first buffer's MSAA.
-    this.composer.outputBuffer.samples = 0;
     if (renderer.capabilities.reversedDepthBuffer) this.worldCamera = new WorldCamera();
     const view = this.worldCamera ?? camera;
-    const world = this.worldPass = new WorldPass(scene, view);
-    world.clearPass.stencil = true;
-    this.composer.addPass(world);
-
     scene.add(pencilDepthMask());
     this.edges = new LayerPass(scene, view, EDGE_LAYER, this.clouds);
-    this.composer.addPass(this.edges);
     scene.add(this.clouds.makeOccluder(renderer.capabilities.logarithmicDepthBuffer, view));
     this.actors = new ActorShadows(renderer);
     this.cloudShadows.u('tPlayer').value = this.actors.target.depthTexture;
     this.cloudShadows.u('soldierViewProj').value = this.actors.soldierViewProj;
     this.cloudShadows.u('playerBias').value = 0.06 / (PLAYER_FAR - PLAYER_NEAR);
-    this.composer.addPass(new EffectPass(camera, this.ao, this.cloudShadows, this.aerial));
-    this.cloudPass = new ColourPass(camera, this.clouds);
-    this.composer.addPass(this.cloudPass);
     this.wisps = new LayerPass(scene, view, SEE_THROUGH_LAYER, this.clouds);
-    this.composer.addPass(this.wisps);
-    this.hazeBlur = [true, false].map(horizontal => {
-      const pass = new ColourPass(camera, new HazeBlur(horizontal, this.hazeRatio));
-      pass.enabled = false;
-      this.composer.addPass(pass);
-      return pass;
-    });
-    // (Without the bloom by default: it's a good share of the frame for a faint glow round the sun. See setBloom.)
-    this.tonePass = new ColourPass(camera, this.tone);
-    this.composer.addPass(this.tonePass);
-    // (The picture repainted, over the finished colours and before the antialiasing: see PaintEffect.)
-    this.paint = new PaintEffect(this.clouds);
-    this.paintPass = new PaintPass(camera, this.paint);
-    this.paintPass.enabled = false;
-    this.composer.addPass(this.paintPass);
-    // The silhouettes already have 4x MSAA. Full-strength SMAA can flip the blend direction as a thin
-    // edge moves across a bright cloud, making pixels brighten again while the building covers them.
-    this.smaa = new SMAAEffect();
-    this.smaa.blendMode.blendFunction = BlendFunction.NORMAL;
-    this.finalPass = new FinalPass(camera, this.smaa, this.paintPass);
-    this.composer.addPass(this.finalPass);
-    if (this.worldCamera) {
-      // The MSAA attachment, resolve and stable copy must have matching formats.
-      this.composer.inputBuffer.depthTexture!.type = THREE.FloatType;
-      this.composer.outputBuffer.depthTexture!.type = THREE.FloatType;
-      this.edges.uniforms.tSceneDepth.value!.type = THREE.FloatType;
-      for (const pass of this.composer.passes) {
-        if (!(pass instanceof EffectPass) || !pass.needsDepthTexture) continue;
-        // EffectPass.readDepth already converts reversed depth to conventional depth.
-        // Use the corresponding conventional getViewZ from Three's packing chunk.
-        pass.fullscreenMaterial.onBeforeCompile = shader => {
-          shader.fragmentShader = shader.fragmentShader.replace('#include <packing>',
-            '#undef USE_REVERSED_DEPTH_BUFFER\n#include <packing>\n#define USE_REVERSED_DEPTH_BUFFER');
-        };
-      }
-    }
   }
-
-  override setHazeProfile(profile: HazeProfile | null, away?: Pick<ViewHaze, 'hazeProfile' | 'haze'>) {
-    super.setHazeProfile(profile, away);
-    for (const pass of this.hazeBlur) pass.enabled = this.clouds.haze.uniforms.hazeHasBlur.value;
-  }
-
-  private readonly smaa: SMAAEffect;
-  private readonly finalPass: FinalPass;
-  /** The picture repainted in touches of paint (PaintEffect). */
-  readonly paint: PaintEffect;
-  private readonly paintPass: PaintPass;
-
-  private effectAA = true;
 
   // Standalone lighting and cloud studies set quality without the game panel.
   setQuality(quality: Quality, nearCloudRange = 0) {
     this.setFrameSettings(resolveFrameSettings({ quality, nearCloudRange, cloudSharp: this.clouds.sharp }, 'webgl'));
-  }
-
-  setFrameSettings({ quality, nearCloudRange, nativeClouds, multisampleEffects }: FrameSettings) {
-    this.clouds.sharp = nativeClouds;
-    this.clouds.setQuality(quality, nearCloudRange);
-    this.paint.setPerformanceMode(!quality.richPaint);
-    this.finalPass.enabled = quality.smaa;
-    this.effectAA = multisampleEffects;
-    this.updateOutput();
-  }
-
-  /**
-   * The paint filter: how broad its touches are (page pixels; 0: off, and its pass not run at all), and from how far
-   * off it's at its full breadth (m: nothing nearer than a fifth of that is touched, so she's drawn as she is).
-   */
-  setPaint(radius: number, from: number) {
-    this.paintPass.enabled = radius > 0.05;
-    this.updateOutput();
-    this.paintSet = [radius, from];
-    this.paint.set(radius * this.renderer.getPixelRatio(), from);
-  }
-  private paintSet: [number, number] = [0, 40];
-
-  // Geometry keeps four coverage samples. SMAA controls which pass
-  // writes to the canvas independently of translucent effect sampling.
-  private updateOutput() {
-    const direct = !this.finalPass.enabled;
-    // Tone mapping consumes the composite before paint needs this target.
-    // Both blur passes run together, leaving tone mapping the same input.
-    const scratch = this.effectAA ? undefined : this.paintPass.target;
-    this.cloudPass.outputOverride = scratch;
-    this.wisps.inputOverride = scratch;
-    this.hazeBlur[0].inputOverride = scratch;
-    this.hazeBlur[1].outputOverride = scratch;
-    this.tonePass.inputOverride = scratch;
-    this.finalPass.renderToScreen = !direct;
-    this.paintPass.renderToScreen = direct && this.paintPass.enabled;
-    this.tonePass.renderToScreen = direct && !this.paintPass.enabled;
   }
 
   private sized = { w: 0, h: 0, ratio: 0 };
@@ -889,21 +834,6 @@ export class Picture extends Lighting {
     this.soldiersOn = soldiers;
   }
 
-  /**
-   * The bloom on or off. Off, it's taken out of the pass altogether (not just turned down to nothing), so it costs
-   * nothing: its blur over the picture's mipmaps is a good share of the frame.
-   */
-  setBloom(on: boolean) {
-    if (on === this.bloomOn) return;
-    this.bloomOn = on;
-    const passes = this.composer.passes, at = passes.indexOf(this.tonePass);
-    // (Not disposed: that would dispose its effects too, the tone curve and the bloom, which are kept.)
-    this.composer.removePass(this.tonePass);
-    this.tonePass = on ? new ColourPass(this.camera, this.bloom, this.tone) : new ColourPass(this.camera, this.tone);
-    this.composer.addPass(this.tonePass, at);
-    this.updateOutput();
-  }
-
   /** Compile hidden models with the output colour space, depth convention and
    * lights of their first draw. Three traverses hidden children too. */
   prepareShaders(roots: readonly THREE.Object3D[], layer = 0) {
@@ -911,7 +841,7 @@ export class Picture extends Lighting {
     const target = r.getRenderTarget(), depth = r.state.buffers.depth;
     const reversed = depth.getReversed(), mask = view.layers.mask;
     try {
-      r.setRenderTarget(this.composer.inputBuffer);
+      r.setRenderTarget(this.worldTarget);
       depth.setReversed(!!this.worldCamera);
       view.layers.set(layer);
       const programs = r.info.programs, first = programs?.length ?? 0;
@@ -943,7 +873,7 @@ export class Picture extends Lighting {
     // Borrow the world transforms and lights without reparenting anything.
     stage.matrixWorldAutoUpdate = false;
     this.scene.traverseVisible(o => { if (o instanceof THREE.Light) stage.children.push(o); });
-    const target = r.getRenderTarget(), input = this.composer.inputBuffer;
+    const target = r.getRenderTarget(), input = this.worldTarget;
     const viewport = input.viewport.clone(), mask = view.layers.mask;
     const auto = r.autoClear, refresh = r.shadowMap.needsUpdate;
     const depth = r.state.buffers.depth, reversed = depth.getReversed();
@@ -1058,25 +988,17 @@ export class Picture extends Lighting {
         cs.get('playerOn')!.value = 1;
       }
     }
-    // (The composer's buffers follow the canvas: its size, and the pixel ratio the pace sets.)
+    // Adaptive resolution may change the pixel ratio without resizing the page.
     r.getSize(SIZE);
     const ratio = r.getPixelRatio();
     this.hazeRatio.value = ratio;
-    // (The paint's touches as broad on the page whatever the sharpness it's drawn at.)
-    this.paint.set(this.paintSet[0] * ratio, this.paintSet[1]);
     if (SIZE.x !== this.sized.w || SIZE.y !== this.sized.h || ratio !== this.sized.ratio) {
       this.sized = { w: SIZE.x, h: SIZE.y, ratio };
-      // At reduced resolution each SMAA tap reaches farther across the
-      // painted edge. Scale its weight down to keep moving sills stable.
-      this.smaa.blendMode.opacity.value = 0.25 * Math.min(1, ratio);
-      this.composer.setSize(SIZE.x, SIZE.y, false);
+      this.resize(SIZE.x, SIZE.y);
     }
-    // EffectPass copies the clipping planes. Refresh them with the draw distance,
-    // keeping the reversed projection confined to the world and its layers.
     if (this.depthRange.near !== this.camera.near || this.depthRange.far !== this.camera.far) {
       this.depthRange = { near: this.camera.near, far: this.camera.far };
-      this.composer.setMainCamera(this.camera);
-      if (this.worldCamera) this.worldPass.mainCamera = this.worldCamera;
+      this.updateCamera();
     }
     // Have the cloud mask ready for the world's MSAA pass. The cloud draws must leave any
     // pending refresh of the directional shadow map to the world.
@@ -1088,17 +1010,170 @@ export class Picture extends Lighting {
     // Clouds read the last completed map. A refresh in the world pass
     // below changes its contents for the next frame.
     if (updateShadows && sun?.castShadow && (sun.shadow.autoUpdate || sun.shadow.needsUpdate)) this.clouds.restart();
-    if (!this.worldCamera) return this.composer.render(dt);
+    if (!this.worldCamera) return this.draw(dt);
     this.worldCamera.copy(this.camera, false);
     this.worldCamera.updateProjectionMatrix();
     r.state.buffers.depth.setReversed(true);
     try {
-      this.composer.render(dt);
+      this.draw(dt);
     } finally {
       r.state.buffers.depth.setReversed(false);
     }
   }
 
+}
+
+export function conventionalDepth(pass: EffectPass) {
+  // EffectPass.readDepth already converts reversed depth to conventional depth.
+  // Use the corresponding conventional getViewZ from Three's packing chunk.
+  pass.fullscreenMaterial.onBeforeCompile = shader => {
+    shader.fragmentShader = shader.fragmentShader.replace('#include <packing>',
+      '#undef USE_REVERSED_DEPTH_BUFFER\n#include <packing>\n#define USE_REVERSED_DEPTH_BUFFER');
+  };
+}
+
+export class Picture extends RasterScene {
+  readonly composer: EffectComposer;
+  protected get worldTarget() { return this.composer.inputBuffer; }
+  private readonly worldPass: WorldPass;
+  /** The pass the tone curve is in, with the bloom when that's on (see setBloom). */
+  private tonePass: ColourPass;
+  private bloomOn = false;
+  private readonly cloudPass: ColourPass;
+  private readonly hazeBlur: ColourPass[];
+
+  constructor(...args: ConstructorParameters<typeof RasterScene>) {
+    super(...args);
+    const { renderer, scene, camera } = this;
+    // (4x MSAA on the world: its rebar, window grids and far towers are finer than a pixel, and shimmer without it.)
+    this.composer = new EffectComposer(renderer, { frameBufferType: THREE.HalfFloatType, multisampling: 4, stencilBuffer: true });
+    // The composer alternates buffers. Lighting and tone mapping write only full-screen
+    // pixels to the second one. At full detail wisps use the first buffer's MSAA.
+    this.composer.outputBuffer.samples = 0;
+    const view = this.worldCamera ?? camera;
+    const world = this.worldPass = new WorldPass(scene, view);
+    world.clearPass.stencil = true;
+    this.composer.addPass(world);
+    this.composer.addPass(this.edges);
+    this.composer.addPass(new EffectPass(camera, this.ao, this.cloudShadows, this.aerial));
+    this.cloudPass = new ColourPass(camera, this.clouds);
+    this.composer.addPass(this.cloudPass);
+    this.composer.addPass(this.wisps);
+    this.hazeBlur = [true, false].map(horizontal => {
+      const pass = new ColourPass(camera, new HazeBlur(horizontal, this.hazeRatio));
+      pass.enabled = false;
+      this.composer.addPass(pass);
+      return pass;
+    });
+    // (Without the bloom by default: it's a good share of the frame for a faint glow round the sun. See setBloom.)
+    this.tonePass = new ColourPass(camera, this.tone);
+    this.composer.addPass(this.tonePass);
+    // (The picture repainted, over the finished colours and before the antialiasing: see PaintEffect.)
+    this.paint = new PaintEffect(this.clouds);
+    this.paintPass = new PaintPass(camera, this.paint);
+    this.paintPass.enabled = false;
+    this.composer.addPass(this.paintPass);
+    // The silhouettes already have 4x MSAA. Full-strength SMAA can flip the blend direction as a thin
+    // edge moves across a bright cloud, making pixels brighten again while the building covers them.
+    this.smaa = new SMAAEffect();
+    this.smaa.blendMode.blendFunction = BlendFunction.NORMAL;
+    this.finalPass = new FinalPass(camera, this.smaa, this.paintPass);
+    this.composer.addPass(this.finalPass);
+    if (this.worldCamera) {
+      // The MSAA attachment, resolve and stable copy must have matching formats.
+      this.composer.inputBuffer.depthTexture!.type = THREE.FloatType;
+      this.composer.outputBuffer.depthTexture!.type = THREE.FloatType;
+      this.edges.uniforms.tSceneDepth.value!.type = THREE.FloatType;
+      for (const pass of this.composer.passes) {
+        if (!(pass instanceof EffectPass) || !pass.needsDepthTexture) continue;
+        conventionalDepth(pass);
+      }
+    }
+  }
+
+  override setHazeProfile(profile: HazeProfile | null, away?: Pick<ViewHaze, 'hazeProfile' | 'haze'>) {
+    super.setHazeProfile(profile, away);
+    for (const pass of this.hazeBlur) pass.enabled = this.clouds.haze.uniforms.hazeHasBlur.value;
+  }
+
+  private readonly smaa: SMAAEffect;
+  private readonly finalPass: FinalPass;
+  /** The picture repainted in touches of paint (PaintEffect). */
+  readonly paint: PaintEffect;
+  private readonly paintPass: PaintPass;
+
+  private effectAA = true;
+
+  setFrameSettings({ quality, nearCloudRange, nativeClouds, multisampleEffects }: FrameSettings) {
+    this.clouds.sharp = nativeClouds;
+    this.clouds.setQuality(quality, nearCloudRange);
+    this.paint.setPerformanceMode(!quality.richPaint);
+    this.finalPass.enabled = quality.smaa;
+    this.effectAA = multisampleEffects;
+    this.updateOutput();
+  }
+
+  /**
+   * The paint filter: how broad its touches are (page pixels; 0: off, and its pass not run at all), and from how far
+   * off it's at its full breadth (m: nothing nearer than a fifth of that is touched, so she's drawn as she is).
+   */
+  setPaint(radius: number, from: number) {
+    this.paintPass.enabled = radius > 0.05;
+    this.updateOutput();
+    this.paintSet = [radius, from];
+    this.paint.set(radius * this.renderer.getPixelRatio(), from);
+  }
+  private paintSet: [number, number] = [0, 40];
+
+  // Geometry keeps four coverage samples. SMAA controls which pass
+  // writes to the canvas independently of translucent effect sampling.
+  private updateOutput() {
+    const direct = !this.finalPass.enabled;
+    // Tone mapping consumes the composite before paint needs this target.
+    // Both blur passes run together, leaving tone mapping the same input.
+    const scratch = this.effectAA ? undefined : this.paintPass.target;
+    this.cloudPass.outputOverride = scratch;
+    this.wisps.inputOverride = scratch;
+    this.hazeBlur[0].inputOverride = scratch;
+    this.hazeBlur[1].outputOverride = scratch;
+    this.tonePass.inputOverride = scratch;
+    this.finalPass.renderToScreen = !direct;
+    this.paintPass.renderToScreen = direct && this.paintPass.enabled;
+    this.tonePass.renderToScreen = direct && !this.paintPass.enabled;
+  }
+
+  /**
+   * The bloom on or off. Off, it's taken out of the pass altogether (not just turned down to nothing), so it costs
+   * nothing: its blur over the picture's mipmaps is a good share of the frame.
+   */
+  setBloom(on: boolean) {
+    if (on === this.bloomOn) return;
+    this.bloomOn = on;
+    const passes = this.composer.passes, at = passes.indexOf(this.tonePass);
+    // (Not disposed: that would dispose its effects too, the tone curve and the bloom, which are kept.)
+    this.composer.removePass(this.tonePass);
+    this.tonePass = on ? new ColourPass(this.camera, this.bloom, this.tone) : new ColourPass(this.camera, this.tone);
+    this.composer.addPass(this.tonePass, at);
+    this.updateOutput();
+  }
+
+  protected resize(width: number, height: number) {
+    const ratio = this.renderer.getPixelRatio();
+    // At reduced resolution each SMAA tap reaches farther across the
+    // painted edge. Scale its weight down to keep moving sills stable.
+    this.smaa.blendMode.opacity.value = 0.25 * Math.min(1, ratio);
+    this.composer.setSize(width, height, false);
+  }
+
+  protected updateCamera() {
+    this.composer.setMainCamera(this.camera);
+    if (this.worldCamera) this.worldPass.mainCamera = this.worldCamera;
+  }
+
+  protected draw(dt: number) {
+    this.paint.set(this.paintSet[0] * this.renderer.getPixelRatio(), this.paintSet[1]);
+    this.composer.render(dt);
+  }
 }
 
 // The sample spacing varies with depth, but the eight sector weights are
@@ -1278,6 +1353,20 @@ export class AgxEffect extends Effect {
         luma = dot(v, vec3(0.2126, 0.7152, 0.0722));
         v = luma + agxSat * (v - luma);
         v = outset * v;
+        #ifdef SOFT_GAMUT
+          // Roll off colour near the display boundary along a line from
+          // neutral. Clamping the red channel alone flattens sunset clouds.
+          float gray = clamp(dot(v, vec3(0.2126, 0.7152, 0.0722)), 0., 1.);
+          float neutral = mix(gray, max(0., min(v.r, min(v.g, v.b))), 0.60);
+          vec3 travel = v - neutral;
+          vec3 boundary = max(travel / max(1e-6, 1. - neutral), -travel / max(1e-6, neutral));
+          float reach = max(boundary.r, max(boundary.g, boundary.b));
+          const float knee = 0.17;
+          if (reach > 1. - knee) {
+            float shoulder = 1. - knee * knee / (reach + 2. * knee - 1.);
+            v = neutral + travel * (shoulder / reach);
+          }
+        #endif
         // The grade, on the finished picture (as CSS's brightness, contrast and saturate filters, then a tint laid over
         // it soft-light): brightness, contrast, saturation in grade.xyz, the tint's colour and amount in gradeTint.
         if (grade.w > 0.5) {
@@ -1346,38 +1435,75 @@ function paintTheSky(aerial: AerialPerspectiveEffect) {
     outputColor.a = 0.0;
     #else // SKY` + src.slice(b);
   // postprocessing's readDepth already converts logarithmic depth to projection depth.
-  src = src.replace(logDepth, '').replace(depth, `float depth = surfaceDepth(uv, readDepth(uv), inputColor.a);
+  src = src.replace(logDepth, '').replace(depth, `
+  #ifdef SOAR_SUN_COVERAGE
+    // ContactLight shares alpha between coverage and direct light.
+    // Use coverage alone for depth and unpremultiplication, then pass
+    // the original alpha on to the cloud composite.
+    inputColor.a = min(1., 2. * resolved.a);
+  #endif
+  float depth = surfaceDepth(uv, readDepth(uv), inputColor.a);
   if (inputColor.a > 0.0) {
     inputColor.rgb /= inputColor.a;
     // A subpixel bar can miss the depth sample in every neighbouring pixel. Preserve its coverage.
-    if (depth >= 1.0) { outputColor = inputColor; return; }
+    if (depth >= 1.0) { outputColor = vec4(inputColor.rgb, resolved.a); return; }
   }`);
   src = src.replace(world, `  {
     float dist_ = length(viewPosition);
-    // Keep the hue chosen by the surface shader as atmospheric scattering
-    // changes its brightness. The next pass lights the editable haze.
-    const vec3 y_ = vec3(0.2126, 0.7152, 0.0722);
-    float surfaceValue_ = dot(inputColor.rgb, y_);
-    float airValue_ = dot(radiance, y_);
-    float chroma_ = min(1.0, airValue_ / max(surfaceValue_, 1e-6));
-    radiance = airValue_ + chroma_ * (inputColor.rgb - surfaceValue_);
+    // Only the original painted look preserves the surface hue through air.
+    if (!singlePalette) {
+      const vec3 y_ = vec3(0.2126, 0.7152, 0.0722);
+      float surfaceValue_ = dot(inputColor.rgb, y_);
+      float airValue_ = dot(radiance, y_);
+      float chroma_ = min(1.0, airValue_ / max(surfaceValue_, 1e-6));
+      radiance = airValue_ + chroma_ * (inputColor.rgb - surfaceValue_);
+    }
     // Keep the actual sky at the draw limit, including the physical night sky.
     if (dist_ > soarFadeFrom) {
       vec3 sky_ = soarSky(rayDirection, shadowLength, fragmentAngle, false);
       radiance = mix(radiance, sky_, smoothstep(soarFadeFrom, soarFadeTo, dist_));
     }
   }
-` + world);
+  outputColor = vec4(radiance, resolved.a);`);
   src = src.replace(main, `uniform float soarFadeFrom;
 uniform float soarFadeTo;
+uniform vec3 skyScatter, atmosphereTint;
+${SKY_TRANSMISSION}
 ${PAINTED_SKY_GLSL}
 ${SURFACE_DEPTH_GLSL}
-/** The sky along a ray (ECEF): takram's, mirrored below the horizon; the painted one over it by day. */
+/** Sky radiance along an Earth-centred ray. Only open sky sees the disc. */
 vec3 soarSky(vec3 dir, float shadowLength, float fragmentAngle, bool disc) {
   vec3 up = normalize(vCameraPosition);
   float h = dot(dir, up);
   // Both the background and the clouds' haze sample the sky brush in world space.
   mat3 toWorld = transpose(mat3(worldToECEFMatrix));
+  if (singlePalette) {
+    // Below the horizon the cloud sea intercepts the view. Continue the
+    // horizon radiance into its gaps without reflecting the solar disc.
+    vec3 trans = vec3(0.);
+    vec3 above = normalize(dir - min(0., h) * up + 0.0001 * up);
+    vec3 radiance;
+    if (disc && h > 0. && paintDay < 1.) {
+      // At night the full atmosphere shader also draws the moon.
+      radiance = getSkyRadiance(vCameraPosition, dir, shadowLength, sunDirection, moonDirection, moonAngularRadius, lunarRadianceScale, fragmentAngle);
+    } else radiance = GetSkyRadiance(vCameraPosition, above, shadowLength, sunDirection, trans);
+    radiance *= skyTransmission(h);
+    radiance += skyScatter * (1.0 - 0.55 * max(h, 0.));
+    radiance *= atmosphereTint;
+    radiance = paintSingle ? paintMid : skyWithEdits(radiance, dir, up, sunDirection, h);
+    if (disc && paintSunShape.x > 0. && h > 0.) {
+      float radius = paintSunShape.x;
+      float span = max(0.00001, 0.52 * fragmentAngle);
+      float r = length(dir - sunDirection);
+      float mask = 1. - smoothstep(radius - span, radius + span, r);
+      // Bound the peak before bloom so a tiny transmission through
+      // dense cloud cannot punch a white hole in the bank.
+      vec3 sun = trans * GetSolarRadiance();
+      float peak = max(max(sun.r, sun.g), sun.b);
+      radiance += sun * (mask * 24. / (24. + peak));
+    }
+    return max(radiance, vec3(0.));
+  }
   if (paintOn > 0.5 && paintDay > 0.999) return paintedSky(toWorld * dir, toWorld * up, toWorld * sunDirection, disc);
   vec3 sky;
   if (h < 0.0 || !disc) { vec3 t_; sky = GetSkyRadiance(vCameraPosition, h < 0.0 ? dir - 2.0 * h * up : dir, shadowLength, sunDirection, t_); }

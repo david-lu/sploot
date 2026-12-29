@@ -210,10 +210,28 @@ const shade = /* glsl */ `
     // nothing. Use the geometric mean of sky and daylight luminance for
     // bounce, scaling all channels together to preserve the sky's hue.
     vec3 sky = max(shGetIrradianceAt(vec3(0.0, 1.0, 0.0), lightProbe), 0.0);
+    #ifdef SOAR_SKY_ACCESS
+      sky *= skyAccess;
+    #endif
     vec3 fill = sky * sqrt(1.0 + luminance(directionalLights[0].color) / max(luminance(sky), 1e-6));
     // Lift only the missing light, keeping the two shadow tones distinct.
     vec3 shadedPaint = diffuseColor.rgb * shadow * fill * (1.5 * RECIPROCAL_PI);
     outgoingLight += 0.46 * max(shadedPaint - outgoingLight, 0.0);
+    #ifdef SOAR_FIBRES
+      // Silvery hair and rough cloth catch grazing light. Modulate the
+      // width with the existing strands, leaving the drawn face alone.
+      vec3 l = directionalLights[0].direction;
+      vec2 fibre = fibreResponse(normal, geometryViewDir, l);
+      float grazing = pow(1. - clamp(facing, 0., 1.), 2.5);
+      float fibres = (1. - 0.91 * skin) * (0.65 + 0.60 * hair) * (1. + 0.35 * stroke);
+      vec3 incident = directionalLights[0].color * (1. - soarCast);
+      vec3 pigment = mix(vec3(1.), sqrt(max(diffuseColor.rgb, 0.)), 0.55);
+      vec3 reflection = reflect(-geometryViewDir, normal) * mat3(viewMatrix);
+      vec3 environment = max(shGetIrradianceAt(reflection, lightProbe), 0.) * skyAccess;
+      vec3 sheen = (fibre.x * incident + 0.10 * grazing * environment) * surfaceSpecularity;
+      vec3 transmitted = (0.15 + 0.20 * hair) * grazing * fibre.y * incident;
+      outgoingLight += fibres * pigment * (sheen + transmitted);
+    #endif
     if (surfaceWetness > 0.0 && surfaceSpecularity > 0.0) {
       // Keep the portrait soft and let the hair and cloth catch the sky.
       float gloss = (0.64 + 0.26 * hair - 0.44 * skin) * (1.0 + 0.38 * stroke);

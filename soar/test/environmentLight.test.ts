@@ -1,0 +1,114 @@
+import { Color, SphericalHarmonics3, Vector3 } from 'three';
+import { describe, expect, it } from 'vitest';
+import { ENVIRONMENT_LIGHT, type EnvironmentLight } from '../src/environmentLight';
+import { EnvironmentLighting, rotateSky } from '../../soar2/engine/lighting';
+
+function illuminate(settings: Partial<EnvironmentLight>, measured?: SphericalHarmonics3) {
+  const light = new EnvironmentLighting();
+  light.set({ ...ENVIRONMENT_LIGHT, ...settings });
+  const sh = new SphericalHarmonics3();
+  sh.coefficients[0].setScalar(0.5);
+  sh.coefficients[3].setScalar(0.25);
+  const sun = new Color(1, 0.8, 0.6);
+  light.apply(sun, sh, 1, measured);
+  const at = (x: number, y: number, z: number) => sh.getIrradianceAt(new Vector3(x, y, z), new Vector3());
+  return { sh, sun, at };
+}
+
+describe('forward environment lighting', () => {
+  it('turns the entire sky with the sun, preserving roof energy and the original sample', () => {
+    const sky = new SphericalHarmonics3();
+    sky.coefficients.forEach((v, i) => v.set(Math.cos(i), Math.sin(i), (i - 3) / 7));
+    const original = sky.clone(), rotated = new SphericalHarmonics3();
+    const axis = new Vector3(0, 1, 0);
+    for (const angle of [0.31, Math.PI / 2, -0.8, Math.PI, 2 * Math.PI, 0]) {
+      rotateSky(rotated, sky, angle);
+      for (let i = 0; i <= 48; ++i) {
+        const y = i / 24 - 1, radius = Math.sqrt(1 - y * y);
+        const normal = new Vector3(radius * Math.cos(i), y, radius * Math.sin(i));
+        const turned = normal.clone().applyAxisAngle(axis, -angle);
+        const before = original.getIrradianceAt(normal, new Vector3());
+        const after = rotated.getIrradianceAt(turned, new Vector3());
+        // Three uses rounded basis weights in getIrradianceAt.
+        expect(after.distanceTo(before)).toBeLessThan(0.000005);
+      }
+    }
+    expect(sky.equals(original)).toBe(true);
+    expect(rotated.equals(original)).toBe(true);
+  });
+
+  it('preserves the sampled sky by default and filters sunlight independently', () => {
+    const original = illuminate({});
+    const { sun, sh } = illuminate({ lightColour: '#00ff00' });
+    expect(original.sun.toArray()).toEqual([1, 0.8, 0.6]);
+    expect(sun.toArray()).toEqual([0, 0.8, 0]);
+    expect(sh.equals(original.sh)).toBe(true);
+    expect(sh.coefficients[3].x).toBe(0.25);
+    expect(illuminate({ skyTint: '#0000ff' }).sh.coefficients[3].toArray()).toEqual([0, 0, 0.25]);
+  });
+
+  it('uses the gradient alone until a measured sky is ready', () => {
+    const { at } = illuminate({ ambientSource: 'Gradient' });
+    const check = (sample: Vector3, hex: string) =>
+      expect(sample.distanceTo(new Vector3().setFromColor(new Color(hex)))).toBeLessThan(1e-6);
+    check(at(0, 1, 0), ENVIRONMENT_LIGHT.ambientSky);
+    check(at(1, 0, 0), ENVIRONMENT_LIGHT.ambientEquator);
+    check(at(0, 0, -1), ENVIRONMENT_LIGHT.ambientEquator);
+    check(at(0, -1, 0), ENVIRONMENT_LIGHT.ambientGround);
+  });
+
+  it('keeps the measured light around a tower without changing gradient ring averages', () => {
+    const measured = new SphericalHarmonics3();
+    measured.coefficients[0].setScalar(1);
+    measured.coefficients[3].set(0.4, 0.2, 0.1);
+    measured.coefficients[4].setScalar(0.2);
+    measured.coefficients[6].setScalar(0.13);
+    measured.coefficients[7].setScalar(-0.1);
+    measured.coefficients[8].setScalar(0.2);
+    const base = illuminate({ ambientSource: 'Gradient' });
+    const lit = illuminate({ ambientSource: 'Gradient' }, measured);
+    expect(lit.at(1, 0, 0).x).toBeGreaterThan(lit.at(-1, 0, 0).x);
+    for (const y of [-1, -0.6, 0, 0.6, 1]) {
+      const r = Math.sqrt(1 - y * y), mean = new Vector3();
+      for (let i = 0; i < 16; ++i) {
+        const phi = i * Math.PI / 8;
+        mean.addScaledVector(lit.at(r * Math.cos(phi), y, r * Math.sin(phi)), 1 / 16);
+      }
+      expect(mean.distanceTo(base.at(r, y, 0))).toBeLessThan(1e-6);
+    }
+    const flat = illuminate({ ambientSource: 'Colour' }, measured);
+    expect(flat.at(1, 0, 0)).toEqual(flat.at(-1, 0, 0));
+  });
+
+  it('bounds directional light on dark sloping faces even with a concentrated sky', () => {
+    const measured = new SphericalHarmonics3();
+    measured.coefficients[0].setScalar(2);
+    for (let i = 2; i < 9; ++i) measured.coefficients[i].set(1, -0.4, i % 2 ? -1 : 0.45);
+    const { at } = illuminate({ ambientSource: 'Gradient', ambientSky: '#fff604',
+      ambientEquator: '#422738', ambientGround: '#3f00bb' }, measured);
+    for (let i = 0; i <= 64; i++) {
+      const a = i * Math.PI / 64;
+      for (let j = 0; j < 24; j++) {
+        const b = j * Math.PI / 12;
+        const v = at(Math.sin(a) * Math.cos(b), Math.cos(a), Math.sin(a) * Math.sin(b));
+        expect(Math.min(...v.toArray())).toBeGreaterThan(-1e-6);
+      }
+    }
+  });
+
+  it('keeps even extreme gradients nonnegative on slopes', () => {
+    const { at } = illuminate({ ambientSource: 'Gradient', ambientSky: '#ff0000',
+      ambientEquator: '#0000ff', ambientGround: '#00ff00' });
+    for (let i = 0; i <= 100; i++) {
+      const t = Math.PI * i / 100;
+      expect(Math.min(...at(Math.sin(t), Math.cos(t), 0).toArray())).toBeGreaterThan(-1e-6);
+    }
+  });
+
+  it('can switch off indirect light or apply one colour to every normal', () => {
+    const { at } = illuminate({ ambientSource: 'Colour', ambientColour: '#ff0000', ambientIntensity: 2 });
+    expect(at(1, 0, 0).x).toBeCloseTo(2);
+    expect(at(1, 0, 0)).toEqual(at(0, -1, 0));
+    expect(illuminate({ ambientIntensity: 0 }).at(0, 1, 0).length()).toBe(0);
+  });
+});

@@ -229,6 +229,7 @@ export class CloudShadowEffect extends Effect {
       ${SHADOW_COLOUR_GLSL}
       uniform mat4 csProjInv, csViewInv;
       uniform vec3 shadowDir, csSun;
+      uniform bool naturalLight;
       uniform vec3 shadowSky;
       uniform float csFar, cloudShade;
       ${ACTOR_SHADOW_GLSL}
@@ -251,7 +252,7 @@ export class CloudShadowEffect extends Effect {
         // Cloud cover darkens the whole scene. Only tint the direct light it
         // removes, since shaded walls already carry the bounce colour.
         bool coloured = any(notEqual(localBounceGain, vec3(1.0))) || any(notEqual(bounceShift, vec3(0.0)));
-        if (actor < 0.99999 || (sun < 0.99999 && coloured)) {
+        if (actor < 0.99999 || (sun < 0.99999 && (naturalLight || coloured))) {
           // Use the same unfiltered depth as the neighbours for the slope.
           // The MSAA correction in dSurface can pick a different surface.
           vec3 n = mat3(csViewInv) * surfaceViewNormal(uv, depth, csProjInv);
@@ -265,6 +266,10 @@ export class CloudShadowEffect extends Effect {
             blocked = (1.0 - sun * actor) * exposed;
             sun *= mix(1.0, actor, exposed);
           }
+        }
+        if (naturalLight) {
+          outputColor.rgb *= 1.0 - blocked * sunShare;
+          return;
         }
         // The input still carries the MSAA coverage of the world. This pass
         // can't tell moss from concrete, so every surface takes the shade's hue.
@@ -594,8 +599,26 @@ const ORIGINAL_RIM = new THREE.Vector2(1, 1);
 const DEFAULT_RIM = new THREE.Vector2(0.51, 0.04);
 const SMOOTH_RIM = new THREE.Vector2(0.26, 0.04);
 
-/** The clouds themselves, painted and laid over the finished picture with the haze. */
+export interface VolumeRenderer {
+  /** Premultiplied radiance, depth / width / shade / opacity, and near depth / opacity. */
+  render(renderer: THREE.WebGLRenderer, width: number, height: number): THREE.WebGLRenderTarget;
+  dispose(): void;
+}
+
+/** The clouds themselves, laid over the finished picture with the haze. */
 export class CloudsEffect extends Effect {
+  private volume?: VolumeRenderer;
+
+  /** An alternate source for the cloud layers. Keep the same world mask,
+   * atmosphere, distant skyline and transparent-object depth bindings. */
+  setVolume(volume: VolumeRenderer) {
+    this.volume = volume;
+    this.defines.set('CLOUD_VOLUME', '1');
+    this.defines.set('SKIP_PIGMENT', '1');
+    this.defines.set('SKIP_INK', '1');
+    this.setChanged();
+  }
+
   readonly haze = new DistanceHaze();
   readonly skyline: Skyline | null;
   /** The balls' picture as the composite reads it (colour with how much cloud, and the distances). */
@@ -695,6 +718,8 @@ export class CloudsEffect extends Effect {
   readonly bandPalette = new CloudBandPalette();
 
   setCloudLighting(look: Look & DirectionalGradients) {
+    const unified = this.haze.uniforms.singlePalette.value;
+    if (unified) look = { ...look, awayGradients: {} };
     this.bandPalette.set(look);
     // Keep the two editable palettes out of the puff shader for ordinary
     // styles. Moving a stop or turning the camera only changes uniforms.
@@ -710,14 +735,15 @@ export class CloudsEffect extends Effect {
     }
     this.customColours = true;
     [look.cloudColDeep, look.cloudColShade, look.cloudColMid, look.cloudColLit].forEach((c, i) => this.custom[i].set(c));
-    AWAY_KEYS.forEach((key, i) => this.awayColours[i].set(look[key]));
-    this.u('directionalClouds').value = look.directionalClouds;
-    this.u('cloudHalfToneWidth').value = look.cloudHalfToneWidth;
+    if (!unified) AWAY_KEYS.forEach((key, i) => this.awayColours[i].set(look[key]));
+    this.u('directionalClouds').value = unified ? 0 : look.directionalClouds;
+    this.u('cloudHalfToneWidth').value = unified ? 0 : look.cloudHalfToneWidth;
     this.u('cloudHighlightSoftness').value = look.cloudHighlightSoftness;
-    this.u('cloudAwaySoftness').value = look.cloudAwaySoftness;
-    this.u('cloudSkylight').value = look.cloudSkylight;
+    this.u('cloudAwaySoftness').value = unified ? 0 : look.cloudAwaySoftness;
+    this.u('cloudSkylight').value = unified ? 0 : look.cloudSkylight;
     this.ballMat.uniforms.cloudShadowSoftness.value = look.cloudShadowSoftness;
-    this.u('distantCloudContrast').value = look.distantCloudContrast;
+    // The volume has its own internal extinction before the aerial fade.
+    this.u('distantCloudContrast').value = this.volume ? Math.sqrt(look.distantCloudContrast) : look.distantCloudContrast;
     this.u('cloudFadeDistance').value = look.cloudFadeDistance;
   }
 
@@ -824,6 +850,7 @@ export class CloudsEffect extends Effect {
         cloudSpecular: this.u('cloudSpecular'), textureStrength: this.u('textureStrength'), textureScale: this.u('textureScale'),
         tDabs: this.u('tDabs'), edgeBrush: this.u('edgeBrush'), edgeWash: this.u('edgeWash'),
         foldWash: this.foldWash, washVariation: this.u('washVariation'),
+        singlePalette: this.haze.uniforms.singlePalette,
         tShadow: uniforms.tShadow, shadowMatrix: uniforms.shadowMatrix, toonRamp: this.u('toonRamp'), awayRamp: this.u('awayRamp'),
         directionalClouds: this.u('directionalClouds'), cloudHalfToneWidth: this.u('cloudHalfToneWidth'),
         cloudHighlightSoftness: this.u('cloudHighlightSoftness'), cloudAwaySoftness: this.u('cloudAwaySoftness'),
@@ -1011,12 +1038,12 @@ export class CloudsEffect extends Effect {
     toggle('NEAR_LIGHT', nearby && !q.cloudLight, this.ballMat, this.fadeMat);
     toggle('NEAR_PAINT', nearby && !q.cloudPaint, this.ballMat, this.ballFixMat);
     toggle('NEAR_INK', nearby && !q.cloudInk);
-    if (toggle('SKIP_PIGMENT', !q.cloudPaint && !nearby, this.ballMat, this.ballDepth, this.ballFixMat)) {
+    if (toggle('SKIP_PIGMENT', !!this.volume || (!q.cloudPaint && !nearby), this.ballMat, this.ballDepth, this.ballFixMat)) {
       // Only brushwork changes the number of multisampled attachments.
       this.ballRT?.dispose();
       this.ballRT = null;
     }
-    toggle('SKIP_INK', !q.cloudInk && !nearby);
+    toggle('SKIP_INK', !!this.volume || (!q.cloudInk && !nearby));
     toggle('FAST_CLOUD_LIGHT', !q.cloudLight, this.ballMat, this.fadeMat);
     // Vary the composite's loop counts without compiling a shader per slider position.
     this.u('hazeSamples').value = q.hazeLight;
@@ -1317,7 +1344,6 @@ export class CloudsEffect extends Effect {
     const { cloudWidth: cw, cloudHeight: ch, meshHeight } =
       this.targets(pageWidth, pageHeight, this.size.x, this.size.y, r.getPixelRatio());
     this.setPaintSize(pageHeight, ch);
-    if (this.out.width !== cw || this.out.height !== ch) this.out.setSize(cw, ch);
     cam.updateMatrixWorld();
     const u = this.shared;
     (u.camPos.value as THREE.Vector3).setFromMatrixPosition(cam.matrixWorld);
@@ -1338,6 +1364,26 @@ export class CloudsEffect extends Effect {
     cu.cardShade.value = Math.pow(Math.max(u.densityScale.value as number, 0.1), -0.9);
     const cp = u.camPos.value as THREE.Vector3;
     this.updateFog(cp, dt);
+    this.u('ccProjInv').value.copy(cam.projectionMatrixInverse);
+    this.u('ccViewInv').value.copy(cam.matrixWorld);
+    this.u('hazeColour').value.copy(this.light.horizon);
+    if (this.volume) {
+      const target = r.getRenderTarget();
+      try {
+        const layers = this.volume.render(r, cw, ch);
+        this.u('tClouds').value = layers.textures[0];
+        this.basePigment.value = layers.textures[0];
+        this.u('tCloudDist').value = layers.textures[1];
+        this.u('tCloudNear').value = layers.textures[2];
+        this.u('nearPuffs').value = true;
+        this.u('cloudSize').value.set(layers.width, layers.height);
+        this.skyline?.render(r, cam, cw, ch);
+      } finally {
+        r.setRenderTarget(target);
+      }
+      return;
+    }
+    if (this.out.width !== cw || this.out.height !== ch) this.out.setSize(cw, ch);
     // The balls, into a target of their own with a depth buffer (they hide each other by it) and four samples a pixel
     // (their feathered rims are how many of the four they cover).
     if (!this.ballRT) {
@@ -1379,9 +1425,6 @@ export class CloudsEffect extends Effect {
     this.u('tCloudDist').value = this.out.textures[1];
     this.u('tCloudNear').value = this.nearField.texture;
     this.u('cloudSize').value.set(cw, ch);
-    this.u('ccProjInv').value.copy(cam.projectionMatrixInverse);
-    this.u('ccViewInv').value.copy(cam.matrixWorld);
-    this.u('hazeColour').value.copy(this.light.horizon);
     // The field and fog still advance above. Only the cloud colour and
     // distance targets can be reused while looking at a stationary view.
     this.noise.bind(r);
@@ -1517,6 +1560,7 @@ export class CloudsEffect extends Effect {
   }
 
   override dispose() {
+    this.volume?.dispose();
     for (const pass of this.edgePasses) {
       pass.target.dispose();
       pass.material.dispose();
@@ -1846,6 +1890,7 @@ const BALL_FRAG = /* glsl */ `
   uniform sampler3D tDetail, tPuff, tWash;
   uniform vec3 puffMin, puffMax;
   uniform vec3 camPos, sunDir;
+  uniform bool singlePalette;
   uniform float daylight, cardShade, shadowFar, shadowStrength, lightSoftness;
   ${CLOUD_LIGHTING_GLSL}
   uniform vec3 oppositeSky;
@@ -2829,6 +2874,12 @@ const COMPOSITE_GLSL = /* glsl */ `
   uniform int seaSteps;
   uniform mat4 ccProjInv, ccViewInv;
   uniform vec3 hazeColour, sunWorld;
+  #ifdef CLOUD_VOLUME
+    uniform sampler2D tSkyView;
+    uniform float skyAzimuth;
+    uniform vec3 atmosphereTint;
+    uniform vec3 skyScatter;
+  #endif
   uniform float hazeBeta, shadowHaze, resolveKnee;
   uniform float olWidth, olByDist, olDark, olGrain, olRatio, softEdge, textureStrength, textureScale;
   uniform sampler2D tOlBrush;
@@ -2839,12 +2890,12 @@ const COMPOSITE_GLSL = /* glsl */ `
   ${WATERCOLOUR_GLSL}
   uniform vec4 cloudHazeTint, awayHazeTint;
   uniform vec2 awayHazeLight;
+  ${PAINTED_SKY_GLSL}
   ${CLOUD_LIGHTING_GLSL}
   ${CLOUD_GRADIENT_GLSL}
   ${CLOUD_SHEEN_GLSL}
   ${HAZE_GLSL}
   ${CLOUD_HAZE_GLSL}
-  ${PAINTED_SKY_GLSL}
   ${CLOUD_CONTACT_GLSL}
   ${SURFACE_DEPTH_GLSL}
 
@@ -3736,12 +3787,34 @@ const COMPOSITE_GLSL = /* glsl */ `
     vec3 skyCol = hazeColour;
     if (paintOn > 0.5) skyCol = mix(hazeColour, paintedGradient(ray, vec3(0.0, 1.0, 0.0), sunWorld, false), paintDay);
 
+    #ifdef CLOUD_VOLUME
+      if (paintOn < 0.5) {
+        float azimuth = dot(ray.xz, ray.xz) > 1e-9 ? (atan(ray.z, ray.x) - skyAzimuth) / 6.28318530718 + 0.5 : 0.5;
+        float h = max(0., ray.y);
+        skyCol = textureLod(tSkyView, vec2(azimuth, h), 0.).rgb + skyScatter * (1. - 0.55 * h);
+        skyCol *= atmosphereTint;
+        skyCol = skyWithEdits(skyCol, ray, vec3(0., 1., 0.), sunWorld, h);
+      }
+    #endif
+    float coverage = inputColor.a;
+    float surfaceShade = 0.;
+    #ifdef CLOUD_VOLUME
+      // Only fully covered pixels carry a sunlight estimate. Never
+      // treat a bright subpixel edge as additional sky coverage.
+      coverage = min(1., 2. * inputColor.a);
+      surfaceShade = 1. - max(0., 2. * inputColor.a - 1.);
+    #endif
+    float here = distAt(uv, surfaceDepth(uv, depth, coverage));
+    float fade = distanceFade(here);
+    vec3 overlap = vec3(0.0);
+    #ifdef CLOUD_VOLUME
+    vec4 cl = textureLod(tClouds, uv, 0.0);
+    vec4 data = textureLod(tCloudDist, uv, 0.0);
+    vec4 layers = cloudLayers(uv, data);
+    #else
     // The outer taps decide whether a filter can contribute. Wider
     // brushes always take the full path. Reserve one texel for filtering.
     vec4 bounds = texelFetch(tEdgeBounds, ivec2(uv * cloudSize) / ${EDGE_TILE}, 0);
-    float coverage = inputColor.a;
-    float here = distAt(uv, surfaceDepth(uv, depth, coverage));
-    float fade = distanceFade(here);
     bool sky = bounds.y == 0.0;
     bool solid = bounds.x == 1.0;
     float ratio = olRatio * max(cloudSize.x * texelSize.x, cloudSize.y * texelSize.y);
@@ -3754,7 +3827,6 @@ const COMPOSITE_GLSL = /* glsl */ `
     bool blocked = solid && !silhouette && bounds.y >= -1.0 && coverage == 1.0 && fade == 0.0
       && here + 1.0 < bounds.z && max(farReach, 3.0 * olWidth) * ratio <= margin;
     vec4 dc = vec4(0.0), cl = vec4(0.0), data = vec4(0.0), layers = vec4(0.0);
-    vec3 overlap = vec3(0.0);
     if (!blocked) {
       vec4 cc = texture(tClouds, uv);
       dc = texture(tCloudDist, uv);
@@ -3800,7 +3872,12 @@ const COMPOSITE_GLSL = /* glsl */ `
       #endif
       layers = splitCloud(data, front);
     }
-    float band = paintOn * paintDay * (1.0 - smoothstep(0.095, 0.265, abs(ray.y)));
+    #endif
+    #ifdef CLOUD_VOLUME
+      float band = 1.0 - smoothstep(0.055, 0.24, abs(ray.y));
+    #else
+      float band = paintOn * paintDay * (1.0 - smoothstep(0.095, 0.265, abs(ray.y)));
+    #endif
     // Resolve contact before tracing the air. A fully covered wall in
     // front of both layers needs no lighting from the hidden cloud column.
     float farWeight = cloudWeight(layers.y, ray);
@@ -3826,6 +3903,16 @@ const COMPOSITE_GLSL = /* glsl */ `
     // The two fades in cloudContrastAt bottom out at contrast squared.
     // At 0.35 or more this stays above cloudAtHorizon's 0.12 dissolve.
     HazeView v = hazeView(ray, skyCol);
+    #ifdef CLOUD_VOLUME
+      // Sky irradiance supplies the diffuse mist light. The ray march
+      // already accounts for the warm light scattered by the sun.
+      // The low deck reflects illumination from both hemispheres.
+      // A vertical view through mist sees little of the bright horizon.
+      vec3 fill = (0.61 * hazeFill + 0.39 * hazeBelow) / hazeExposure;
+      v.bank = mix(fill, cloudStop(1, 0.), 0.43);
+      v.bank = mix(v.bank, cloudHazeTint.rgb / hazeExposure, 0.045 * cloudHazeTint.a);
+      v.upper = v.sky;
+    #endif
     vec4 mist = vec4(0.0);
     bool background = coverage < 1.0 || fade > 0.0;
     bool hidesHorizon = coverage == 0.0 && opacity == 1.0 && overlap.z <= 0.001
@@ -3879,19 +3966,23 @@ const COMPOSITE_GLSL = /* glsl */ `
       // A wall between the layers receives just the foreground share.
       vec4 cover = nearCloud * min(visible, layers.z) + farCloud * max(0.0, visible - layers.z);
       if (cover.a < 1.0) {
-        scene = litHaze(scene, ray, here, v, 0.0, true, fade);
+        scene = litHaze(scene, ray, here, v, surfaceShade, true, fade);
         scene = mix(horizonPaint(scene, horizon, here), horizon.rgb, fade * band);
         scene = mix(scene, sea.rgb, sea.a * fade);
       }
       if (cover.a > 0.0) scene = resolveEdge(scene, cover.rgb / cover.a, cover.a);
-      scene = mix(scene, fogInk, cloudFogAmount(ccViewInv[3].xyz, ray, fogPath));
+      #ifndef CLOUD_VOLUME
+        scene = mix(scene, fogInk, cloudFogAmount(ccViewInv[3].xyz, ray, fogPath));
+      #endif
     }
     if (coverage < 1.0) {
       vec3 bg = coverage > 0.0 ? backgroundAt(uv, ray, skyCol) : inputColor.rgb;
       bg = mix(bg, mist.rgb, mist.a);
       bg = mix(bg, sea.rgb, sea.a);
       bg = bg * (1.0 - cl.a) + cl.rgb;
-      bg = mix(bg, fogInk, cloudFogAmount(ccViewInv[3].xyz, ray, 6e4));
+      #ifndef CLOUD_VOLUME
+        bg = mix(bg, fogInk, cloudFogAmount(ccViewInv[3].xyz, ray, 6e4));
+      #endif
       scene = resolveEdge(bg, scene, coverage);
     }
     // (Nor a NaN on to the bloom, which would spread it over everything.)

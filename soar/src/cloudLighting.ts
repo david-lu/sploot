@@ -2,11 +2,33 @@
 // Keep the projected lengths so azimuth has no effect at either zenith.
 export const CLOUD_DIRECTION_GLSL = /* glsl */ `
   float cloudAway(vec3 ray, vec3 sun) {
+    if (singlePalette) return 0.0;
     return smoothstep(0.0, 1.0, -dot(ray.xz, sun.xz));
   }
 `;
 
 export const PRESET_TRANSITION_WIDTH = 1.3;
+
+// Soar2 uses the same shadow on a droplet and as the diffuse reference
+// for solids seen through the bank. The march takes the square roots
+// once per ray, outside its sampling loop.
+export const CLOUD_SHADOW_GLSL = /* glsl */ `
+  float cloudIllumination(vec3 beam) {
+    float power = max(0., dot(beam, vec3(0.2126, 0.7152, 0.0722)));
+    return 1. - exp(-3.2 * power);
+  }
+  vec3 cloudShadowRoot(vec3 deep, vec3 shadeInk, vec3 halfTone, float sky, float illum) {
+    vec3 shadow = mix(deep, shadeInk, 0.28 + 0.72 * sky);
+    // Diffuse light returning from the illuminated parts of the bank.
+    return mix(shadow, halfTone, (0.09 + 0.15 * sky) * illum);
+  }
+  vec3 cloudDiffuse(vec3 skylight, vec3 bounce, float sky) {
+    return skylight * (0.20 + 0.68 * sky) + bounce * 0.15;
+  }
+  vec3 cloudRadiance(vec3 root, vec3 light, float day, float altitude) {
+    return mix(root * root, light, day * (0.085 + 0.60 * altitude));
+  }
+`;
 
 export const CLOUD_LIGHTING_GLSL = /* glsl */ `
   ${CLOUD_DIRECTION_GLSL}
@@ -14,6 +36,7 @@ export const CLOUD_LIGHTING_GLSL = /* glsl */ `
   uniform float directionalClouds, cloudHalfToneWidth, cloudHighlightSoftness, cloudAwaySoftness, cloudSkylight;
 
   vec3 cloudStop(int index, float away) {
+    if (singlePalette) return toonRamp[index];
     return mix(toonRamp[index], awayRamp[index], directionalClouds * away);
   }
   float awayBandSoftness(float away) {

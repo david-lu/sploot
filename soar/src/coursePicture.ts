@@ -2,8 +2,7 @@ import { initialClouds } from './prepareClouds';
 import * as T from 'three';
 import { loadCharcoal } from './charcoal';
 import { NEAR_SHADOW_FILTER } from './city';
-import type { GpuRenderer } from '../engine/device';
-import { GameRenderer } from '../engine/gameRenderer';
+import type { RenderBackend } from './renderBackend';
 import { presetHaze } from './haze';
 import { CLEAR, presetViews } from './looks';
 import { configurePicture, luminousLighting, updateCloudPaint } from './pictureStyle';
@@ -30,19 +29,23 @@ function parkClouds() {
   return clouds;
 }
 
-export async function coursePicture(renderer: GpuRenderer | T.WebGLRenderer, scene: T.Scene, camera: T.PerspectiveCamera) {
-  if (renderer instanceof T.WebGLRenderer) return webGLPark(renderer, scene, camera);
-  const picture = new GameRenderer(renderer, scene, camera, new T.Vector3(), import.meta.env.BASE_URL, await initialClouds(parkClouds()));
-  picture.luminous = luminousLighting();
-  const ready = Promise.all([picture.atmosphere, picture.clouds.brushes, loadCharcoal(), picture.finish.ready]);
+export async function coursePicture(backend: RenderBackend, scene: T.Scene, camera: T.PerspectiveCamera) {
+  if (backend.rendererName === 'WebGL') return webGLPark(backend.renderer, scene, camera);
+  const { renderer, createPicture, gpu } = backend;
   const sky = new T.LightProbe();
+  if (!gpu) scene.add(sky);
+  const picture = createPicture(scene, camera, new T.Vector3(), await initialClouds(parkClouds()));
+  if (!gpu) picture.edges.enabled = false;
+  picture.luminous = luminousLighting();
+  const ready = Promise.all([picture.atmosphere, picture.clouds.brushes, loadCharcoal(),
+    'finish' in picture ? picture.finish.ready : undefined]);
   const sun = new T.DirectionalLight(), near = new T.DirectionalLight();
   const views = presetViews('Clear day');
   // Fade the small outlying islands over tens of metres while leaving the gym clear.
   const hazeProfile = presetHaze([18, 0, '#91c1eb', 0], [80, 0.36, '#95c9f1', 0.4], [160, 0.78, '#abe2f3', 0.65]);
   const style = { ...CLEAR, ...views, draw: 650, sunTurn: -36, hazeProfile, awayHaze: { ...views.awayHaze, hazeProfile } };
   camera.far = style.draw * 1.1;
-  picture.setFrameSettings(resolveFrameSettings({ ...style, quality: QUALITY_PRESETS.High }, 'webgpu'));
+  picture.setFrameSettings(resolveFrameSettings({ ...style, quality: QUALITY_PRESETS.High }, gpu ? 'webgpu' : 'webgl'));
   configurePicture(picture, style, sun, near);
 
   // Two fixed projections cover all seven areas. Only Fey's own shadow map
@@ -50,6 +53,7 @@ export async function coursePicture(renderer: GpuRenderer | T.WebGLRenderer, sce
   for (const light of [sun, near]) {
     const reach = light === sun ? 170 : 75;
     light.castShadow = true;
+    if (!gpu) light.shadow.mapSize.setScalar(2048);
     light.target.position.set(0, 6, 25);
     light.position.copy(light.target.position).addScaledVector(picture.sunDir, 200);
     const c = light.shadow.camera;
@@ -62,7 +66,7 @@ export async function coursePicture(renderer: GpuRenderer | T.WebGLRenderer, sce
   sun.shadow.normalBias = 0.08;
   picture.shadowsKept = true;
   function draw(dt: number, player: readonly number[]) {
-    picture.time += dt;
+    if ('time' in picture) picture.time += dt;
     picture.playerAt(player[0], player[1], player[2], true);
     picture.light(sun, sky, dt, near);
     updateCloudPaint(picture, style, renderer.getPixelRatio());

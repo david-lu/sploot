@@ -34,13 +34,14 @@ export function bindFishLight(shader: THREE.WebGLProgramParametersWithUniforms, 
     uniform sampler2D tSchool;
     flat varying vec3 vSchool;
     uniform vec3 shadowSky;
+    uniform bool naturalLight;
     ${FISH_CLOUD_GLSL}
     ${SHADOW_COLOUR_GLSL}
   ` + shader.fragmentShader.replace('#include <opaque_fragment>', /* glsl */ `
     #if NUM_DIR_LIGHTS > 0
       // Cloud cover follows the same shared-to-individual transition as
       // cast shadows. Apply it here before the models resolve together.
-      if (sunShare > 0.0 && cloudShade > 0.0) {
+      if (!naturalLight && sunShare > 0.0 && cloudShade > 0.0) {
         float cloud = schoolShade.g;
         if (vSchool.z > 0.0) cloud = mix(cloud, fishCloud(castPoint), vSchool.z);
         cloud *= cloudShade;

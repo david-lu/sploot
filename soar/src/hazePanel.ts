@@ -113,13 +113,14 @@ export function hazePanel(panel: Panel, settings: Settings, apply: () => void) {
   const section = panel.viewSection('Haze');
   let options: ViewHaze = settings;
   const selection = new WeakMap<ViewHaze, HazePoint>();
-  panel.tip(section, 'Set how buildings and clouds fade with distance. Directional haze and Haze in shadows also affect this side’s cloud-top mist.');
+  panel.tip(section, 'Set how buildings and clouds fade with distance. ' + (panel.singlePalette
+    ? 'Haze in shadows also affects cloud-top mist.' : 'Directional haze and Haze in shadows also affect this side’s cloud-top mist.'));
   const density = panel.number(section, {
     label: 'Haze', tip: 'How quickly haze thickens with distance across the city and clouds.',
     value: options.haze, min: 0, max: 100, step: 0.5, reset: CLEAR.haze, ...percent,
     set: v => { options.haze = v; apply(); },
   });
-  panel.percentSlider(section, {
+  panel.percentSlider(panel.paired(section), {
     label: 'Directional haze', value: options.directionalHaze,
     tip: 'How strongly the horizon tint lights the haze and mist on this side. Toward gets brighter, Away gets darker. Untinted haze follows the sky.',
     set: v => { options.directionalHaze = v; apply(); },
@@ -240,7 +241,7 @@ export function hazePanel(panel: Panel, settings: Settings, apply: () => void) {
   body.append(limit);
   panel.button(body, { label: 'Reset curve from density', tip: 'Rebuild from the saved haze percentage and current draw distance.', click: reset });
   panel.button(section, {
-    label: 'Reset distance haze', tip: 'Restore this side’s distance curve and haze sliders. Keep the cloud-top mist layer.',
+    label: 'Reset distance haze', tip: 'Restore the distance curve and haze sliders. Keep the cloud-top mist layer.',
     click: () => {
       const preset = !Object.hasOwn(SKIES, settings.cloudPalette) ? CLEAR
         : panel.direction === 'away' ? presetViews(settings.cloudPalette).awayHaze : SKIES[settings.cloudPalette];

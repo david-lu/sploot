@@ -21,7 +21,8 @@ const CUTS_PER_SIDE = 8;
 export const PAINTED_SKY_GLSL = /* glsl */ `
   uniform float paintOn;
   uniform float paintDay;
-  uniform bool paintSingle;
+  uniform bool paintSingle; // Flat sky, independent of the number of palettes.
+  uniform bool singlePalette;
   uniform vec3 paintZenith;
   uniform vec3 paintMid;
   uniform vec3 paintHorizon;
@@ -59,6 +60,7 @@ export const PAINTED_SKY_GLSL = /* glsl */ `
   // the upper sky or override a dark mist. Keep the far horizon luminous
   // enough to silhouette the city even at the strongest setting.
   vec3 directionalPaint(vec3 colour, float side, float tintStrength) {
+    if (singlePalette) return colour;
     float toward = max(side, 0.0), away = max(-side, 0.0);
     const vec3 Y = vec3(0.2126, 0.7152, 0.0722);
     vec3 tint = side > 0.0 ? paintGlow : paintAnti;
@@ -93,6 +95,7 @@ export const PAINTED_SKY_GLSL = /* glsl */ `
   vec3 skyWithEdits(vec3 base, vec3 ray, vec3 up, vec3 sun, float h) {
     if (paintRamps.x + paintRamps.y == 0.0 || paintSingle) return base;
     float angle = degrees(asin(clamp(h, 0.0, 1.0)));
+    if (singlePalette) return skyStopColour(true, paintRamps.x, angle, base);
     vec3 horizontal = sun - up * dot(sun, up);
     float elevation = dot(ray, up);
     float span = sqrt(max(0.0, (1.0 - elevation * elevation) * dot(horizontal, horizontal)));
@@ -113,13 +116,15 @@ export const PAINTED_SKY_GLSL = /* glsl */ `
     float band = h * paintBand.x;
     vec3 c = mix(paintHorizon, paintMid, smoothstep(0.0, 0.3, band));
     c = mix(c, paintZenith, smoothstep(0.2, 0.95, h));
-    float az = sunSide(d, up, sun);
-    float low = 1.0 - smoothstep(0.0, 0.5, band);
-    // The sun's side warm and bright low down, the far side cooler.
-    c = mix(c, paintGlow, low * pow(0.5 + 0.5 * az, 2.5) * paintAmount.x);
-    c = mix(c, paintAnti, low * smoothstep(0.0, 1.0, -az) * paintAmount.y);
-    // Keep the upper bands' own blues above a warm sunset.
-    c = directionalPaint(c, az * paintDirection.x, mix(0.15, 1.0, low));
+    if (!singlePalette) {
+      float az = sunSide(d, up, sun);
+      float low = 1.0 - smoothstep(0.0, 0.5, band);
+      // The sun's side warm and bright low down, the far side cooler.
+      c = mix(c, paintGlow, low * pow(0.5 + 0.5 * az, 2.5) * paintAmount.x);
+      c = mix(c, paintAnti, low * smoothstep(0.0, 1.0, -az) * paintAmount.y);
+      // Keep the upper bands' own blues above a warm sunset.
+      c = directionalPaint(c, az * paintDirection.x, mix(0.15, 1.0, low));
+    }
     c = skyWithEdits(c, d, up, sun, h);
     // The visible sky carries the wash. Air over clouds and buildings
     // takes its directional colour without projecting strokes onto them.
@@ -159,8 +164,8 @@ export const FADE_FROM = 0.55, FADE_TO = 0.9;
 
 export const SUN_DEFAULTS = { sunSize: 1, sunGlow: 1, directionalSky: 0, directionalHaze: 0, sunSpread: 60, horizonScale: 1 };
 // The previous 1.7° disc at 100%. The shader measures the chord between two unit directions.
-const SUN_RADIUS = THREE.MathUtils.degToRad(0.85);
-const sunChord = (scale: number) => 2 * Math.sin(SUN_RADIUS * scale / 2);
+const sunChord = (scale: number, natural = false) =>
+  2 * Math.sin(THREE.MathUtils.degToRad(natural ? 0.267 : 0.85) * scale / 2);
 
 type RGB = readonly [number, number, number];
 const SKY_UNIFORMS = {
@@ -263,6 +268,11 @@ export class PaintedSky {
     ['skyBrushwork', BRUSHWORK],
   ]);
 
+  // Shared by the sky, opaque materials, haze, wisps and both cloud passes.
+  constructor(readonly singlePalette = new THREE.Uniform(false)) {
+    this.uniforms.set('singlePalette', singlePalette);
+  }
+
   /** Puts these uniforms on an effect (its own map). */
   share(into: Map<string, THREE.Uniform>) { for (const [k, u] of this.uniforms) into.set(k, u); }
 
@@ -270,6 +280,10 @@ export class PaintedSky {
 
   /** Cache the chosen sRGB swatches in linear space. Exposure can still change every frame. */
   setColours(colours: SkyPalette & Partial<typeof SUN_DEFAULTS> & SkyGradients & { sunHeight?: number; punch?: number }, single = false) {
+    // Soar2 reads the primary ramp as an elevation gradient. Keep the
+    // original saved look intact for opening the same view in Soar.
+    const unified = this.singlePalette.value;
+    if (unified) colours = { ...colours, skyAnti: colours.skyMid, directionalSky: 0, directionalHaze: 0, sunSpread: SUN_DEFAULTS.sunSpread };
     this.uniforms.get('paintSingle')!.value = single;
     const { sunSize = SUN_DEFAULTS.sunSize, sunGlow = SUN_DEFAULTS.sunGlow,
       directionalSky = SUN_DEFAULTS.directionalSky, directionalHaze = SUN_DEFAULTS.directionalHaze } = colours;
@@ -278,7 +292,7 @@ export class PaintedSky {
     const scale = THREE.MathUtils.clamp(colours.horizonScale ?? SUN_DEFAULTS.horizonScale, 0.4, 1.8);
     const half = Math.cos(THREE.MathUtils.degToRad(spread));
     this.uniforms.get('paintBand')!.value.set(1 / scale, half / (1 - half));
-    this.uniforms.get('paintSunShape')!.value.set(sunChord(sunSize), sunGlow);
+    this.uniforms.get('paintSunShape')!.value.set(sunChord(sunSize, unified), sunGlow);
     for (const k of SKY_COLOURS) {
       const hex = single && k === 'skyMid' ? colours.skyFlat ?? colours[k] : colours[k];
       this.targets.set(k, new THREE.Color(hex));
@@ -286,15 +300,16 @@ export class PaintedSky {
     const { sunHeight = 0, punch = 1, skyToward, skyAway } = colours;
     const { a, b, t } = skyKeys(Math.sin(THREE.MathUtils.degToRad(sunHeight)));
     const [glow, anti] = lerp3(a.amount, b.amount, t);
-    const paint = skyPaint(colours, punch, sunHeight, scale, directionalSky, glow, anti);
+    const paint = skyPaint(colours, punch, sunHeight, scale, directionalSky, unified ? 0 : glow, unified ? 0 : anti);
+    const primary = skyRamp('skyToward', skyToward, scale, paint);
     const previews = {
-      skyToward: skyRamp('skyToward', skyToward, scale, paint),
-      skyAway: skyRamp('skyAway', skyAway, scale, paint),
+      skyToward: primary,
+      skyAway: unified ? primary : skyRamp('skyAway', skyAway, scale, paint),
     };
     // Keep unused lanes above the zenith, including after removing a stop.
     this.cuts.fill(91);
     const toward = previews.skyToward.write(this.toward, this.cuts, 0);
-    const away = previews.skyAway.write(this.away, this.cuts, CUTS_PER_SIDE);
+    const away = unified ? 0 : previews.skyAway.write(this.away, this.cuts, CUTS_PER_SIDE);
     this.ramps.set(toward, away, 1);
     return previews;
   }
@@ -329,7 +344,7 @@ export class PaintedSky {
     const { x: radius, y: glow } = u.get('paintSunShape')!.value as THREE.Vector2;
     // Fade the last sliver as the disc sets. A zero size hides both the sun and its halo.
     const opacity = radius > 0 ? THREE.MathUtils.smoothstep(elev, -radius, 0) : 0;
-    (u.get('paintAmount')!.value as THREE.Vector4).set(m[0], m[1], radius > 0 ? m[2] * glow : 0, opacity);
+    (u.get('paintAmount')!.value as THREE.Vector4).set(this.singlePalette.value ? 0 : m[0], this.singlePalette.value ? 0 : m[1], radius > 0 ? m[2] * glow : 0, opacity);
     // (After dark the physical sky's, with its stars and moon.)
     u.get('paintDay')!.value = single ? 1 : THREE.MathUtils.smoothstep(elev, -0.16, -0.08);
   }

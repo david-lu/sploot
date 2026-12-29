@@ -1,0 +1,107 @@
+# Soar2
+
+[Play Soar2](https://gsploot.com/soar2) · [Compare the sunlight](https://gsploot.com/soar2/compare/?pair=sun-after#sunward) · [Play the original Soar](https://gsploot.com/soar)
+
+Soar2 draws [Soar](../soar/README.md) with a WebGL2 forward renderer. It uses the same game entry points, city, actors, physics, controls, HUD and save format.
+
+![Fey at the starting rooftop in the Apricot sky preset](preview.jpg)
+
+## Run the game
+
+Follow [Soar’s installation instructions](../soar/README.md) once. Both renderers use the same dependencies. From the repository root, run `npm run dev:soar2` and open the [city](http://localhost:5182/), [movement park](http://localhost:5182/course/) or [rogues’ gallery](http://localhost:5182/gallery/).
+
+| Renderer | URL on the Soar2 server |
+| --- | --- |
+| Soar2 forward | [Default](http://localhost:5182/) |
+| Original WebGPU, with WebGL fallback | [WebGPU](http://localhost:5182/?renderer=webgpu) |
+| Original WebGL | [WebGL](http://localhost:5182/?renderer=webgl) |
+
+On the original Soar server, use [`?renderer=soar2`](http://localhost:5181/?renderer=soar2) to try the forward renderer with your current browser settings. Browsers keep local storage separate across ports. On the demo site, `/soar/` and `/soar2/` share an origin. Append `&renderer=soar2` to a link that already has a query string to compare an exact camera position.
+
+## Compare the renderers
+
+[Compare sunlight on meshes](http://localhost:5182/compare/?pair=sun-after#sunward) in eight matching views. Look for gold on the exposed sides of the distant towers. The [last view](http://localhost:5182/compare/?pair=sun-after#shadowcheck) shows how little changes on the shaded faces.
+
+![Sunlight on the skyline and nearby stone before and after the change](sunlight.jpg)
+
+[Compare the tower and cloud shadows](http://localhost:5182/compare/?pair=far-after#spires) in eight flight views. In the first view, look at the bases of the two towers on the right. Switch to grayscale to check how dark the walls are beside the shaded clouds.
+
+![Tower shadows before and after the lighting change in three flight views](shadows.jpg)
+
+[Compare mesh lighting at flight distance and up close](http://localhost:5182/compare/?pair=mesh-after#towers). This pair isolates the mesh and aerial perspective changes from the earlier sky and cloud work. Both sides use the same cameras, game and lighting controls.
+
+![Mesh lighting in daylight, above the cloud deck and beside a concrete wall](mesh-light.jpg)
+
+[Compare original Soar and Soar2](http://localhost:5182/compare/?pair=classic-after#toward), [inspect concrete and moss](http://localhost:5182/compare/?pair=atmosphere-after#climb) or [check the sunset colours](http://localhost:5182/compare/?pair=classic-after#dusk). Use the split slider and grayscale to compare the same camera in both renders. Captures use Medium at 1280 × 800 with adaptive resolution off. The materials comparison adds four close views of the wall and roof.
+
+![Starting roof, cloud deck and tower wall in original Soar, earlier Soar2 and current Soar2](comparison.jpg)
+
+[Compare the previous and current Soar2 lighting](http://localhost:5182/compare/?pair=cast-after#flight) in eight matching views. Both sides use the same presets. Look at the edges of the sunbeams in flight, the folds in the cloud deck and the bright colours at sunset.
+
+![Previous and current Soar2 lighting in flight, over the cloud deck and at sunset](shared-light.jpg)
+
+## Light and colour
+
+Open [Soar2 with the editor](http://localhost:5182/?debug=1) and go to **Style → General → Environment lighting**. **Light colour** filters direct sunlight. **Sun intensity** controls its strength. **Sky tint** colours the visible atmosphere and distant mist. White leaves each filter neutral.
+
+| Ambient source | Light on surfaces |
+| --- | --- |
+| Atmosphere | Uses the sampled sky and reflected light from the cloud deck. Most presets use this source. |
+| Gradient | **Sky colour** lights roofs and **Ground colour** lights undersides. **Equator colour** sets the average for walls. The sampled sky adds directional variation around that average. |
+| Colour | Uses one ambient colour for every orientation. |
+
+Use **Ambient intensity** to adjust the fill independently of the sun. For an easy comparison, set **Sun intensity** to zero and switch between the three sources. **Reset environment lighting** restores white filters, the sampled atmosphere and the preset’s sun strength. Select the preset again to restore its colours. The game saves these controls with the look and includes them in settings links and files. Original Soar ignores the extra controls.
+
+**Apricot sky** uses golden sunlight, lavender skylight and a rose ground bounce. **Last embers** uses a deeper violet sky tint at sunset. Both use Gradient for ambient light. Existing saves pick up these settings only when the previous preset was unedited.
+
+![Original Soar, previous Soar2 and current lighting from the same cameras in Apricot sky and Last embers](atmosphere.jpg)
+
+Soar2 uses Takram's atmospheric scattering model for the sky, sunlight and air between the camera and the towers. The sun spans about 0.53° at 100% size. City and character shadows follow it down to 0.5° above the horizon, where direct light fades out. With Atmosphere selected, a wall facing the bright part of the sky picks up more light than one facing the darker sky. The cloud deck reflects light back up into the shade.
+
+The same lighting model runs for every preset and custom setting. As the sun sets, the sky and cloud deck continue to light surfaces after the direct beam fades. Where clouds cover the sky, shadows get less ambient light. A thin cloud can soften a shaft of sunlight while still letting diffuse light through to a roof. Turn the camera and the patches of sunlight stay anchored to the world.
+
+The preset's horizon and upper sky colours filter the scattered daylight. In **Apricot sky**, the air near the horizon takes on a peach tone and the upper sky keeps its blue. The filter fades as the sun sets. **Sky tint** still applies on top of these colours. The same settings apply in every compass direction.
+
+[SkyEnvironment](engine/sky.ts) samples the sky without the solar disc into a 128 × 48 texture when the sun's elevation or sky filters change, or the camera climbs or descends 48 metres. The cloud haze samples this texture directly. An asynchronous read projects it onto nine spherical harmonic coefficients for diffuse lighting. Turning the sun around the horizon rotates both the texture lookup and the measured lighting immediately. The renderer uses Takram's analytical probe while the first sample loads. At twilight, residual light from the cloud layer also colours the horizon and the probe.
+
+The lower cloud deck keeps the four exposure-adjusted colours from Soar's primary cloud gradient. Higher banks take more of their colour from sunlight and skylight. Mist is densest near the lower clouds and thins with height. Try **Palette → Cloud gradient** to change the four colours. The same gradient applies in every direction. Changing the cloud colours leaves the shapes and opacity intact.
+
+Soar2 skips the old surface shadow tints, painted light overrides, pencil outlines and separate Away settings. Original Soar can still read them from a shared save. You can still pin a sky colour at a chosen elevation or switch on **Single colour**. Clear pinned stops with **Reset** and turn off **Single colour** to see the atmosphere.
+
+## Concrete and moss
+
+![Climbing wall, rooftop garden and concrete in raking light before and after the change](surfaces.jpg)
+
+The [surface shader](engine/concrete.ts) uses continuous cast concrete on the walls and a smoother trowelled finish on the roofs. The [procedural maps](engine/concreteMaps.ts) give worn patches exposed aggregate and shallow air pockets. The same height field supplies both relief and surface normals. The rough diffuse response scatters light across dry concrete. A narrower reflection catches the sun on damp areas. Pipes and broken edges retain their own finishes.
+
+The [Concrete Society’s guide to surface finishes](https://www.concrete.org.uk/fingertips/assessing-concrete-surface-finishes/) describes how the visible features change with viewing distance. Small pores fade first. A second, coarser set of surface slopes carries highlights across the slab. Broad differences in curing colour and moisture remain visible as you fly past the towers.
+
+[Flow and Changes in Appearance](https://graphics.stanford.edu/papers/flow/) by Dorsey, Pedersen and Hanrahan informed the rain marks. Soar2 traces short downhill paths when it builds the texture. The centres darken and pale deposits accumulate at the margins. Roofs collect damp patches in low areas.
+
+[Mustafa and colleagues’ study of moss on concrete](https://www.mdpi.com/2071-1050/13/13/7453) links surface geometry with water retention and growth. Within each garden, the material favours pockets and damp streaks. Rounded cushions overlap, with short leafy shoots catching light at their tips.
+
+**Wall relief** in Quality uses Standard on Low and Medium and Detailed on High and Ultra. Parallax occlusion fades by 14 or 21 metres respectively. Moss detail follows the projected pixel size. Relief changes shading while silhouettes, collision and landing height stay fixed.
+
+Earlier comparisons show the [first volume renderer](lighting.jpg) and [painted surfaces](buildings.jpg). That earlier brushwork experiment drew on [Jeff Budsberg's account of lighting *The Wild Robot*](https://beforesandafters.com/2025/01/10/if-you-want-a-painterly-bush-paint-the-bush/) and the [Academy Software Foundation's production breakdown](https://www.aswf.io/blog/how-animated-blockbuster-the-wild-robot-utilized-open-source/).
+
+## Rendering
+
+[The backend selector](../soar/src/renderBackend.ts) loads the chosen renderer. [RasterScene](../soar/src/takram.ts) prepares the posed scene, cached city shadows, moving actor atlas and cloud geometry for both WebGL renderers.
+
+1. [ForwardRenderer](engine/forward.ts) draws the existing Three.js meshes directly with the sky probe and two directional shadow maps. It uses the scene graph for culling, instancing, skinning and materials. It skips the WebGPU ray scene and light field.
+2. [FrameTargets](engine/targets.ts) keeps four coverage samples for geometry. A depth and stencil snapshot separates translucent effects and actor masks from the live world buffer.
+3. [ContactLight](engine/contact.ts) estimates how much of the sky nearby surfaces block, samples the sky toward openings and returns some of the neighbours’ reflected colour to the shade. It traces short rays toward the sun for shadows under feet, leaves and ledges. It estimates rounded highlights at convex edges from the visible depth buffer. These effects can only see surfaces in the current view. Light from nearby clouds uses the world volume and stays in place as the camera moves.
+4. [CloudLight](engine/cloudLight.ts) projects the upper banks along the sun direction. It caches transmission for the narrow beam and wider scattered light, the average cloud height and a vertical estimate of sky cover. [Surface lighting](engine/surfaceLight.ts) uses these values while the materials can still shade sunlight, skylight and reflections separately. Light also passes through thin leaves and fibres.
+5. [CloudVolume](engine/clouds.ts) integrates opacity and scattered light front to back through the game's 3D field. It takes short steps near the camera and longer steps in the thin upper layer. Each occupied step traces a second ray toward the sun and samples skylight from above. Two broader scattering contributions soften shadows inside each cloud. Density varies in world coordinates even deep inside a bank. A separate foreground depth and opacity keep objects between banks visible.
+6. [Sunlight](engine/sunlight.ts) samples the city shadows, clouds and mist along each view ray. It accumulates the narrow beam, broader glow and loss of visibility independently at 160, 580, 1580 and 4600 metres. This runs at a quarter of the width and height. Cloud and scene depths limit the visible length of the ray. **Haze shadows** adjusts the total from 24 to 40 samples per ray.
+7. The renderer adds shafts in HDR before bloom and tone mapping. With bloom off, one pass combines the shafts and tone curve. A soft roll-off near the display limit preserves the colour of bright highlights.
+
+[Aerial perspective](../soar/src/hazeLighting.ts) estimates the diffuse light of a shaded cloud at the surface’s height using the [same shadow calculation](../soar/src/cloudLighting.ts) as the volume. Beyond 45 metres, distance and haze gradually bring shaded surfaces closer to that colour and brightness. The geometric mean of the two brightness values keeps recesses darker than exposed stone. Bright highlights retain more of the material’s colour. This applies to all opaque meshes. Where a surface enters a cloud, each layer fades around the average distance of its droplets.
+
+[ContactLight](engine/contact.ts) estimates how much direct sun reaches each visible surface from its normal, skylight and shadow maps. It strengthens the colour of the incident beam on exposed surfaces. In the distance, the light also picks up colour from the bright parts of the cloud ramp. The estimate travels in the upper half of the resolved alpha channel. Partly covered pixels use the lower half for coverage alone, so the renderer can still resolve thin silhouettes against the sky.
+
+The **Cloud geometry** and **Cloud lighting** settings control ray resolution and sampling. Low traces at 37.5% of each cloud buffer dimension, Medium at 50%, and High and Ultra at 67%. The shared controls for painting individual mesh puffs are inactive on the volume. The optional final image filter still works.
+
+## Verify
+
+Run `npm test --prefix soar2` with Chrome installed to exercise the city, actor mask, quality settings, movement and both versions of the park. The test checks the direction of low sunlight, sky probe, deck bounce, bloom order and separate moss and concrete height fields. It reads the cloud and air textures to check that thinner banks transmit more light and that shadows reduce light while preserving haze density. Set `CHROME_PATH` for another Chrome installation. Run `npm run typecheck --prefix soar` to check both renderers. The standalone build command is `npm run build --prefix soar2`. It writes to `soar2/dist/`.

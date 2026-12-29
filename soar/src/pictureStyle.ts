@@ -6,7 +6,7 @@ import { HAZE_BETA, type ViewHaze } from './haze';
 import { matchingAir, type Look } from './looks';
 import { LOCAL_SHADOW_FADE, LOCAL_SHADOW_OPACITY } from './shadowColour';
 import type { SkyGradients } from './skyGradient';
-import type { Lighting, Picture } from './takram';
+import type { Lighting, RasterScene } from './takram';
 
 // A preview URL leaves the saved lighting preference alone. Both maps
 // share the choice even though the park supplies its own colour palette.
@@ -20,7 +20,7 @@ export function luminousLighting() {
 type Style = Look & DirectionalGradients & SkyGradients & { awayHaze: ViewHaze };
 
 /** Apply the same sky, surface lighting and post-processing on both maps. */
-export function configurePicture(picture: Picture | GameRenderer, options: Style,
+export function configurePicture(picture: RasterScene | GameRenderer, options: Style,
     sun: THREE.DirectionalLight, sunNear: THREE.DirectionalLight) {
   // The exposure (metered off the light where the camera is, or fixed) and bloom (the sun's, mostly).
   Object.assign(picture.exposureSettings, { auto: options.autoExposure, compensation: options.exposureComp, manual: options.manualExposure });
@@ -58,11 +58,13 @@ export function configurePicture(picture: Picture | GameRenderer, options: Style
   // The clouds (cloudvol.ts) and the haze: at 100%, about half of what's 45 km off gone into it.
   picture.clouds.setLook({ density: options.cloudDensity });
   picture.clouds.setHaze(HAZE_BETA * options.haze, options.draw);
-  picture.clouds.haze.setHeight(options, options.awayHaze);
+  const unified = picture.painted.singlePalette.value;
+  const air = unified ? options : options.awayHaze;
+  picture.clouds.haze.setHeight(options, air);
   picture.clouds.haze.setGroundHaze(options.groundHaze, options.groundHazeCeiling, options.groundHazeStart);
   picture.clouds.haze.setUpperAtmosphere(options.upperAtmosphere, options.upperAltitude);
-  picture.setHazeProfile(options.hazeProfile, matchingAir(options, options.awayHaze) ? undefined : options.awayHaze);
-  picture.setCloudHaze(options, options.awayHaze);
+  picture.setHazeProfile(options.hazeProfile, unified || matchingAir(options, options.awayHaze) ? undefined : options.awayHaze);
+  picture.setCloudHaze(options, air);
   picture.clouds.shadowLight = sun;
   picture.clouds.setRoundness(options.cloudRoundness);
   picture.clouds.setEdgeSoftness(options.cloudEdgeSoft);
@@ -82,7 +84,7 @@ export function configurePicture(picture: Picture | GameRenderer, options: Style
   picture.clouds.setBillows(options.cloudBillows);
   picture.clouds.dryLight = options.cloudDryLight;
   picture.clouds.specular = options.cloudSpecularOn ? options.cloudSpecular * options.specularity : 0;
-  picture.clouds.setShadowHaze(options.hazeShadows, options.awayHaze.hazeShadows, options.awayHaze.directionalHaze);
+  picture.clouds.setShadowHaze(options.hazeShadows, air.hazeShadows, unified ? 0 : air.directionalHaze);
   picture.clouds.paint(
     options.cloudBrush ? options.cloudBrushAmount : 0,
     options.cloudAO ? options.cloudAOAmount : 0, options.cloudBrushSoft,

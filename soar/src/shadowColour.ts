@@ -71,12 +71,26 @@ export const SHADOW_UNIFORMS = {
   skyShadowDarkenFactor: new THREE.Uniform(0),
   lightSkyBlend: new THREE.Uniform(0),
   shadowByHeight: new THREE.Uniform(true),
+  naturalLight: new THREE.Uniform(false),
   shadowSun: new THREE.Uniform(new THREE.Vector3(0, 1, 0)),
   // Standalone materials still need a texture unit when there is no painted sky.
   skyBrush: new THREE.Uniform<THREE.Texture | null>(null),
 };
 
-export function bindShadowSky(sky: PaintedSky, sun: THREE.Vector3) {
+// A forward renderer may supply cloud transmission in the material, while
+// the direct and indirect contributions are still separate.
+export interface SunFilter {
+  glsl: string;
+  uniforms: Record<string, THREE.Uniform>;
+}
+let sunFilter: SunFilter | undefined;
+export function bindSunFilter(filter: SunFilter) {
+  sunFilter = filter;
+}
+
+export function bindShadowSky(sky: PaintedSky, sun: THREE.Vector3, naturalLight = false) {
+  sunFilter = undefined;
+  SHADOW_UNIFORMS.naturalLight.value = naturalLight;
   Object.assign(SHADOW_UNIFORMS, Object.fromEntries(sky.uniforms));
   SHADOW_UNIFORMS.shadowSun.value = sun;
 }
@@ -417,7 +431,9 @@ const CAST_GLSL = /* glsl */ `
 /** The maps have different resolutions and update rates, but block one sun. */
 export function castShadows(shader: THREE.WebGLProgramParametersWithUniforms) {
   Object.assign(shader.uniforms, SHADOW_UNIFORMS);
-  shader.fragmentShader = '#define SOAR_CAST_RECEIVER\n' + ACTOR_SHADOW_GLSL + CAST_GLSL
+  const filter = SHADOW_UNIFORMS.naturalLight.value ? sunFilter : undefined;
+  if (filter) Object.assign(shader.uniforms, filter.uniforms);
+  shader.fragmentShader = '#define SOAR_CAST_RECEIVER\n' + ACTOR_SHADOW_GLSL + CAST_GLSL + (filter?.glsl ?? '')
     + shader.fragmentShader.replace('#include <lights_fragment_begin>', /* glsl */ `
     #include <lights_fragment_begin>
     #if NUM_DIR_LIGHTS > 0
@@ -450,6 +466,16 @@ export function castShadows(shader: THREE.WebGLProgramParametersWithUniforms) {
         soarCast = mix(schoolShade.r * opacityCast, soarCast, vSchool.z);
       #endif
       soarCast *= smoothstep(0.0, 0.10, soarFacing);
+      ${filter ? /* glsl */ `
+      // Union the occluders before applying shadow opacity. A roof under
+      // a cloud must not dim a second time inside a building's shadow.
+      if (soarFacing > 0.0 && soarCast < opacityCast)
+        soarCast += (opacityCast - soarCast) * (1.0 - sunTransmission(castPoint));
+      #if defined(RE_IndirectDiffuse)
+        float skyAccess = mix(1.0, skyTransmissionAt(castPoint), opacityCast);
+        irradiance *= skyAccess;
+      #endif
+      ` : ''}
       reflectedLight.directDiffuse *= 1.0 - soarCast;
     #endif`);
   surfacePaint(shader);
@@ -457,6 +483,16 @@ export function castShadows(shader: THREE.WebGLProgramParametersWithUniforms) {
 
 /** Apply the same lighting to concrete, pencil edges and the fallback blocks. */
 export function surfaceShadows(shader: THREE.WebGLProgramParametersWithUniforms) {
+  if (SHADOW_UNIFORMS.naturalLight.value) {
+    // Three's Lambert shader already combines the directional light and
+    // light probe. Keep both RGB terms intact for the material to use.
+    shader.fragmentShader = SHADE_RESPONSE_GLSL + /* glsl */ `
+      uniform vec3 shadowSun;
+      uniform float buildingSpecular, windowDepth, windowFadeDistance;
+    ` + shader.fragmentShader;
+    castShadows(shader);
+    return;
+  }
   shader.fragmentShader = SHADOW_COLOUR_GLSL + SUN_REFLECTION_GLSL
     + shader.fragmentShader.replace('#include <opaque_fragment>', /* glsl */ `
     #if defined(USE_LIGHT_PROBES) && NUM_DIR_LIGHTS > 0
