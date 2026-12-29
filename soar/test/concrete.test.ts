@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BED_HEIGHT, CAST_DEPTH, castMap, mossMap, weatherMap } from '../../soar2/engine/concreteMaps';
+import { BED_HEIGHT, CAST_DEPTH, castMap, weatherMap } from '../../soar2/engine/concreteMaps';
 
 describe('Soar2 concrete and moss', () => {
   it('keeps pores isolated in a continuous wall and roof surface', () => {
@@ -34,6 +34,7 @@ describe('Soar2 concrete and moss', () => {
 
   it('channels runoff vertically without banding the curing colour', () => {
     const map = weatherMap();
+    expect(map.image.depth).toBe(2);
     const { width, height } = map.image;
     const data = map.image.data!;
     const ratio = (channel: number) => {
@@ -51,8 +52,10 @@ describe('Soar2 concrete and moss', () => {
   });
 
   it('raises leaf tips above the moss bed without clipping the height field', () => {
-    const map = mossMap();
-    const data = map.image.data!;
+    const map = castMap();
+    const { width, height, depth } = map.image;
+    expect(depth).toBe(3);
+    const data = map.image.data!.subarray(8 * width * height);
     let tips = 0, base = 0, tipHeight = 0, baseHeight = 0, clipped = 0;
     for (let i = 0; i < data.length; i += 4) {
       const h = BED_HEIGHT * data[i + 3] / 255;

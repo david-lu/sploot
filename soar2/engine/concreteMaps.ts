@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { pigment } from './pigment';
 import { random } from '../../soar/src/world';
 
 // One shared cast, in metres. Red and green store the two derivatives
@@ -32,9 +33,12 @@ function field(seed: number) {
   };
 }
 
+// The building shader already uses 13 fragment texture units, including
+// two cascades. Share array samplers between equal-sized tiles so the
+// complete material fits even on WebGL 2 devices with only 16 units.
 export function castMap() {
   const n = 1024, noise = field(459), rand = random(8192);
-  const depth = new Float32Array(n * n), data = new Uint8ClampedArray(8 * n * n);
+  const depth = new Float32Array(n * n), data = new Uint8ClampedArray(12 * n * n);
   const at = (x: number, y: number) => (x & (n - 1)) + n * (y & (n - 1));
 
   // Air voids in the paste. Most are pinholes, with small clusters of
@@ -91,15 +95,18 @@ export function castMap() {
       data[j + 3] = 255 * depth[k] / CAST_DEPTH;
     }
   }
-  return tile(new THREE.DataArrayTexture(new Uint8Array(data.buffer), n, n, 2));
+  fillMoss(data.subarray(8 * n * n), n);
+  return tile(new THREE.DataArrayTexture(new Uint8Array(data.buffer), n, n, 3));
 }
 
 // Water tracks, curing colour, roughness and fine fractures. Let a
 // trickle drift sideways with the surface and dry out over its run.
 // The banks of the wet track collect lighter mineral deposits.
 export function weatherMap() {
-  const n = 512, noise = field(572), rand = random(6829);
-  const data = new Uint8ClampedArray(4 * n * n);
+  const paint = pigment().image;
+  const n = paint.width, noise = field(572), rand = random(6829);
+  const data = new Uint8ClampedArray(8 * n * n);
+  data.set(paint.data!, 4 * n * n);
   const water = new Float32Array(n * n), lime = new Float32Array(n * n);
   for (let i = 0; i < 640; i++) {
     const start = Math.floor(rand() * n), length = Math.ceil(30 + 355 * rand() ** 2);
@@ -132,17 +139,16 @@ export function weatherMap() {
     data[i * 4 + 2] = 127 + 60 * fine + 27 * grain;
     data[i * 4 + 3] = 255 * clamp(1 - 17 * Math.abs(split)) * clamp(1.36 * coarse - 0.39);
   }
-  return tile(new THREE.DataTexture(new Uint8Array(data.buffer), n, n));
+  return tile(new THREE.DataArrayTexture(new Uint8Array(data.buffer), n, n, 2));
 }
 
 // The bed projects out of the wall. Store its outward slope, the
 // sun-catching parts of the leaves, and its elevation above the stone.
 export const BED_WIDTH = 3.2, BED_HEIGHT = 0.104;
 
-export function mossMap() {
-  const n = 1024, rand = random(1342), noise = field(1839);
+function fillMoss(data: Uint8ClampedArray, n: number) {
+  const rand = random(1342), noise = field(1839);
   const height = new Float32Array(n * n), tips = new Float32Array(n * n);
-  const data = new Uint8ClampedArray(4 * n * n);
   const at = (x: number, y: number) => (x & (n - 1)) + n * (y & (n - 1));
 
   // Low overlapping cushions grow in colonies, with smaller lobes
@@ -220,5 +226,4 @@ export function mossMap() {
     data[i] = 128 + scale * (height[at(x - 1, y)] - height[at(x + 1, y)]);
     data[i + 1] = 128 + scale * (height[at(x, y - 1)] - height[at(x, y + 1)]);
   }
-  return tile(new THREE.DataTexture(new Uint8Array(data.buffer), n, n));
 }

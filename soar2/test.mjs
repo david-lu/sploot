@@ -96,17 +96,15 @@ try {
       if (uniforms?.tCast) material = uniforms;
     });
     const tile = material?.tCast.value;
-    const moss = material?.tMossBed?.value;
-    if (!moss?.isDataTexture || !moss.generateMipmaps || !material.naturalLight.value) return false;
+    if (!tile?.isDataArrayTexture || tile.image.depth !== 3 || !tile.generateMipmaps || !material.naturalLight.value) return false;
     if (material.tCanopy !== picture.canopy.uniforms.tCanopy
       || material.tPuff !== picture.clouds.uniforms.get('tPuff')) return false;
-    const bed = moss.image.data;
+    const { data, width, height } = tile.image;
+    const stride = 4 * width * height;
+    const bed = data.subarray(2 * stride);
     if (!bed.some((x, i) => i % 4 === 3 && x > 165) ||
         !bed.some((x, i) => i % 4 === 3 && x < 68) ||
         !bed.some((x, i) => i % 4 < 2 && Math.abs(x - 128) > 25)) return false;
-    if (!tile?.isDataArrayTexture || tile.image.depth !== 2) return false;
-    const { data, width, height } = tile.image;
-    const stride = 4 * width * height;
     return [0, stride].every(offset => {
       const layer = data.subarray(offset, offset + stride);
       return layer.some((x, i) => i % 4 === 3 && x > 155)
@@ -115,7 +113,31 @@ try {
     }) && material.brushwork === picture.clouds.uniforms.get('skyBrushwork');
   });
   assert.ok(building, 'Raised moss and both concrete layers have independent height and slopes');
-  // The projections should use one mip chain. A shifted mean
+  // Check *linked* programs even on GPUs with 32 texture units.
+  // directionalShadowMap[0] counts twice when both cascades are active.
+  const checkCitySamplers = async () => {
+    const counts = await page.evaluate(() => {
+      const { renderer } = window.soar;
+      const gl = renderer.getContext();
+      const types = new Set([gl.SAMPLER_2D, gl.SAMPLER_2D_ARRAY, gl.SAMPLER_3D, gl.SAMPLER_CUBE,
+        gl.SAMPLER_2D_SHADOW, gl.SAMPLER_2D_ARRAY_SHADOW, gl.SAMPLER_CUBE_SHADOW]);
+      const counts = [];
+      for (const { program } of renderer.info.programs) {
+        if (!program || gl.getUniformLocation(program, 'tCast') === null) continue;
+        let count = 0;
+        const n = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS);
+        for (let i = 0; i < n; i++) {
+          const u = gl.getActiveUniform(program, i);
+          if (types.has(u.type)) count += u.size;
+        }
+        counts.push(count);
+      }
+      return counts;
+    });
+    assert.ok(counts.length && Math.max(...counts) <= 16, 'City material exceeds WebGL 2 sampler budget: ' + counts);
+  };
+  await checkCitySamplers();
+  // The projections should use the same pigment data. A shifted mean
   // would change the preset light or tint as a surface recedes.
   const paint = await page.evaluate(() => {
     const { picture, renderer } = window.soar;
@@ -149,7 +171,11 @@ try {
     picture.scene.traverse(o => {
       if (!o.isInstancedMesh || !o.count) return;
       const uniforms = renderer.properties.get(o.material).uniforms;
-      if (uniforms?.tStonePaint?.value === map && uniforms.brushwork === amount) bound = true;
+      if (bound || !uniforms?.tCast || uniforms.brushwork !== amount) return;
+      const weather = uniforms.tWeather.value;
+      const { data } = map.image;
+      bound = weather.isDataArrayTexture && weather.generateMipmaps && weather.image.depth === 2 &&
+        data.every((v, i) => weather.image.data[data.length + i] === v);
     });
     const { data } = map.image;
     const sums = [0, 0, 0, 0];
@@ -241,6 +267,36 @@ try {
       && fine.some((v, i) => i % 4 === 3 && v > 0x3400)
       && fine.some((v, i) => i % 4 === 3 && v === 0);
   }), 'A small sun boost preserves most sky fill and holds exposure with Brushwork off. Strokes follow plants, carry oil on clouds, grow on far towers and protect the player.');
+  // Flight changes the field of view continuously. Verify that zoom
+  // reuses a distinct target and a camera cut drops the old colour.
+  assert.ok(await page.evaluate(() => {
+    const { camera, picture, renderer } = window.soar;
+    const { dabs, targets } = picture;
+    const pose = camera.quaternion.clone(), fov = camera.fov;
+    try {
+      picture.render(0);
+      const prior = targets.history;
+      const guide = dabs.map.textures[0];
+      camera.fov += 0.35;
+      camera.updateProjectionMatrix();
+      picture.render(0);
+      if (dabs.lastPaint.value !== prior.texture || dabs.lastGuide.value !== guide ||
+          targets.history === prior || dabs.map.textures[0] === guide ||
+          targets.history === targets.a || targets.history === targets.b) return false;
+      camera.rotateY(Math.PI / 2);
+      camera.updateMatrixWorld();
+      picture.render(0);
+      return dabs.lastPaint.value === null && dabs.lastGuide.value === null &&
+        renderer.getContext().getError() === 0;
+    } finally {
+      camera.fov = fov;
+      camera.quaternion.copy(pose);
+      camera.updateMatrixWorld();
+      camera.updateProjectionMatrix();
+      dabs.invalidate();
+      picture.render(0);
+    }
+  }), 'Keep strokes through flight zoom and discard colour history at camera cuts');
   // The environment is sampled asynchronously. Its upper hemisphere
   // must vary in azimuth, even when the camera looks straight ahead.
   await page.waitForFunction(() => window.soar.picture.environment.valid);
@@ -524,6 +580,7 @@ try {
       window.soar.picture.setPaint(quality === 'Low' ? 0 : 1, 45);
     }, quality);
     await checkFrame();
+    await checkCitySamplers();
     assert.equal(await page.locator('[aria-label="Wall relief"]').inputValue(), i ? 'Detailed' : 'Standard');
   }
   // The style panel captures keystrokes while a tab or editor has focus.

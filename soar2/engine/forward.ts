@@ -183,6 +183,8 @@ export class ForwardRenderer extends RasterScene {
 
   setFrameSettings({ quality, nativeClouds, nearCloudRange, multisampleEffects }: FrameSettings) {
     this.concrete.setQuality(quality);
+    this.dabs.detailed = quality.richPaint;
+    this.dabs.invalidate();
     this.clouds.sharp = nativeClouds;
     this.volume.setQuality(quality);
     this.clouds.setQuality(quality, nearCloudRange);
@@ -208,6 +210,7 @@ export class ForwardRenderer extends RasterScene {
   }
 
   setPaint(radius: number, from: number) {
+    if (radius !== this.radius || from !== this.from) this.dabs.invalidate();
     this.radius = radius;
     this.from = from;
     this.brush.enabled = radius > 0.05;
@@ -249,7 +252,13 @@ export class ForwardRenderer extends RasterScene {
     for (const pass of this.postEffects) {
       if (!pass.enabled) continue;
       // Both tone paths have resolved to a single-sample target by now.
-      if (pass === this.brush) this.dabs.render(r, input);
+      if (pass === this.brush) {
+        const paint = input === a ? b : a;
+        if (this.dabs.render(r, input, paint, this.targets.history)) {
+          this.targets.remember(paint);
+          input = paint;
+        }
+      }
       pass.renderToScreen = pass === last;
       const output = input === a ? b : a;
       pass.render(r, input, output, dt);

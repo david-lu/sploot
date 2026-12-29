@@ -58,6 +58,8 @@ export function targetBudgetRatio(width: number, height: number, nativeClouds: b
  * device limit must never become the next requested sharpness. */
 export class FrameResolution {
   private pace?: FramePace;
+
+  constructor(private readonly adaptiveStartPixels?: number) {}
   limit = 1;
   ratio = 1;
 
@@ -70,7 +72,14 @@ export class FrameResolution {
     const limit = fitRatio(width, height, Math.min(sharpness, deviceRatio, budget), maxDimension);
     if (limit !== this.limit || adaptive !== !!this.pace) {
       this.limit = this.ratio = limit;
-      this.pace = adaptive ? new FramePace() : undefined;
+      if (adaptive && this.adaptiveStartPixels) {
+        // A large or high-DPI display can otherwise allocate several
+        // generations of oversized targets before pacing has any data.
+        // Keep the requested limit for recovery and cloud mesh selection.
+        const start = Math.sqrt(this.adaptiveStartPixels / Math.max(1, width * height));
+        this.ratio = Math.min(limit, Math.max(0.5, Math.floor(start * 8) / 8));
+      }
+      this.pace = adaptive ? new FramePace(!!this.adaptiveStartPixels) : undefined;
     }
     return this.ratio;
   }

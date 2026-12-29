@@ -235,7 +235,9 @@ renderer.domElement.dataset.renderer = rendererName.toLowerCase();
 document.getElementById('renderer-name')!.textContent = rendererName;
 gpu?.device.pushErrorScope('validation');
 const backend = gpu ? 'webgpu' : 'webgl';
-const resolution = new FrameResolution();
+// Soar2 also renders the cloud volume, surface guides and stroke history.
+// Start near 1440 x 900, then let measured frame times pick the resolution.
+const resolution = new FrameResolution(rendererName === 'Soar2' ? 1440 * 900 : undefined);
 let frameSettings = resolveFrameSettings({ quality: QUALITY_PRESETS.Medium, sharp: CLEAR.sharp }, backend);
 const maxDimension = renderer instanceof THREE.WebGLRenderer
   ? Math.min(renderer.capabilities.maxTextureSize, renderer.getContext().getParameter(renderer.getContext().MAX_RENDERBUFFER_SIZE))
@@ -1311,7 +1313,11 @@ function applyOptions() {
   configureResolution();
   const q = frameSettings.quality;
   city.setQuality(q);
-  buildingDetail = buildingLevels(options.detail, q.longBuildings, options);
+  // On the lowest mesh setting group small wall recesses before
+  // they fall below a pixel. The manual metre overrides and the
+  // skyline draw distance are independent of these transitions.
+  const meshScale = rendererName === 'Soar2' && q.longBuildings === QUALITY_PRESETS.Low.longBuildings ? 0.58 : 1;
+  buildingDetail = buildingLevels(options.detail * meshScale, q.longBuildings, options);
   syncQualityPanel(buildingDetail);
   picture.setFrameSettings(frameSettings);
   fish.setQuality(q);

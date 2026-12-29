@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { CloudLight } from './cloudLight';
 import { GrowthField } from './growth';
+import { settle } from './settle';
 import { FORM_GLSL } from './brushTangents';
 import { ShaderPass } from 'postprocessing';
 import type { CloudsEffect, CloudShadowEffect } from '../../soar/src/cloudvol';
@@ -32,14 +33,23 @@ const analyse = /* glsl */ `
   ${scaleByDepth}
   uniform mat4 clipToView, viewToWorld;
   layout(location=1) out vec4 reference;
+  #ifdef USE_LOGARITHMIC_DEPTH_BUFFER
+    uniform float logFar;
+  #endif
   float distanceAt(vec2 uv) {
     float z = textureLod(tOpaque, uv, 0.).r;
     #ifdef USE_REVERSED_DEPTH_BUFFER
       z = 1. - z;
     #endif
     if (z >= 1.) return 0.;
-    vec4 p = clipToView * vec4(uv * 2. - 1., 2. * z - 1., 1.);
-    return -p.z / p.w;
+    #ifdef USE_LOGARITHMIC_DEPTH_BUFFER
+      // Three writes log2(1 + view distance) / log2(1 + far).
+      // The pass camera is orthographic. Use the gameplay camera's far.
+      return exp2(z * logFar) - 1.;
+    #else
+      vec4 p = clipToView * vec4(uv * 2. - 1., 2. * z - 1., 1.);
+      return -p.z / p.w;
+    #endif
   }
   float valueAt(vec2 uv) {
     return sqrt(max(0., dot(textureLod(inputBuffer, uv, 0.).rgb, vec3(0.2126, 0.7152, 0.0722))));
@@ -183,6 +193,10 @@ const advance = /* glsl */ `
     vec2 spacing = vUv / gl_FragCoord.xy;
     vec2 home = vUv + (jitter(uvec2(id)) - 0.5) * spacing;
     vec2 uv = home;
+    // Stagger retirement across a plane. Fade an old mark out and the
+    // replacement back in instead of popping a whole row during a turn.
+    float life = mix(0.11, 0.25, jitter(uvec2(id) + uvec2(79u, 101u)).y);
+    float pressure = 1.;
     if (!reset) {
       vec4 last = texelFetch(tPrevious, id, 0);
       if (still) uv += last.xy;
@@ -193,9 +207,11 @@ const advance = /* glsl */ `
         vec2 next = 0.5 + 0.5 * p.xy / max(0.001, p.w);
         float z = textureLod(tGuide, next, 0.).z;
         vec2 shift = abs(next - home);
-        if (all(lessThan(abs(next - 0.5), vec2(0.5))) && max(shift.x, shift.y) < 0.19 &&
+        if (all(lessThan(abs(next - 0.5), vec2(0.5))) && max(shift.x, shift.y) < life &&
             sign(z) == sign(last.z) && abs(abs(z) - p.w) < 0.45 * abs(z)) {
           uv = next;
+        } else {
+          pressure = 0.;
         }
       }
     }
@@ -208,7 +224,9 @@ const advance = /* glsl */ `
       float far = remoteness(z);
       load = smoothstep(0.006 + 0.019*far, 0.057 + 0.066*far, length(err)) * (1. - 0.82*far);
     }
-    gl_FragColor = vec4(uv - home, z, load);
+    vec2 shift = abs(uv - home);
+    float fade = 1. - smoothstep(0.72 * life, life, max(shift.x, shift.y));
+    gl_FragColor = vec4(uv - home, z, load * pressure * fade);
   }
 `;
 
@@ -348,6 +366,7 @@ function layer(fine: boolean) {
 
 export class StrokeField {
   strength = 1;
+  detailed = true;
   private readonly plants = new GrowthField();
   readonly growthWeight = new THREE.Uniform(1);
   readonly depthWeight = new THREE.Uniform(1);
@@ -357,11 +376,17 @@ export class StrokeField {
   readonly oilPower = new THREE.Uniform(1);
   readonly washPower = new THREE.Uniform(1);
   readonly closePaint = new THREE.Uniform(1);
-  private readonly map = new THREE.WebGLRenderTarget(1, 1, {
+  private map = new THREE.WebGLRenderTarget(1, 1, {
     type: THREE.HalfFloatType, depthBuffer: false, count: 2,
     minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
   });
   private readonly layers = [layer(false), layer(true)];
+  private lastMap = this.map.clone();
+  private readonly toLastClip = new THREE.Uniform(new THREE.Matrix4());
+  private readonly lastGuide = new THREE.Uniform<THREE.Texture | null>(null);
+  private readonly lastPaint = new THREE.Uniform<THREE.Texture | null>(null);
+  private readonly stabilise: ShaderPass;
+  private readonly logFar = new THREE.Uniform(0);
   private readonly read: ShaderPass;
   private readonly step: ShaderPass;
   private readonly strip: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;
@@ -378,13 +403,23 @@ export class StrokeField {
   // pass. The gameplay camera must keep its conventional projection.
   private readonly canvas = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   private readonly last = new THREE.Matrix4();
+  private readonly previousVP = new THREE.Matrix4();
+  private readonly previousPosition = new THREE.Vector3();
+  private readonly previousRotation = new THREE.Quaternion();
   private readonly brush: THREE.Uniform<number>;
 
   constructor(private readonly view: THREE.PerspectiveCamera, clouds: CloudsEffect, depth: THREE.DepthTexture, shadows: CloudShadowEffect,
               canopy: CloudLight) {
     const near = { tActors: shadows.u('tActorMask'), playerOn: shadows.u('playerOn'), closePaint: this.closePaint };
     const u = this.uniforms;
-    this.map.textures[1].minFilter = this.map.textures[1].magFilter = THREE.LinearFilter;
+    for (const target of [this.map, this.lastMap]) {
+      target.textures[1].minFilter = target.textures[1].magFilter = THREE.LinearFilter;
+    }
+    this.stabilise = screen(settle, {
+      ...near, inputBuffer: new THREE.Uniform(null), tLastPaint: this.lastPaint, tLastGuide: this.lastGuide,
+      tGuide: u.tGuide, reset: u.reset, invSize: u.invSize, toLastClip: this.toLastClip,
+      clipToView: new THREE.Uniform(view.projectionMatrixInverse),
+    });
     this.brush = clouds.uniforms.get('skyBrushwork')!;
     const cloud = (name: string) => clouds.uniforms.get(name)!;
     this.read = screen(analyse, {
@@ -394,7 +429,7 @@ export class StrokeField {
       textureScale: cloud('textureScale'), textureStrength: cloud('textureStrength'),
       depthWeight: this.depthWeight, formFollow: this.formFollow, oilPower: this.oilPower, washPower: this.washPower,
       ...near, inputBuffer: new THREE.Uniform(null), tOpaque: new THREE.Uniform(depth),
-      clipToView: new THREE.Uniform(view.projectionMatrixInverse), viewToWorld: new THREE.Uniform(view.matrixWorld),
+      logFar: this.logFar, clipToView: new THREE.Uniform(view.projectionMatrixInverse), viewToWorld: new THREE.Uniform(view.matrixWorld),
       tCloudDist: clouds.uniforms.get('tCloudDist')!, tCloudNear: clouds.uniforms.get('tCloudNear')!,
     });
     this.step = screen(advance, { ...u, inputBuffer: new THREE.Uniform(null) });
@@ -404,7 +439,7 @@ export class StrokeField {
     atlas.magFilter = THREE.LinearFilter;
     atlas.generateMipmaps = atlas.needsUpdate = true;
     const geometry = new THREE.InstancedBufferGeometry();
-    const plane = new THREE.PlaneGeometry(1, 1, 4, 1);
+    const plane = new THREE.PlaneGeometry(1, 1, 2, 1);
     geometry.setAttribute('position', plane.getAttribute('position'));
     geometry.setIndex(plane.index);
     this.strip = new THREE.Mesh(geometry, new THREE.ShaderMaterial({
@@ -428,22 +463,38 @@ export class StrokeField {
     this.plants.render(renderer, scene, this.view, Math.ceil(target.width / 2), Math.ceil(target.height / 2));
   }
 
-  render(renderer: THREE.WebGLRenderer, input: THREE.WebGLRenderTarget) {
+  invalidate() { this.uniforms.reset.value = true; }
+
+  render(renderer: THREE.WebGLRenderer, input: THREE.WebGLRenderTarget,
+         output: THREE.WebGLRenderTarget, history: THREE.WebGLRenderTarget) {
     const { width, height } = input, u = this.uniforms;
     const amount = this.strength * Math.min(1, 1.6 * this.brush.value);
-    if (amount <= 0) { u.reset.value = true; return; }
+    if (amount <= 0) { this.invalidate(); return false; }
     const scale = Math.max(0.78, height / 800);
     u.invSize.value.set(1 / width, 1 / height);
     u.pixel.value.copy(u.invSize.value).multiplyScalar(scale);
+    [this.map, this.lastMap] = [this.lastMap, this.map];
+    u.tGuide.value = this.map.textures[0];
+    u.tRef.value = this.map.textures[1];
     this.map.setSize(Math.ceil(width / 2), Math.ceil(height / 2));
+    this.logFar.value = Math.log2(this.view.far + 1);
     this.read.render(renderer, input, this.map);
     // Camera motion in clip space. A stationary camera uses the same
     // centres down to the last bit, even if the lights are edited.
     u.moveClip.value.multiplyMatrices(this.view.projectionMatrix, this.view.matrixWorldInverse).multiply(this.last);
     u.still.value = this.last.equals(this.view.matrixWorld) && u.previousInverse.value.equals(this.view.projectionMatrixInverse);
-    const reset = u.reset.value;
+    // Reuse the previous projection only for continuous camera moves.
+    // Reject teleports, resizes and first frames after edits. The FOV
+    // varies with airspeed every frame. Keep both projections for zoom.
+    const reset = u.reset.value || width !== history.width || height !== history.height ||
+      this.view.position.distanceToSquared(this.previousPosition) > 28 * 28 ||
+      Math.abs(this.view.quaternion.dot(this.previousRotation)) < 0.99;
+    this.previousPosition.copy(this.view.position);
+    this.previousRotation.copy(this.view.quaternion);
     for (const layer of this.layers) {
-      const pitch = scale * (layer.fine ? 4.2 : 7.2);
+      // A sparse correction layer still resolves the same residual,
+      // with fewer nearly transparent strips over flat washes.
+      const pitch = scale * (this.detailed ? (layer.fine ? 4.2 : 7.2) : (layer.fine ? 6.4 : 8.8));
       const x = Math.ceil(width / pitch), y = Math.ceil(height / pitch);
       u.reset.value = reset || layer.state.width !== x || layer.state.height !== y;
       layer.next.setSize(x, y);
@@ -458,8 +509,16 @@ export class StrokeField {
       renderer.render(this.strip, this.canvas);
       [layer.next, layer.state] = [layer.state, layer.next];
     }
+    // Use the inverse motion for colour. Never read the target we draw.
+    u.reset.value = reset;
+    this.toLastClip.value.multiplyMatrices(this.previousVP, this.view.matrixWorld);
+    this.lastGuide.value = reset ? null : this.lastMap.textures[0];
+    this.lastPaint.value = reset ? null : history.texture;
+    this.stabilise.render(renderer, input, output);
+    this.previousVP.multiplyMatrices(this.view.projectionMatrix, this.view.matrixWorldInverse);
     this.last.copy(this.view.matrixWorld);
     u.previousInverse.value.copy(this.view.projectionMatrixInverse);
     u.reset.value = false;
+    return true;
   }
 }

@@ -11,9 +11,15 @@ export class FramePace {
   private trial = 0;
   private retry = 0;
 
+  constructor(private readonly allowHalfScale = false) {}
+
   /** Return a new pixel ratio only when it's worth rebuilding the buffers. */
   sample(dt: number, ratio: number, limit: number): number {
-    if (dt <= 0 || dt > 0.25) return ratio;
+    if (dt <= 0 || !Number.isFinite(dt)) return ratio;
+    // A tab switch is one sample, but a GPU stuck below four FPS
+    // needs to be able to leave its starting resolution.
+    if (this.allowHalfScale) dt = Math.min(0.125, dt);
+    else if (dt > 0.25) return ratio;
     this.frames++;
     this.seconds += dt;
     if (this.seconds < 0.5) return ratio;
@@ -38,6 +44,13 @@ export class FramePace {
       }
     }
 
+    // Keep the 30 Hz cap test above. Only use the emergency scale
+    // after sustained frames much slower than that cap.
+    if (this.allowHalfScale && this.late >= 2 && mean > 1 / 23 && ratio > 0.5 && ratio <= 1) {
+      if (this.sinceRaise < 8) this.hold = 180;
+      this.late = this.good = this.beforeDrop = 0;
+      return Math.max(0.5, ratio - 0.25);
+    }
     if (this.late >= 2 && ratio > 0.75 && (ratio > 1 || this.retry <= 0)) {
       if (this.sinceRaise < 8) this.hold = 180;
       this.late = this.good = 0;

@@ -309,7 +309,10 @@ export class CloudVolume implements VolumeRenderer {
   }
 
   setQuality(quality: Quality) {
-    this.scale = quality.cloudMesh ? (quality.cloudLight ? 0.67 : 0.5) : 0.375;
+    // Keep the same march through the cloud, including thin rims.
+    // Reduce the number of rays on the fast presets. The paint pass
+    // still follows the density gradient at the full guide resolution.
+    this.scale = quality.cloudMesh ? (quality.cloudLight ? 0.67 : 0.4375) : 0.3125;
     this.stepScale.value = quality.cloudLight ? 0.76 : quality.cloudMesh ? 1 : 1.45;
     this.detailed.value = quality.cloudLight;
   }

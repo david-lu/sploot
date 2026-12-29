@@ -12,8 +12,18 @@ function depthStencil(reversed: boolean) {
 export class FrameTargets {
   readonly world: THREE.WebGLRenderTarget;
   private readonly snapshot: THREE.WebGLRenderTarget;
-  readonly a = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
-  readonly b = this.a.clone();
+  a = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
+  b = this.a.clone();
+  history = this.a.clone();
+
+  // Rotate a completed paint target out of the post chain for one frame.
+  // Reusing the prior history as scratch avoids a full-resolution copy.
+  remember(target: THREE.WebGLRenderTarget) {
+    this.history.setSize(target.width, target.height);
+    if (target === this.a) this.a = this.history;
+    else this.b = this.history;
+    this.history = target;
+  }
 
   constructor(reversed: boolean) {
     this.world = new THREE.WebGLRenderTarget(1, 1, {

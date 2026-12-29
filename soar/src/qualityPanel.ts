@@ -17,7 +17,7 @@ export function qualityPanel(panel: Panel, options: Options, applyOptions: () =>
   const controls = parallax ? {
     ...QUALITY_CONTROLS,
     wallRelief: { label: 'Wall relief', low: 'Standard', high: 'Detailed',
-      tip: 'Trace the concrete with more depth samples and keep relief farther into the distance.' },
+      tip: 'Use height rays and self shadows on nearby stone and moss. Standard uses their surface normals.' },
   } : QUALITY_CONTROLS;
   const container = el('div', { id: 'quality-options', className: 'panel-scroll' });
   body.append(container);

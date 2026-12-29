@@ -1,11 +1,9 @@
 import * as THREE from 'three';
 import type { Quality } from '../../soar/src/quality';
-import { pigment } from './pigment';
-import { BED_HEIGHT, BED_WIDTH, CAST_DEPTH, CAST_HEIGHT, CAST_WIDTH, castMap, mossMap, weatherMap } from './concreteMaps';
+import { BED_HEIGHT, BED_WIDTH, CAST_DEPTH, CAST_HEIGHT, CAST_WIDTH, castMap, weatherMap } from './concreteMaps';
 
 const surface = /* glsl */ `
-  uniform highp sampler2DArray tCast;
-  uniform sampler2D tWeather, tMossBed, tStonePaint;
+  uniform highp sampler2DArray tCast, tWeather;
   uniform bool deepRelief;
   struct ConcreteSample {
     vec3 slope;
@@ -22,7 +20,7 @@ const surface = /* glsl */ `
   // Find the first crossing along the eye ray, then interpolate within
   // that interval. Keep the original gradients across divergent rays.
   vec2 concreteHit(vec2 uv, vec2 ray, vec2 dx, vec2 dy, float cosine, float layer) {
-    float steps = mix(deepRelief ? 19. : 11., 5., cosine);
+    float steps = mix(19., 5., cosine);
     float ds = 1. / steps;
     float gap = textureGrad(tCast, vec3(uv, layer), dx, dy).a;
     for (int i = 1; i <= 19; i++) {
@@ -59,16 +57,17 @@ const surface = /* glsl */ `
       vec2 face = along * pos + dot(p, cross(a, b)) * vec2(0.26, 0.46);
       vec2 fx = along * (dx * span), fy = along * (dy * span);
       vec2 size = roof ? vec2(12., 8.) : vec2(144., 79.);
-      vec4 base = textureGrad(tStonePaint, face / size, fx / size, fy / size) - 0.502;
+      vec4 base = textureGrad(tWeather, vec3(face / size, 1.), fx / size, fy / size) - 0.502;
       vec2 mid = roof ? vec2(2.62, 2.34) : vec2(18., 10.);
-      vec4 scuff = textureGrad(tStonePaint, face / mid + 0.28, fx / mid, fy / mid) - 0.502;
+      vec4 scuff = vec4(0.);
+      if (roof || range < 480.) scuff = textureGrad(tWeather, vec3(face / mid + 0.28, 1.), fx / mid, fy / mid) - 0.502;
       // Merge the marks on a single storey into long pulls before
       // the windows narrow to a few pixels.
       float merge = roof ? 0. : smoothstep(80., 480., range);
       vec4 mark = mix(base + 0.75 * scuff, 1.22 * base, merge);
       if (!roof && range < 60.) {
         mark += 0.6 * (1. - smoothstep(12., 60., range))
-          * (textureGrad(tStonePaint, face / 2.6, fx / 2.6, fy / 2.6) - 0.502);
+          * (textureGrad(tWeather, vec3(face / 2.6, 1.), fx / 2.6, fy / 2.6) - 0.502);
       }
       result.paint = wet * mark;
       vec3 temper = vec3(0.43, 0.015, -0.42) * mark.g + vec3(0.36 * mark.r);
@@ -82,7 +81,7 @@ const surface = /* glsl */ `
     if (vServicePipe > 0.5 || vRubble.x + vRubble.y > 0.) {
       if (vServicePipe > 0.5) {
         vec2 size = vec2(1.8, 4.8);
-        vec4 wear = textureGrad(tWeather, pos / size, dx * span / size, dy * span / size);
+        vec4 wear = textureGrad(tWeather, vec3(pos / size, 0.), dx * span / size, dy * span / size);
         float rust = smoothstep(0.61, 0.88, 0.62 * wear.g + 0.38 * wear.r);
         result.pigment = mix(vec3(0.71, 0.88, 0.96), vec3(0.74, 0.32, 0.13), rust);
         result.roughness = 0.38 + 0.18 * wear.b + 0.29 * rust;
@@ -95,24 +94,26 @@ const surface = /* glsl */ `
     vec3 u = a - n * dot(a, n), v = b - n * dot(b, n);
     eye /= max(range, 1.e-4);
     float cosine = clamp(dot(n, eye), 0., 1.);
-    float relief = (1. - smoothstep(4., deepRelief ? 21. : 14., range)) * smoothstep(0.035, 0.22, cosine);
+    // On the fast presets keep the colour, pores and normal response
+    // but skip both height-field ray walks, including their self shadows.
+    float relief = deepRelief ? (1. - smoothstep(4., 21., range)) * smoothstep(0.035, 0.22, cosine) : 0.;
     // Different physical scales break up the small repeating cast.
     // Water travels down walls and pools in the low spots on a roof.
     vec2 scale = span / (roof ? vec2(8.3) : vec2(9.7, 10.3));
-    vec4 weather = textureGrad(tWeather, uv * scale, dx * scale, dy * scale);
+    vec4 weather = textureGrad(tWeather, vec3(uv * scale, 0.), dx * scale, dy * scale);
     vec2 small = span / 4.73;
-    vec4 lime = textureGrad(tWeather, uv * small, dx * small, dy * small);
+    vec4 lime = textureGrad(tWeather, vec3(uv * small, 0.), dx * small, dy * small);
     vec2 large = span / (roof ? vec2(19.8) : vec2(36.7, 41.6));
-    vec4 pour = textureGrad(tWeather, uv * large, dx * large, dy * large);
+    vec4 pour = textureGrad(tWeather, vec3(uv * large, 0.), dx * large, dy * large);
     // Metre-scale variations in the pour survive the loss of the fine
     // aggregate. Let runoff follow a wandering path over the whole face.
     vec2 wall = pos / (roof ? vec2(23.) : vec2(13.6, 32.));
     vec2 wx = dx * span / (roof ? vec2(23.) : vec2(13.6, 32.));
     vec2 wy = dy * span / (roof ? vec2(23.) : vec2(13.6, 32.));
     wall += 0.036 * (pour.gb - 0.5);
-    vec4 mineral = textureGrad(tWeather, wall, wx, wy);
+    vec4 mineral = textureGrad(tWeather, vec3(wall, 0.), wx, wy);
     vec2 run = vec2(1.77, 0.47);
-    vec4 tracksLong = textureGrad(tWeather, wall * run, wx * run, wy * run);
+    vec4 tracksLong = textureGrad(tWeather, vec3(wall * run, 0.), wx * run, wy * run);
     // Offset the pore pattern slightly with the low-frequency part of
     // the pour. The fine cast follows a continuous surface across faces.
     uv += 0.053 * (vec2(pour.g, pour.b) - 0.5);
@@ -121,7 +122,8 @@ const surface = /* glsl */ `
       vec2 ray = -vec2(dot(eye, u), dot(eye, v)) * depth / max(0.16, cosine);
       uv = concreteHit(uv, ray * relief, dx, dy, cosine, layer);
     }
-    vec4 skin = textureGrad(tCast, vec3(uv, layer), dx, dy);
+    vec4 skin = vec4(0.);
+    if (range < 21.) skin = textureGrad(tCast, vec3(uv, layer), dx, dy);
     // Trace up out of a recess toward the light. The city shadow maps
     // still supply all occlusion by other objects, including the flyer.
     float light = dot(n, shadowSun);
@@ -167,7 +169,8 @@ const surface = /* glsl */ `
     // The cast stores physical slopes. Sample a coarser octave as well
     // so a grazing reflection breaks up across a slab from flight distance.
     vec2 wide = vec2(0.17, 0.12);
-    vec2 reliefSlope = textureGrad(tCast, vec3(uv * wide, layer), dx * wide, dy * wide).rg;
+    vec2 reliefSlope = vec2(0.);
+    if (range < 240.) reliefSlope = textureGrad(tCast, vec3(uv * wide, layer), dx * wide, dy * wide).rg;
     float middle = 1. - smoothstep(32., 240., range);
     slope = slope * fine * (1.26 + exposed) + (reliefSlope * 255. - 128.) / 75. * middle;
     vec2 turn = 0.17 * (vec2(mineral.b, weather.g) - 0.5) + 0.095 * (pour.gb - 0.5);
@@ -185,10 +188,10 @@ const surface = /* glsl */ `
   // a hidden lobe through the side of a cushion at a grazing angle.
   vec2 mossHit(vec2 uv, vec2 ray, vec2 dx, vec2 dy) {
     float ds = deepRelief ? 0.1 : 1. / 6.;
-    float gap = 1. - textureGrad(tMossBed, uv + ray, dx, dy).a;
+    float gap = 1. - textureGrad(tCast, vec3(uv + ray, 2.), dx, dy).a;
     for (int i = 1; i <= 10; i++) {
       float h = 1. - float(i) * ds;
-      float next = h - textureGrad(tMossBed, uv + ray * h, dx, dy).a;
+      float next = h - textureGrad(tCast, vec3(uv + ray * h, 2.), dx, dy).a;
       if (next <= 0.) return uv + ray * (h - ds * next / max(gap - next, 1e-6));
       gap = next;
     }
@@ -210,14 +213,14 @@ const surface = /* glsl */ `
     vec2 dy = (py * plane + 0.087 * py.yz) / span;
     vec3 eye = normalize(cameraPosition - p);
     float cosine = max(0., dot(n, eye));
-    float relief = (1. - smoothstep(0.018, 0.064, foot)) * smoothstep(0.04, 0.23, cosine);
+    float relief = deepRelief ? (1. - smoothstep(0.018, 0.064, foot)) * smoothstep(0.04, 0.23, cosine) : 0.;
     if (relief > 0.) {
       vec2 ray = vec2(dot(eye, u), dot(eye, v)) * (height / span) / max(0.19, cosine);
       uv = mossHit(uv, ray * relief * smoothstep(0., 0.54, cover), dx, dy);
     }
-    vec4 bed = textureGrad(tMossBed, uv, dx, dy);
+    vec4 bed = textureGrad(tCast, vec3(uv, 2.), dx, dy);
     const mat2 turn = mat2(0.8, 0.6, -0.6, 0.8);
-    vec4 bud = textureGrad(tMossBed, turn * uv * 2.37, turn * dx * 2.37, turn * dy * 2.37);
+    vec4 bud = textureGrad(tCast, vec3(turn * uv * 2.37, 2.), turn * dx * 2.37, turn * dy * 2.37);
     vec2 slope = ((bed.rg * 255. - 128.) + 0.19 * ((bud.rg * 255. - 128.) * turn)) / 72.;
     float crest = 0.73 * bed.a + 0.27 * bud.a;
     float leaf = bed.b - 0.28 + 0.24 * (bud.b - 0.28);
@@ -235,7 +238,7 @@ const surface = /* glsl */ `
       vec2 ray = vec2(dot(shadowSun, u), dot(shadowSun, v)) * (height / span);
       for (int i = 1; i <= 4; i++) {
         float d = 0.068 * float(i * i);
-        float blocker = textureGrad(tMossBed, uv + d * ray, dx, dy).a;
+        float blocker = textureGrad(tCast, vec3(uv + d * ray, 2.), dx, dy).a;
         shade = max(shade, smoothstep(0.035, 0.18, blocker - bed.a - sun * d));
       }
     }
@@ -382,15 +385,16 @@ const lighting = /* glsl */ `
 // and gallery can use the same renderer without paying for these maps.
 export class Concrete {
   private cast?: THREE.DataArrayTexture;
-  private moss?: THREE.DataTexture;
-  private weather?: THREE.DataTexture;
+  private weather?: THREE.DataArrayTexture;
   private readonly detailed = new THREE.Uniform(false);
   private filtering = 1;
 
   setQuality(quality: Pick<Quality, 'wallRelief' | 'wallFiltering'>) {
     this.detailed.value = quality.wallRelief;
-    this.filtering = quality.wallFiltering;
-    for (const map of [this.cast, this.weather, this.moss]) {
+    // Low-frequency paint and soil already use analytically projected
+    // gradients. The kit's high-frequency base map keeps the user setting.
+    this.filtering = quality.wallRelief ? quality.wallFiltering : 1;
+    for (const map of [this.cast, this.weather]) {
       if (!map || map.anisotropy === this.filtering) continue;
       map.anisotropy = this.filtering;
       map.needsUpdate = true;
@@ -398,11 +402,9 @@ export class Concrete {
   }
 
   readonly bind = (shader: THREE.WebGLProgramParametersWithUniforms) => {
-    shader.uniforms.tStonePaint = { value: pigment() };
     shader.uniforms.tCast = { value: this.cast ??= castMap() };
     shader.uniforms.tWeather = { value: this.weather ??= weatherMap() };
-    shader.uniforms.tMossBed = { value: this.moss ??= mossMap() };
-    this.moss.anisotropy = this.cast.anisotropy = this.weather.anisotropy = this.filtering;
+    this.cast.anisotropy = this.weather.anisotropy = this.filtering;
     shader.uniforms.deepRelief = this.detailed;
     const pipe = 'varying float vServicePipe;\n';
     shader.vertexShader = 'attribute float servicePipe;\n' + pipe + shader.vertexShader

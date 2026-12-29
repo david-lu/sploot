@@ -69,6 +69,32 @@ describe('resolved frame settings', () => {
     expect(resolution.ratio).toBe(2);
   });
 
+  it('bounds the first Soar2 frame, recovers on fast hardware and leaves manual sharpness alone', () => {
+    const resolution = new FrameResolution(1440 * 900);
+    const prefs = resolveFrameSettings(request, 'webgl');
+    const ratio = resolution.configure(prefs, display);
+    expect(ratio).toBe(1.125);
+    expect(resolution.limit).toBe(2);
+    for (let i = 0; i < 540; i++) resolution.advance(1 / 60);
+    expect(resolution.ratio).toBeGreaterThan(ratio);
+    expect(resolution.configure({ ...prefs, adaptive: false }, display)).toBe(2);
+    for (let i = 0; i < 80; i++) resolution.advance(0.42);
+    expect(resolution.ratio).toBe(2);
+  });
+
+  it('can escape repeated multi-second frames without resizing on one hitch', () => {
+    const resolution = new FrameResolution(1440 * 900);
+    const prefs = resolveFrameSettings({ ...request, sharp: 1 }, 'webgl');
+    expect(resolution.configure(prefs, display)).toBe(1);
+    resolution.advance(5);
+    for (let i = 0; i < 90; i++) resolution.advance(1 / 60);
+    expect(resolution.ratio).toBe(1);
+    for (let i = 0; i < 30; i++) resolution.advance(0.42);
+    expect(resolution.ratio).toBe(0.5);
+    for (let i = 0; i < 540; i++) resolution.advance(1 / 60);
+    expect(resolution.ratio).toBe(0.75);
+  });
+
   it('keeps cloud targets valid when a narrow viewport rounds down to zero pixels', () => {
     for (const native of [true, false]) {
       expect(frameTargets(1, 1, 0, 0, 0.5, native)).toMatchObject({ cloudWidth: 1, cloudHeight: 1, meshHeight: 1 });
