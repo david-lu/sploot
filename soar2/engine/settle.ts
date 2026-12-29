@@ -28,7 +28,13 @@ export const settle = /* glsl */ `
     vec3 residual = 0.25 * (a + b + c + d) - now.rgb;
     vec3 energy = abs(residual);
     float detail = max(energy.r, max(energy.g, energy.b));
-    now.rgb += 0.32 * smoothstep(0.012, 0.15, detail) * residual;
+    // A line or glint can have a large residual across a single pixel.
+    // Keep the continuous side of an edge where opposing neighbours
+    // carry a strong gradient, even on the current-frame-only figure.
+    vec3 span = max(abs(a - b), abs(c - d));
+    float slope = max(span.r, max(span.g, span.b));
+    float isolated = smoothstep(0.04, 0.17, detail - 0.23 * slope);
+    now.rgb += (0.32 + 0.19 * isolated) * smoothstep(0.012, 0.136, detail) * residual;
     gl_FragColor = now;
     if (reset || (playerOn > 0.5 && texelFetch(tActors, ivec2(gl_FragCoord.xy), 0).g > 0.5)) return;
     vec4 guide = textureLod(tGuide, vUv, 0.);
@@ -52,7 +58,13 @@ export const settle = /* glsl */ `
     keep *= 1. - smoothstep(0.10, 0.29, max(delta.x, max(delta.y, delta.z)));
     vec3 safe = clamp(history, lo - 0.016, hi + 0.016);
     // Release old colour quickly once the camera comes to rest.
-    float motion = smoothstep(0., 0.50, length((uv - vUv) / invSize));
-    gl_FragColor.rgb = mix(now.rgb, safe, mix(0.48, 0.80, motion) * keep);
+    vec2 shift = (uv - vUv) / invSize;
+    float motion = smoothstep(0., 0.50, length(shift));
+    // Bilinear history already softens the bristles between texels.
+    // Give the current deposit a little more weight at those phases.
+    vec2 phase = fract(shift);
+    float blur = dot(phase, 1. - phase) * 2.;
+    float weight = mix(0.48, 0.80, motion) * keep;
+    gl_FragColor.rgb = mix(now.rgb, safe, weight * (1. - 0.13 * blur));
   }
 `;

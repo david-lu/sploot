@@ -5,7 +5,8 @@ import { settle } from './settle';
 import { FORM_GLSL } from './brushTangents';
 import { ShaderPass } from 'postprocessing';
 import type { CloudsEffect, CloudShadowEffect } from '../../soar/src/cloudvol';
-import { brushStrokes, STROKE_ROWS } from '../../soar/src/brushstroke';
+import { bristleAtlas } from './bristleRelief';
+import { STROKE_ROWS } from '../../soar/src/brushstroke';
 
 // A continuous change in screen-space brush size and detail. The half
 // distance is shorter for architecture than for the high cloud banks.
@@ -349,8 +350,11 @@ const deposit = /* glsl */ `
     float separation = abs(here.z - layer.x) / max(0.01, abs(layer.x));
     float depth = 1. - smoothstep(0.04, layer.x > 0. ? 0.21 : 0.94, separation);
     vec2 at = vec2(stamp.x, (layer.y + stamp.y) / ${STROKE_ROWS}.);
-    vec2 mark = texture(tMarks, at).rg;
+    vec4 mark = texture(tMarks, at);
     float paint = mark.r;
+    // Skip the transparent margins of the stamp before reading the
+    // underlying wash or testing the character stencil.
+    if (load.a * paint < 0.0015) discard;
     // The loaded middle of an oil mark can just break the contour
     // into more distant sky. Never carry it over a nearer bank or wall.
     if (impasto.x > 0. && here.z < layer.x) {
@@ -374,14 +378,16 @@ const deposit = /* glsl */ `
     float change = abs(dot(load.rgb - base, vec3(0.2126, 0.7152, 0.0722)));
     float dry = smoothstep(0.07, 0.39, change);
     float pressure = load.a * paint * depth * min(1., 2. * here.w);
-    vec3 pigment = load.rgb;
+    // A loaded brush carries its centre colour through a stroke, picking
+    // up the local wash towards either end. Preserve the hue of a petal
+    // against grass even when their brightnesses happen to match.
+    float contrast = smoothstep(0.032, 0.23, length(load.rgb - base));
+    float ends = smoothstep(0.05, 0.44, abs(stamp.x - 0.5));
+    float pickup = (layer.x < 0. ? 1. : near) * (0.13 + 0.36 * contrast + 0.22 * ends);
+    vec3 pigment = mix(load.rgb, base, pickup);
     if (impasto.x > 0.001 && here.z < 0.) {
-      // Height, independent of coverage, is stored in the green channel.
-      // Difference across the bristles, shading only the raised paint.
-      vec2 shift = vec2(0., 0.12 / ${STROKE_ROWS}.);
-      float r = textureLod(tMarks, at + shift, 2.5).g;
-      float l = textureLod(tMarks, at - shift, 2.5).g;
-      float ridge = (l-r) * impasto.y;
+      // Both flanks are prefiltered at the same footprint as the load.
+      float ridge = (mark.b - mark.a) * impasto.y;
       float crest = max(0., ridge);
       float thickness = mark.g - 0.34*paint;
       float stroke = 0.09 * impasto.z + 0.69 * ridge + 0.45 * thickness;
@@ -482,7 +488,7 @@ export class StrokeField {
       tCloudDist: clouds.uniforms.get('tCloudDist')!, tCloudNear: clouds.uniforms.get('tCloudNear')!,
     });
     this.step = screen(advance, { ...u, inputBuffer: new THREE.Uniform(null) });
-    const marks = brushStrokes();
+    const marks = bristleAtlas();
     const atlas = new THREE.DataTexture(marks.data, marks.size, marks.size);
     atlas.minFilter = THREE.LinearMipmapLinearFilter;
     atlas.magFilter = THREE.LinearFilter;
