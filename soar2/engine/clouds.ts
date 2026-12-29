@@ -35,7 +35,7 @@ const march = /* glsl */ `
 
   // A second march towards the sun resolves self-shadowing inside each
   // billow. Widen the probes with distance to include neighbouring banks.
-  float sunDepth(vec3 p, float high) {
+  float sunDepth(vec3 p, float high, float soft) {
     float optical = 0.;
     float ds = mix(detailed ? 4.5 : 7.5, 19., high);
     float at = 0.;
@@ -43,9 +43,11 @@ const march = /* glsl */ `
     for (int j = 0; j < count; ++j) {
       vec3 probe = p + sunWorld * (at + 0.5 * ds);
       float f = field(probe);
-      if (f > 0.10) {
-        float stroke;
-        float rho = j < 3 ? water(probe, f, j == 0 ? 1. : 0., stroke) : smoothstep(0.29, 0.73, f);
+      if (f > emptyField) {
+        // Resolve curls at the surface. The wider probes measure
+        // the body of the bank and would undersample that detail.
+        vec4 stroke;
+        float rho = j == 0 ? water(probe, f, 1., soft, stroke) : smoothstep(0.32, 0.72, f);
         float sigma = high > 0. ? mix(lowExtinction, highExtinction(probe), high) : lowExtinction;
         optical += ds * rho * sigma;
       }
@@ -103,21 +105,23 @@ const march = /* glsl */ `
       // Preserve the fine steps through nearby wisps at any altitude.
       float far = smoothstep(550., 4300., t);
       float thin = smoothstep(700., 1580., eye.y + t * ray.y) * smoothstep(125., 790., t);
-      float ds = stepScale * (4.5 + 16. * far) * (1. + 1.1 * thin);
-      vec3 p = eye + ray * (t + 0.5 * ds);
+      float ds = stepScale * (4.1 + 15. * far) * (1. + 1.14 * thin);
+      ds = min(ds, end - t);
+      float d = t + ds * (0.47 + jitter * 0.06);
+      vec3 p = eye + ray * d;
       float base = field(p);
-      if (base <= 0.10) {
-        // Empty cells are limited by the distance field's resolution,
-        // independent of the number of steps inside the cloud.
-        t += (27. + 34. * far) * max(1., stepScale);
+      if (base <= emptyField) {
+        // Ease into short steps before entering the cloud. An abrupt
+        // stride change shifts all subsequent samples across the rim.
+        float gap = (27. + 34. * far) * max(1., stepScale);
+        t += mix(gap, ds, smoothstep(0.065, emptyField, base));
         continue;
       }
-      ds = min(ds, end - t);
-      float d = t + ds * (0.38 + jitter * 0.24);
       t += ds;
-      p = eye + ray * d;
-      float stroke;
-      float rho = water(p, base, 1. - smoothstep(700., 2350., d), stroke);
+      vec4 stroke;
+      float soft = textureLod(tPuffSoft, ((p - puffMin) / (puffMax - puffMin)).yxz, 0.).r;
+      float detail = 1. - smoothstep(700., 2350., d);
+      float rho = water(p, base, detail, soft, stroke);
       rho *= smoothstep(2., 16., d);
       if (rho < 0.001) continue;
       float high = smoothstep(850., 1520., p.y);
@@ -136,7 +140,11 @@ const march = /* glsl */ `
       float loss = 1. - exp(-sigma * rho * ds);
       float weight = through * loss;
       through *= 1. - loss;
-      float tau = sunDepth(p, high);
+      // Carry illumination along the brush instead of stamping a
+      // brightness pattern over the rendered cloud.
+      float drag = stroke.w * (1. - 0.36 * soft) * (0.45 + 0.55 * detail);
+      vec3 fold = p + stroke.xyz * drag;
+      float tau = sunDepth(fold, high, soft);
       float visible = hazeShadowStrength > 0. ? citySun(p, d) : 1.;
       vec2 transmission = vec2(visible);
       if (p.y < 1100.) {
@@ -144,28 +152,36 @@ const march = /* glsl */ `
         transmission *= mix(vec2(1.), canopyTransmission(p, 0.7), shadeWeight);
       }
       transmission = mix(vec2(1.), transmission, hazeShadowStrength);
-      vec3 throughBank = exp(-tau * vec3(1., 0.36, 0.115));
+      // Multiple scattering carries more light through the upper layer.
+      vec3 throughBank = exp(-tau * mix(vec3(1., 0.213, 0.070), vec3(1., 0.18, 0.052), high));
       float direct = transmission.x * throughBank.x;
       float bounce = (secondPhase * 0.29 * throughBank.y + thirdPhase * 0.115 * throughBank.z)
-        * (1. - high * 0.50) * (0.14 + 0.86 * transmission.y);
+        * (1. - high * 0.33) * (0.14 + 0.86 * transmission.y);
       float light = direct * mix(lowPhase, highPhase, high) + bounce;
-      float ceiling = field(p + vec3(0., 55., 0.));
+      float ceiling = field(fold + vec3(0., 55., 0.));
       float sky = exp(-4.4 * ceiling - 1.25 * field(p + vec3(0., 139., 0.)));
       // Optical depth, overhead clearance and multiple scattering pick
       // a point in that one palette. Forward scattering can still lift the
       // thin, sunlit rim above the crest, independently of its opacity.
       float energy = max(0., light * (0.22 * (1. - day) + illum));
-      float warm = 1. - exp(-2.55 * energy);
-      vec3 shadow = cloudShadowRoot(deep, shadeInk, halfTone, sky, illum);
-      vec3 tint = mix(shadow, halfTone, smoothstep(0.065, 0.77, warm));
-      tint = mix(tint, crest, smoothstep(0.61, 1.04, warm) * (0.36 + 0.64 * sky));
+      float warm = 1. - exp(-2.55 * energy * (1. + 0.77 * drag));
+      float washSky = clamp(sky + 0.36 * drag * (1. - 0.60 * sky), 0., 1.);
+      vec3 shadow = cloudShadowRoot(deep, shadeInk, halfTone, washSky, illum);
+      float feather = 0.072 * soft + 0.05 * (1. - detail);
+      vec3 tint = mix(shadow, halfTone, smoothstep(0.29 - feather, 0.54 + feather, warm));
+      tint = mix(tint, crest, smoothstep(0.72 - feather, 0.90 + feather, warm) * (0.36 + 0.64 * sky));
       float rim = (1. - rho) * smoothstep(0.025, 0.67, direct);
       // The lower banks retain their palette. In the upper layer the
       // thin wisps receive more of the unfiltered sun and open sky.
-      vec3 diffuse = cloudDiffuse(skylight, bounceLight, sky);
+      vec3 diffuse = cloudDiffuse(skylight, bounceLight, washSky);
       diffuse *= 0.84 + 0.16 * throughBank.y;
       vec3 lit = diffuse + sun * (1.76 * light + 0.48 * direct * sky);
-      vec3 bank = cloudRadiance(tint, lit, day, altitude);
+      // The vertical slope of the whole bank separates a broad crown
+      // from its underside, even where several small puffs overlap.
+      float body = smoothstep(0.18, 0.76, base) * (1. - 0.6 * soft);
+      float lift = smoothstep(-0.25, 0.42, base - ceiling + 0.28 * drag);
+      vec3 bank = cloudRadiance(tint, lit, day, altitude * (1. - 0.64 * body));
+      bank *= 1. + (0.33 * lift - 0.16) * (0.43 + 0.57 * high) * (1. - interior);
       // Deep in a cloud the direct beam fades away. The remaining broad
       // glow follows the sky above, the deck below and the nearer openings.
       if (interior > 0.) {
@@ -176,7 +192,7 @@ const march = /* glsl */ `
       // a dense cloud core into a second solar disc.
       float lining = rim * (0.14 + 0.33 * silver / (1. + 0.08 * silver));
       vec3 scatter = sun * (lining + (0.10 + 0.48 * rim) * max(0., energy - 0.65));
-      colour += weight * (bank * (0.91 + 0.22 * sky + 0.14 * stroke) + scatter);
+      colour += weight * (bank * (0.91 + 0.22 * sky) + scatter);
       distanceSum += weight * d;
       shade += weight * (1. - direct);
       // Preserve a translucent foreground separately. A wall between

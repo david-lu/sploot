@@ -42,6 +42,16 @@ const shadows = [
   ['twilight', 'Blue hour', 'Follow the nearest ridge of towers down into the blue cloud layer after sunset.'],
   ['raincloud', 'Rain', 'Check the dark silhouettes against the diffuse light on the overcast deck.'],
 ];
+const billows = [
+  ['billows', 'Low glide', 'Look at the bank on the right. The bright folds now curve down into shadow where the horizontal streaks used to be.'],
+  ['crossing', 'At cloud level', 'Follow the small curls as they merge into the larger cloud just ahead of the flyer.'],
+  ['underbank', 'Backlit clouds', 'Look at the thickness of the cloud to the left of the flyer and the sunlight along its lower edge.'],
+  ['cumulus', 'Clear day', 'Compare the broad white crown, the blue underside and the thin wisps on the right.'],
+  ['rolling', 'Looking down', 'Trace the sunlit ridges around the tower and into the shadow below.'],
+  ['canopy', 'Overhead', 'Compare the outline of each cloud against the sky.'],
+  ['amber', 'Golden hour', 'Compare the light and shade across the face of the nearest cloud.'],
+  ['lowlight', 'Last embers', 'Check how the cooler cloud bases sit against the towers at sunset.'],
+];
 const sunlight = [
   ['sunward', 'Distant towers', 'Compare the sunlit planes on the left with their shaded sides and the clouds below.'],
   ['sunstone', 'Sunlit concrete', 'Look at the colour across the broad wall, the dark grooves and the towers behind it.'],
@@ -67,10 +77,13 @@ export const labels = {
   mesh: 'Soar2 · before mesh update',
   far: 'Soar2 · previous shadows',
   sun: 'Soar2 · previous sunlight',
+  soft: 'Soar2 · previous clouds',
+  billows: 'Soar2 · blended clouds',
   after: 'Soar2 · new lighting',
 };
 export const pairs = [
   ['classic', 'after', 'Soar vs Soar2'],
+  ['soft', 'billows', 'Soar2 cloud blending', billows],
   ['sun', 'after', 'Soar2 sunlight on meshes', sunlight],
   ['far', 'after', 'Soar2 cloud and tower shadows', shadows],
   ['mesh', 'after', 'Soar2 mesh lighting', meshes],

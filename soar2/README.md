@@ -20,6 +20,10 @@ On the original Soar server, use [`?renderer=soar2`](http://localhost:5181/?rend
 
 ## Compare the renderers
 
+[Compare cloud blending](http://localhost:5182/compare/?pair=soft-billows#billows) in eight matching flight views. [At cloud level](http://localhost:5182/compare/?pair=soft-billows#crossing), look for small curls flowing into the larger bank and a sharper line between its sunlit top and shaded folds.
+
+![Before and after cloud blending on a low glide, at cloud level and looking down](clouds.jpg)
+
 [Compare sunlight on meshes](http://localhost:5182/compare/?pair=sun-after#sunward) in eight matching views. Look for gold on the exposed sides of the distant towers. The [last view](http://localhost:5182/compare/?pair=sun-after#shadowcheck) shows how little changes on the shaded faces.
 
 ![Sunlight on the skyline and nearby stone before and after the change](sunlight.jpg)
@@ -99,6 +103,10 @@ Earlier comparisons show the [first volume renderer](lighting.jpg) and [painted 
 [Aerial perspective](../soar/src/hazeLighting.ts) estimates the diffuse light of a shaded cloud at the surface’s height using the [same shadow calculation](../soar/src/cloudLighting.ts) as the volume. Beyond 45 metres, distance and haze gradually bring shaded surfaces closer to that colour and brightness. The geometric mean of the two brightness values keeps recesses darker than exposed stone. Bright highlights retain more of the material’s colour. This applies to all opaque meshes. Where a surface enters a cloud, each layer fades around the average distance of its droplets.
 
 [ContactLight](engine/contact.ts) estimates how much direct sun reaches each visible surface from its normal, skylight and shadow maps. It strengthens the colour of the incident beam on exposed surfaces. In the distance, the light also picks up colour from the bright parts of the cloud ramp. The estimate travels in the upper half of the resolved alpha channel. Partly covered pixels use the lower half for coverage alone, so the renderer can still resolve thin silhouettes against the sky.
+
+Clouds start as overlapping ellipsoids. Soar2 samples their combined distance field and [the softness of the nearest puff](engine/cloudSoftness.ts) along each ray. The [density shader](engine/cloudLight.ts) blends small curls into larger billows where they meet. Each keeps its shape away from the join. Density rises quickly at the edge of a nearby bank and more gradually in distant clouds and thin wisps.
+
+The local slopes of the 3D noise steer the brush marks and shift where the [renderer](engine/clouds.ts) samples sunlight. The marks follow the folds and stay fixed in the volume as the camera turns. **Brushwork** controls their strength.
 
 The **Cloud geometry** and **Cloud lighting** settings control ray resolution and sampling. Low traces at 37.5% of each cloud buffer dimension, Medium at 50%, and High and Ultra at 67%. The shared controls for painting individual mesh puffs are inactive on the volume. The optional final image filter still works.
 

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { ShaderPass } from 'postprocessing';
 import type { CloudsEffect } from '../../soar/src/cloudvol';
 import { PUFF_FIELD_GLSL } from '../../soar/src/cloudHaze';
+import { puffSoftness } from './cloudSoftness';
 
 // Both the suspended haze and droplets scatter the same directional
 // light. Near towers use the live shadow map and far ones use the cache.
@@ -29,40 +30,65 @@ export const PHASE_GLSL = /* glsl */ `
 `;
 
 export const DROPLETS_GLSL = /* glsl */ `
-  uniform highp sampler3D tShape, tDetail, tCloudWash;
+  uniform highp sampler3D tShape, tDetail, tCloudWash, tPuffSoft;
   uniform float skyBrushwork, textureScale, textureStrength;
-  const float lowExtinction = 0.088;
-  // Use the city's volume of curved brush marks for the view, the
-  // self-shadow rays and the projection onto the buildings below.
-  float cloudStroke(vec3 p, float roll) {
-    vec3 q = p + vec3(0., 94. * (roll - 0.5), 0.);
-    return textureLod(tCloudWash, q / (470. * textureScale), 0.).r - 0.5;
-  }
-  // The bake stores a signed distance at each world position. Erode its
-  // transition zone at successively finer scales, retaining solid cores.
-  float water(vec3 p, float f, float detail, out float stroke) {
-    stroke = 0.;
-    if (f <= 0.10) return 0.;
-    if (f > 0.88) return 1.;
-    vec3 q = p * vec3(0.91, 1.14, 0.91);
-    float roll = textureLod(tShape, q / 410., 0.).r;
-    float curl = textureLod(tDetail, q.zxy / 115., 0.).r;
-    float v = f + (roll - 0.51) * 0.48 + (curl - 0.53) * 0.17;
-    float paint = skyBrushwork * textureStrength;
-    if (paint > 0.) {
-      stroke = cloudStroke(p, roll) * paint;
-      v += stroke * 0.16;
-    }
-    if (detail > 0. && v < 0.78) v += (textureLod(tDetail, q.yzx / 27., 0.).r - 0.53) * 0.09 * detail * (1. - 0.55 * min(1., paint));
-    return smoothstep(0.385, 0.69, v);
+  const float lowExtinction = 0.173;
+  const float upperExtinction = 0.019;
+  const float emptyField = 0.16;
+
+  // Smooth maximum of two signed offsets. Only their join rounds
+  // over. Away from it each lobe keeps its own slope and silhouette.
+  float joinRolls(float a, float b) {
+    const float width = 0.13;
+    float overlap = max(width - abs(a - b), 0.);
+    return max(a, b) + overlap * overlap / (4. * width);
   }
 
-  // The thin high layer breaks into sheets. Use the same extinction in
-  // the sun projection as in the view march, in inverse metres.
+  // brush.xyz carries the stroke direction and reach in metres.
+  // Its signed load in w moves both the boundary and its lighting.
+  float water(vec3 p, float f, float detail, float soft, out vec4 brush) {
+    brush = vec4(0.);
+    if (f <= emptyField) return 0.;
+    if (f > 0.90) return 1.;
+    // The detail volume stores its three slopes in GBA. Undo the
+    // coordinate permutation to bend both scales in world space.
+    vec4 drift = textureLod(tDetail, p.zxy / 465., 0.);
+    vec3 flow = drift.bag - 0.5;
+    vec3 q = p + 57. * flow;
+    float roll = textureLod(tShape, q / 396., 0.).r;
+    vec4 curl = textureLod(tDetail, (q + 125. * (roll - 0.48) * flow) / 142., 0.);
+    float shoulder = 0.50 * (roll - 0.505);
+    float edge = 0.29 * (curl.r - 0.58) + 0.26 * shoulder;
+    float v = f - 0.029 + (drift.r - 0.5) * 0.22 + joinRolls(shoulder, edge);
+    float paint = min(1.5, skyBrushwork * textureStrength);
+    if (paint > 0.) {
+      vec3 s = (q + 23. * (curl.gba - 0.5) + vec3(6., 7., -9.) * (roll - 0.47)) / textureScale;
+      // Cross two oblique strokes. Switch their dominance as the
+      // form turns so a streak cannot run through an entire bank.
+      vec3 sweep = vec3(dot(s, vec3(0.8, 0.6, 0.)), dot(s, vec3(-0.48, 0.64, 0.6)), dot(s, vec3(0.36, -0.48, 0.8)));
+      float lod = 0.48 * soft + 0.40 * (1. - detail);
+      float broad = textureLod(tCloudWash, sweep / 268., lod).r;
+      float trace = textureLod(tCloudWash, (sweep.zxy + vec3(5., 2., 7.) * broad) / 143., lod).r;
+      float wash = mix(broad, trace, smoothstep(0.23, 0.80, drift.r + flow.z)) - 0.5;
+      vec3 turn = flow + 0.62 * (curl.gba - 0.5);
+      float stroke = paint * wash * (1. - smoothstep(0.72, 0.90, f));
+      brush = vec4(vec3(3., 3., -2.) + cross(turn, vec3(33., 0., 66.)), stroke);
+      v += 0.059 * stroke;
+    }
+    if (detail > 0.) {
+      vec3 tip = q.yzx + 9. * (curl.bag - 0.5);
+      v += (textureLod(tDetail, tip / 55., 0.).r - 0.51) * 0.097 * detail;
+    }
+    float width = 0.038 + 0.078 * soft + 0.075 * (1. - detail);
+    float centre = 0.505 + 0.040 * soft;
+    return smoothstep(centre - width, centre + width, mix(v, f, smoothstep(0.61, 0.90, f)));
+  }
+  // Use the same extinction in the sun projection and the view march,
+  // in inverse metres. The upper layer still breaks into thin sheets.
   float highExtinction(vec3 p) {
     float fold = textureLod(tDetail, p / vec3(432., 750., 510.), 0.).r;
     float fine = textureLod(tDetail, p.zxy / vec3(207., 316., 251.), 0.).r;
-    return 0.0059 * exp2(3.2 * (fold - 0.55) + 1.55 * (fine - 0.55));
+    return upperExtinction * exp2(2.5 * (fold - 0.55) + 1.3 * (fine - 0.55));
   }
 `;
 
@@ -146,7 +172,7 @@ const project = /* glsl */ `
       float f = textureLod(tPuff, vec3(v, uv), 1.).r;
       depth += smoothstep(0.30, 0.69, f);
     }
-    return 1. - exp(-0.0059 * densityScale * ds * depth);
+    return 1. - exp(-0.37 * upperExtinction * densityScale * ds * depth);
   }
 
   void main() {
@@ -172,16 +198,16 @@ const project = /* glsl */ `
       vec3 p = base + sun * d;
       vec3 q = (p - puffMin) / (puffMax - puffMin);
       float puff = textureLod(tPuff, q.yxz, 0.).r;
-      if (puff < 0.10) continue;
-      float stroke;
-      float amount = water(p, puff, 0., stroke) * highExtinction(p) * smoothstep(1000., 1450., p.y) * stride;
+      if (puff <= emptyField) continue;
+      vec4 stroke;
+      float soft = textureLod(tPuffSoft, q.yxz, 0.).r;
+      float amount = water(p, puff, 0., soft, stroke) * highExtinction(p) * smoothstep(1000., 1450., p.y) * stride;
       tau += amount;
       moment += amount * p.y;
     }
-    // Exponentiate *before* filtering. Averaging optical depths turns a
-    // half-clear pixel nearly black at the rim of a dense bank. Use a
-    // reduced extinction (1-g) for strongly forward-scattered daylight.
-    vec2 opacity = 1. - exp(-densityScale * tau * vec2(1., 0.115));
+    // Exponentiate before filtering. Both cones collect forward scatter:
+    // the narrow one keeps the shafts, the wider one lights surfaces.
+    vec2 opacity = 1. - exp(-densityScale * tau * vec2(0.39, 0.039));
     float height = moment * 0.001 / max(tau, 0.001);
     gl_FragColor = vec4(opacity, height * opacity.x, cover);
   }
@@ -199,16 +225,22 @@ export class CloudLight {
   private revision = -1;
   private density = -1;
   private readonly paint = new THREE.Vector2(-1, -1);
+  private readonly softness = new THREE.Data3DTexture();
   readonly uniforms = {
+    tPuffSoft: new THREE.Uniform(this.softness),
     lightFrame: new THREE.Uniform(new THREE.Matrix3()),
     tCanopy: new THREE.Uniform(this.target.texture),
   };
   readonly visibility: Record<string, THREE.Uniform>;
 
   constructor(private readonly clouds: CloudsEffect) {
+    this.softness.format = THREE.RedFormat;
+    this.softness.minFilter = this.softness.magFilter = THREE.LinearFilter;
+    this.softness.unpackAlignment = 1;
     const u = clouds.uniforms;
     this.visibility = {
-      ...this.uniforms, tPuff: u.get('tPuff')!, densityScale: u.get('densityScale')!,
+      lightFrame: this.uniforms.lightFrame, tCanopy: this.uniforms.tCanopy,
+      tPuff: u.get('tPuff')!, densityScale: u.get('densityScale')!,
       puffMin: u.get('puffMin')!, puffMax: u.get('puffMax')!,
       cloudShade: u.get('cloudShade')!, beamDirection: u.get('sunWorld')!,
     };
@@ -217,7 +249,7 @@ export class CloudLight {
       vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }',
       fragmentShader: project,
       uniforms: {
-        lightFrame: this.uniforms.lightFrame, tShape: clouds.field.uniforms.tShape,
+        lightFrame: this.uniforms.lightFrame, tPuffSoft: this.uniforms.tPuffSoft, tShape: clouds.field.uniforms.tShape,
         tCloudWash: clouds.puffSettings.tWash, skyBrushwork: u.get('skyBrushwork')!,
         textureScale: u.get('textureScale')!, textureStrength: u.get('textureStrength')!,
         tDetail: clouds.field.uniforms.tDetail, tPuff: u.get('tPuff')!,
@@ -236,6 +268,11 @@ export class CloudLight {
     const density = u.get('densityScale')!.value as number;
     if (version === this.revision && density === this.density && this.axis.distanceToSquared(sun) < 1e-10 &&
         paint === this.paint.x && scale === this.paint.y) return;
+    if (version !== this.revision) {
+      this.softness.dispose();
+      this.softness.image = puffSoftness(this.clouds.field);
+      this.softness.needsUpdate = true;
+    }
     this.paint.set(paint, scale);
     this.revision = version;
     this.density = density;
@@ -253,6 +290,7 @@ export class CloudLight {
   }
 
   dispose() {
+    this.softness.dispose();
     this.target.dispose();
     this.pass.dispose();
   }

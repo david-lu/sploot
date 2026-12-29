@@ -324,7 +324,29 @@ try {
       return data;
     };
     const full = read();
+    const brush = picture.canopy.uniforms.tPuffSoft;
+    const pressure = brush.value;
+    const version = pressure.version;
     try {
+      // Hold the shape and lighting fixed. Removing per-puff softness
+      // should change the feathering while leaving solid cores intact.
+      const firm = pressure.clone();
+      firm.source = new pressure.source.constructor({ ...pressure.image, data: new Uint8Array(pressure.image.data.length) });
+      firm.needsUpdate = true;
+      brush.value = firm;
+      let hard;
+      try {
+        clouds.prepare(renderer, 0);
+        hard = read();
+      } finally {
+        brush.value = pressure;
+        firm.dispose();
+      }
+      let feathered = 0, cores = 0;
+      for (let i = 3; i < full.length; i += 4) {
+        if (full[i] > 0x3000 && full[i] < 0x3b00 && Math.abs(hard[i] - full[i]) > 16) feathered++;
+        if (full[i] > 0x3bf0 && hard[i] > 0x3bf0) cores++;
+      }
       paint.value = 0;
       clouds.prepare(renderer, 0);
       const plain = read();
@@ -341,7 +363,7 @@ try {
         if (thin[i + 3] + 64 < alpha) transmitted++;
         if (alpha > 0x3c00 || full[i] >= 0x7c00 || full[i + 2] > alpha + 1) invalid++;
       }
-      return { strokes, wisps, thick, transmitted, invalid };
+      return { strokes, wisps, thick, transmitted, invalid, feathered, cores, reused: pressure.version === version };
     } finally {
       paint.value = brushwork;
       density.value = prior;
@@ -349,6 +371,7 @@ try {
     }
   });
   assert.ok(cloud.strokes && cloud.wisps > 0 && cloud.thick > 0 && cloud.transmitted > 0 && cloud.invalid === 0, JSON.stringify(cloud));
+  assert.ok(cloud.feathered > 50 && cloud.cores > 100 && cloud.reused, JSON.stringify(cloud));
   // Read all three half-float attachments in the actual city. For positive
   // half floats the stored bits sort in the same order as the values.
   const volume = await page.evaluate(() => {
