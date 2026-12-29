@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { FIGURE_STENCIL } from '../../soar/src/actorShadows';
 import { pigment } from './pigment';
 
 // Coordinates come from the undeformed figure. The material, normal and
@@ -230,16 +231,19 @@ const finish = /* glsl */ `
       float scatter = (0.074 + 0.096 * hair) * grazing * fibre.y;
       under += dye * incident * (gleam + scatter) * (0.66 + 0.52 * hair);
     #else
-      // A broad amber patch with a few dry slashes. The sun positions
-      // the patch and its shadow limits the energy. Wetness cannot put
-      // a tiny white hotspot on the skin or trace a bright limb contour.
+      // Diffuse the reflection across the whole lit plane of the skin.
+      // Use the smooth form, then tint its shoulder with the brush. Keep
+      // the narrower bristle highlights on the costume and jewellery.
+      float soft = smoothstep(0.28, 1., dot(h, broadNormal) + 0.09 * dab.r);
+      soft *= smoothstep(0., 0.78, dot(broadNormal, l));
+      float wash = clamp(0.47 + 0.62 * dab.r + 0.34 * dab.g, 0.22, 0.72);
+      float gloss = 0.008 * skinLight * soft * wash * surfaceSpecularity;
       float load = smoothstep(0.027,0.155,bristle);
       float shine = smoothstep(0.77,0.95,nh + 0.26 * bristle) * smoothstep(0.14,0.67,nl);
       float stroke = mix(0.23, 0.025 + 0.975 * load, wet * detail);
       vec3 pigment = mix(sqrt(max(base, 0.)), vec3(1.,0.75,0.56), 0.36);
-      float gloss = mix(0.009, 0.023 * skinLight, onSkin);
-      vec3 spec = incident * pigment * (gloss * strength * shine * stroke);
-      under += min(spec, 0.12 * under);
+      vec3 spec = incident * pigment * mix(0.009 * strength * shine * stroke, gloss, onSkin);
+      under += min(spec, mix(0.12, 0.038, onSkin) * under);
     #endif
   #endif
   #ifdef CHARCOAL_HAIR
@@ -263,7 +267,7 @@ const finish = /* glsl */ `
   vec3 edgeColour = mix(vec3(0.14,0.17,0.43), vec3(0.57,0.26,0.19), lightSide);
   under = mix(under, under * edgeColour, ink);
   vec3 rim = mix(skyPaint, fill, 0.43) * vec3(0.55,0.63,0.87);
-  float pickup = tip * coverage * sweep * (1. - 0.63 * onSkin);
+  float pickup = tip * coverage * sweep * (1. - onSkin);
   under += min(rim * (0.82 * pickup), 0.25 * under);
   outgoingLight = max(under, vec3(0.)) + totalEmissiveRadiance;
   #include <opaque_fragment>
@@ -271,6 +275,7 @@ const finish = /* glsl */ `
 
 export function paintFey(material: THREE.MeshLambertMaterial, name: string) {
   if (material.defines?.SOAR_FIGURE !== undefined) return;
+  material.stencilRef = FIGURE_STENCIL;
   material.defines = { ...material.defines, SOAR_FIGURE: '' };
   if (name === 'portrait') material.defines.SOAR_PORTRAIT = '';
   if (name === 'shawl') material.defines.SOAR_SHAWL = '';

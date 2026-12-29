@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { CloudLight } from './cloudLight';
 import { GrowthField } from './growth';
+import { pigment } from './pigment';
 import { settle } from './settle';
 import { FORM_GLSL } from './brushTangents';
 import { ShaderPass } from 'postprocessing';
@@ -30,7 +31,7 @@ const analyse = /* glsl */ `
   uniform sampler2D inputBuffer, tCloudDist, tCloudNear, tOpaque, tActors;
   uniform sampler2D tGrowth;
   uniform bool havePlants;
-  uniform float playerOn, closePaint, growthWeight;
+  uniform float closePaint, growthWeight;
   ${scaleByDepth}
   uniform mat4 clipToView, viewToWorld;
   layout(location=1) out vec4 reference;
@@ -165,7 +166,7 @@ const analyse = /* glsl */ `
       // Protect the figure by stencil instead of leaving the entire
       // garden unpainted at the same distance as the player.
       alpha = mix(alpha, 0.93, close);
-      if (playerOn > 0.5 && textureLod(tActors, uv, 0.).g > 0.5) alpha = 0.;
+      if (textureLod(tActors, uv, 0.).g > 0.5) alpha = 0.;
     }
     gl_FragColor = vec4(axis * size, z, alpha);
   }
@@ -338,7 +339,7 @@ const place = /* glsl */ `
 `;
 const deposit = /* glsl */ `
   uniform sampler2D tGuide, tMarks, tActors, tRef;
-  uniform float playerOn, closePaint;
+  uniform float closePaint;
   uniform vec2 invSize;
   flat in vec4 load;
   flat in vec3 impasto;
@@ -366,7 +367,7 @@ const deposit = /* glsl */ `
       // Only the wet middle of a stroke can leave a small broken edge.
       // A foreground mark may project over a deeper surface, never the
       // reverse. A full-resolution stencil test protects narrow locks.
-      if (playerOn > 0.5 && texelFetch(tActors, ivec2(gl_FragCoord.xy), 0).g > 0.5) discard;
+      if (texelFetch(tActors, ivec2(gl_FragCoord.xy), 0).g > 0.5) discard;
       float behind = here.z < 0. || here.z > layer.x ? 1. : 0.;
       float tip = 1. - smoothstep(0.11, 0.30, abs(stamp.x - 0.5));
       float curl = smoothstep(0.3, 0.9, paint) * tip * near;
@@ -465,7 +466,7 @@ export class StrokeField {
 
   constructor(private readonly view: THREE.PerspectiveCamera, clouds: CloudsEffect, depth: THREE.DepthTexture, shadows: CloudShadowEffect,
               canopy: CloudLight) {
-    const near = { tActors: shadows.u('tActorMask'), playerOn: shadows.u('playerOn'), closePaint: this.closePaint };
+    const near = { tActors: shadows.u('tActorMask'), closePaint: this.closePaint };
     const u = this.uniforms;
     for (const target of [this.map, this.lastMap]) {
       target.textures[1].minFilter = target.textures[1].magFilter = THREE.LinearFilter;
@@ -473,7 +474,9 @@ export class StrokeField {
     this.stabilise = screen(settle, {
       ...near, inputBuffer: new THREE.Uniform(null), tLastPaint: this.lastPaint, tLastGuide: this.lastGuide,
       tGuide: u.tGuide, reset: u.reset, invSize: u.invSize, toLastClip: this.toLastClip,
-      clipToView: new THREE.Uniform(view.projectionMatrixInverse),
+      clipToView: new THREE.Uniform(view.projectionMatrixInverse), viewToWorld: new THREE.Uniform(view.matrixWorld),
+      tEdgePaint: new THREE.Uniform(pigment()), edgePlayer: clouds.uniforms.get('cloudHazePlayer')!,
+      pixel: u.pixel, pressure: u.pressure,
     });
     this.brush = clouds.uniforms.get('skyBrushwork')!;
     const cloud = (name: string) => clouds.uniforms.get(name)!;

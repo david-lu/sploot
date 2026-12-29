@@ -4,7 +4,7 @@ import { frameTargets } from './frameSettings';
 import * as THREE from 'three';
 import { uploadPrefix } from './uploads';
 import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
-import { ACTOR_SHADOW_GLSL, CHARCOAL_STENCIL, FISH_STENCIL, PLAYER_STENCIL } from './actorShadows';
+import { ACTOR_SHADOW_GLSL, CHARCOAL_STENCIL, FIGURE_STENCIL, FISH_STENCIL, PLAYER_STENCIL } from './actorShadows';
 import { Effect, EffectAttribute } from 'postprocessing';
 import { FADE_FROM, FADE_TO, PAINTED_SKY_GLSL } from './paintsky';
 import { DistanceHaze, HAZE_GLSL } from './haze';
@@ -210,15 +210,25 @@ function fieldUniforms(f: CloudField): Record<string, THREE.Uniform> {
 export class CloudShadowEffect extends Effect {
   cityNear?: THREE.DirectionalLight;
   cityWide?: THREE.DirectionalLight;
-  // Green preserves skylight on charcoal. Red marks player parts that
-  // don't already receive moving shadows. Blue marks fish which have
-  // already received cloud cover along with the school's cast shadows.
+  // Red marks unlit attachments and green protects charcoal. The third
+  // stencil draw belongs to the lighting pass that consumes this mask.
   private readonly masks = [[PLAYER_STENCIL, 0xffff00], [CHARCOAL_STENCIL, 0x00ff00], [FISH_STENCIL, 0x0000ff]]
     .map(([stencilRef, color]) => new FullScreenQuad(new THREE.MeshBasicMaterial({
       color,
       depthTest: false, depthWrite: false, stencilWrite: true, stencilWriteMask: 0,
       stencilFunc: THREE.EqualStencilFunc, stencilRef,
     })));
+  private figureMask = false;
+
+  /** Forward lighting handles fish in their own material. Reuse the blue
+   * channel for Fey, including when the player disables cast shadows. */
+  useFigureMask() {
+    const [, , blue] = this.masks;
+    const material = blue.material as THREE.MeshBasicMaterial;
+    material.stencilRef = FIGURE_STENCIL;
+    material.color.setHex(0x00ffff);
+    this.figureMask = true;
+  }
 
   constructor(private cam: THREE.PerspectiveCamera, field: CloudField, shadowDir: THREE.Vector3) {
     super('CloudShadowEffect', /* glsl */ `
@@ -322,7 +332,7 @@ export class CloudShadowEffect extends Effect {
   override update(r: THREE.WebGLRenderer) {
     const playerOn = this.u('playerOn').value;
     const mask = this.u('tActorMask').value?.renderTarget;
-    if (playerOn && mask) {
+    if ((playerOn || this.figureMask) && mask) {
       const previous = r.getRenderTarget(), auto = r.autoClear;
       try {
         r.autoClear = false;

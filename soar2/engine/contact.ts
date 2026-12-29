@@ -101,9 +101,10 @@ export class ContactLight extends Effect {
         vec3 n = surfaceViewNormal(uv, depth, clipToView);
         vec3 world = (viewToWorld * vec4(p, 1.)).xyz;
         vec3 normal = mat3(viewToWorld) * n;
-        vec2 mask = playerOn > 0.5 ? texelFetch(tActorMask, ivec2(gl_FragCoord.xy), 0).rg : vec2(0.);
+        vec3 mask = texelFetch(tActorMask, ivec2(gl_FragCoord.xy), 0).rgb;
+        bool fey = mask.b > 0.5;
         // Unlit attachments are the only geometry without a shadow receiver.
-        if (mask.r > 0.5) {
+        if (playerOn > 0.5 && mask.r > 0.5) {
           float light = pastSoldiers(world) * cloudSun(world, sunWorld, 0.7).y;
           result.rgb *= 1. - (1. - light) * sunShare;
         }
@@ -144,15 +145,20 @@ export class ContactLight extends Effect {
         }
         float cosine = max(dot(sunWorld, normal), 0.);
         float fade = 1. - smoothstep(1350., 2600., -p.z);
-        vec2 width = vec2(clamp(0.065 / metres, 1., 7.), 0.);
-        float span = width.x * metres;
-        vec3 turn = roll(p, n, uv + width * texelSize, span) + roll(p, n, uv - width * texelSize, span)
-                  + roll(p, n, uv + width.yx * texelSize, span) + roll(p, n, uv - width.yx * texelSize, span);
+        // Reconstruct hard corners on scenery only. On a skinned mesh
+        // these slopes trace triangle boundaries through the soft light.
+        vec3 turn = vec3(0.);
+        if (!fey) {
+          vec2 width = vec2(clamp(0.065 / metres, 1., 7.), 0.);
+          float span = width.x * metres;
+          turn = roll(p, n, uv + width * texelSize, span) + roll(p, n, uv - width * texelSize, span)
+               + roll(p, n, uv + width.yx * texelSize, span) + roll(p, n, uv - width.yx * texelSize, span);
+        }
         float rounded = min(1., length(turn)) / (1. + 3. * metres);
         vec3 face = mat3(viewToWorld) * normalize(n + 1.35 * turn);
         float incidence = max(dot(sunWorld, face), 0.);
         float visibility = 1.;
-        bool figure = mask.g > 0.5 && brushwork > 0.;
+        bool figure = !fey && playerOn > 0.5 && mask.g > 0.5 && brushwork > 0.;
         if ((cosine > 0. || rounded > 0.01 || figure) && shadowStrength > 0.) {
           visibility = cityVisibility(world, normal);
           if (playerOn > 0.5 && mask.g < 0.5) visibility = min(visibility, pastActors(world));
@@ -182,7 +188,7 @@ export class ContactLight extends Effect {
         vec3 upper = skyAt(vec3(0., 1., 0.));
         vec3 bounce = mix(under, upper, 0.32) * (0.06 * bank);
         vec3 glint = edge * (0.078 * rounded) + reflectedSky * (0.016 * rim + 0.008 * rounded);
-        result.rgb = (result.rgb + (glint + bounce) * fade) * occlusion;
+        result.rgb = (result.rgb + ((fey ? vec3(0.) : glint) + bounce) * fade) * occlusion;
 
         // A light stroke inside the silhouette. Look toward the sun and
         // to either side of it. The brush presses down on the shoulders
@@ -251,6 +257,7 @@ export class ContactLight extends Effect {
         ['luminous', luminous],
       ]),
     });
+    shadows.useFigureMask();
   }
 
   setLight(sun: THREE.DirectionalLight, sky: THREE.LightProbe) {

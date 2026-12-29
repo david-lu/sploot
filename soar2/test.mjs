@@ -162,13 +162,17 @@ try {
     let hair = false, face = false, cloth = false;
     for (const m of figure) {
       const uniforms = renderer.properties.get(m).uniforms;
-      if (m.defines?.SOAR_FIGURE === undefined || uniforms?.tFeyPaint?.value !== map ||
+      if (!m.stencilWrite || m.stencilRef !== wings.material.stencilRef ||
+          m.defines?.SOAR_FIGURE === undefined || uniforms?.tFeyPaint?.value !== map ||
           uniforms.brushwork !== amount || uniforms.tCharcoal) return false;
       if (m.defines.CHARCOAL_HAIR !== undefined) hair = true;
       if (m.defines.SOAR_PORTRAIT !== undefined) face = uniforms.skin?.value === 1;
       if (uniforms.acrossWeave?.value === 1) cloth = true;
     }
     if (!hair || !face || !cloth || wings.material.defines.SOAR_SHAWL === undefined) return false;
+    const edge = picture.dabs.stabilise.fullscreenMaterial.uniforms;
+    if (edge.tEdgePaint.value !== map || edge.edgePlayer !== picture.clouds.uniforms.get('cloudHazePlayer') ||
+        edge.tActors !== picture.cloudShadows.u('tActorMask')) return false;
     const contact = picture.contact.uniforms;
     if (contact.get('tActorMask') !== picture.cloudShadows.u('tActorMask') ||
         contact.get('sunWorld') !== picture.clouds.uniforms.get('sunWorld') ||
@@ -303,7 +307,38 @@ try {
     };
     try {
       dabs.invalidate();
-      picture.render(0);
+      // Isolate the contour on identical pixels. Render the same input
+      // twice before postprocessing reuses it, with no temporal history.
+      const pass = dabs.stabilise, draw = pass.render;
+      const { pressure, tActors } = pass.fullscreenMaterial.uniforms;
+      let plain;
+      pass.render = function (r, input, output) {
+        const strength = pressure.value;
+        try {
+          pressure.value = 0;
+          draw.call(this, r, input, output);
+          plain = read(output, 0);
+        } finally {
+          pressure.value = strength;
+        }
+        draw.call(this, r, input, output);
+      };
+      try { picture.render(0); } finally { pass.render = draw; }
+      const { width, height } = targets.history;
+      const mask = new Uint8Array(width * height * 4);
+      renderer.readRenderTargetPixels(tActors.value.renderTarget, 0, 0, width, height, mask);
+      const painted = read(targets.history, 0);
+      let inside = false, outside = false;
+      for (let i = 4; i < mask.length; i += 4) {
+        if ((i / 4) % width === 0 || mask[i + 2] === mask[i - 2]) continue;
+        const fey = mask[i + 2] ? i : i - 4;
+        const other = mask[i + 2] ? i - 4 : i;
+        if (mask[fey + 1] !== 255) return false;
+        inside ||= Math.abs(half(plain[fey]) - half(painted[fey])) > 0.01;
+        outside ||= Math.abs(half(plain[other]) - half(painted[other])) > 0.01;
+        if (inside && outside) break;
+      }
+      if (!inside || !outside) throw Error('Brush did not cross both sides of Fey’s silhouette');
       const directions = dabs.layers.map(layer => read(layer.state, 1));
       const prior = targets.history;
       const guide = dabs.map.textures[0];

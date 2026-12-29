@@ -3,11 +3,89 @@
 // view distance: negative for clouds and sky, positive for the city.
 export const settle = /* glsl */ `
   varying vec2 vUv;
-  uniform sampler2D inputBuffer, tLastPaint, tGuide, tLastGuide, tActors;
-  uniform mat4 clipToView, toLastClip;
+  uniform sampler2D inputBuffer, tLastPaint, tGuide, tLastGuide, tActors, tEdgePaint;
+  uniform mat4 clipToView, toLastClip, viewToWorld;
   uniform bool reset;
-  uniform float playerOn;
-  uniform vec2 invSize;
+  uniform vec3 edgePlayer;
+  uniform float pressure;
+  uniform vec2 invSize, pixel;
+
+  float solidDepth(vec2 at) {
+    float z = textureLod(tGuide, at, 0.).z;
+    return z > 0. ? z : 65504.;
+  }
+
+  vec3 edgeLoad(vec2 uv, float t) {
+    return mix(textureLod(tEdgePaint, uv, 1.60 + t).rgb,
+               textureLod(tEdgePaint, 0.5 * uv, 0.60 + t).rgb, smoothstep(0., 1., t));
+  }
+
+  // Keep the marks in metres. Blend between two scales rather than
+  // stretching a single tiling with every shift of the eye.
+  vec3 edgeDab(vec3 position, float metres, float vertical) {
+    float scale = log2(max(0.001, metres * 245.));
+    vec3 q = position * exp2(-floor(scale));
+    vec2 plane = vec2(q.x + 0.71 * q.z, q.y + 0.04 * q.z);
+    vec2 along = plane * vec2(1., 0.50), across = plane.yx * vec2(1., 0.50);
+    float t = fract(scale);
+    return mix(edgeLoad(along, t), edgeLoad(across, t), vertical) - 0.502;
+  }
+
+  // Pull a loaded brush across the actual boundary. The fore and back
+  // samples come from this frame, including when the camera cuts.
+  float overpaint(inout vec3 colour, vec3 ray, float z, vec2 contrast, float player, vec3 feather) {
+    vec2 reach = 4.6 * pixel;
+    vec4 depths = vec4(solidDepth(vUv - vec2(reach.x,0.)), solidDepth(vUv + vec2(reach.x,0.)),
+                       solidDepth(vUv - vec2(0.,reach.y)), solidDepth(vUv + vec2(0.,reach.y)));
+    float front = min(z > 0. ? z : 65504., min(min(depths.x,depths.y),min(depths.z,depths.w)));
+    if (front > 3600.) return 0.;
+    vec4 back = smoothstep(0.04, 0.16, depths / front - 1.);
+    vec2 normal = back.yw - back.xz;
+    float silhouette = min(length(normal), 1.);
+    // Also catch panel seams and changes of plane inside a prop. Keep
+    // the eyes, mouth and other drawn features on the figure intact.
+    float seam = (1. - player) * smoothstep(0.042, 0.18, length(contrast));
+    if (max(silhouette, seam) <= 0.01) return 0.;
+    vec2 n = silhouette > 0.01 ? normalize(normal) : normalize(contrast);
+    // On either side of the coverage transition there may be two
+    // plausible tangents. Let the colour guide the final orientation.
+    vec2 slope = contrast * (dot(contrast, n) < 0. ? -1. : 1.);
+    n = normalize(n + 0.72 * slope / max(0.10, length(slope)));
+    float fey = max(player, step(0.5, textureLod(tActors, vUv - 0.87 * reach * n, 0.).b));
+    // Anchor the moving silhouette at the radius of the player. An
+    // offset depth tap may hop from a strand of hair to her shoulder.
+    vec3 direction = mat3(viewToWorld) * (ray / -ray.z);
+    vec3 eye = viewToWorld[3].xyz;
+    vec3 point = eye + front * direction;
+    if (fey > 0.5) {
+      vec3 offset = edgePlayer - eye;
+      front = length(offset) / length(direction);
+      point = front * direction - offset;
+    }
+    float metres = 2. * front * pixel.y * clipToView[1][1];
+    vec3 dab = edgeDab(point, metres, n.x * n.x);
+    // Signed pressure alternates a stroke of foreground into the sky
+    // with a shorter cut back into the object. Pull along the tangent
+    // as well, with less paint reaching the far ends of the stroke.
+    float load = clamp(4.1 * dab.b + 3.4 * dab.r + 0.36, -1., 1.);
+    float width = mix(1.8, 4.05, silhouette) * (1. + 0.13 * smoothstep(20., 210., front));
+    vec2 tangent = pixel * vec2(-n.y,n.x);
+    vec2 offset = width * load * n * pixel;
+    vec2 start = vUv - offset;
+    vec3 mid = textureLod(inputBuffer, start, 0.).rgb;
+    vec3 tail = textureLod(inputBuffer, start + 2.25 * tangent + 0.38 * offset, 0.).rgb;
+    vec3 tip = textureLod(inputBuffer, start - 2.65 * tangent + 0.25 * offset, 0.).rgb;
+    vec3 paint = 0.44 * mid + 0.28 * (tip + tail);
+    paint *= 1. + 0.21 * dab.r + vec3(0.23,0.03,-0.16) * dab.g;
+    float coverage = max(silhouette, 0.78 * seam) * smoothstep(0., 0.74, abs(load));
+    // Split a little colour into the neighbouring bristles. Cut back
+    // on carry across narrow gaps and at the ends of wisps.
+    float agreement = 1. - 0.61 * smoothstep(0.10, 0.58, length(tip - tail));
+    colour = mix(colour, paint, clamp(0.83 * pressure * coverage * agreement, 0., 0.76));
+    colour = mix(colour, feather, min(0.34, 0.372 * pressure) * smoothstep(0.035, 0.18, length(contrast)));
+    return fey;
+  }
+
   void main() {
     vec4 now = textureLod(inputBuffer, vUv, 0.);
 
@@ -35,11 +113,13 @@ export const settle = /* glsl */ `
     float slope = max(span.r, max(span.g, span.b));
     float isolated = smoothstep(0.04, 0.17, detail - 0.23 * slope);
     now.rgb += (0.32 + 0.19 * isolated) * smoothstep(0.012, 0.136, detail) * residual;
-    gl_FragColor = now;
-    if (reset || (playerOn > 0.5 && texelFetch(tActors, ivec2(gl_FragCoord.xy), 0).g > 0.5)) return;
     vec4 guide = textureLod(tGuide, vUv, 0.);
-    if (guide.w <= 0.) return;
     vec3 ray = (clipToView * vec4(vUv * 2. - 1., 0., 1.)).xyz;
+    vec2 actors = texelFetch(tActors, ivec2(gl_FragCoord.xy), 0).gb;
+    vec2 contrast = vec2(dot(b - a, vec3(0.25,0.6,0.15)), dot(d - c, vec3(0.25,0.6,0.15)));
+    float moving = overpaint(now.rgb, ray, guide.z, contrast, actors.y, 0.25 * (a + b + c + d));
+    gl_FragColor = now;
+    if (reset || guide.w <= 0. || actors.x > 0.5 || moving > 0.5) return;
     vec4 p = toLastClip * vec4(ray * (abs(guide.z) / -ray.z), 1.);
     if (p.w <= 0.) return;
     vec2 uv = 0.5 + 0.5 * p.xy / p.w;

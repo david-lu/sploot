@@ -10,6 +10,7 @@ export const PLAYER_STENCIL = 1;
 export const CHARCOAL_STENCIL = 2;
 export const FISH_STENCIL = 3;
 const SCENERY_STENCIL = 4;
+export const FIGURE_STENCIL = 5;
 
 /** Draw after concrete so only visible samples retain their depth for the pencil. A separate
  * value keeps this scenery out of the actor masks in CloudShadowEffect. */

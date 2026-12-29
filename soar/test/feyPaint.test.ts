@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { charcoalMaterial, charcoalSurfaces, paper } from '../src/charcoal';
 import { paintCharcoalSurfaces } from '../../soar2/engine/fibres';
 import { pigment } from '../../soar2/engine/pigment';
+import { CHARCOAL_STENCIL, FIGURE_STENCIL } from '../src/actorShadows';
 import { useCharacter } from './character';
 
 function shaderOf(material: THREE.Material) {
@@ -16,10 +17,12 @@ describe('Soar2 character finish', () => {
 
   it('leaves the original Soar drawing and non-player materials alone', () => {
     const original = charcoalMaterial(new THREE.MeshLambertMaterial(), 'portrait', true);
+    expect(original.stencilRef).toBe(CHARCOAL_STENCIL);
     const other = charcoalMaterial(new THREE.MeshLambertMaterial(), 'hair');
     paintCharcoalSurfaces(new THREE.Mesh(undefined, other));
     for (const m of [original, other]) {
       const { uniforms } = shaderOf(m);
+      expect(m.stencilRef).not.toBe(FIGURE_STENCIL);
       expect(uniforms.tCharcoal).toBe(paper);
       expect(uniforms.tFeyPaint).toBeUndefined();
       expect(m.defines?.SOAR_FIGURE).toBeUndefined();
@@ -48,6 +51,8 @@ describe('Soar2 character finish', () => {
     const bands: string[] = [];
     for (const [name, m] of parts) {
       const { fragmentShader, uniforms } = shaderOf(m);
+      expect(m.stencilRef).toBe(FIGURE_STENCIL);
+      expect(m.stencilWrite).toBe(true);
       expect(uniforms.tFeyPaint.value).toBe(pigment());
       expect(uniforms.tCharcoal).toBeUndefined();
       expect(uniforms.tActorBrush).toBeUndefined();

@@ -2,7 +2,7 @@ import type { Quality } from './quality';
 import { resolveFrameSettings, type FrameSettings } from './frameSettings';
 import * as THREE from 'three';
 import { solveAgx } from './agx';
-import { ActorShadows, CHARCOAL_STENCIL, PLAYER_LAYER, PLAYER_STENCIL } from './actorShadows';
+import { ActorShadows, CHARCOAL_STENCIL, FIGURE_STENCIL, PLAYER_LAYER, PLAYER_STENCIL } from './actorShadows';
 import { CityShadow } from './cityShadow';
 import { SURFACE_DEPTH_GLSL, SURFACE_NORMAL_GLSL } from './cloudDepth';
 import { BlendFunction, BloomEffect, Effect, EffectAttribute, EffectComposer, EffectPass, Pass, RenderPass, SMAAEffect } from 'postprocessing';
@@ -962,7 +962,9 @@ export abstract class RasterScene extends Lighting {
         material.stencilWrite = true;
         // Charcoal already receives moving shadows. Only unlit parts
         // still need the actor shadow applied in the cloud pass.
-        if (material.stencilRef !== CHARCOAL_STENCIL) material.stencilRef = PLAYER_STENCIL;
+        if (material.stencilRef !== CHARCOAL_STENCIL && material.stencilRef !== FIGURE_STENCIL) {
+          material.stencilRef = PLAYER_STENCIL;
+        }
         material.stencilZPass = THREE.ReplaceStencilOp;
       }
     });
