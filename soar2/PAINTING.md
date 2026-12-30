@@ -187,6 +187,8 @@ At roof height, a nearby wall can fill much of the picture. [City occlusion](../
 
 The [garden](../soar/src/garden.ts) measures each species at six heights. The leaves near the ground can be much wider than the crown, which moves furthest in a gust. A sphere built once per shoot encloses both extremes, expanding to include the corners of its contact shadow when those marks are enabled. This saves work at the edges of the picture in both the colour draw and the brush guide. Distance and detail still follow the original root.
 
+The [city](../soar/src/city.ts) tracks the wall and pencil batches used on the last frame. As the view changes, a batch enters the list with its first visible storey. When the last storey leaves, the draw is hidden and the batch leaves the list. This saves the cost of visiting every empty detail level while keeping the same tests for every building.
+
 During flight, a station can enter the draw range while the wide sun map stays fixed. [Rooftop batches](../soar/src/roofProps.ts) collect the bounds of the equipment that arrived or departed, including changes between detail levels. The [shadow pass](engine/roofShadow.ts) clears those columns of the map and redraws all casters along the light ray. The same projection and texel grid keep the boundary invisible. A change to the sun grid, city casters or shadow map requires a full update. The close shadow map keeps its regular refresh.
 
 Both sun maps use [depth comparison](../soar/src/pcf.ts). A 4096 × 4096 map used to reserve 64 MiB for a colour texture the light never sampled. One red channel takes 16 MiB and keeps the framebuffer complete. The two maps together save 96 MiB of texture storage at that size. The depth precision, filter and shadow edges stay the same.

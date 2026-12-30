@@ -83,12 +83,14 @@ describe('nearby city occlusion', () => {
   it('keeps shadow casters and restores the far instance immediately at a reveal or LOD fade', () => {
     const city = new City([], undefined, () => {});
     const camera = new THREE.PerspectiveCamera(75, 1.6, 0.1, 1000);
-    const lods = Array.from({ length: 3 }, () => {
+    const lods = Array.from({ length: 3 }, (_, lod) => {
       const mesh = wall();
       mesh.userData.unpack = new THREE.Matrix4();
       mesh.layers.enable(13);
+      mesh.count = 0;
+      mesh.visible = false;
       return {
-        meshes: [mesh], slots: [], count: 0,
+        lod, meshes: [mesh], slots: [], count: 0,
         fade: new THREE.InstancedBufferAttribute(new Float32Array(8), 4),
         slabAbove: new THREE.InstancedBufferAttribute(new Float32Array(4), 2),
       };
@@ -97,14 +99,34 @@ describe('nearby city occlusion', () => {
       kind: 0, centre: v(0, 0, z), box: new THREE.Box3(v(-2, -2, z), v(2, 2, z)), reach: 3,
       matrix: new THREE.Matrix4().makeTranslation(0, 0, z), tint: new THREE.Color(), lod: -1, casting: false,
     }));
-    Object.assign(city, { ready: true, ruins: {}, kinds: [{ lods }], storeys });
+    const lines = new THREE.Mesh(new THREE.InstancedBufferGeometry());
+    const edges = {
+      lines, slots: [], count: 0,
+      instances: new THREE.InstancedInterleavedBuffer(new Float32Array(50), 25),
+      setInstance() {},
+    };
+    Object.assign(city, { ready: true, ruins: {}, kinds: [{ lods, edges }], storeys });
     function draw(x: number, near = 50) {
       camera.position.set(x, 0, 0);
       camera.updateMatrixWorld();
       city.update(camera.position, 700, 0.25, { near, far: 200, next: 1 }, camera);
+      for (const lod of lods) {
+        expect(lod.meshes[0].count).toBe(lod.count);
+        expect(lod.meshes[0].visible).toBe(lod.count > 0);
+      }
+      expect(lines.geometry.instanceCount).toBe(edges.count);
+      expect(lines.visible).toBe(city.hasEdges);
       return lods.map(lod => lod.count);
     }
     expect(draw(0)).toEqual([1, 0, 0]);
+    expect(city.hasEdges).toBe(true);
+    city.setEdges(false, 12);
+    expect(city.hasEdges).toBe(false);
+    expect(draw(0)).toEqual([1, 0, 0]);
+    expect(edges.count).toBe(0);
+    city.setEdges(true, 12);
+    expect(draw(0)).toEqual([1, 0, 0]);
+    expect(edges.count).toBe(1);
     expect(storeys.every(s => s.casting && s.lod >= 0)).toBe(true);
     expect(draw(3)).toEqual([2, 0, 0]);
     expect(draw(0)).toEqual([1, 0, 0]);
@@ -112,6 +134,7 @@ describe('nearby city occlusion', () => {
     // Leave through one side, re-enter at the other and widen the lens
     // while only the last sliver of the distant wall is in view.
     expect(draw(42)).toEqual([0, 0, 0]);
+    expect(city.hasEdges).toBe(false);
     expect(draw(-42)).toEqual([0, 0, 0]);
     expect(draw(-38)).toEqual([1, 0, 0]);
     camera.fov = 45;
@@ -124,6 +147,7 @@ describe('nearby city occlusion', () => {
     expect(draw(0)).toEqual([0, 0, 0]);
     camera.rotation.y = 0;
     expect(draw(0)).toEqual([1, 0, 0]);
+    expect(edges.count).toBe(1);
     expect(storeys.every(s => s.casting)).toBe(true);
   });
 });

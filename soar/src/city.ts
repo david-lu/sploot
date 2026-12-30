@@ -66,6 +66,7 @@ const RUIN_TINT = { brutalist: new THREE.Color(0.93, 0.93, 0.93), scifi: new THR
 
 interface Batch {
   meshes: THREE.InstancedMesh[];
+  lod: number;
   slots: Storey[];
   count: number;
   changed: boolean;
@@ -141,6 +142,8 @@ export class City {
   private readonly gardens: RoofGarden[] = [];
   ready = false;
   private kinds: Kind[] = [];
+  private readonly activeBatches: Batch[] = [];
+  private readonly activeEdges: NonNullable<Kind['edges']>[] = [];
   private storeys: Storey[] = [];
   private readonly visible: Storey[] = [];
   readonly nearPlinths: Plinth[] = [];
@@ -159,7 +162,7 @@ export class City {
    * line along each, on the storeys near the camera, fading out before `reach` (m). Off, none are drawn.
    */
   private edges = { on: true, reach: 300, materials: [] as THREE.MeshLambertMaterial[], layer: -1 };
-  get hasEdges() { return this.kinds.some(k => k.edges?.lines.visible); }
+  get hasEdges() { return this.edges.on && this.activeEdges.length > 0; }
 
   constructor(
     private readonly suns: THREE.DirectionalLight[] = [],
@@ -496,6 +499,7 @@ export class City {
           inst.geometry.setAttribute('slabAbove', slabAbove);
           if (p === 'building') inst.geometry.setAttribute('washScale', new THREE.InstancedBufferAttribute(new Float32Array(room * 4), 4).setUsage(THREE.DynamicDrawUsage));
           inst.count = 0;
+          inst.visible = false;
           inst.frustumCulled = false;
           // (Where the sun's shadows are on, the buildings cast them and take them.)
           inst.receiveShadow = true;
@@ -511,7 +515,7 @@ export class City {
             });
           }
         }
-        return { meshes, slots: [], count: 0, changed: false, fade, slabAbove, fading: false };
+        return { meshes, lod, slots: [], count: 0, changed: false, fade, slabAbove, fading: false };
       };
       const edges = counts[i] ? this.makeEdges(k.parts.building0!, counts[i], shelter) : undefined;
       const lods = [set(0), set(1), set(2)];
@@ -655,7 +659,7 @@ export class City {
     if (this.edges.layer >= 0) lines.layers.set(this.edges.layer);
     depthLines.layers = lines.layers;
     lines.frustumCulled = depthLines.frustumCulled = false;
-    lines.visible = this.edges.on;
+    lines.visible = false;
     this.group.add(lines);
     return { lines, instances, setInstance, slots: [] as Storey[], count: 0, changed: false };
   }
@@ -686,7 +690,7 @@ export class City {
     this.edges.on = on;
     this.edges.reach = reach;
     EDGE_UNIFORMS.reach.value = reach;
-    for (const k of this.kinds) if (k.edges) k.edges.lines.visible = on;
+    for (const edges of this.activeEdges) edges.lines.visible = on;
   }
 
   /** The spine test uses the saved world depth. The live depth buffer
@@ -805,12 +809,14 @@ export class City {
     };
     const look = (this.clock += dt) >= 0.2;
     if (look) this.clock = 0;
-    for (const k of this.kinds) {
-      if (k.edges) { k.edges.count = 0; k.edges.changed = false; }
-      for (const batch of k.lods) {
-        batch.count = 0;
-        batch.changed = batch.fading = false;
-      }
+    // Most models and detail levels have no visible instances. Keep
+    // last frame's draws until the end so an exiting batch is hidden
+    // once. Append new draws only on the first slot of a vacant batch.
+    const { activeBatches, activeEdges } = this;
+    for (const edges of activeEdges) { edges.count = 0; edges.changed = false; }
+    for (const batch of activeBatches) {
+      batch.count = 0;
+      batch.changed = batch.fading = false;
     }
     let gardens = 0, count = 0;
     this.nearPlinths.length = 0;
@@ -821,6 +827,7 @@ export class City {
     const put = (s: Storey, lod: number, fade: number) => {
       const batch = this.kinds[s.kind].lods[lod];
       const at = batch.count++;
+      if (!at && !batch.slots.length) activeBatches.push(batch);
       // Only the fade can change while a storey keeps its slot.
       if (batch.slots[at] === s) {
         if (batch.fade.getX(at) !== Math.fround(fade)) {
@@ -871,6 +878,7 @@ export class City {
       if (edges && d < edgeReach && s.box.distanceToPoint(eye) < this.edges.reach
           && (seen || (FRUSTUM.intersectsSphere(bounds(s)) && (!pencil || pencil.intersectsBox(s.box))))) {
         const slot = edges.count++;
+        if (!slot && !edges.slots.length) activeEdges.push(edges);
         if (edges.slots[slot] !== s) {
           edges.slots[slot] = s;
           edges.setInstance(slot, s.matrix, s.tint, s.washScale, s.slabAbove);
@@ -919,15 +927,19 @@ export class City {
       } else put(s, s.lod, 1);
     }
     for (let i = gardens; i < this.gardens.length && this.gardens[i].visible; i++) this.gardens[i].hide();
-    for (const { edges } of this.kinds) {
-      if (!edges) continue;
+    let edgeCount = 0;
+    for (const edges of activeEdges) {
       const { lines, instances, count } = edges;
+      if (count) activeEdges[edgeCount++] = edges;
       edges.slots.length = lines.geometry.instanceCount = count;
       lines.visible = count > 0;
       if (edges.changed) uploadPrefix(instances, count * instances.stride);
     }
-    for (const k of this.kinds) for (const batch of k.lods) {
+    activeEdges.length = edgeCount;
+    let batchCount = 0;
+    for (const batch of activeBatches) {
       const { count, changed, fade } = batch;
+      if (count) activeBatches[batchCount++] = batch;
       batch.slots.length = count;
       if (changed || batch.fading) uploadPrefix(fade, count * 4);
       if (changed) uploadPrefix(batch.slabAbove, count * 2);
@@ -937,7 +949,7 @@ export class City {
         mesh.count = count;
         // Keep exposed bars on nearby storeys. The complementary fades
         // already take the full mesh down to zero at the first transition.
-        const distantBars = !this.quality.distantRebar && batch !== k.lods[0] && !mesh.layers.isEnabled(WALL_LAYER);
+        const distantBars = !this.quality.distantRebar && batch.lod !== 0 && !mesh.layers.isEnabled(WALL_LAYER);
         mesh.visible = count > 0 && !distantBars;
         if (!changed) continue;
         uploadPrefix(mesh.instanceMatrix, count * 16);
@@ -945,6 +957,7 @@ export class City {
         if (scale) uploadPrefix(scale as THREE.InstancedBufferAttribute, count * scale.itemSize);
       }
     }
+    activeBatches.length = batchCount;
     return changed;
   }
 }
