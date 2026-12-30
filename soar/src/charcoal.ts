@@ -244,10 +244,39 @@ const shade = /* glsl */ `
         float cut = panelUpright * (1. - smoothstep(0.018, 0.065, abs(height - 0.60)));
         float foot = panelUpright * (1. - smoothstep(0.048, 0.17, height));
         float shine = smoothstep(0.21, 0.40, light + 0.45 * panelDrag);
+        vec3 pigment = RECIPROCAL_PI * sqrt(max(diffuseColor.rgb, 0.));
         vec3 enamel = outgoingLight * (glaze * vec3(0.80, 0.85, 1.03))
                     + reflectedLight.directDiffuse * vec3(0.51, 0.33, 0.18) * (0.39 + 0.61 * shine) * (1. - 0.48 * foot)
-                    + fill * RECIPROCAL_PI * sqrt(max(diffuseColor.rgb, 0.)) * (0.069 * exposure + 0.081 * cut + 0.068 * crown);
+                    + fill * pigment * (0.069 * exposure + 0.081 * cut + 0.068 * crown);
         enamel *= 1. - 0.33 * ledge - 0.17 * foot;
+        #ifdef OUTPOST_MOSS
+          // The warm deck sends light back up a plate, less onto a bend.
+          // Drag that edge with the existing panel brush and leave a cool
+          // seam where the fitting blocks the last strip of open sky.
+          if (vBed.w >= 0. && vPropPoint.w < 1.65 && up < 0.92) {
+            float rise = max(0., vPropPoint.w);
+            float pull = clamp(0.54 * panelDrag + 0.25 * stroke, -0.22, 0.22);
+            float low = rise + 0.12 * pull;
+            float seam = 1. - smoothstep(0.018, 0.15, low);
+            float shade = 1. - smoothstep(0.09, 0.53, rise);
+            float side = 1. - smoothstep(0.3, 0.92, up);
+            float slope = clamp(0.08 * (vPaper.z + 0.4 * vPaper.x), -0.32, 0.32);
+            float blade = 1. - smoothstep(0.31, 0.54, rise + slope - 1.6 * pull);
+            float spread = 1. - smoothstep(0.18, 1.42, rise - pull);
+            float lift = mix(spread, blade, 0.36) * smoothstep(0.03, 0.23, low);
+            // A back-facing plate skips the shadow map. Take the return
+            // from the lower hemisphere of the probe, including in shade.
+            vec3 deck = max(shGetIrradianceAt(vec3(0., -1., 0.), lightProbe), 0.);
+            #ifdef SOAR_SKY_ACCESS
+              deck *= skyAccess;
+            #endif
+            float keyFacing = max(0., dot(normal, directionalLights[0].direction));
+            float load = mix(0.081, 0.245, panelUpright) * side * (1. - 0.8 * up)
+                       * lift * (1. - 0.55 * keyFacing);
+            enamel += pigment * (0.56 * fill + 0.55 * deck) * vec3(1.15, 0.89, 0.72) * load;
+            enamel *= 1. - side * (0.18 * shade + 0.39 * seam) * vec3(1., 0.95, 0.79);
+          }
+        #endif
         outgoingLight = mix(outgoingLight, enamel, coat);
       }
     #endif

@@ -150,6 +150,8 @@ On the rooftop, look across the three pipes toward the generator. [The panel sha
 
 [The lighting shader](../soar/src/charcoal.ts) uses the upward component of the normal to group the light on a pipe into a broad shoulder and a smaller crown. On a tall cabinet the cooler reflection of the sky meets the darker colour of the roof at an angle across the panel. Height comes from the distances to the panel edges. The offset comes from the instance. Both stay attached to the metal when the camera turns. The raised side of the brush shifts the light boundary. The warm accent uses the direct diffuse light after shadowing. Moss keeps its own response. The extra light shapes fade from 9 to 28 metres.
 
+Along the bottom, a warmer reflection rises from a cool contact seam. It takes colour from the lower hemisphere of the same light probe and the sky fill. Tall plates catch a longer, stronger return than pipe sockets. The panel brush pulls its upper edge into the shadow. The contact seam follows the height above the mounting surface, even as a camera turn hides the floor.
+
 Soar2 selects this variant in [the material setup](engine/fibres.ts). [Contact light](engine/contact.ts) skips the four depth probes for hard bevels on masked equipment. Those probes turned the joins between triangles into thin glints on a smooth pipe. Occlusion, mapped shadows and the sunward silhouette stroke remain.
 
 ### Painting the lit frame
