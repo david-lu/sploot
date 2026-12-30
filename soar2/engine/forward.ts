@@ -250,6 +250,7 @@ export class ForwardRenderer extends RasterScene {
     const r = this.renderer, { a, b, world } = this.targets;
     this.figure?.update(this.camera, world.height, this.dabs.detailed);
     this.targets.drawWorld(r, this.scene, this.worldCamera ?? this.camera);
+    this.figure?.writeSoles(this.contact.soles);
 
     // Read the opaque plant batches now. Drawing wisps later reuses
     // the same scene and replaces its render list with another layer.

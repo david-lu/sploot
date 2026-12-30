@@ -10,13 +10,17 @@ import { CLOUD_SUN_GLSL, type CloudLight } from './cloudLight';
  * direction so a continuous wall doesn't block the same light three times.
  * Sample the painted surface at that horizon for a little reflected colour. */
 export class ContactLight extends Effect {
+  readonly soles: THREE.Matrix4;
+
   constructor(camera: THREE.PerspectiveCamera, controls: OcclusionEffect, clouds: CloudsEffect,
     luminous: THREE.Uniform<boolean>, private readonly shadows: CloudShadowEffect, canopy: CloudLight) {
     const casts = ['tActorMask', 'tPlayer', 'playerViewProj', 'soldierViewProj', 'playerOn', 'soldiersOn',
       'playerBias', 'sunShare', 'tCityNear', 'cityNearOn', 'cityNearBias', 'cityNearNormalBias',
       'cityNearMatrix', 'tCityWide', 'cityWideOn', 'cityWideBias', 'cityWideMatrix'];
+    const soles = new THREE.Matrix4();
     super('ContactLight', /* glsl */ `
       uniform mat4 clipToView, worldToView, viewToWorld;
+      uniform mat4 soleLines;
       uniform vec3 sunWorld, directLight;
       uniform vec3 skyLight[9];
       uniform float shadowStrength;
@@ -35,6 +39,22 @@ export class ContactLight extends Effect {
           + 0.858086 * (n.x * n.y * skyLight[4] + n.y * n.z * skyLight[5] + n.x * n.z * skyLight[7])
           + (0.743125 * n.z * n.z - 0.247708) * skyLight[6]
           + 0.429043 * (n.x * n.x - n.y * n.y) * skyLight[8]);
+      }
+
+      // The screen-space horizon loses the narrow gap under a planted
+      // foot. Follow the posed sole, fading the heel and toe independently
+      // as they rise. The compact core opens into a softer sky shadow.
+      float soleShade(vec3 p, vec3 heel, vec4 span) {
+        vec3 offset = p - heel;
+        if (dot(offset, offset) > 0.25) return 0.;
+        float u = clamp(dot(offset.xz, span.xz) * span.w, -0.15, 1.30);
+        vec3 delta = offset - u * span.xyz;
+        float support = 1. - smoothstep(0.016, 0.13, abs(delta.y));
+        float radius = 0.135 + 0.043 * u;
+        float x = dot(delta.xz, delta.xz) / (radius * radius);
+        float broad = 1. - smoothstep(0.05, 1., x);
+        float core = 1. - smoothstep(0.02, 0.31, x);
+        return support * (0.42 * broad + 0.58 * core);
       }
 
       // A short, fixed ray fills the shadow-map bias at feet, leaves
@@ -190,6 +210,13 @@ export class ContactLight extends Effect {
         vec3 skyFraction = sky / max(0.5 * directLight * cosine + sky, vec3(1e-6));
         vec3 beamFraction = beam / max(beam + sky, vec3(1e-6));
         vec3 occlusion = (1. - blocked * skyFraction) * (1. - 0.87 * contactShadow * beamFraction);
+        if (!fey && ambient && playerOn > 0.5 && soleLines[0].w > 0. && normal.y > 0.55 && distanceM < 18.) {
+          float planted = max(soleShade(world, soleLines[0].xyz, soleLines[1]),
+                              soleShade(world, soleLines[2].xyz, soleLines[3]));
+          float ground = planted * smoothstep(0.55, 0.90, normal.y) * min(1., aoIntensity)
+            * (1. - smoothstep(8., 18., distanceM));
+          occlusion *= 1. - 0.82 * ground * (0.49 + 0.40 * skyFraction) * vec3(1., 0.94, 0.83);
+        }
         if (shade > 0.) {
           vec3 open = normalize(normal + 0.38 * mat3(viewToWorld) * bent);
           vec3 returnLight = skyAt(open) / max(sky, vec3(1e-6));
@@ -265,6 +292,7 @@ export class ContactLight extends Effect {
       attributes: EffectAttribute.DEPTH,
       uniforms: new Map<string, THREE.Uniform>([
         ['worldToView', new THREE.Uniform(camera.matrixWorldInverse)],
+        ['soleLines', new THREE.Uniform(soles)],
         ['viewToWorld', new THREE.Uniform(camera.matrixWorld)],
         ['directLight', new THREE.Uniform(new THREE.Vector3())],
         ['skyLight', new THREE.Uniform(new THREE.SphericalHarmonics3().coefficients)],
@@ -279,6 +307,7 @@ export class ContactLight extends Effect {
         ['luminous', luminous],
       ]),
     });
+    this.soles = soles;
     shadows.useFigureMask();
   }
 

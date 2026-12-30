@@ -18,10 +18,12 @@ function bakedIndices() {
 
 export class FeyDetail {
   private readonly parts: Part[] = [];
+  private readonly feet: (THREE.Object3D | undefined)[];
   private readonly centre = new THREE.Vector3();
   private chase = false;
 
   constructor(private readonly root: THREE.Object3D, data: ArrayBuffer = bakedIndices()) {
+    this.feet = ['footL', 'toeL', 'footR', 'toeR'].map(name => root.getObjectByName(name));
     // Only the hair and two densely tessellated accessories are eligible.
     // Reuse the exact skinned vertices, UVs and normals at both distances.
     const offsets = new Map<number, { full: number, indices: Uint16Array }>();
@@ -50,6 +52,28 @@ export class FeyDetail {
     if (chase === this.chase) return;
     for (const part of this.parts) part.geometry.setIndex(chase ? part.chase : part.full);
     this.chase = chase;
+  }
+
+  /** The colour pass just updated these four joints. Pack the start and
+   * slope of each contact line in metres, plus its inverse squared run.
+   * Use the standing clearances from Character.bootClearance. */
+  writeSoles(lines: THREE.Matrix4) {
+    const a = lines.elements;
+    a[3] = 0;
+    if (!this.root.visible) return;
+    for (let i = 0; i < 4; i += 2) {
+      const heel = this.feet[i]?.matrixWorld.elements, toe = this.feet[i + 1]?.matrixWorld.elements;
+      if (!heel || !toe) return;
+      const k = 4 * i;
+      a[k] = heel[12];
+      a[k + 1] = heel[13] - 0.07;
+      a[k + 2] = heel[14];
+      const dx = a[k + 4] = toe[12] - a[k];
+      a[k + 5] = toe[13] - 0.02 - a[k + 1];
+      const dz = a[k + 6] = toe[14] - a[k + 2];
+      a[k + 7] = 1 / Math.max(0.001, dx * dx + dz * dz);
+    }
+    a[3] = 1;
   }
 
   update(camera: THREE.PerspectiveCamera, height: number, detailed: boolean) {

@@ -1,4 +1,4 @@
-import { PerspectiveCamera, SkinnedMesh } from 'three';
+import { Group, Matrix4, PerspectiveCamera, SkinnedMesh } from 'three';
 import { expect, it } from 'vitest';
 import { ActorShadows, PLAYER_LAYER } from '../src/actorShadows';
 import { charcoalSurfaces } from '../src/charcoal';
@@ -6,6 +6,42 @@ import { FeyDetail } from '../../soar2/engine/feyDetail';
 import { useCharacter } from './character';
 
 const fey = useCharacter();
+
+it('tracks each posed heel and toe and removes contact for a hidden or incomplete rig', () => {
+  const detail = new FeyDetail(fey.root, new ArrayBuffer(0)), lines = new Matrix4();
+  const bone = (name: string) => fey.root.getObjectByName(name)!;
+  const ankle = bone('footL'), saved = ankle.position.clone(), shown = fey.root.visible;
+  try {
+    fey.root.visible = true;
+    for (const lift of [0, 0.17, 0.48]) {
+      ankle.position.y = saved.y + lift;
+      fey.root.updateMatrixWorld(true);
+      detail.writeSoles(lines);
+      const a = lines.elements;
+      expect(a[3]).toBe(1);
+      for (const side of ['L', 'R']) {
+        const i = side === 'L' ? 0 : 8;
+        const heel = bone('foot' + side).matrixWorld.elements;
+        const toe = bone('toe' + side).matrixWorld.elements;
+        expect(a[i + 1]).toBeCloseTo(heel[13] - 0.07);
+        expect(a[i + 1] + a[i + 5]).toBeCloseTo(toe[13] - 0.02);
+        expect(a[i] + a[i + 4]).toBeCloseTo(toe[12]);
+        expect(a[i + 2] + a[i + 6]).toBeCloseTo(toe[14]);
+        expect(a[i + 7]).toBeCloseTo(1 / Math.max(0.001, (toe[12] - heel[12]) ** 2 + (toe[14] - heel[14]) ** 2));
+      }
+    }
+    fey.root.visible = false;
+    detail.writeSoles(lines);
+    expect(lines.elements[3]).toBe(0);
+    lines.elements[3] = 1;
+    new FeyDetail(new Group(), new ArrayBuffer(0)).writeSoles(lines);
+    expect(lines.elements[3]).toBe(0);
+  } finally {
+    ankle.position.copy(saved);
+    fey.root.visible = shown;
+    fey.root.updateMatrixWorld(true);
+  }
+});
 
 it('keeps the original close portrait and a fixed caster through zoom, distance and quality changes', async () => {
   const fs = await import(/* @vite-ignore */ 'node:fs' as string);
