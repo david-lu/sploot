@@ -460,7 +460,16 @@ export function castShadows(shader: THREE.WebGLProgramParametersWithUniforms) {
           soarBoundary = actorCast * (1.0 - actorCast);
         }
       }
-      soarCast = brushedCast(clamp(soarCast, 0.0, 1.0), soarBoundary, castPoint, soarFar) * opacityCast;
+      #ifdef CONCRETE_RELIEF
+        // Paint the cast edge before cloud transmission joins the beam.
+        // A cloud filtering all the light over a roof is not a penumbra.
+        float roofLoad = min(1., 1.45 * brushwork) * smoothstep(0.82, 0.99, planeNormal.y)
+          * (1. - smoothstep(9., 32., length(vViewPosition)));
+        soarCast = roofCover(clamp(soarCast, 0., 1.), roofLoad) * opacityCast;
+        float roofShade = roofLoad * soarCast;
+      #else
+        soarCast = brushedCast(clamp(soarCast, 0.0, 1.0), soarBoundary, castPoint, soarFar) * opacityCast;
+      #endif
       #ifdef CHARCOAL_FISH
         }
         soarCast = mix(schoolShade.r * opacityCast, soarCast, vSchool.z);

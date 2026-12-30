@@ -6,6 +6,52 @@ import { BED_HEIGHT, BED_WIDTH, CAST_DEPTH, CAST_HEIGHT, CAST_WIDTH, castMap, we
 const surface = /* glsl */ `
   uniform highp sampler2DArray tCast, tWeather;
   uniform bool deepRelief;
+
+  #if defined(USE_SHADOWMAP) && defined(SHADOWMAP_TYPE_PCF) && NUM_DIR_LIGHT_SHADOWS > 1
+    // Pair adjacent weights of a sliding 1,2,1 tent. Four hardware
+    // comparisons reconstruct the entire tent, even on the penumbra.
+    float roofTent(highp sampler2DShadow map, vec2 size, vec4 coord, float bias, vec2 level) {
+      vec3 sc = coord.xyz / coord.w;
+      #ifdef USE_REVERSED_DEPTH_BUFFER
+        const float sense = -1.;
+      #else
+        const float sense = 1.;
+      #endif
+      vec2 f = fract(sc.xy * size - 0.5);
+      vec2 a = 3. - 2. * f, b = 1. + 2. * f;
+      vec2 left = ((2. - f) / a - 1. - f) / size;
+      vec2 right = (1. + f / b - f) / size;
+      float sum = 0.;
+      for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) {
+        vec2 stepUV = vec2(x == 0 ? left.x : right.x, y == 0 ? left.y : right.y);
+        float weight = (x == 0 ? a.x : b.x) * (y == 0 ? a.y : b.y);
+        // At sunset the next texel can sample the same slab much
+        // closer to the sun. Only relax comparisons on that side.
+        float room = clamp(-sense * dot(level, stepUV), 0., 0.0002);
+        sum += weight * texture(map, vec3(sc.xy + stepUV, sc.z + sense * (bias - room)));
+      }
+      return sum * 0.0625;
+    }
+  #endif
+
+  // Pull shadow colour diagonally along the roof's own axes. Take
+  // derivatives before branching so mip selection holds on narrow edges.
+  float roofCover(float cover, float load) {
+    vec2 sheet = vec2(dot(vWallX, vConcrete.xz), dot(vec2(-vWallX.y, vWallX.x), vConcrete.xz));
+    vec2 uv = mat2(0.94, 0.342, -0.342, 0.94) * sheet / vec2(4.7, 3.1);
+    vec2 dx = dFdx(uv), dy = dFdy(uv);
+    if (load <= 0. || cover <= 0.027 || cover >= 0.973) return cover;
+    vec4 daub = textureGrad(tWeather, vec3(uv, 1.), dx, dy) - 0.502;
+    float paint = dot(daub.rba, vec3(1.22, 0.81, 0.32));
+    // Preserve both ends of the ramp. Limiting the shift to less
+    // than a quarter keeps coverage monotone through the turn.
+    float t = (cover - 0.027) / 0.946;
+    float moved = t + 4. * t * (1. - t) * clamp(paint, -0.226, 0.226);
+    float width = 0.37 + 0.17 * daub.g;
+    float pressed = mix(moved, smoothstep(0.5 - width, 0.5 + width, moved), 0.47);
+    return mix(cover, 0.027 + 0.946 * pressed, load);
+  }
+
   struct ConcreteSample {
     vec3 slope;
     vec3 pigment;
@@ -303,7 +349,7 @@ const lighting = /* glsl */ `
     // Shadow projection is clamped near sunset for stability. Shade the
     // surface with the visible sun, even when it is lower than that.
     // Shift only the penumbra. A fully blocked beam stays blocked.
-    float penumbra = soarCast + soarCast * (1. - soarCast) * clamp(2.4 * stone.paint.b, -0.9, 0.9);
+    float penumbra = soarCast + soarCast * (1. - soarCast) * clamp(2.4 * stone.paint.b, -0.9, 0.9) * (1. - roofLoad);
     vec3 beam = directionalLights[0].color * visibility * (1. - penumbra);
     // Rough diffuse reflection with retroreflection at grazing light.
     float nl = max(0., dot(n, sun));
@@ -312,6 +358,11 @@ const lighting = /* glsl */ `
     float diffuseLobe = 1. - 0.5 * variance / (variance + 0.33)
       + 0.45 * variance / (variance + 0.09) * grazing / max(0.18, max(nl, dot(n, eye)));
     vec3 direct = diffuseColor.rgb * beam * (RECIPROCAL_PI * nl * diffuseLobe);
+    // Sunlit stone holds a little warmth. Cool the sky return under
+    // overhangs, leaving the moss and its transmitted light distinct.
+    float mineral = 1. - 0.72 * stone.moss;
+    indirect *= 1. - vec3(0.31, 0.21, 0.09) * (roofShade * smoothstep(0., 0.24, sun.y) * mineral);
+    direct *= 1. + vec3(0.11, 0.075, 0.018) * (roofLoad * mineral);
     float nv = clamp(dot(n, eye), 0., 1.);
     float edge = pow(1. - nv, 5.);
     // A velvety fibre sheen on the raised tips replaces the hard mineral

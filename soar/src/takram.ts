@@ -83,7 +83,26 @@ class WorldCamera extends THREE.PerspectiveCamera {
           if (soarFacing <= 0.0) soarCascade = 0.0;
         #endif
         soarReach = soarShadowEdge(vDirectionalShadowCoord[ i ], vSoarShadowEye[ i ], UNROLLED_LOOP_INDEX == 1 ? vec2(0.82, 0.95) : vec2(0.55, 0.86));
-        soarVisibility = (directLight.visible && receiveShadow && soarCascade > 0.0 && soarReach > 0.0) ? ${call} : 1.0;
+        #if defined(CONCRETE_RELIEF) && defined(SHADOWMAP_TYPE_PCF) && UNROLLED_LOOP_INDEX == 1
+          // The close roof filter accounts for the slope in light space
+          // in the first lookup. It doesn't need a second pass on edges.
+          if (planeNormal.y > 0.995) {
+            soarVisibility = (directLight.visible && receiveShadow && soarCascade > 0.0 && soarReach > 0.0)
+              ? roofTent(directionalShadowMap[ i ], directionalLightShadow.shadowMapSize,
+                  vDirectionalShadowCoord[ i ], directionalLightShadow.shadowBias, vSoarLevel) : 1.0;
+          } else
+        #endif
+        {
+          soarVisibility = (directLight.visible && receiveShadow && soarCascade > 0.0 && soarReach > 0.0) ? ${call} : 1.0;
+          #if defined(SOAR_CAST_RECEIVER) && defined(SHADOWMAP_TYPE_PCF) && UNROLLED_LOOP_INDEX == 1
+            // Resolve stair steps only in the close map. A wider filter
+            // on the city-wide map can reach metres beyond an opening.
+            if (soarVisibility > 0.0 && soarVisibility < 1.0) {
+              soarVisibility = soarSmoothEdge(directionalShadowMap[ i ], directionalLightShadow.shadowMapSize,
+                vDirectionalShadowCoord[ i ], directionalLightShadow.shadowBias, soarVisibility, vSoarLevel);
+            }
+          #endif
+        }
         #ifdef SOAR_CAST_RECEIVER
           #if defined(CITY_SHELTER) && UNROLLED_LOOP_INDEX == 0
             // Replace only the missing fraction of the wide map. This
@@ -91,14 +110,6 @@ class WorldCamera extends THREE.PerspectiveCamera {
             if (receiveShadow && soarReach < 1.0 && soarCascade > 0.0) {
               soarCast += soarCascade * (1.0 - soarReach) *
                 distantShelter(directLight.direction, geometryPosition, geometryNormal);
-            }
-          #endif
-          #if defined(SHADOWMAP_TYPE_PCF) && UNROLLED_LOOP_INDEX == 1
-            // Resolve stair steps only in the close map. A wider filter
-            // on the city-wide map can reach metres beyond an opening.
-            if (soarVisibility > 0.0 && soarVisibility < 1.0) {
-              soarVisibility = soarSmoothEdge(directionalShadowMap[ i ], directionalLightShadow.shadowMapSize,
-                vDirectionalShadowCoord[ i ], directionalLightShadow.shadowBias, soarVisibility, vSoarLevel);
             }
           #endif
           // Count only partially covered filter footprints. The map's
