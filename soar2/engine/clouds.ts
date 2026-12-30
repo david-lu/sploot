@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { ShaderPass } from 'postprocessing';
 import { cloudBody } from './cloudBody';
 import { pigment } from './pigment';
-import { random } from '../../soar/src/world';
+import { random, SEA_BASE, SEA_SIZE } from '../../soar/src/world';
+import { SEA_RELIEF } from '../../soar/src/puffs';
 import type { CloudsEffect, VolumeRenderer } from '../../soar/src/cloudvol';
 import type { Quality } from '../../soar/src/quality';
 import { PUFF_FIELD_GLSL } from '../../soar/src/cloudHaze';
@@ -25,11 +26,34 @@ const march = /* glsl */ `
   ${PHASE_GLSL}
   ${CLOUD_SHADOW_GLSL}
   uniform bool detailed;
+  uniform bool seaOn;
+  uniform sampler2D tSea;
   uniform float stepScale;
   ${PUFF_FIELD_GLSL}
   ${CANOPY_GLSL}
   layout(location=1) out vec4 depths;
   layout(location=2) out vec4 foreground;
+
+  // Each texel at mip level four of the existing height map spans
+  // about 270 m, enough to cover a group of neighbouring folds.
+  float bankHeight(vec2 xz) {
+    vec2 uv = xz / ${SEA_SIZE.toFixed(1)} + 0.5;
+    return ${SEA_BASE.toFixed(1)} + ${SEA_RELIEF.toFixed(1)} * textureLod(tSea, uv, 4.).r;
+  }
+
+  // A broad source of bounced light shared by all the folds of a ridge.
+  // Compare the height of a ray headed toward the sun against the next
+  // shoulder. The highest folds get an extra glint on the rim.
+  vec3 deckLight(vec3 p) {
+    float h = bankHeight(p.xz);
+    float relief = p.y - h;
+    float high = smoothstep(-60., 175., h + 0.30 * relief);
+    float clearance = h + 0.26 * relief + 186. * sunWorld.y - bankHeight(p.xz + 186. * sunWorld.xz);
+    float open = smoothstep(-36., 139., clearance);
+    float beam = (0.22 + 0.78 * high) * (0.12 + 0.88 * open);
+    float tip = smoothstep(-28., 76., relief) * high;
+    return vec3(beam, tip, (1. - high) * (1. - 0.27 * open));
+  }
 
   float field(vec3 p) {
     vec3 coord = (p - puffMin) / (puffMax - puffMin);
@@ -183,6 +207,15 @@ const march = /* glsl */ `
       float form = keyShape * (1. - high) * (1. - interior);
       direct *= mix(1., 0.48 + 0.79 * facing, form);
       bounce *= (1. - 0.51 * valley) * mix(1., 0.72 + 0.32 * facing, form);
+      float deck = seaOn ? form * day * (1. - smoothstep(225., 390., p.y)) : 0.;
+      vec3 ridge = vec3(1., 0., 0.);
+      if (deck > 0.) {
+        ridge = deckLight(p);
+        float sharedLight = mix(0.078, 0.55, ridge.x) * (0.64 + 0.36 * throughBank.y)
+          * (0.16 + 0.84 * transmission.y);
+        bounce = mix(bounce, sharedLight, deck * (0.70 - 0.38 * ridge.y));
+        direct *= mix(1., 0.20 + 0.81 * ridge.x + 0.60 * ridge.y, deck);
+      }
       float light = direct * mix(lowPhase, highPhase, high) + bounce;
       float ceiling = field(p + vec3(0., 55., 0.));
       float sky = exp(-4.4 * ceiling - 1.25 * field(p + vec3(0., 139., 0.)));
@@ -199,6 +232,7 @@ const march = /* glsl */ `
         sky = mix(sky, sky * (0.79 + 0.21 * sideSky), keyShape);
         light *= mix(1., 0.85 + 0.15 * throughBank.y, keyShape);
       }
+      sky *= 1. - 0.48 * deck * (1. - ridge.x);
       float energy = max(0., light * (0.22 * (1. - day) + illum));
       float warm = 1. - exp(-2.42 * energy);
       // Group the shaded planes, half-tone and sunlit cap. Preserve
@@ -250,7 +284,19 @@ const march = /* glsl */ `
       float lining = rim * (0.14 + 0.33 * silver / (1. + 0.08 * silver));
       lining *= 1. + min(1., skyBrushwork * 1.5) * 0.44 * (1. - soft);
       vec3 scatter = sun * (lining + (0.10 + 0.48 * rim) * max(0., energy - 0.65));
-      colour += weight * (bank * (0.91 + 0.22 * sky) + scatter);
+      vec3 drop = bank * (0.91 + 0.22 * sky) + scatter;
+      if (deck > 0.) {
+        // Give the valleys a continuous wash in the current palette.
+        // Keep local shadowing at the foot of a tower. The narrowest
+        // glints require both a high point and an unobstructed beam.
+        vec3 wash = mix(shadeInk, halfTone, 0.35 + 0.19 * ridge.x);
+        float pool = 0.69 * deck * ridge.z;
+        drop = mix(drop, wash * wash * (0.68 + 0.32 * transmission.y), pool);
+        float sunlit = smoothstep(0.065, 0.50, light);
+        drop *= mix(vec3(1.), mix(vec3(0.84, 0.86, 1.08), vec3(1.15, 1.07, 1.0), sunlit), deck);
+        drop += sun * (1.6 * deck * ridge.y * light * sky * transmission.x);
+      }
+      colour += weight * drop;
       distanceSum += weight * d;
       shade += weight * (1. - min(1., direct));
       // Keep the broad warp and the individual puff's firmness at

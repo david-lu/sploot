@@ -665,6 +665,23 @@ try {
     const full = read();
     const shifts = () => read(0, picture.volume.paint);
     const source = read(0), front = read(2), original = shifts();
+    // The lighting of a whole ridge can change the colour and the shadow
+    // fraction. It must preserve the geometry at every cloud contact.
+    const deck = clouds.uniforms.get('seaOn');
+    const enabled = deck.value;
+    try {
+      deck.value = false;
+      clouds.prepare(renderer, 0);
+      const separate = read(0);
+      if (!separate.some((v, i) => i % 4 !== 3 && Math.abs(v - source[i]) > 32))
+        throw Error('The low cloud deck did not respond to the height map');
+      if (separate.some((v, i) => i % 4 === 3 && v !== source[i]) ||
+          read().some((v, i) => i % 4 !== 2 && v !== full[i]) || read(2).some((v, i) => v !== front[i]))
+        throw Error('Lighting the low cloud deck changed its shape');
+    } finally {
+      deck.value = enabled;
+      clouds.prepare(renderer, 0);
+    }
     let joins = 0, quiet = 0;
     for (let i = 0; i < original.length; i += 4) {
       // Signed binary16 deltas. Either sign of zero leaves the colour alone.

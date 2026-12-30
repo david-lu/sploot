@@ -56,6 +56,12 @@ The wet layer samples five places in the lit image, in a cross that turns with t
 
 The [cloud march](engine/clouds.ts) samples the midpoint of each interval. It accumulates radiance and a signed weight from the two existing shape samples. Painting cannot change the density or move the point where a ray first reaches the bank. The stroke guide compares opacity and depth across a small neighbourhood, accounting for partial coverage. A change in lighting alone cannot place an oil stroke. Open sky and continuous interiors skip the normal probes and wet colour pickup.
 
+### Lighting a whole bank
+
+From the rooftop, follow the light across the cloud deck, then look at where the towers disappear into it. The [volume shader](engine/clouds.ts) uses the game's existing height map of the low clouds. At mip level four, one texel spans roughly 270 metres. Two samples, one at the current point and one toward the sun, estimate how much of the next ridge blocks the light. This gives several folds a shared area of warm bounce or quiet shade. The crests that rise clear of their neighbours pick up extra sunlight. The lower parts mix the current preset’s shadow and half-tone, with a contribution from the local cast shadow.
+
+This changes the light accumulated along the ray. The positions, density and opacity of the clouds stay the same. The effect fades out above the low deck and inside thick fog.
+
 ### Blending inside a cloud
 
 The [interior shader](engine/cloudBody.ts) compares the original colour with four neighbours in square-root radiance at equal coverage. A depth test rejects separate banks. Uniform fills return before the brush lookup. The tangent runs perpendicular to the light gradient, following the idea of curved marks in [Aaron Hertzmann’s 1998 paper](https://mrl.cs.nyu.edu/publications/painterly98/). The shader samples a short stretch of the brush in both directions. That symmetry keeps the same mark when a gradient changes sign.
