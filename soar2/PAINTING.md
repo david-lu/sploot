@@ -50,17 +50,35 @@ Clouds have no single solid surface. The shader uses the mean distance through t
 
 The wet layer samples five places in the lit image, in a cross that turns with the cloud. Two scales of the game’s three-dimensional [watercolor dabs](../soar/src/brushstroke.ts) displace the centre. The shader draws some of the neighbouring colour into the stroke and lets pigment collect on the darker side of the transition. The cloud’s own softness, **Edge wash** and **Fold wash** set the spread and load. This approximates pigment settling without simulating fluid flow or drying over time.
 
-The brush compares cloud opacity and the integrated sunlit fraction on opposite sides of a stroke. The stronger change supplies a tangent along the silhouette or a fold of light inside a bank. A gradient in the lit image can also pick out the turn between two shaded billows. The middle of a cloud keeps 31% of the brush pressure and 7.5% of the available oil relief. This leaves a connected wash between the bright turns. At a rim the brush recovers its full load and becomes longer and narrower. Its centre can carry a small amount of colour over more distant sky.
+The [cloud march](engine/clouds.ts) samples the midpoint of each interval. Adding a different offset for each screen pixel made a pan change all the later steps through empty space as well. The brush compares opacity and integrated sunlight on opposite sides of a stroke and blends the two tangents as one becomes stronger. A change in the lit image can also reveal a fold. Where all three signals are quiet, the shader leaves the underlying cloud visible and skips the extra density probes and wet colour samples. The middle of a loaded mark can carry a little colour into the sky. At an overlapping bank, the brush lifts some of that paint away.
 
-Both stroke layers pick up the wet colour. The green channel of the brush atlas stores the height of the oil. The shader takes the difference in height across the stroke and lights that slope with the projected sun. Soft puffs carry less relief. The wet colour and raised paint occupy the same marks.
+Both stroke layers pick up the wet colour. The green channel of the brush atlas stores the height of the oil. The shader takes the difference in height across the stroke and lights that slope with the projected sun. Soft puffs carry less relief. The wet colour and raised paint occupy the same marks. The fibres curve inside the strip toward the projected light, with the two outside margins fixed. Shortening the broad mark and reducing its bend at the centre vertex helps keep a curved arc from looking like two straight lines.
+
+A thin rim can change apparent depth by kilometres as the moving camera samples a slightly different mix of sky and cloud. [The temporal pass](engine/settle.ts) estimates the separation in screen pixels between the two possible depths. A pure camera turn produces no separation. Between 0.12 and 0.95 pixels of separation, the extra confidence fades away. A solid occluder, a large colour change and a camera cut still reject the old colour.
+
+### Which brush to use
+
+[The stroke texture](engine/subjectBrush.ts) packs three sheets into one sampler. The first preserves oil colour coverage and relief. On each of the other two sheets, three channels hold different impressions. The shader reads them together. This lets the stroke turn from one impression to another along its length without drawing another strip.
+
+| Surface | Change of colour within the surface | Turning edge | Overlapping layers |
+| --- | --- | --- | --- |
+| Stone | Square flat | Narrow bevel | Short, dry chisel |
+| Growing plant | Rounded filbert | Pointed leaf | Split fan |
+| Cloud | Soft oval wash | Sunlit oil over wash | Lifted pigment |
+
+The brush starts with the material and follows local changes of brightness and relative depth. The growth guide identifies leaves and measures position from the root to the tip. This keeps a bright stem from using the pointed brush along its entire length. Other solids use the masonry sheet unless protected by the stencil. Equipment retains its panel strokes and a thin brush along seams. Fey retains her material lighting and a separate silhouette pass. Relative depth is an estimate of overlap. A sharply receding surface can register as a crossing, and two coplanar objects can register as one surface.
+
+A quiet area gets no new brush pressure. A neighbouring stroke can still reach into it. The last smoothing filter also reads the guide, leaving unmarked areas and fine detail near the lens alone. The separate temporal pass remains active on quiet scenery so colour can settle when a stroke moves away. The two grids still advance on the GPU. Empty marks are rejected before the expensive bending and shading work.
+
+[Princeton Brush’s guide to shapes](https://princetonbrush.com/blog/select-artiste-how-to-use-different-paintbrush-shapes) informed the square flat, soft filbert and fan trials. [Specialty brushes](https://princetonbrush.com/about/brush-shapes/specialty-shapes) suggested how to change a tip for narrow details and dry edges. The game generates its own bristle patterns. The mapping of these shapes to depth and light is specific to Soar2.
 
 ### Detail with distance
 
 As building strokes overlap on a distant facade, each carries less opaque paint. The size still grows with distance, and the ledges can show through.
 
-The distance weight is `d / (d + h)`. On buildings, `d` is view depth and `h` is 225 metres. In the clouds, `d` is distance along the ray to the near bank and `h` is 840 metres. The difference keeps the cloud tops detailed at distances where a building has become a small silhouette.
+The distance weight is `d / (d + h)`. For the length of a building stroke, `d` is the distance along the viewing ray and `h` is 225 metres. In the clouds, `d` is distance along the ray to the near bank and `h` is 840 metres. The difference keeps the cloud tops detailed at distances where a building has become a small silhouette.
 
-For buildings the base length factor grows from 0.70 to 1.85. For clouds it grows from 0.60 to 2.02. These are the starting sizes before the local treatment of a material, puff softness and brush pressure. A second change gives the wider strokes room. A deterministic selection fades some seeds, the short-brush error threshold rises, and its maximum load falls. The size and pressure curves are continuous. Where a single brush-map sample straddles a distant roofline, the four full-resolution depths disagree. The brush leaves more of the original outline visible there.
+For buildings the base length factor grows from 0.41 to 1.69. For clouds it grows from 0.47 to 1.66. These are the starting sizes before the local treatment of a material, puff softness and brush pressure. A second change gives the wider strokes room. A deterministic selection fades some seeds, the short-brush error threshold rises, and its maximum load falls. The size and pressure curves are continuous. Where a single brush-map sample straddles a distant roofline, the four full-resolution depths disagree. The brush leaves more of the original outline visible there.
 
 [Skyline shading](engine/skyline.ts) starts blending in at 240 metres. On opaque painted walls with the city shadow map, this replaces the close material at 465 metres. Both receive the same tower glaze, contour coverage, instance tint, sky probe, sun and cloud transmission. The far shader reads a single broad pressure map in world metres and uses a wider brush on the sides than the roof. It samples the planted side of the tower for a moss wash. Local shelter and moss fade out from 1,030 to 1,850 metres. Fine relief, grazing reflections and individual tufts stay in the near material. Cutouts, the unpainted kit and the wall diagnostic keep their original shading. These ranges are local choices for Soar2.
 
@@ -139,7 +157,7 @@ Start on the roof in **Apricot sky** at Medium quality with adaptive resolution 
 | Control | What zero does |
 | --- | --- |
 | `picture.lighting.strength` | Switches off the sun and probe adjustment, low-sun veil and extra directional response. Set **Brushwork** to zero on both sides to isolate lighting. |
-| `picture.dabs.strength` | Skips both new layers of strokes while keeping the selected lighting, materials and earlier paint effects. |
+| `picture.dabs.strength` | Skips the stroke layers, their temporal pass and the selective finish. The selected lighting and material paint remain. |
 | `picture.dabs.depthWeight.value` | Holds brush size, seed spacing and refinement at a distance weight of 0.34. Local paint and material cues still vary. |
 | `picture.dabs.growthWeight.value` | Uses the general surface and colour guide in place of plant UVs. |
 | `picture.dabs.formFollow.value` | Removes the extra steering from cloud density normals. |

@@ -267,6 +267,17 @@ try {
     const cloud = i => i % 4 === 3 && field[i - 1] > 0x8000;
     if (!reference.some((a, i) => cloud(i) && a > 0 && a < 0x3000 && field[i] < 0x3800) ||
         !reference.some((a, i) => cloud(i) && a > 0x3800 && a < 0x8000 && field[i] > 0x3800)) return false;
+    // Unloaded parts of cloud and stone keep their own colour.
+    // Exclude the figure and props by testing only distant solids.
+    // Binary16 limits exclude open sky at -15000 and stone within 42 metres.
+    let quietCloud = 0, quietStone = 0;
+    for (let i = 3; i < field.length; i += 4) {
+      if (field[i] !== 0) continue;
+      const z = field[i - 1];
+      if (z > 0x8000 && z < 0xf300) quietCloud++;
+      if (z > 0x5140 && z < 0x7c00) quietStone++;
+    }
+    if (quietCloud < 32 || quietStone < 32) return false;
     const fine = read(dabs.layers[1].state);
     // The rooftop contains both the character and the garden at close
     // range. Check for masked pixels and loaded brush centres inside

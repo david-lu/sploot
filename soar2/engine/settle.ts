@@ -51,7 +51,13 @@ export const settle = /* glsl */ `
     // plausible tangents. Let the colour guide the final orientation.
     vec2 slope = contrast * (dot(contrast, n) < 0. ? -1. : 1.);
     n = normalize(n + 0.72 * slope / max(0.10, length(slope)));
-    float fey = max(player, step(0.5, textureLod(tActors, vUv - 0.87 * reach * n, 0.).b));
+    vec3 surface = textureLod(tActors, vUv - 0.87 * reach * n, 0.).rgb;
+    float fey = max(player, step(0.5, surface.b));
+    // Green alone identifies the charcoal metal and props. Turn the
+    // flat brush on edge along those fine panel lines. Two different
+    // solids meeting in depth get a shorter stroke than an open rim.
+    float metal = step(0.5, surface.g) * (1. - step(0.5, max(surface.r, fey)));
+    float overlap = silhouette * (1. - step(65000., max(max(depths.x, depths.y), max(depths.z, depths.w))));
     // Anchor the moving silhouette at the radius of the player. An
     // offset depth tap may hop from a strand of hair to her shoulder.
     vec3 direction = mat3(viewToWorld) * (ray / -ray.z);
@@ -74,7 +80,9 @@ export const settle = /* glsl */ `
     // tips still break the silhouette. Use page size, independent of DPR.
     float footprint = fey * smoothstep(0.004, 0.014, metres);
     width *= 1. - (0.29 + 0.26 * player) * footprint;
-    vec2 tangent = pixel * vec2(-n.y,n.x) * (1. - 0.34 * footprint);
+    float close = (1. - fey) * (1. - smoothstep(5., 75., front));
+    width *= (1. - 0.31 * close - 0.20 * metal) * (1. - 0.27 * overlap * (1. - fey));
+    vec2 tangent = pixel * vec2(-n.y,n.x) * (1. - 0.34 * footprint - 0.27 * close + 0.28 * metal);
     vec2 offset = width * load * n * pixel;
     vec2 start = vUv - offset;
     vec3 mid = textureLod(inputBuffer, start, 0.).rgb;
@@ -88,7 +96,7 @@ export const settle = /* glsl */ `
     float agreement = 1. - 0.61 * smoothstep(0.10, 0.58, length(tip - tail));
     float carry = 0.83 * pressure * coverage * agreement * (1. - 0.24 * footprint * player);
     colour = mix(colour, paint, clamp(carry, 0., 0.76));
-    colour = mix(colour, feather, min(0.34, 0.372 * pressure) * smoothstep(0.035, 0.18, length(contrast)));
+    colour = mix(colour, feather, min(0.34, 0.372 * pressure) * (1. - 0.59 * close) * smoothstep(0.035, 0.18, length(contrast)));
     return fey;
   }
 
@@ -125,15 +133,27 @@ export const settle = /* glsl */ `
     vec2 contrast = vec2(dot(b - a, vec3(0.25,0.6,0.15)), dot(d - c, vec3(0.25,0.6,0.15)));
     float moving = overpaint(now.rgb, ray, guide.z, contrast, actors.y, 0.25 * (a + b + c + d));
     gl_FragColor = now;
-    if (reset || guide.w <= 0. || actors.x > 0.5 || moving > 0.5) return;
+    // Quiet cloud faces need stable colour even where no brush was
+    // loaded. An accent entering or leaving a pixel is not a camera cut.
+    if (reset || actors.x > 0.5 || moving > 0.5) return;
     vec4 p = toLastClip * vec4(ray * (abs(guide.z) / -ray.z), 1.);
     if (p.w <= 0.) return;
     vec2 uv = 0.5 + 0.5 * p.xy / p.w;
     if (any(greaterThanEqual(abs(uv - 0.5), vec2(0.5)))) return;
     vec4 old = textureLod(tLastGuide, uv, 0.);
-    if (sign(old.z) != sign(guide.z) || old.w <= 0.) return;
+    if (sign(old.z) != sign(guide.z)) return;
     float dz = abs(abs(old.z) - p.w) / max(p.w, 0.1);
     float keep = 1. - smoothstep(0.02, guide.z < 0. ? 0.28 : 0.085, dz);
+    if (guide.z < 0.) {
+      // At a translucent rim a tiny opacity change can shift the mean
+      // depth by kilometres. During a pure turn the same world ray
+      // still lands on the same old pixel at every depth. Only reject
+      // that history if translation moves the two depths apart on screen.
+      vec4 travel = toLastClip[3];
+      vec2 pixels = (travel.xy - (2. * uv - 1.) * travel.w) * 0.5 / invSize;
+      float shift = length(pixels) * abs(1. / p.w - 1. / max(0.1, -old.z));
+      keep = max(keep, 1. - smoothstep(0.12, 0.95, shift));
+    }
     // Light, wind and translucent effects can move without any depth
     // change. Bound the old paint by today's local range and reject
     // large changes entirely, including a bright sky behind a dark wing.
@@ -151,6 +171,7 @@ export const settle = /* glsl */ `
     vec2 phase = fract(shift);
     float blur = dot(phase, 1. - phase) * 2.;
     float weight = mix(0.48, 0.80, motion) * keep;
+    if (guide.z < 0.) weight = mix(0.62, 0.86, motion) * keep;
     gl_FragColor.rgb = mix(now.rgb, safe, weight * (1. - 0.13 * blur));
   }
 `;

@@ -124,7 +124,6 @@ const march = /* glsl */ `
     vec2 close = vec2(0.);
     vec3 strokeSum = vec3(0.);
     vec3 colour = vec3(0.);
-    float jitter = fract(52.982 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
     for (int i = 0; i < 280; ++i) {
       if (t >= end || through < 0.004) break;
       // The upper sheets have a much longer mean free path. Grow the
@@ -134,7 +133,9 @@ const march = /* glsl */ `
       float thin = smoothstep(700., 1580., eye.y + t * ray.y) * smoothstep(125., 790., t);
       float ds = stepScale * (4.1 + 15. * far) * (1. + 1.14 * thin);
       ds = min(ds, end - t);
-      float d = t + ds * (0.47 + jitter * 0.06);
+      // The same world ray must hit the same probes during a pan.
+      // Pixel-indexed jitter also perturbed every following empty step.
+      float d = t + ds * 0.5;
       vec3 p = eye + ray * d;
       float base = field(p);
       if (base <= emptyField) {

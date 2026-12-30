@@ -6,7 +6,7 @@ import { settle } from './settle';
 import { FORM_GLSL } from './brushTangents';
 import { ShaderPass } from 'postprocessing';
 import type { CloudsEffect, CloudShadowEffect } from '../../soar/src/cloudvol';
-import { bristleAtlas } from './bristleRelief';
+import { BRUSH_SHEETS, subjectBrush } from './subjectBrush';
 import { STROKE_ROWS } from '../../soar/src/brushstroke';
 
 // A continuous change in screen-space brush size and detail. The half
@@ -32,6 +32,7 @@ const analyse = /* glsl */ `
   uniform sampler2D tGrowth;
   uniform bool havePlants;
   uniform float closePaint, growthWeight;
+  uniform vec2 pixel;
   ${scaleByDepth}
   uniform mat4 clipToView, viewToWorld;
   layout(location=1) out vec4 reference;
@@ -70,7 +71,9 @@ const analyse = /* glsl */ `
     return vec3(dot(dx, dx), dot(dx, dy), dot(dy, dy));
   }
   void main() {
-    vec2 px = 1. / vec2(textureSize(inputBuffer, 0));
+    // Measure turns and the wet reach in page units. A pacing step
+    // must not double the extent of a wash in the finished picture.
+    vec2 px = max(pixel, 0.65 / vec2(textureSize(inputBuffer, 0)));
     vec2 uv = vUv;
     float z = distanceAt(uv);
     vec3 ray = (clipToView * vec4(uv * 2. - 1., 0., 1.)).xyz;
@@ -84,13 +87,14 @@ const analyse = /* glsl */ `
     // Opaque depth still contains towers hidden inside the bank. Paint
     // the nearer layer once droplets dominate the ray. Use the same
     // distance for motion and for the density normal.
-    float frontRange = front.y > 0.012 ? front.x / front.y : range;
+    float frontRange = mix(range, front.x / max(0.001, front.y), smoothstep(0.006, 0.065, front.y));
     float opaque = z * length(ray);
     if (z > 0. && bank.a > 0.54 && frontRange + 3. < opaque &&
         (front.y > 0.53 || range + 3. < opaque)) z = 0.;
+    float rim = 0.;
     if (z > 0.) {
-      axis = onSolid(uv, px, z, ray);
-      size = mix(0.70, 1.85, remoteness(z));
+      axis = onSolid(uv, px, z, ray, rim);
+      size = mix(0.41, 1.69, remoteness(opaque));
       // A large footprint covers the same pixel with many broad
       // strokes. Thin their paint as they grow so distant cornices
       // and the cool plane of each facade still show through.
@@ -110,9 +114,11 @@ const analyse = /* glsl */ `
       vec2 flow = front.zw;
       vec2 horizon = vec2(viewToWorld[1].y, -viewToWorld[0].y);
       axis = unit(horizon + 8. * flow + vec2(0.13, 0.13));
-      z = -mix(15000., frontRange / length(ray), smoothstep(0., 0.9, bank.w));
+      // Opacity interpolates inverse depth. Thin wisps then track the
+      // bank in parallax instead of jumping back and forth to the sky.
+      z = -1. / mix(1. / 15000., length(ray) / max(2., frontRange), smoothstep(0., 0.63, bank.w));
       float solidBank = smoothstep(0.015, 0.27, bank.a);
-      size = mix(1.05, mix(0.60, 2.02, remoteness(-frontRange)), solidBank);
+      size = mix(1.05, mix(0.47, 1.66, remoteness(-frontRange)), solidBank);
       alpha = mix(0.38, 1., smoothstep(0., 0.64, bank.w));
     }
     // Turn towards an isophote where the value gradient is decisive.
@@ -123,7 +129,8 @@ const analyse = /* glsl */ `
     if (dot(tangent, axis) < 0.) tangent = -tangent;
     axis = unit(mix(axis, tangent, (z > 0. ? 0.64 : 0.86) * smoothstep(0.02, 0.15, length(g))));
     reference = vec4(textureLod(inputBuffer, uv, 0.).rgb, 0.);
-    if (z < 0.) onCloud(uv, px, ray, bank, front, tangent, length(g), axis, size, alpha, reference);
+    float interest = max(rim, smoothstep(0.025, 0.145, length(g)));
+    if (z < 0.) onCloud(uv, px, ray, bank, frontRange, tangent, length(g), axis, size, alpha, reference);
     if (z > 0. && z < 42. && closePaint > 0.) {
       float close = closePaint * (1. - smoothstep(11., 42., z));
       vec3 m = tensor(uv, 1.55 * px) + 0.63 * tensor(uv, 3.55 * px);
@@ -135,10 +142,10 @@ const analyse = /* glsl */ `
       if (dot(leaf, axis) < 0.) leaf = -leaf;
       float turn = coherence * smoothstep(0.003, 0.031, trace);
       axis = unit(mix(axis, leaf, 0.86 * close * turn));
-      // Draw flat passages with a loaded brush and narrow it at small
-      // flowers and architectural edges. Mix the colour along the axis
-      // before laying it down to collect small, sharp glints into masses.
-      size *= 1. - 0.31 * close * smoothstep(0.02, 0.43, trace);
+      // Equal-value colour changes also deserve a mark. Leave a quiet
+      // face alone and turn the brush on its side at narrow seams.
+      interest = max(interest, close * smoothstep(0.004, 0.073, trace));
+      size *= 1. - 0.17 * close * smoothstep(0.03, 0.43, trace);
       if (havePlants && growthWeight > 0.) {
         vec4 plant = textureLod(tGrowth, uv, 0.);
         // Test the guide against the opaque depth before admitting a
@@ -151,23 +158,18 @@ const analyse = /* glsl */ `
           if (dot(axis, stem) < 0.) axis = -axis;
           axis = unit(mix(axis, stem, follows));
           float width = length(plant.xy);
-          size = mix(size, 0.44 + 0.30 * width - 0.15 * plant.w, follows);
+          size = mix(size, 0.34 + 0.22 * width - 0.11 * plant.w, follows);
+          interest = max(interest, follows * smoothstep(0.42, 0.9, plant.w));
           // Negative reference alpha encodes a stroke from root to tip.
           reference.a = -follows * (0.60 + 0.40 * plant.w);
         }
       }
-      vec2 stride = axis * px * size * 2.7;
-      vec3 a = textureLod(inputBuffer, uv + stride, 0.).rgb;
-      vec3 b = textureLod(inputBuffer, uv - stride, 0.).rgb;
-      vec3 c = reference.rgb;
-      vec2 delta = vec2(length(a - c), length(b - c));
-      vec2 w = 0.32 / (1. + 42. * delta * delta);
-      reference.rgb = mix(c, (c + w.x * a + w.y * b) / (1. + w.x + w.y), close);
       // Protect the figure by stencil instead of leaving the entire
       // garden unpainted at the same distance as the player.
       alpha = mix(alpha, 0.93, close);
       if (textureLod(tActors, uv, 0.).g > 0.5) alpha = 0.;
     }
+    if (z > 0.) alpha *= interest;
     gl_FragColor = vec4(axis * size, z, alpha);
   }
 `;
@@ -260,7 +262,7 @@ const advance = /* glsl */ `
       // A tangent and its negative describe the same line, but swapping
       // them flips the coloured tip and the lit face of the bristles.
       if (dot(shape.xy, prior.xy) < 0.) shape.xy = -shape.xy;
-      shape = mix(prior.xyz, shape, 0.28);
+      shape = mix(prior.xyz, shape, z < 0. ? 0.19 : 0.28);
       // Follow slow shading changes. Release a new light or silhouette
       // immediately rather than dragging pigment from the previous view.
       ink = mix(oldInk, ink, mix(0.28, 1., smoothstep(0.065, 0.28, length(oldInk.rgb - ink.rgb))));
@@ -306,15 +308,15 @@ const place = /* glsl */ `
     vec2 dir = texelFetch(tBrush, cell, 0).xy;
     vec2 side = vec2(-dir.y, dir.x);
     dir += (dice.x - 0.5) * mix(state.z < 0. ? 0.16 : 0.56, 0.075, smoothstep(0.,0.42,growth)) * side;
-    float span = (fine ? 14. : 34.) * (0.72 + 0.58 * dice.y);
-    float width = (fine ? 5.2 : 10.) * (0.72 + 0.53 * dice.x);
+    float span = (fine ? 12. : 30.) * (0.72 + 0.58 * dice.y);
+    float width = (fine ? 4.8 : 9.5) * (0.72 + 0.53 * dice.x);
     width *= (1. + 0.33*far) * (1. - 0.45*growth);
     span *= 1. + 0.37*growth;
     // Long filbert strokes follow the turn of a bank. Tilt each band of
     // bristles towards the projected sun before shading its relief.
     vec3 sun = sunWorld * mat3(viewToWorld);
     impasto = vec3(oil, dot(side, sun.xy) / max(0.01, length(side)), dice.x - 0.5);
-    span *= 1. + oil * (fine ? 0.27 : 0.51);
+    if (state.z < 0.) span *= (fine ? 0.94 : 0.79) + 0.15 * oil;
     width *= 1. - oil * (fine ? 0.14 : 0.25);
     // Bend a segmented strip along the two neighbouring brush tangents.
     float t = position.x;
@@ -330,10 +332,11 @@ const place = /* glsl */ `
       float leaf = -textureLod(tRef, centre + t * span * dir * pixel, 0.).a;
       along = mix(dir, along, smoothstep(0.2, 0.6, leaf) * smoothstep(0.06, 0.21, dot(dir,along)));
     }
-    vec2 stepUV = mix(dir, along, (0.50 + 0.50 * oil + growth) * abs(t)) * (span * t) + side * (width * position.y);
+    vec2 stepUV = mix(dir, along, (0.44 - 0.10 * oil + growth) * abs(t)) * (span * t) + side * (width * position.y);
     gl_Position = vec4(2. * (centre + pixel * stepUV) - 1., 0., 1.);
     stamp = vec2(t + 0.5, position.y + 0.5);
-    layer = vec2(state.z, floor(${STROKE_ROWS}. * min(0.99999, dice.x)));
+    float sheet = state.z < 0. ? 0. : growth > 0.22 ? 2. : 1.;
+    layer = vec2(state.z, ${STROKE_ROWS}. * sheet + floor(${STROKE_ROWS}. * min(0.99999, dice.x)));
     load = vec4(pigment.rgb, a);
   }
 `;
@@ -346,16 +349,24 @@ const deposit = /* glsl */ `
   flat in vec2 layer;
   varying vec2 stamp;
   void main() {
+    vec2 dab = stamp;
+    if (layer.x < 0.) {
+      // Arc the fibres inside the strip so the crest can turn without a
+      // kink at the middle vertex. Fix both margins to this atlas row.
+      vec2 local = stamp * 2. - 1.;
+      float bend = (0.17 * impasto.y + 0.14 * impasto.z) * (1. - local.y * local.y);
+      dab.y += bend * (1.35 * local.x * local.x - 0.35);
+    }
+    vec2 at = vec2(dab.x, (layer.y + dab.y) / ${STROKE_ROWS * BRUSH_SHEETS}.);
+    vec4 mark = texture(tMarks, at);
+    // Reject bare bristles before looking up scene depth or colour.
+    float peak = layer.x < 0. ? mark.r : max(mark.r, max(mark.g, mark.b));
+    if (load.a * peak < 0.0015) discard;
     // Separate depth layers before a foreground stroke can leave its edge.
     vec4 here = textureLod(tGuide, gl_FragCoord.xy * invSize, 0.);
     float separation = abs(here.z - layer.x) / max(0.01, abs(layer.x));
     float depth = 1. - smoothstep(0.04, layer.x > 0. ? 0.21 : 0.94, separation);
-    vec2 at = vec2(stamp.x, (layer.y + stamp.y) / ${STROKE_ROWS}.);
-    vec4 mark = texture(tMarks, at);
     float paint = mark.r;
-    // Skip the transparent margins of the stamp before reading the
-    // underlying wash or testing the character stencil.
-    if (load.a * paint < 0.0015) discard;
     // The loaded middle of an oil mark can just break the contour
     // into more distant sky. Never carry it over a nearer bank or wall.
     if (impasto.x > 0. && here.z < layer.x) {
@@ -375,23 +386,48 @@ const deposit = /* glsl */ `
     }
     // Keep a sliver of the underlying paint at abrupt changes of value.
     // This preserves a bright lip on a petal or the crest of a sunlit bank.
-    vec3 base = textureLod(tRef, gl_FragCoord.xy * invSize, 0.).rgb;
+    vec4 surface = textureLod(tRef, gl_FragCoord.xy * invSize, 0.);
+    vec3 base = surface.rgb;
     float change = abs(dot(load.rgb - base, vec3(0.2126, 0.7152, 0.0722)));
     float dry = smoothstep(0.07, 0.39, change);
-    float pressure = load.a * paint * depth * min(1., 2. * here.w);
+    // Evaluate the role along the mark. Its middle can sit on the
+    // face, one tip turn a corner and the other meet a different layer.
+    float contact = smoothstep(0.025, layer.x < 0. ? 0.52 : 0.13, separation);
+    if (layer.x > 0.) {
+      float edge = smoothstep(0.04, 0.19, change);
+      if (layer.y >= ${2 * STROKE_ROWS}.) {
+        // A flower can have high pressure all the way down the stem.
+        // Use its own root-to-tip coordinate to turn the filbert to a
+        // point. When a leaf crosses the wall, lift to the split fan.
+        float tip = smoothstep(0.71, 0.96, -surface.a);
+        edge = max(tip, edge);
+        contact = max(contact, 1. - smoothstep(0.17, 0.54, -surface.a));
+      } else {
+        edge = max(edge, smoothstep(0.46, 0.93, here.w));
+        contact = max(contact, smoothstep(0.17, 0.54, -surface.a));
+      }
+      paint = mix(mix(mark.r, mark.g, edge), mark.b, contact);
+    } else {
+      // Soft oval under the oil, with the broken dry tip kept along
+      // folds. At a second bank lift the bristles rather than smearing it.
+      vec2 local = 2. * dab - 1.;
+      float wet = 1. - smoothstep(0.09, 0.79, dot(local,local));
+      paint = mix(wet, paint, 0.32 + 0.68 * impasto.x) * (1. - 0.43 * contact);
+    }
+    float pressure = load.a * paint * depth;
     // A loaded brush carries its centre colour through a stroke, picking
     // up the local wash towards either end. Preserve the hue of a petal
     // against grass even when their brightnesses happen to match.
     float contrast = smoothstep(0.032, 0.23, length(load.rgb - base));
     float ends = smoothstep(0.05, 0.44, abs(stamp.x - 0.5));
-    float pickup = (layer.x < 0. ? 1. : near) * (0.13 + 0.36 * contrast + 0.22 * ends);
+    float pickup = (layer.x < 0. ? 1. : near) * (0.15 + 0.36 * contrast + 0.22 * ends + 0.15 * contact);
     vec3 pigment = mix(load.rgb, base, pickup);
     if (impasto.x > 0.001 && here.z < 0.) {
       // Both flanks are prefiltered at the same footprint as the load.
       float ridge = (mark.b - mark.a) * impasto.y;
       float crest = max(0., ridge);
       float thickness = mark.g - 0.34*paint;
-      float stroke = 0.09 * impasto.z + 0.69 * ridge + 0.45 * thickness;
+      float stroke = 0.075 * impasto.z + 0.54 * ridge + 0.39 * thickness;
       vec3 drag = vec3(0.065,0.01,-0.055) * impasto.z;
       vec3 sheen = vec3(1.0,0.89,0.72) * 0.21 * crest * (0.21 + pigment.g);
       pigment = max(vec3(0.), pigment * (1. + impasto.x * (stroke + drag)) + impasto.x * sheen);
@@ -485,14 +521,14 @@ export class StrokeField {
       tPuff: cloud('tPuff'), tSoftness: canopy.uniforms.tPuffSoft, tDabs: cloud('tDabs'),
       puffMin: cloud('puffMin'), puffMax: cloud('puffMax'), edgeWash: cloud('edgeWash'), foldWash: clouds.foldWash,
       textureScale: cloud('textureScale'), textureStrength: cloud('textureStrength'),
-      depthWeight: this.depthWeight, formFollow: this.formFollow, oilPower: this.oilPower, washPower: this.washPower,
+      depthWeight: this.depthWeight, formFollow: this.formFollow, oilPower: this.oilPower, washPower: this.washPower, pixel: u.pixel,
       ...near, inputBuffer: new THREE.Uniform(null), tOpaque: new THREE.Uniform(depth),
       logFar: this.logFar, clipToView: new THREE.Uniform(view.projectionMatrixInverse), viewToWorld: new THREE.Uniform(view.matrixWorld),
       tCloudDist: clouds.uniforms.get('tCloudDist')!, tCloudNear: clouds.uniforms.get('tCloudNear')!,
     });
     this.step = screen(advance, { ...u, inputBuffer: new THREE.Uniform(null) });
-    const marks = bristleAtlas();
-    const atlas = new THREE.DataTexture(marks.data, marks.size, marks.size);
+    const marks = subjectBrush();
+    const atlas = new THREE.DataTexture(marks.data, marks.width, marks.height);
     atlas.minFilter = THREE.LinearMipmapLinearFilter;
     atlas.magFilter = THREE.LinearFilter;
     atlas.generateMipmaps = atlas.needsUpdate = true;
@@ -522,6 +558,7 @@ export class StrokeField {
   }
 
   invalidate() { this.uniforms.reset.value = true; }
+  get guide() { return this.map.textures[0]; }
 
   render(renderer: THREE.WebGLRenderer, input: THREE.WebGLRenderTarget,
          output: THREE.WebGLRenderTarget, history: THREE.WebGLRenderTarget) {
@@ -555,7 +592,7 @@ export class StrokeField {
     for (const layer of this.layers) {
       // A sparse correction layer still resolves the same residual,
       // with fewer nearly transparent strips over flat washes.
-      const pitch = scale * (this.detailed ? (layer.fine ? 4.2 : 7.2) : (layer.fine ? 6.4 : 8.8));
+      const pitch = scale * (this.detailed ? (layer.fine ? 5.6 : 7.2) : (layer.fine ? 8.2 : 8.8));
       const x = Math.ceil(page.x / pitch), y = Math.ceil(page.y / pitch);
       u.grid.value.set(x, y);
       u.reset.value = cut || layer.state.width !== x || layer.state.height !== y;

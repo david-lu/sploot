@@ -110,7 +110,7 @@ export class ForwardRenderer extends RasterScene {
 
   private readonly canopy = new CloudLight(this.clouds, this.lighting.directionality);
   private readonly volume = new CloudVolume(this.clouds, this.canopy);
-  readonly paint = new PaintEffect(this.clouds);
+  readonly paint = new PaintEffect(this.clouds, true);
   private readonly smaa = new SMAAEffect();
   private readonly contact = new ContactLight(this.camera, this.ao, this.clouds, this.highlights, this.cloudShadows, this.canopy);
   private readonly illumination = new EffectPass(this.camera, this.contact, this.aerial);
@@ -254,7 +254,9 @@ export class ForwardRenderer extends RasterScene {
       // Both tone paths have resolved to a single-sample target by now.
       if (pass === this.brush) {
         const paint = input === a ? b : a;
-        if (this.dabs.render(r, input, paint, this.targets.history)) {
+        const painted = this.dabs.render(r, input, paint, this.targets.history);
+        this.paint.uniforms.get('paintGuide')!.value = painted ? this.dabs.guide : null;
+        if (painted) {
           this.targets.remember(paint);
           input = paint;
         }

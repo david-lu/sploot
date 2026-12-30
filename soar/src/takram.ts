@@ -1239,9 +1239,12 @@ export class PaintEffect extends Effect {
     this.setChanged();
   }
 
-  constructor(clouds: CloudsEffect) {
+  constructor(clouds: CloudsEffect, selective = false) {
     super('PaintEffect', /* glsl */ `
       uniform float paintRadius, paintFrom;
+      #ifdef SELECTIVE_PAINT
+        uniform sampler2D paintGuide;
+      #endif
       uniform sampler2D tClouds, tBasePigment;
       uniform vec3 edgeWash;
       uniform float textureStrength, olRatio, foldWash;
@@ -1249,6 +1252,15 @@ export class PaintEffect extends Effect {
         // (How far off this is: the sky and the clouds, with no depth, as far as can be.)
         float far = depth >= 1.0 ? 1e6 : -getViewZ(depth);
         float radius = paintRadius * smoothstep(0.2 * paintFrom, paintFrom, far);
+        #ifdef SELECTIVE_PAINT
+          // Soar2 has already deposited the individual strokes. Keep
+          // unworked faces and nearby detail out of the final filter.
+          vec4 guide = textureLod(paintGuide, uv, 0.);
+          if (guide.w <= 0. || radius < 0.6) { outputColor = inputColor; return; }
+          float reach = smoothstep(0.35 * paintFrom, 1.8 * paintFrom, abs(guide.z));
+          float finish = reach * smoothstep(0., 0.29, guide.w);
+          if (finish <= 0.) { outputColor = inputColor; return; }
+        #endif
         #ifdef FAST_PAINT
           // A cross-shaped filter follows the depth ramp of the full
           // brush. Reduce each tap's weight at a colour boundary.
@@ -1261,7 +1273,11 @@ export class PaintEffect extends Effect {
             vec3 delta = tap - inputColor.rgb;
             sum += vec4(tap, 1.0) / (1.0 + 2.0 * dot(delta, delta));
           }
-          outputColor = vec4(sum.rgb / sum.a, inputColor.a);
+          #ifdef SELECTIVE_PAINT
+            outputColor = vec4(mix(inputColor.rgb, sum.rgb / sum.a, 0.54 * finish), inputColor.a);
+          #else
+            outputColor = vec4(sum.rgb / sum.a, inputColor.a);
+          #endif
         #else
         // Preserve individual drops at a painted silhouette. A full
         // Kuwahara sector here would replace them with the flat sky.
@@ -1301,7 +1317,11 @@ export class PaintEffect extends Effect {
           acc += vec4(mean * wk, wk);
         }
         vec3 painted = acc.rgb / acc.w;
-        outputColor = vec4(painted * painted, inputColor.a);
+        #ifdef SELECTIVE_PAINT
+          outputColor = vec4(mix(inputColor.rgb, painted * painted, 0.62 * finish), inputColor.a);
+        #else
+          outputColor = vec4(painted * painted, inputColor.a);
+        #endif
         #endif
       }`, {
       attributes: EffectAttribute.CONVOLUTION | EffectAttribute.DEPTH,
@@ -1312,6 +1332,10 @@ export class PaintEffect extends Effect {
         ['olRatio', clouds.uniforms.get('olRatio')!], ['textureStrength', clouds.uniforms.get('textureStrength')!],
       ]),
     });
+    if (selective) {
+      this.defines.set('SELECTIVE_PAINT', '1');
+      this.uniforms.set('paintGuide', new THREE.Uniform(null));
+    }
   }
   /** Its breadth (the screen's own pixels) and from how far off it's at that (m). */
   set(radius: number, from: number) { this.uniforms.get('paintRadius')!.value = Math.max(radius, 0); this.uniforms.get('paintFrom')!.value = Math.max(from, 1); }
