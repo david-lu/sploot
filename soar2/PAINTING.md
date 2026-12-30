@@ -60,6 +60,8 @@ The [cloud march](engine/clouds.ts) samples the midpoint of each interval. It ac
 
 From the rooftop, follow the light across the cloud deck, then look at where the towers disappear into it. The [volume shader](engine/clouds.ts) uses the game's existing height map of the low clouds. At mip level four, one texel spans roughly 270 metres. Two samples, one at the current point and one toward the sun, estimate how much of the next ridge blocks the light. This gives several folds a shared area of warm bounce or quiet shade. The crests that rise clear of their neighbours pick up extra sunlight. The lower parts mix the current preset’s shadow and half-tone, with a contribution from the local cast shadow.
 
+On a tall cloud even the shaded face can sit well above the neighbouring ridges. Height alone gave that whole face almost the same highlight weight as the crest. The shader now measures how much light gets through the cloud toward the sun. The shorter of the two paths for scattered light limits the highlight. The longer path carries warm reflected light around the turn. A slope facing the sun catches more of it, while a hollow picks up a cooler tint according to its view of the sky. These use the existing sun and overhead samples.
+
 This changes the light accumulated along the ray. The positions, density and opacity of the clouds stay the same. The effect fades out above the low deck and inside thick fog.
 
 ### Blending inside a cloud

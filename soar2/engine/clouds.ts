@@ -51,7 +51,7 @@ const march = /* glsl */ `
     float clearance = h + 0.26 * relief + 186. * sunWorld.y - bankHeight(p.xz + 186. * sunWorld.xz);
     float open = smoothstep(-36., 139., clearance);
     float beam = (0.22 + 0.78 * high) * (0.12 + 0.88 * open);
-    float tip = smoothstep(-28., 76., relief) * high;
+    float tip = smoothstep(8., 133., relief) * high;
     return vec3(beam, tip, (1. - high) * (1. - 0.27 * open));
   }
 
@@ -211,10 +211,14 @@ const march = /* glsl */ `
       vec3 ridge = vec3(1., 0., 0.);
       if (deck > 0.) {
         ridge = deckLight(p);
-        float sharedLight = mix(0.078, 0.55, ridge.x) * (0.64 + 0.36 * throughBank.y)
-          * (0.16 + 0.84 * transmission.y);
-        bounce = mix(bounce, sharedLight, deck * (0.70 - 0.38 * ridge.y));
-        direct *= mix(1., 0.20 + 0.81 * ridge.x + 0.60 * ridge.y, deck);
+        // Height alone lights the entire side of a tall puff. The short
+        // scattering path picks out its exposed lip. The longer path can
+        // still carry warm light around the turn into the half-tone.
+        ridge.y *= smoothstep(0.19, 0.81, throughBank.y);
+        float sharedLight = (0.078 + ridge.x * (0.26 + 0.31 * facing))
+          * (0.38 + 0.62 * throughBank.z) * (0.16 + 0.84 * transmission.y);
+        bounce = mix(bounce, sharedLight, deck * (0.76 - 0.28 * ridge.y));
+        direct *= mix(1., 0.20 + 0.81 * ridge.x + 0.52 * ridge.y, deck);
       }
       float light = direct * mix(lowPhase, highPhase, high) + bounce;
       float ceiling = field(p + vec3(0., 55., 0.));
@@ -260,6 +264,7 @@ const march = /* glsl */ `
       // from its underside, even where several small puffs overlap.
       float body = smoothstep(0.18, 0.76, base) * (1. - 0.6 * soft);
       float lift = smoothstep(-0.25, 0.42, base - ceiling);
+      lift = mix(lift, smoothstep(0.10, 0.59, base - ceiling), deck);
       vec3 bank = cloudRadiance(tint, lit, day, altitude * (1. - 0.64 * body));
       // The ramp encodes a painted colour at reference exposure. Return
       // that colour to the local light field before integrating radiance.
@@ -292,9 +297,10 @@ const march = /* glsl */ `
         vec3 wash = mix(shadeInk, halfTone, 0.35 + 0.19 * ridge.x);
         float pool = 0.69 * deck * ridge.z;
         drop = mix(drop, wash * wash * (0.68 + 0.32 * transmission.y), pool);
-        float sunlit = smoothstep(0.065, 0.50, light);
-        drop *= mix(vec3(1.), mix(vec3(0.84, 0.86, 1.08), vec3(1.15, 1.07, 1.0), sunlit), deck);
-        drop += sun * (1.6 * deck * ridge.y * light * sky * transmission.x);
+        float sunlit = smoothstep(0.07, 0.45, light);
+        vec3 shadeGain = mix(vec3(0.52, 0.62, 0.88), vec3(0.78, 0.81, 1.04), sky);
+        drop *= mix(vec3(1.), mix(shadeGain, vec3(1.19, 1.08, 1.), sunlit), deck);
+        drop += sun * (2.5 * deck * ridge.y * light * sky * transmission.x);
       }
       colour += weight * drop;
       distanceSum += weight * d;
