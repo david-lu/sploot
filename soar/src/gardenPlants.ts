@@ -53,9 +53,10 @@ function buildPlant(kind: Plant) {
     const row = Math.floor(rnd() * STROKE_ROWS), across = fold ? 2 : 1;
     const tilt = (rnd() - 0.5) * 0.25;
     const base = vertices.length / 3;
-    // The whole leaf inherits the shade at its node, even when its tip
-    // curls back down. The stem itself tracks height along its centreline.
-    const node = centre(0)[1];
+    // Leaves keep the height of their attachment. On petals and florets
+    // the same channel carries the direction in which the strip opens,
+    // independent of the twist at its tip.
+    const node = part >= PART.petal && part < PART.pollen ? angle % turn : centre(0)[1];
     for (let i = 0; i < profile.length; ++i) {
       const t = i / (profile.length - 1), p = centre(t), a = angle + twist * t;
       const w = width * profile[i], value = t < 0.5 ? mix(light[0], light[1], 2 * t) : mix(light[1], light[2], 2 * t - 1);

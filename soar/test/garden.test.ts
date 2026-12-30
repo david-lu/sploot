@@ -352,6 +352,30 @@ it('keeps the direction of the light across a twisting blade when its midrib dro
   }
 });
 
+it('lights both detail levels from the opening direction of each whole petal or floret', () => {
+  for (const kind of ['daisy', 'poppy', 'sage', 'oats', 'buttercup'] as const) {
+    const { near, far } = plantGeometry(kind);
+    for (const g of [near, far]) {
+      const p = g.getAttribute('position'), uv = g.getAttribute('uv'), ink = g.getAttribute('ink');
+      let count = 0;
+      for (const i of new Set(g.index!.array)) {
+        if (ink.getX(i) < PART.petal || ink.getX(i) >= PART.pollen) continue;
+        const angle = ink.getZ(i);
+        if (uv.getX(i) !== 0 || uv.getY(i) !== -1) {
+          expect(angle).toBe(ink.getZ(i - 1));
+          continue;
+        }
+        const j = uv.getY(i + 1) === 0 ? i + 2 : i + 1;
+        const direction = new THREE.Vector2(p.getZ(j) - p.getZ(i), p.getX(i) - p.getX(j)).normalize();
+        expect(direction.x).toBeCloseTo(Math.cos(angle), 4);
+        expect(direction.y).toBeCloseTo(Math.sin(angle), 4);
+        count++;
+      }
+      expect(count).toBe(kind === 'poppy' ? 6 : kind === 'daisy' ? 12 : 15);
+    }
+  }
+});
+
 it('retains the flower centre without individual pollen strokes at a distance', () => {
   for (const kind of ['poppy', 'daisy'] as const) {
     const { near, far } = plantGeometry(kind);

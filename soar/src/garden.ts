@@ -267,7 +267,9 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
       centroid varying vec4 vStroke; // length, signed width, part, brush row
       ${folded ? 'centroid ' : ''}varying vec3 vLeafNormal;
       flat varying vec3 vStem;
-      centroid varying vec3 vRoot; // attachment height, distance fade, blade width in pixels
+      // Height and fade at a leaf's attachment, or sun facing and local
+      // height on a flower. The last channel always holds width in pixels.
+      centroid varying vec3 vRoot;
     `;
     shader.fragmentShader = varyings + /* glsl */ `
       uniform sampler2D leafStroke, leafPaint;
@@ -437,6 +439,18 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
           #endif
         } else {
           vColor.rgb *= vec3(1.0 + 0.22 * bloom.y, 1.0, 1.0 - 0.27 * bloom.y);
+          #ifdef SOAR_BLADE_LIGHT
+            if (ink.x < ${PART.pollen}.0 - 0.5) {
+              // Turn each flower with its parent and shear the outward
+              // normal by the same wind derivative as the cupped surface.
+              float angle = ink.z + bloom.x;
+              vec2 ray = vec2(cos(angle), sin(angle));
+              float tilt = -(0.32 + 1.12 * h) * dot(ray, push);
+              vec3 face = mat3(modelMatrix) * (vec3(ray.x, tilt, ray.y) / size);
+              vRoot.x = dot(beamDirection, normalize(face));
+              vRoot.y = position.y;
+            }
+          #endif
           if (ink.x == ${PART.poppyPetal}.) {
             // Poppies range from cool rose to warm vermilion within a bed.
             float warm = clamp(0.5 + 1.9 * bloom.y, 0., 1.);

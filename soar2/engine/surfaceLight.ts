@@ -89,27 +89,42 @@ export const SURFACE_LIGHT_GLSL = /* glsl */ `
       // Let reflected colour reach the pollen at the bottom of a cup.
       if (!spike) pressure *= 0.48 + 0.52 * smoothstep(0.08, 0.39, t);
       float slope = along - beamDirection.y;
+
+      // The inside of a cup opens toward the opposite bank of petals.
+      // Spikelets turn away from a common stem and share its wash.
+      float high = smoothstep(0.52, 0.90, vRoot.y) - 0.51;
+      float bank = (spike ? 0.70 * vRoot.x + 1.18 * high : -0.48 * vRoot.x) * keyShape;
       float shoulder = 0.93 * t + 0.076 * side + 0.49 * stroke.r + 0.27 * stroke.g;
-      float turn = shoulder + (spike ? 0.35 : 0.94) * slope;
+      float turn = shoulder + 0.16 * bank + (spike ? 0.35 : 0.94) * slope;
       float opening = smoothstep(0.24, 0.49, turn);
       float curl = smoothstep(0.48, 0.74, turn);
-      float facing = smoothstep(-0.18, 0.13, slope + 0.31 * stroke.g);
+      float facing = smoothstep(-0.18, 0.13, slope + 0.24 * bank + 0.31 * stroke.g);
       float light = mix(opening, curl, 0.67) * (0.66 + 0.34 * facing);
       float lip = smoothstep(0.80, 0.98, t + 0.18 * abs(side) + 0.67 * stroke.g + 0.19 * stroke.r + 0.45 * slope);
       float tip = smoothstep(0.852, 0.978, t + 0.43 * stroke.r - 0.33 * stroke.g) * (0.36 + 0.64 * facing);
-      light = light * (0.92 - 0.09 * abs(side)) + 0.22 * lip;
+      light = light * (0.91 + 0.20 * bank - 0.09 * abs(side)) + 0.22 * lip;
 
       // The florets along a spike receive a broader sky wash. Confine
       // bristle variation to its transition, even when lit from behind.
       vec3 deep = spike ? vec3(0.76, 0.68, 0.89) : vec3(0.64, 0.55, 0.79);
       vec3 bright = spike ? vec3(1.26, 1.28, 1.08) : vec3(1.06, 1.04, 1.12);
-      float sky = spike ? smoothstep(0.28, 0.87, shoulder + 0.58 * stroke.r + 0.31 * stroke.g) : light;
+      float sky = spike ? smoothstep(0.28, 0.87, shoulder + 0.27 * bank + 0.58 * stroke.r + 0.31 * stroke.g) : light;
       indirect *= mix(vec3(1.), mix(deep, bright, sky), pressure);
       if (spike) {
         vec3 variation = 0.37 * stroke.r + vec3(0.37, 0.27, -0.11) * stroke.g;
         indirect *= 1. + pressure * variation * (4. * sky * (1. - sky));
       }
+      indirect *= 1. + pressure * bank * vec3(0.32, 0.21, -0.065);
+
+      // Carry the sun just over the folded lip in two ragged strokes.
+      float rim = t + 0.13 * abs(side) + 0.37 * stroke.r - 0.46 * stroke.g;
+      float broken = smoothstep(0.83, 0.98, rim) * (0.44 + 0.56 * smoothstep(-0.12, 0.11, stroke.r + 0.37 * stroke.g));
+      float rimLight = pressure * keyShape * broken * (spike ? 0.44 : 1. - 0.53 * bank);
+      indirect *= 1. + rimLight * vec3(0.32, 0.22, -0.034);
+      fibre.x += rimLight * (0.42 + 0.26 * back);
+      fibre.y *= 1. + 0.62 * rimLight;
       direct *= 1. + pressure * (spike ? 1.18 * light - 0.52 : 1.12 * light - 0.79);
+      direct *= 1. + rimLight * vec3(0.39, 0.25, 0.09);
       fibre.y *= 1. + pressure * (1.22 * light - 0.67);
       fibre.x += pressure * lip * (0.065 + 0.12 * back * back) * smoothstep(0.01, 0.44, along);
       fibre.x += pressure * tip * 0.35 * max(0., along);
