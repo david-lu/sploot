@@ -310,6 +310,48 @@ const surface = /* glsl */ `
     return moss;
   }
 
+  // Rooftop fittings use the same kit as the towers. The extent is flat
+  // across the instance, so tall storeys can skip even the derivatives.
+  void fittingLight(vec3 n, vec3 sun, float facing, float wall, float distanceM,
+                    float shelter, vec3 bounce, inout vec3 direct, inout vec3 indirect) {
+    if (!paintConcrete || brushwork <= 0. || vWallExtent.y >= 8.) return;
+    vec3 dx = dFdx(vShelter), dy = dFdy(vShelter);
+    float load = min(1., 1.45 * brushwork) * wall * (1. - smoothstep(8., 24., distanceM))
+      * (1. - smoothstep(4., 8., vWallExtent.y));
+    if (load <= 0. || vServicePipe > 0.5 || vRubble.x + vRubble.y > 0.) return;
+
+    // Tilt the warm plane towards the sun. A recess lowers the reach
+    // of that light. Work in the cabinet's frame, independent of the eye.
+    vec2 across = vec2(-n.z, n.x);
+    vec2 tangent = across * mat2(vWallX, vec2(-vWallX.y, vWallX.x));
+    float slant = 0.20 + 0.44 * dot(across, sun.xz);
+    float run = dot(tangent, vShelter.xz - 0.5);
+    float turn = vShelter.y + slant * run - 0.40 - 0.37 * shelter + 0.12 * facing;
+    float foot = 1. - smoothstep(0.035, 0.22, vShelter.y);
+    float drag = 0.;
+    // Only the turn and the plinth need bristles. The possible shift
+    // is at most 0.15, including the last tips of the raised edge.
+    if ((turn > -0.23 && turn < 0.34) || foot > 0.) {
+      vec2 size = vec2(2.48, 1.72);
+      vec2 span = tangent * vWallExtent.xz;
+      mat3x2 pull = mat3x2(vec2(1., slant) * span.x, vec2(0., vWallExtent.y), vec2(1., slant) * span.y);
+      vec2 uv = pull * (vShelter - vec3(0.5, 0., 0.5)) / size;
+      vec4 daub = textureGrad(tWeather, vec3(uv, 1.), pull * dx / size, pull * dy / size) - 0.502;
+      drag = clamp(dot(daub.rba, vec3(1.18, 0.72, 0.38)), -0.5, 0.5);
+    }
+    float ridge = turn + 0.30 * drag;
+    float light = 0.55 * smoothstep(-0.30, 0.32, turn) + 0.45 * smoothstep(-0.071, 0.085, ridge);
+    float lip = 1. - smoothstep(0.013, 0.125, abs(ridge - 0.06));
+    float shade = min(1., shelter + 0.22 * foot);
+    // Scale the beam after cast and cloud shadows. Only the return
+    // from below can lift the cool foot of a fully shaded panel.
+    direct *= 1. + load * (mix(vec3(-0.44, -0.47, -0.29), vec3(0.32, 0.37, 0.42), light)
+      + 0.39 * lip - 0.37 * shade + 0.26 * foot * drag);
+    indirect *= 1. + load * (mix(vec3(-0.11, 0.11, 0.44), vec3(0.36, 0.30, 0.18), light)
+      + 0.18 * lip - 0.43 * shade);
+    indirect += load * bounce * vec3(0.012, 0.017, 0.042) * (1. - light) * (0.32 + 0.60 * foot);
+  }
+
   // GGX distribution with correlated Smith visibility. The underlying
   // concrete is a dielectric. The rain film is lit separately.
   vec3 concreteReflection(vec3 n, vec3 eye, vec3 beam, vec3 sun, float roughness) {
@@ -334,7 +376,9 @@ const lighting = /* glsl */ `
     vec3 eye = geometryViewDir * mat3(viewMatrix);
     vec3 sun = normalize(shadowSun);
     float distanceM = length(vViewPosition);
-    float shelter = max(wallShelter, slabShelter()) * (1. - 0.88 * openSide());
+    float shelter = max(wallShelter, slabShelter());
+    // A fully exposed point needs neither slice of the opening map.
+    if (shelter > 0.) shelter *= 1. - 0.88 * openSide();
     float fade = smoothstep(0.35, 1., distanceM / max(1., windowFadeDistance));
     float access = 1. - mix(windowDepth, 0.46, fade) * shelter;
     vec3 occlusion = wallAO * wallAO * (access * stone.cavity);
@@ -417,6 +461,8 @@ const lighting = /* glsl */ `
     indirect *= 1. - vec3(0.70, 0.61, 0.44) * plane;
     direct *= 1. + 0.55 * plane;
     spec *= 1. - 0.60 * plane;
+    fittingLight(planeNormal, sun, facing, wall * bareConcrete, distanceM, shelter,
+      below * RECIPROCAL_PI * occlusion, direct, indirect);
     outgoingLight = (direct + indirect) * (1. - 0.035 * min(1., gain)) + spec + totalEmissiveRadiance;
   #endif
   outgoingLight = mix(outgoingLight, skylineLight, skylineMix) * towerGlaze;
