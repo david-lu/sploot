@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { MOSS_SURFACE, GARDEN_FROM, MOSS_COORDS, MOSS_COLOUR, mossDabs } from './moss';
+import { MOSS_SURFACE, GARDEN_FROM, MOSS_COORDS, MOSS_FOOTPRINT, MOSS_COLOUR, mossDabs } from './moss';
 import { brushTexture } from './brushstroke';
 import { CLEAR } from './looks';
 import { random } from './world';
@@ -403,8 +403,12 @@ const CONCRETE_PAINT = /* glsl */ `
       }
     }
     if (growth > 0.) {
+      ${MOSS_FOOTPRINT}
       vec3 drift = mossWash(patchUV, patchX, patchY, farPaint);
       float cover = mossCover(growth, drift, farPaint);
+      #ifdef CONCRETE_RELIEF
+        mossMargin(stone, diffuseColor.rgb, cover, p, planeNormal, pX, pY, growth, drift);
+      #endif
       if (cover > 0.0) {
         #ifdef CONCRETE_RELIEF
           vec3 moss = growMoss(stone, p, planeNormal, pX, pY, drift, cover, growth, footprint);

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { MOSS_COORDS, MOSS_COLOUR } from './moss';
+import { MOSS_COORDS, MOSS_FOOTPRINT, MOSS_COLOUR } from './moss';
 import { bindMoss, SATURATION, type MossPaint } from './plaster';
 
 export type OutpostFinish = 'panel' | 'case' | 'dish';
@@ -167,6 +167,7 @@ const climbingMoss = /* glsl */ `
       uv.y += mod(vBed.w, rows) * size.x;
       vec2 bed = gardenSample(textureLod(gardenMap, vec3(uv / size, floor(vBed.w / rows)), 0.));
       if (bed.x > 0. && abs(bed.y - vBed.y) < 0.10 * vPropFacade.z + 0.00001) {
+        ${MOSS_FOOTPRINT}
         vec3 root = mossWash(patchUV, patchX, patchY, farPaint);
         float source = mossCover(bed.x, root, farPaint);
         if (source > 0.) {

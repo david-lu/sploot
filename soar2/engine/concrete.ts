@@ -158,8 +158,6 @@ const surface = /* glsl */ `
     vec2 wy = dy * span / (roof ? vec2(23.) : vec2(13.6, 32.));
     wall += 0.036 * (pour.gb - 0.5);
     vec4 mineral = textureGrad(tWeather, vec3(wall, 0.), wx, wy);
-    vec2 run = vec2(1.77, 0.47);
-    vec4 tracksLong = textureGrad(tWeather, vec3(wall * run, 0.), wx * run, wy * run);
     // Offset the pore pattern slightly with the low-frequency part of
     // the pour. The fine cast follows a continuous surface across faces.
     uv += 0.053 * (vec2(pour.g, pour.b) - 0.5);
@@ -188,12 +186,20 @@ const surface = /* glsl */ `
     float age = 1. - smoothstep(470., 1850., range);
     float pit = smoothstep(0.22, 0.68, skin.a) * fine;
     float fracture = max(lime.a, 0.61 * weather.a) * smoothstep(0.25, 0.63, weather.g);
-    float tracks = 0.61 * weather.r + 0.24 * pour.r + 0.15 * lime.r;
     float pools = 0.56 * (1. - weather.g) + 0.28 * (1. - lime.g) + 0.16 * pour.b;
-    float runoff = smoothstep(0.31, 0.73, tracks);
-    float damp = roof ? smoothstep(0.38, 0.78, pools) : 0.54 * runoff + 0.46 * smoothstep(0.39, 0.75, pools);
-    float stain = smoothstep(0.32, 0.67, 0.42 * tracksLong.r + 0.30 * mineral.r + 0.28 * weather.r);
-    float moisture = clamp(0.68 * damp + 0.49 * stain * (roof ? 0. : 1.) + 0.28 * pit + 0.36 * fracture, 0., 1.);
+    float stain = 0., damp;
+    if (roof) {
+      damp = smoothstep(0.38, 0.78, pools);
+    } else {
+      // Reserve the extra weather sample for vertical runoff on walls.
+      const vec2 run = vec2(1.77, 0.47);
+      float streak = textureGrad(tWeather, vec3(wall * run, 0.), wx * run, wy * run).r;
+      stain = smoothstep(0.32, 0.67, 0.42 * streak + 0.30 * mineral.r + 0.28 * weather.r);
+      float tracks = 0.61 * weather.r + 0.24 * pour.r + 0.15 * lime.r;
+      float runoff = smoothstep(0.31, 0.73, tracks);
+      damp = 0.54 * runoff + 0.46 * smoothstep(0.39, 0.75, pools);
+    }
+    float moisture = clamp(0.68 * damp + 0.49 * stain + 0.28 * pit + 0.36 * fracture, 0., 1.);
     result.moisture = age * moisture;
 
     // Irregular hydration and thin islands of laitance. Keep the broad
@@ -242,6 +248,35 @@ const surface = /* glsl */ `
       gap = next;
     }
     return uv;
+  }
+
+  // The damp stone under a bank of moss cuts the sky return and
+  // the direct beam separately. Pick out the dry side with a broken
+  // warm stroke in the roof frame. Only sample the patch boundary.
+  void mossMargin(inout ConcreteSample s, inout vec3 colour, inout float cover,
+                  vec3 p, vec3 n, vec3 px, vec3 py, float growth, vec3 drift) {
+    if (!paintConcrete || brushwork <= 0. || n.y <= 0.86 || growth <= 0.026 || growth >= 0.79
+        || vServicePipe > 0.5 || vRubble.x + vRubble.y > 0.) return;
+    float amount = min(1., 1.45 * brushwork) * smoothstep(0.86, 0.985, n.y)
+      * (1. - smoothstep(7., 24., length(vViewPosition)));
+    if (amount <= 0.) return;
+    amount *= smoothstep(0.026, 0.16, growth) * (1. - smoothstep(0.44, 0.79, growth));
+    const vec2 size = vec2(5.1, 3.4);
+    // Pull across the roof at 22 degrees and filter in that same frame.
+    vec2 along = vWallX * mat2(0.929, -0.37, 0.37, 0.929);
+    mat2 sheet = mat2(along.x, -along.y, along.y, along.x);
+    vec2 uv = sheet * p.xz / size;
+    vec4 daub = textureGrad(tWeather, vec3(uv, 1.),
+      sheet * px.xz * (1.35 / size), sheet * py.xz * (1.35 / size)) - 0.502;
+    float drag = dot(daub.rba, vec3(0.97, 0.68, 0.47));
+    float edge = growth + 0.27 * drift.r + 0.18 * drift.g + 0.38 * drag;
+    float pad = amount * smoothstep(0.14, 0.40, edge);
+    float lip = amount * (1. - smoothstep(0.027, 0.144, abs(edge - 0.20)));
+    s.sun *= 1. - 0.31 * pad + 0.30 * lip;
+    s.cavity *= 1. - 0.18 * pad + 0.06 * lip;
+    colour *= 1. - vec3(0.19, 0.10, 0.) * pad + vec3(0.045, 0.11, 0.02) * lip;
+    // Shift only partial coverage. Bare stone and full cushions stay put.
+    cover += amount * clamp(4.6 * drag, -1., 1.) * cover * (1. - cover);
   }
 
   vec3 growMoss(inout ConcreteSample s, vec3 p, vec3 n, vec3 px, vec3 py, vec3 drift,

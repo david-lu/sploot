@@ -194,13 +194,17 @@ face /= max(max(face.x, face.y), max(face.z, 1e-30));
 vec3 mossWeight = pow(face, vec3(8.));
 mossWeight *= step(0.02, mossWeight);
 mossWeight /= mossWeight.x + mossWeight.y + mossWeight.z;
-// Width of a pixel on this surface, including zoom and foreshortening.
+vec3 patchX = dFdx(patchUV), patchY = dFdy(patchUV);
+`;
+
+// Only planted surfaces need the three projected widths. All derivatives
+// are in MOSS_COORDS so the footprint stays valid at the edge of a bed.
+export const MOSS_FOOTPRINT = /* glsl */ `
 float footprint = 0.;
 for (int i = 0; i < 3; i++) {
   vec2 dx = mossAlong(i, pX), dy = mossAlong(i, pY);
   footprint += mossWeight[i] * sqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }
-vec3 patchX = dFdx(patchUV), patchY = dFdy(patchUV);
 float farPaint = smoothstep(0.010, 0.052, footprint);
 `;
 
