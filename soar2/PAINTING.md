@@ -189,6 +189,8 @@ The [garden](../soar/src/garden.ts) measures each species at six heights. The le
 
 During flight, a station can enter the draw range while the wide sun map stays fixed. [Rooftop batches](../soar/src/roofProps.ts) collect the bounds of the equipment that arrived or departed, including changes between detail levels. The [shadow pass](engine/roofShadow.ts) clears those columns of the map and redraws all casters along the light ray. The same projection and texel grid keep the boundary invisible. A change to the sun grid, city casters or shadow map requires a full update. The close shadow map keeps its regular refresh.
 
+Both sun maps use [depth comparison](../soar/src/pcf.ts). A 4096 × 4096 map used to reserve 64 MiB for a colour texture the light never sampled. One red channel takes 16 MiB and keeps the framebuffer complete. The two maps together save 96 MiB of texture storage at that size. The depth precision, filter and shadow edges stay the same.
+
 ## Where to look
 
 **Start with the edge of the roof.** The [material shader](engine/concrete.ts) keeps the main plane quiet. At grazing angles a diagonal mark catches the light. Low and Medium sample one broad measure of weathering. The detailed presets also simulate pits and small self shadows.

@@ -11,6 +11,7 @@ import { uploadPrefix } from './uploads';
 import { landscapeReady, layout, portrait, shadowSize } from './mobile';
 import { touchControls } from './touch';
 import { FrameResolution, resolveFrameSettings } from './frameSettings';
+import { compactPCF } from './pcf';
 import { fullscreenButton } from '../../demo/fullscreen';
 import { ChaseCamera, FlightLook } from './camera';
 import { SCENE_DEPTH_GLSL } from './cloudDepth';
@@ -293,6 +294,10 @@ sun.shadow.normalBias = 0.4;
 // when its own box steps, the sun moves, or what casts shadows changes.
 const NEAR_REACH = 144;
 const sunNear = new THREE.DirectionalLight(0xffffff, 1);
+if (rendererName === 'Soar2') {
+  compactPCF(sun.shadow);
+  compactPCF(sunNear.shadow);
+}
 const sunNearRig = new THREE.Group();
 sunNearRig.add(sunNear, sunNear.target);
 scene.add(sunNearRig);

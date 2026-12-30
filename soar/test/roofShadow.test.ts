@@ -1,12 +1,14 @@
 import * as THREE from 'three';
 import { expect, it } from 'vitest';
 import { drawRoofShadow } from '../../soar2/engine/roofShadow';
+import { compactPCF } from '../src/pcf';
 
 function daylight() {
   const sun = new THREE.DirectionalLight();
   sun.position.set(3, 4, 5);
   sun.updateMatrixWorld();
   const shadow = sun.shadow;
+  compactPCF(shadow);
   const { camera } = shadow;
   Object.assign(camera, { left: -100, right: 100, top: 60, bottom: -60, near: -500, far: 500 });
   camera.updateProjectionMatrix();
@@ -19,6 +21,26 @@ function daylight() {
   const bounds = new THREE.Box3().setFromCenterAndSize(at(30, -20, -50), new THREE.Vector3(12, 4, 16));
   return { sun, shadow, map, at, bounds };
 }
+
+it('shrinks only the unused PCF colour, including after a filter change', () => {
+  const { sun, shadow, map, bounds } = daylight();
+  const grid = shadow.matrix.clone();
+  expect(map.texture.format).toBe(THREE.RGBAFormat);
+  const depth = new THREE.DepthTexture(1024, 512, THREE.UnsignedIntType);
+  for (const compare of [THREE.LessEqualCompare, null, THREE.GreaterEqualCompare]) {
+    depth.compareFunction = compare;
+    const colour = compare === null
+      ? { format: THREE.RGFormat, type: THREE.HalfFloatType }
+      : { format: THREE.RGBAFormat, type: THREE.UnsignedByteType };
+    const target = shadow.map = new THREE.WebGLRenderTarget(1024, 512, { ...colour, depthTexture: depth });
+    drawRoofShadow(shadow, bounds, () => shadow.updateMatrices(sun));
+    expect(target.texture.format).toBe(compare === null ? THREE.RGFormat : THREE.RedFormat);
+    expect(target.texture.type).toBe(colour.type);
+    expect(target.depthTexture).toBe(depth);
+    expect(depth.compareFunction).toBe(compare);
+    expect(shadow.matrix).toEqual(grid);
+  }
+});
 
 it('keeps every caster in the changed columns, including occluders far along the ray', () => {
   const { sun, shadow, map, bounds, at } = daylight();
