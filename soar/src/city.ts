@@ -20,6 +20,7 @@ import { BakedFacades, bindFacadePaint } from './facades';
 import { QUALITY_PRESETS, type Quality } from './quality';
 import * as THREE from 'three';
 import { distantGeometry, distantIndices } from './distantWalls';
+import { CityOcclusion } from './cityOcclusion';
 import { buildingLevels, detailShare, skylineDistance, type BuildingLevels } from './buildingLod';
 import { maskBuildingLines } from './actorShadows';
 import { roofContacts } from './mossProjection';
@@ -118,6 +119,9 @@ export class City {
   ready = false;
   private kinds: Kind[] = [];
   private storeys: Storey[] = [];
+  private readonly visible: Storey[] = [];
+  private readonly distances: number[] = [];
+  private readonly occlusion = new CityOcclusion();
   /** Each building's walls for the physics: positions (as the file packs them) and triangles, and the matrix that unpacks them. */
   private walls: { at: THREE.BufferAttribute; index: Uint32Array; unpack: THREE.Matrix4 }[] = [];
   private clock = 1;
@@ -780,7 +784,8 @@ export class City {
         batch.changed = batch.fading = false;
       }
     }
-    let gardens = 0;
+    let gardens = 0, count = 0;
+    const { visible, distances, occlusion } = this;
     // (Edges only on what's drawn in full, and no further than that.)
     const edgeReach = this.edges.on ? Math.min(this.edges.reach, near) : -Infinity;
     const put = (s: Storey, lod: number, fade: number) => {
@@ -842,11 +847,28 @@ export class City {
         }
       }
       if (!seen) continue;
+      visible[count] = s;
+      distances[count++] = s.box.distanceToPoint(eye);
+    }
+    visible.length = count;
+    // Only the procedural Soar2 camera meshes use this test. Lights,
+    // gardens and edge ribbons retain their own independent lists.
+    const cull = this.concreteFinish && this.ruins && camera instanceof THREE.PerspectiveCamera
+      && occlusion.begin(camera, visible);
+    if (cull) for (let i = 0; i < count; i++) {
+      if (distances[i] > 12 || detailShare(distances[i], near) !== 1) continue;
+      const s = visible[i], wall = this.kinds[s.kind].lods[0].meshes[0];
+      if (wall?.layers.isEnabled(WALL_LAYER) && wall.layers.test(camera.layers)) {
+        occlusion.consider(wall, s.matrix, wall.userData.unpack);
+      }
+    }
+    for (let i = 0; i < count; i++) {
+      const s = visible[i], distance = distances[i];
+      if (cull && occlusion.hidden(s.box, distance, s.reach)) continue;
       // Positive and negative shares keep complementary pixels. A direct
       // 80% reduction dissolves from mesh 0 to mesh 2, skipping mesh 1.
       // A tall tower's sphere can reach the eye hundreds of metres before
       // its walls do. Keep the draw horizon but dissolve from the box.
-      const distance = s.box.distanceToPoint(eye);
       const full = detailShare(distance, near);
       let share = full > 0 ? full : detailShare(distance, lowPoly);
       s.lod = full > 0 ? 0 : share > 0 ? next : 2;
