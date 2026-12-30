@@ -130,11 +130,17 @@ function buildPlant(kind: Plant) {
     const [x, y, z] = head, r = poppy ? 0.025 : 0.026, count = 12;
     const paint = poppy ? plum : amber;
     const base = vertices.length / 3;
-    vertex([x, y + 0.026, z], 0, 0, PART.pollen, 0, 1.06, poppy ? plum : straw);
+    // The solid centre uses a negative radius instead of strip width.
+    // Store its local XZ in the attachment and side slots. Length stays
+    // zero so the centre cannot transmit light like a petal.
+    function centre(dx: number, dy: number, dz: number, value: number, pigment: THREE.Color) {
+      vertex([x + dx, y + dy, z + dz], 0, dz / r, PART.pollen, 0, value, pigment, dx / r, -r);
+    }
+    centre(0, 0.026, 0, 1.06, poppy ? plum : straw);
     for (let i = 0; i < count; ++i) {
       const a = i * turn / count, dx = Math.cos(a) * r, dz = Math.sin(a) * r;
-      vertex([x + dx * 0.73, y + 0.018 + dx * 0.17, z + dz * 0.73], 0, 0, PART.pollen, 0, 0.95, paint);
-      vertex([x + dx, y + 0.006 + dx * 0.25, z + dz], 0, 0, PART.pollen, 0, 0.67, poppy ? coral : paint);
+      centre(dx * 0.73, 0.018 + dx * 0.17, dz * 0.73, 0.95, paint);
+      centre(dx, 0.006 + dx * 0.25, dz, 0.67, poppy ? coral : paint);
       const k = base + 1 + 2 * i, next = base + 1 + 2 * ((i + 1) % count);
       indices.push(base, next, k, k, next, k + 1, k + 1, next, next + 1);
       // The flower centre still catches the light without separate grains.

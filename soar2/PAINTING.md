@@ -146,7 +146,9 @@ The last transition starts with a centre distance of at least 1,800 metres from 
 
 **Turn around a stalk.** The two crossed strips share a tapering stroke of light. Each strip carries its signed width, even where a fern curls down. The [shader](../soar/src/garden.ts) projects both widths onto the same direction across the view and measures the light along it. This keeps the division between reflected blue green and sunlit yellow green continuous where the strips cross. It fades as the stalk becomes a fine line.
 
-**Move up to the flower.** The existing brush marks cut further into one corner of a petal than the other. At the centre, each pollen grain has a narrow gold tip over a wider amber base. The dome below the grains takes a cool wash and a little light from the sun. The dome and stem skip the light transmission calculation used for thin leaves.
+**Move up to the flower.** The existing brush marks cut further into one corner of a petal than the other. At the centre, each pollen grain has a narrow gold tip over a wider amber base. A stroke of sunlight curves across the dome below the grains into a cool wash at its foot. The flower carries its own coordinates for that stroke. Only centres larger than twelve pixels in radius sample a brush. The dome and stem skip the light transmission calculation used for thin leaves.
+
+**Look down into the bed.** A cool plane reaches up from the moss along the lower leaves. Warm reflected colour catches on the open side of the fold just above it. Both use the stroke already shaping the blade. Leaves attached higher up the stem keep their light.
 
 In the first lighting test the background strokes faded near the camera. This excluded the garden around Fey. [The brush map](engine/strokes.ts) now reads the game’s actor stencil. It keeps the broad strips off the figure both at their centres and at their full-resolution tips. The separate edge strokes can still cross her outline. Nearby stone, moss and flowers can take the full brush.
 

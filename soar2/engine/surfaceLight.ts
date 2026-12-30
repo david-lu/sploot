@@ -74,6 +74,30 @@ export const SURFACE_LIGHT_GLSL = /* glsl */ `
       direct += incident * (0.036 * wet * lift);
     }
 
+    // Model the light across the entire flower centre. It rolls over
+    // the dome, with a broken edge where the crest turns into the cup.
+    void centreLight(float load, vec3 incident, inout vec3 direct, inout vec3 indirect) {
+      float radius = -vRoot.z;
+      float wet = load * keyShape * smoothstep(4., 15., radius);
+      if (wet <= 0.) return;
+      float radial = dot(vRoot.xy, vRoot.xy);
+      vec2 ink = vec2(0.);
+      if (radius > 12.) {
+        vec2 uv = vec2(0.21, 0.16) + vRoot.xy * vec2(0.095, 0.19);
+        uv.y += 0.05 * radial + 0.04 * uv.x;
+        ink = (textureLod(leafPaint, uv, max(0., log2(92. / radius))).rg - 0.502)
+          * smoothstep(12., 35., radius);
+      }
+      float ridge = 0.44 * vStroke.w - 0.29 * radial + 0.17 * (ink.r - 0.41 * ink.g);
+      float key = smoothstep(-0.32, 0.16, ridge);
+      float cap = smoothstep(0.006, 0.19, ridge + 0.06 * ink.g);
+      float foot = smoothstep(0.31, 1.14, radial + 0.07 * ink.g);
+      direct *= 1. + wet * (0.71 * key + 0.16 * cap - 0.83);
+      indirect *= 1. + wet * (mix(vec3(-0.46, -0.36, 0.06), vec3(0.12, 0.08, 0.16), key)
+        + 0.31 * vec3(-0.56, -0.35, 0.18) * foot);
+      direct += wet * cap * incident * vec3(0.011, 0.004, 0.0003);
+    }
+
     void gardenLight(vec3 n, vec3 v, vec3 l, vec2 stroke, float pressure, float tilt,
                      inout vec2 fibre, inout vec3 direct, inout vec3 indirect) {
       float t = clamp(vStroke.x, 0., 1.), side = clamp(vStroke.y, -1., 1.);
@@ -102,6 +126,18 @@ export const SURFACE_LIGHT_GLSL = /* glsl */ `
         indirect *= 1. - foldShade * vec3(0.31, 0.18, 0.014);
         direct *= 1. - foldShade * vec3(0.57, 0.47, 0.29);
         fibre.y *= 1. - foldShade * 0.25;
+        // Low leaves lose the key where they meet the moss. Let a little
+        // warm reflected light return on the open half of the same fold.
+        if (vRoot.x < 0.23) {
+          float joinAt = t + 0.47 * pull + 0.066 * cheek;
+          float rooted = (1. - smoothstep(0.04, 0.23, vRoot.x)) * wet;
+          float bed = rooted * (1. - smoothstep(0.10, 0.51, joinAt));
+          float bounce = rooted * 0.78 * (1. - smoothstep(0.24, 0.63, joinAt))
+            * smoothstep(0.08, 0.32, joinAt) * (0.45 + 0.55 * plane);
+          direct *= 1. - bed * 0.41;
+          fibre.y *= 1. - bed * 0.29;
+          indirect *= 1. + bed * vec3(-0.21, -0.085, 0.18) + bounce * vec3(0.60, 0.40, -0.04);
+        }
         return;
       }
 

@@ -337,7 +337,7 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
           float pressure = load * smoothstep(2.5, 10., vRoot.z);
           bool flower = part > ${PART.petal}.0 - 0.5 && part < ${PART.pollen}.0 - 0.5;
           // The dome and the pollen share a material. Only the little
-          // strips have width. Keep the gold centre of a broad grain
+          // strips have positive width. Keep the gold centre of a broad grain
           // and let its edges pick up the warmer colour of the cup.
           if (part > ${PART.pollen}.0 - 0.5 && vRoot.z > 0.) {
             float slant = t + (0.30 - 0.10 * vStroke.w) * side;
@@ -372,12 +372,7 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
               stemLight(t, load, incident * diffuseColor.rgb,
                 reflectedLight.directDiffuse, reflectedLight.indirectDiffuse);
             } else if (vRoot.z < 0.) {
-              // The solid centre takes a low wash of reflected colour
-              // beneath the bright grains. Neither it nor a stem transmits.
-              float wet = load * keyShape * smoothstep(3., 13., -vRoot.z);
-              float crest = smoothstep(-0.16, 0.20, dot(normal, l) - beamDirection.y);
-              reflectedLight.directDiffuse *= 1. + wet * (0.73 * crest - 0.84);
-              reflectedLight.indirectDiffuse *= 1. + wet * mix(vec3(-0.62, -0.48, 0.07), vec3(0.08, 0.03, 0.15), crest);
+              centreLight(load, incident, reflectedLight.directDiffuse, reflectedLight.indirectDiffuse);
             } else {
               vec2 fibre = fibreResponse(normal, geometryViewDir, l);
               if (pressure > 0. && (blade || flower)) {
@@ -489,6 +484,12 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
               vec3 face = mat3(modelMatrix) * (vec3(ray.x, tilt, ray.y) / size);
               vRoot.x = dot(beamDirection, normalize(face));
               vRoot.y = position.y;
+            } else if (ink.w < 0.) {
+              // Keep the mark in flower space, and turn the crest towards
+              // the world sun with the whole flower, including roof yaw.
+              vRoot.xy = vec2(ink.z, uv.y);
+              mat2 axes = mat2(modelMatrix[0].xz / size.x, modelMatrix[2].xz / size.z);
+              vStroke.w = dot(axes * (turn * vRoot.xy), beamDirection.xz);
             }
           #endif
           if (ink.x == ${PART.poppyPetal}.) {
@@ -501,11 +502,6 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
         vLeafNormal = mat3(modelViewMatrix) * (litNormal / size);
       `).replace('#include <project_vertex>', /* glsl */ `
         #include <project_vertex>
-        #ifdef SOAR_BLADE_LIGHT
-          // Dome vertices have no strip width. Project the flower
-          // centre's radius instead and keep its sign through the fade.
-          if (ink.x > ${PART.pollen}.0 - 0.5 && ink.w == 0.) vRoot.z = -0.025 * spread * scale;
-        #endif
         vRoot.z *= projectionMatrix[1][1] * viewportHeight / max(gl_Position.w, 1e-5);
       `);
   };

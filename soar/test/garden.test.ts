@@ -313,7 +313,11 @@ it('builds eight species with unit fold normals and continuous brush coordinates
       expect(Math.abs(uv.getY(i))).toBeLessThanOrEqual(1);
       if (ink.getX(i) < PART.stem) expect(ink.getW(i)).toBeGreaterThan(0);
       // The projected width distinguishes pollen strokes from the dome.
-      if (ink.getX(i) === PART.pollen) expect(ink.getW(i) > 0).toBe(uv.getY(i) !== 0);
+      if (ink.getX(i) === PART.pollen) {
+        expect(ink.getW(i)).not.toBe(0);
+        if (ink.getW(i) > 0) expect(Math.abs(uv.getY(i))).toBe(1);
+        else expect(Math.hypot(ink.getZ(i), uv.getY(i))).toBeLessThanOrEqual(1.000001);
+      }
     }
     const indices = plant.index!;
     for (let i = 0; i < indices.count; i += 3) {
@@ -387,6 +391,19 @@ it('retains the flower centre without individual pollen strokes at a distance', 
     const distant = Array.from(far.index!.array);
     expect(distant.some(pollen)).toBe(true);
     expect(distant.some(strokes)).toBe(false);
+    const p = near.getAttribute('position'), uv = near.getAttribute('uv');
+    for (const geometry of [near, far]) {
+      const disc = Array.from(new Set(geometry.index!.array)).filter(i => pollen(i) && !strokes(i));
+      const centre = disc.find(i => ink.getZ(i) === 0 && uv.getY(i) === 0)!;
+      expect(centre).toBeDefined();
+      for (const i of disc) {
+        const r = -ink.getW(i);
+        expect(r).toBeCloseTo(kind === 'poppy' ? 0.025 : 0.026, 6);
+        expect(uv.getX(i)).toBe(0);
+        expect(p.getX(i)).toBeCloseTo(p.getX(centre) + r * ink.getZ(i), 6);
+        expect(p.getZ(i)).toBeCloseTo(p.getZ(centre) + r * uv.getY(i), 6);
+      }
+    }
   }
 });
 
