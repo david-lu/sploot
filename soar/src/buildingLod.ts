@@ -47,6 +47,12 @@ export function buildingLevels(detail: number, meshPercent: number, overrides = 
   return { near, far, next };
 }
 
+// Keep the last dissolve well outside the user's far-wall transition,
+// including a direct switch to the far mesh. Off and 40% never reach it.
+export function skylineDistance({ near, far, next }: BuildingLevels) {
+  return Math.max(1800, (next === 2 ? near : far) * 2.1);
+}
+
 export function detailShare(distance: number, centre: number) {
   if (distance <= centre * (1 - BAND)) return 1;
   if (distance >= centre * (1 + BAND)) return 0;

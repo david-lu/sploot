@@ -19,7 +19,8 @@
 import { BakedFacades, bindFacadePaint } from './facades';
 import { QUALITY_PRESETS, type Quality } from './quality';
 import * as THREE from 'three';
-import { buildingLevels, detailShare, type BuildingLevels } from './buildingLod';
+import { distantGeometry, distantIndices } from './distantWalls';
+import { buildingLevels, detailShare, skylineDistance, type BuildingLevels } from './buildingLod';
 import { maskBuildingLines } from './actorShadows';
 import { roofContacts } from './mossProjection';
 import { bindConcrete, bindPlaster, BuildingPaint, SATURATION } from './plaster';
@@ -330,6 +331,11 @@ export class City {
       this.walls.push({ at: contacts, index: Uint32Array.from(count === undefined ? indices : indices.subarray(0, count)), unpack: walls.matrixWorld.clone() });
     }
     if (!made.length) throw new Error('No building meshes in ' + url);
+    // Only the painted procedural city needs a fourth camera mesh. Pack
+    // the far walls once and overlap the worker with the shelter bake.
+    const farWalls = world.ruins && this.concreteFinish
+      ? made.map(k => indexedRuin(k.parts.building2!.geometry)) : [];
+    const simplifying = distantIndices(farWalls);
     const bodies = made.map(k => k.parts.building0!);
     // Only the generated kit has opaque, sequential triangles in local
     // coordinates. Imported models can also depend on external alpha maps.
@@ -419,13 +425,14 @@ export class City {
 
     if (world.ruins) this.storeys.forEach(st => counts[st.kind]++);
     if (!this.storeys.length) throw new Error('No buildings fit the world');
+    const reduced = await simplifying;
     const staticBatches: CityShadowBatch[] = [];
     made.forEach((k, i) => {
       const shelter = shelters[i];
       // A tower far up the sun ray can shade a nearby bank even behind
       // the eye. Let each light cull the full set when it redraws its map.
       const casters = this.storeys.filter(s => s.kind === i);
-      const set = (lod: number): Batch => {
+      const set = (lod: number, skyline?: THREE.BufferGeometry): Batch => {
         const meshes: THREE.InstancedMesh[] = [];
         // The walls and rebar have different unpack matrices, but the
         // storey order, tint and dissolve are identical for both draws.
@@ -434,6 +441,7 @@ export class City {
         const colour = new THREE.InstancedBufferAttribute(new Float32Array(room * 3), 3).setUsage(THREE.DynamicDrawUsage);
         const slabAbove = new THREE.InstancedBufferAttribute(new Float32Array(room * 2), 2).setUsage(THREE.DynamicDrawUsage);
         for (const p of PARTS) {
+          if (skyline && p !== 'building') continue;
           const mesh = k.parts[`${p}${lod}`] ?? k.parts[`${p}${lod - 1}`];
           if (!mesh || !counts[i]) continue;
           // The middle LOD preserves open floors without retracing the
@@ -448,7 +456,8 @@ export class City {
             staticBatches.push({ mesh, storeys: casters, key });
           }
           // A dissolving storey appears once in each of two different batches.
-          const geometry = world.ruins ? indexedRuin(mesh.geometry) : mesh.geometry.clone();
+          const packed = lod === 2 && p === 'building' ? farWalls[i] : undefined;
+          const geometry = skyline ?? packed ?? (world.ruins ? indexedRuin(mesh.geometry) : mesh.geometry.clone());
           const inst = new THREE.InstancedMesh(geometry, plain(mesh, p === 'building', shelter), room);
           if (p === 'building') inst.layers.enable(WALL_LAYER);
           else maskBuildingLines(inst); // Exposed rebar can cross the edge of a slab.
@@ -464,6 +473,7 @@ export class City {
           inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
           this.group.add(inst);
           meshes.push(inst);
+          if (skyline) continue; // No changes to shadow casters or baked facades.
           this.suns.forEach((_, j) => this.shadowMesh(inst, casters, j, lod));
           if (p === 'building' && lod === 2) {
             this.facades.register(k.id, inst, facade => {
@@ -475,7 +485,10 @@ export class City {
         return { meshes, slots: [], count: 0, changed: false, fade, slabAbove, fading: false };
       };
       const edges = counts[i] ? this.makeEdges(k.parts.building0!, counts[i], shelter) : undefined;
-      this.kinds.push({ size: k.size, shelter, seat: k.seat, lods: [set(0), set(1), set(2)], edges });
+      const lods = [set(0), set(1), set(2)];
+      const indices = reduced[i];
+      if (indices) lods.push(set(2, distantGeometry(farWalls[i], indices)));
+      this.kinds.push({ size: k.size, shelter, seat: k.seat, lods, edges });
     });
     this.cityShadow?.setCasters(staticBatches);
     this.ready = true;
@@ -731,8 +744,10 @@ export class City {
     if (camera) FRUSTUM.setFromProjectionMatrix(VIEW.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     const pencil = this.edges.on && camera instanceof THREE.PerspectiveCamera ? pencilFrustum(VIEW) : null;
     let changed = false;
-    const { near, far: lowPoly, next } = typeof detail === 'number'
-      ? buildingLevels(detail, this.quality.longBuildings) : detail;
+    const levels = typeof detail === 'number' ? buildingLevels(detail, this.quality.longBuildings) : detail;
+    const { near, far: lowPoly, next } = levels;
+    const skyline = !this.quality.distantRebar && this.paint.paintConcrete.value
+      ? skylineDistance(levels) : Infinity;
     // A camera LOD dissolve cannot blend two depth maps. Keep the near
     // map at full detail and choose one mesh for the wide map at the
     // distance where its shadows start to fade (soarShadowEdge).
@@ -832,12 +847,21 @@ export class City {
       // its walls do. Keep the draw horizon but dissolve from the box.
       const distance = s.box.distanceToPoint(eye);
       const full = detailShare(distance, near);
-      const share = full > 0 ? full : detailShare(distance, lowPoly);
+      let share = full > 0 ? full : detailShare(distance, lowPoly);
       s.lod = full > 0 ? 0 : share > 0 ? next : 2;
+      let target: 1 | 2 | 3 = full > 0 ? next : 2;
+      // The facade toggle is on by default, even for a generated kit
+      // with no matching masks. Only skip a wall actually using a cutout.
+      const lods = this.kinds[s.kind].lods;
+      if (s.lod === 2 && lods[3] && lods[3].meshes[0].material === lods[2].meshes[0].material) {
+        share = detailShare(distance, skyline);
+        target = 3;
+        if (share === 0) s.lod = 3;
+      }
       if (share > 0 && share < 1) {
         const fade = Math.max(share, 1e-3);
         put(s, s.lod, fade);
-        put(s, full > 0 ? next : 2, -fade);
+        put(s, target, -fade);
       } else put(s, s.lod, 1);
     }
     for (let i = gardens; i < this.gardens.length && this.gardens[i].visible; i++) this.gardens[i].hide();
