@@ -332,7 +332,10 @@ const place = /* glsl */ `
     // bristles towards the projected sun before shading its relief.
     vec3 sun = sunWorld * mat3(viewToWorld);
     impasto = vec3(oil, dot(side, sun.xy) / max(0.01, length(side)), dice.x - 0.5);
-    if (state.z < 0.) span *= (fine ? 0.94 : 0.79) + 0.15 * oil;
+    if (state.z < 0.) {
+      span *= 0.86 * ((fine ? 0.94 : 0.73) + 0.16 * oil);
+      width *= mix(0.96, 1.87, oil);
+    }
     width *= 1. - oil * (fine ? 0.14 : 0.25);
     // Bend a segmented strip along the two neighbouring brush tangents.
     float t = position.x;
@@ -371,7 +374,9 @@ const deposit = /* glsl */ `
       // kink at the middle vertex. Fix both margins to this atlas row.
       vec2 local = stamp * 2. - 1.;
       float bend = (0.17 * impasto.y + 0.14 * impasto.z) * (1. - local.y * local.y);
-      dab.y += bend * (1.35 * local.x * local.x - 0.35);
+      dab.y += 0.70 * bend * (1.35 * local.x * local.x - 0.35);
+      // Skew the tip across the bristles. Both ends stay inside the stamp.
+      dab.x += 0.35 * impasto.z * local.y * (1. - local.x * local.x);
     }
     vec2 at = vec2(dab.x, (layer.y + dab.y) / ${STROKE_ROWS * BRUSH_SHEETS}.);
     vec4 mark = texture(tMarks, at);
@@ -449,7 +454,7 @@ const deposit = /* glsl */ `
       float ridge = (mark.b - mark.a) * impasto.y;
       float crest = max(0., ridge);
       float thickness = mark.g - 0.34*paint;
-      float stroke = 0.13 * impasto.z + 0.71 * ridge + 0.51 * thickness;
+      float stroke = 0.13 * impasto.z + 0.66 * (0.71 * ridge + 0.51 * thickness);
       vec3 drag = vec3(0.065,0.01,-0.055) * impasto.z;
       vec3 sheen = vec3(1.0,0.89,0.72) * 0.21 * crest * (0.21 + pigment.g);
       pigment = max(vec3(0.), pigment * (1. + impasto.x * (stroke + drag)) + impasto.x * sheen);

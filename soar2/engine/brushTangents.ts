@@ -110,13 +110,19 @@ export const FORM_GLSL = /* glsl */ `
     paint.a = min(1., oil);
     float width = clamp(sqrt(textureScale), 0.68, 1.64);
     size *= mix(1., width * (0.98 + 0.13*soft - 0.04*far), min(1., wet + oil));
-    if (wet <= 0.) return;
+    if (wet <= 0. && oil <= 0.) return;
     // Two overlapping, world-locked deposits, longer across the fold
     // than down it. Mip levels suppress the individual fibres at range.
     vec3 w = p / (textureScale * (220. + 134. * high));
     float lod = 0.18 + soft * 0.41 + 1.62 * far;
     float pool = textureLod(tDabs, w * vec3(0.83, 1.47, 0.86), lod).r - 0.502;
     float stain = textureLod(tDabs, w.zxy * 1.94 + 0.11*normal, lod + 0.34).r - 0.502;
+    // The oil catches in small groups where the wash collects. Leave
+    // quieter stretches between them, even on a sunlit silhouette.
+    float broken = smoothstep(-0.16, 0.19, pool + 0.54 * stain);
+    paint.a *= mix(0.31, 0.96, broken);
+    pressure *= mix(0.85, 1., broken);
+    if (wet <= 0.) return;
     vec2 side = vec2(-axis.y, axis.x);
     vec2 span = px * width * (6. + 4.*soft + 3.*far) * mix(0.55, 1., smoothstep(70., 760., dist));
     vec2 start = uv + span * (axis * (1.21*pool + 0.86*stain) + side * (0.71*pool - 0.19*stain));
@@ -131,7 +137,7 @@ export const FORM_GLSL = /* glsl */ `
     // Carry the difference between the neighbouring colours, leaving
     // the centre transparent. No dark line around the silhouette.
     vec3 join = (paint.rgb - 0.5*(c+d));
-    vec3 edge = min(join, vec3(0.)) * (0.62 + 0.63*pool);
+    vec3 edge = min(join, vec3(0.)) * (0.35 + 0.42*pool);
     vec3 tone = vec3(0.38,0.22,0.04)*pool + vec3(0.06,0.16,0.32)*stain;
     paint.rgb = max(vec3(0.), mix(paint.rgb, wash * (1. + tone * mix(0.14, 0.74, accent)) + edge, min(0.87, 1.15 * wet)));
   }

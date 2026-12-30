@@ -195,7 +195,11 @@ try {
     // sample the raw bank, never the output of a previous join.
     const { target, paint: change, body } = picture.volume;
     const join = body.fullscreenMaterial.uniforms;
-    if (bank.tBankPaint || bank.tStreaks || join.tStreaks.value !== map ||
+    const strokes = join.tStreaks.value;
+    if (bank.tBankPaint || bank.tStreaks || strokes === map ||
+        !strokes?.isDataTexture || !strokes.generateMipmaps ||
+        !strokes.image.data.some((v, i) => i % 4 === 2 && v > 192) ||
+        !strokes.image.data.some((v, i) => i % 4 === 3 && v < 115) ||
         join.ccViewInv !== bank.ccViewInv || join.ccProjInv !== bank.ccProjInv ||
         join.tCur.value !== target.textures[0] ||
         join.tCurDist.value !== target.textures[1] || join.tFront.value !== target.textures[2] ||

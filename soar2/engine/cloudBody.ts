@@ -26,10 +26,13 @@ export const cloudBody = /* glsl */ `
   // reversing a gradient never reverses the phase of the stroke.
   vec2 streak(vec2 uv, vec2 tangent, float foot) {
     float lod = max(0.5, log2(max(1., foot * float(textureSize(tStreaks, 0).x))));
-    vec2 mid = textureLod(tStreaks, uv, lod).rg;
-    vec2 a = textureLod(tStreaks, uv + tangent, lod).rg;
-    vec2 b = textureLod(tStreaks, uv - tangent, lod).rg;
-    return 0.75 * mid + 0.125 * (a + b) - 128. / 255.;
+    // Both ends pick up the wash and the shorter, loaded corner of
+    // the brush. The raised fibres break the stroke as it runs dry.
+    vec4 pigment = 0.5 * (textureLod(tStreaks, uv - tangent, lod)
+      + textureLod(tStreaks, uv + tangent, lod)) - 128. / 255.;
+    float wet = pigment.r;
+    float ridge = pigment.b + pigment.a;
+    return vec2(mix(wet, ridge, 0.57), pigment.g + 0.32 * pigment.a);
   }
 
   vec2 brush(vec3 p, vec3 axis, float footprint, float distanceM, float warp) {
@@ -41,10 +44,10 @@ export const cloudBody = /* glsl */ `
     float foot = footprint / max(0.25, textureScale);
     float far = smoothstep(320., 1740., distanceM);
     vec2 shortMark = vec2(0.);
-    if (far < 1.) shortMark = streak(a / vec2(270., 152.) + brushOrigin.xy + vec2(0.018, 0.052) * warp,
-      dirA * 0.032, foot / 430.);
-    vec2 longMark = streak(b / vec2(693., 435.) + brushOrigin.zy + vec2(0.032, -0.047) * warp,
-      dirB * 0.029, foot / 1030.);
+    if (far < 1.) shortMark = streak(a / vec2(173., 108.8) + brushOrigin.xy + vec2(0.018, 0.052) * warp,
+      dirA * 0.012, foot / 430.);
+    vec2 longMark = streak(b / vec2(451.1, 291.1) + brushOrigin.zy + vec2(0.032, -0.047) * warp,
+      dirB * 0.014, foot / 1030.);
     // Blend fixed fields, never scale the coordinates with the camera.
     return mix(shortMark, longMark, 0.12 + 0.88 * far);
   }
@@ -62,7 +65,7 @@ export const cloudBody = /* glsl */ `
     vec2 size = vec2(textureSize(tCur, 0));
     vec2 uv = vUv;
     float reach = clamp(size.y / 57., 2.4, 8.) * mix(1., colourWidth, smoothstep(0., 0.12, centre.a));
-    vec2 stepUV = reach / size;
+    vec2 stepUV = 1.2 * reach / size;
     vec4 l = difference(uv - vec2(stepUV.x, 0.), bank, centre);
     vec4 r = difference(uv + vec2(stepUV.x, 0.), bank, centre);
     vec4 b = difference(uv - vec2(0., stepUV.y), bank, centre);
@@ -71,7 +74,7 @@ export const cloudBody = /* glsl */ `
     vec4 light = max(vec4(0.), max(max(l, r), max(b, t)));
     vec3 range = light.rgb - dark.rgb;
     float contrast = length(range) / max(0.001, length(2. * centre.rgb + light.rgb + dark.rgb));
-    float turn = smoothstep(0.012, 0.068, contrast);
+    float turn = smoothstep(0.018, 0.096, contrast);
     if (turn <= 0.) return;
 
     vec4 foreground = textureLod(tFront, vUv, 0.);
@@ -97,15 +100,17 @@ export const cloudBody = /* glsl */ `
     if (firmness > 0.) ink = brush(ccViewInv[3].xyz + ray * d, axis, foot, d, warp);
     // Modulate the colour join itself. A dry mark holds one plane of
     // colour a little longer, a wet one pulls its neighbour across.
-    float drag = clamp(warp * (1. - 0.91 * firmness) + firmness * 5.15 * ink.r, -1., 1.);
-    float load = pressure * smoothstep(0.5, 0.94, bank.a) * turn;
+    float drag = clamp(warp * (1. - 0.83 * firmness) + firmness * 5.046 * ink.r, -1., 1.);
+    float load = pressure * smoothstep(0.5, 0.94, bank.a) * turn
+      * (1. - 0.58 * smoothstep(420., 1690., d));
     vec4 picked = drag > 0. ? vec4(light.rgb, dark.a) : vec4(dark.rgb, light.a);
-    vec4 dye = picked * (abs(drag) * min(0.90, 0.22 / max(0.001, contrast)));
-    float dry = 1.14 * firmness * (1. - 0.45 * abs(drag));
+    vec4 dye = picked * (abs(drag) * min(0.94, 0.155 / max(0.001, contrast)));
+    float dry = 0.45 * firmness * (1. - 0.45 * abs(drag));
     dye -= dry * (l + r + b + t) * 0.25;
-    dye.rgb += range * (firmness * ink.g) * vec3(0.23, 0.02, -0.21);
-    vec3 lo = max(-0.28 * centre.rgb, dark.rgb - 0.145 * range);
-    vec3 hi = min(0.36 * centre.rgb, light.rgb + 0.145 * range);
+    dye.rgb += range * (firmness * ink.g) * 0.40 * vec3(1., 0.07, -1.);
+    dye.rgb += centre.rgb * (0.07 * firmness * ink.r);
+    vec3 lo = max(-0.28 * centre.rgb, dark.rgb - 0.072 * range);
+    vec3 hi = min(0.36 * centre.rgb, light.rgb + 0.072 * range);
     vec3 shift = load * clamp(dye.rgb, lo, hi);
     // (c + shift)^2 - c^2, exactly zero in unpainted areas.
     gl_FragColor = bank.a * vec4(shift * (2. * centre.rgb + shift), load * clamp(dye.a, dark.a, light.a));

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { ShaderPass } from 'postprocessing';
 import { cloudBody } from './cloudBody';
-import { pigment } from './pigment';
+import { cloudImpressions } from './cloudBrush';
 import { random, SEA_BASE, SEA_SIZE } from '../../soar/src/world';
 import { SEA_RELIEF } from '../../soar/src/puffs';
 import type { CloudsEffect, VolumeRenderer } from '../../soar/src/cloudvol';
@@ -334,16 +334,24 @@ export class CloudVolume implements VolumeRenderer {
   private scale = 0.5;
 
   private readonly brushOrigin = new THREE.Vector3();
+  private readonly streaks: THREE.DataTexture;
   private lastSeed?: number;
 
   constructor(private readonly clouds: CloudsEffect, private readonly canopy: CloudLight) {
     const vertexShader = 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }';
+    const { data, size } = cloudImpressions();
+    const strokes = this.streaks = new THREE.DataTexture(data, size, size);
+    strokes.name = 'Soar2 · cloud washes';
+    strokes.wrapS = strokes.wrapT = THREE.RepeatWrapping;
+    strokes.magFilter = THREE.LinearFilter;
+    strokes.minFilter = THREE.LinearMipmapLinearFilter;
+    strokes.generateMipmaps = strokes.needsUpdate = true;
     this.body = new ShaderPass(new THREE.ShaderMaterial({
       depthWrite: false, depthTest: false, vertexShader, fragmentShader: cloudBody,
       uniforms: {
         tCur: { value: this.target.textures[0] }, tCurDist: { value: this.target.textures[1] },
         tFront: { value: this.target.textures[2] }, colourWidth: clouds.uniforms.get('colourWidth')!,
-        tStreaks: { value: pigment() }, brushOrigin: { value: this.brushOrigin },
+        tStreaks: { value: strokes }, brushOrigin: { value: this.brushOrigin },
         ccProjInv: clouds.uniforms.get('ccProjInv')!, ccViewInv: clouds.uniforms.get('ccViewInv')!,
         textureScale: clouds.uniforms.get('textureScale')!,
         skyBrushwork: clouds.uniforms.get('skyBrushwork')!, textureStrength: clouds.uniforms.get('textureStrength')!,
@@ -392,5 +400,6 @@ export class CloudVolume implements VolumeRenderer {
     this.target.dispose();
     this.paint.dispose();
     this.body.dispose();
+    this.streaks.dispose();
   }
 }
