@@ -193,6 +193,8 @@ At roof height, a nearby wall can fill much of the picture. [City occlusion](../
 
 **Turn past the ends of the pipes.** The [short shadow under the base](engine/roofFootings.ts) cuts the light from the sky and softens the reflection in the paving. A broken edge picks up a little cool colour even on the sunny side. The brush follows the roof and only touches the joint. Wall AO controls the shade. Up to eight nearby bases contribute, including those just beyond the screen. Their footprints come from solid equipment bases and the lower slabs of the roof kit. Open frames keep their existing contact shadows.
 
+**In Clear day, turn slowly along the side of the pipe base.** A [short ray](engine/contact.ts) checks for narrow gaps the shadow map misses. Six depth samples cluster at the joint. Their depth intervals overlap more as the samples spread out, so a long straight edge casts a single shadow instead of a set of parallel bands. Only the strongest obstruction counts. The ray ends early when no remaining sample can exceed it.
+
 **Watch Fey take a step.** The [contact pass](engine/contact.ts) follows the heel and toes of each foot. A small patch of shade under a sole opens up as that foot rises. The long shadow still follows the sun.
 
 **Check where the stems meet the roof.** The [contact pass](engine/contact.ts) traces toward the sun only when some of the beam remains. Each sample has a lower maximum weight than the one before it. Tracing stops when no remaining sample could deepen the shadow. Ambient occlusion and light reflected by nearby surfaces still contribute in shade.

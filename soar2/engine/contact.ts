@@ -75,11 +75,12 @@ export class ContactLight extends Effect {
         if (shadowStrength <= 0. || sunWorld.y <= 0. || facing <= 0.05 || p.z < -35.) return 0.;
         float block = 0.;
         vec2 scale = 0.5 / vec2(clipToView[0][0], clipToView[1][1]);
-        float reach = min(1.2, 0.39 + pixel * 26.);
-        // The tenth sample has zero weight. Once the current blocker is
-        // stronger than the next sample can be, the rest cannot win.
-        for (int i = 1; i < 10; i++) {
-          float t = float(i) * 0.1;
+        // The sun map handles longer shadows. Concentrate six taps at the
+        // join and widen the depth interval as the gaps between taps grow.
+        float reach = min(0.67, 0.18 + pixel * 14.);
+        const float stepT = 1. / 7.;
+        for (int i = 1; i < 7; i++) {
+          float t = float(i) * stepT;
           vec3 q = p + sun * (reach * t * t + pixel);
           if (q.z > -0.10) break;
           vec2 uv = 0.5 + scale * q.xy / -q.z;
@@ -87,11 +88,13 @@ export class ContactLight extends Effect {
           uv = (floor(uv * resolution) + 0.5) * texelSize;
           vec3 hit = surfaceViewAt(uv, readDepth(uv), clipToView);
           float dz = hit.z - q.z;
-          float thickness = 0.055 + 3. * pixel + t * t * 0.26;
+          float thickness = 0.085 + 3. * pixel + t * t * 0.27;
           float above = smoothstep(0.45 * pixel, 1.8 * pixel, dot(hit - p, n));
-          float overlap = smoothstep(0., pixel, dz) * (1. - smoothstep(0.35 * thickness, thickness, dz));
+          float overlap = smoothstep(-0.012 - 0.048 * t * t, max(pixel, 0.024 * t), dz)
+                        * (1. - smoothstep(0.35 * thickness, thickness, dz));
           block = max(block, overlap * above * (1. - t * t));
-          if (block >= 1. - (t + 0.1) * (t + 0.1)) break;
+          // Even complete coverage at the next tap cannot win.
+          if (block >= 1. - (t + stepT) * (t + stepT)) break;
         }
         return block * smoothstep(0.05, 0.44, facing) * smoothstep(0., 0.14, sunWorld.y)
           * (1. - smoothstep(17., 35., -p.z)) * shadowStrength;
