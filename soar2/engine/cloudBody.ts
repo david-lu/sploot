@@ -133,7 +133,7 @@ export const cloudBody = /* glsl */ `
     // turns that still receive some direct light through the bank.
     float beam = max(0., 1. - centre.a);
     float glaze = smoothstep(0.006, 0.115, beam);
-    float wet = ink.r * 4.6;
+    float wet = ink.r * 5.10;
     float oil = (ink.b - ink.r + 0.86 * ink.a) * (2.78 + 1.21 * glaze);
     float drag = clamp(warp * (1. - 0.84 * firmness) + firmness * (wet + oil), -1., 1.);
     drag = mix(drag, sign(drag) * smoothstep(0.11, 0.84, abs(drag)), (0.29 + 0.35 * glaze) * firmness);
@@ -148,12 +148,23 @@ export const cloudBody = /* glsl */ `
     load *= 1. - 0.36 * smoothstep(0.84, 1., centre.a);
     vec4 picked = drag > 0. ? vec4(light.rgb, dark.a) : vec4(dark.rgb, light.a);
     vec4 dye = picked * (abs(drag) * min(0.94, 0.133 / max(0.001, contrast)));
-    float dry = 0.39 * firmness * (1. - 0.45 * abs(drag));
+    float dry = 0.83 * firmness * (1. - 0.45 * abs(drag));
     dye -= dry * (l + r + b + t) * 0.25;
     // Ease the warm pigment out at deep violet shadow boundaries.
     float split = smoothstep(0.13, 0.38, contrast);
     dye.rgb += range * (1. - 0.79 * split) * (firmness * ink.g) * 1.22 * vec3(1., 0.07, -1.);
     dye.rgb += centre.rgb * (1. - 0.65 * split) * (firmness * (0.17 + 0.34 * glaze) * (ink.b + ink.a));
+    // At the lit turn, the broken end of the brush catches
+    // more light than the wet stroke beneath it. Leave an adjacent
+    // cool edge where a ridge casts into the wash. Both come from
+    // the existing pigment on the bank, lifted clear of the peaks.
+    float bristle = ink.b - ink.r + 1.35 * ink.a;
+    float crest = smoothstep(0.022, 0.122, bristle);
+    float under = smoothstep(0.03, 0.164, -bristle);
+    float body = firmness * (1. - 0.58 * split)
+      * (0.21 + 0.79 * glaze) * smoothstep(0.018, 0.21, balance);
+    dye.rgb += body * range * (vec3(0.68, 0.62, 0.44) * crest
+      - vec3(0.57, 0.48, 0.31) * under);
     vec3 lo = max(-0.28 * centre.rgb, dark.rgb - 0.072 * range);
     vec3 hi = min(0.36 * centre.rgb, light.rgb + 0.072 * range);
     vec3 shift = clamp(load * dye.rgb, lo, hi);

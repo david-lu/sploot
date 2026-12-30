@@ -316,6 +316,17 @@ const march = /* glsl */ `
       vec3 shadeWash = mix(vec3(0.71, 0.82, 1.13), vec3(1.18, 0.85, 0.88), shoulder);
       vec3 stain = mix(shadeWash, vec3(1.33, 1.08, 0.75), litEdge);
       drop *= mix(vec3(1.), stain, colourLoad * (1. - interior) * (1. - 0.58 * high));
+      // Hold enough blue in the broad sun-facing planes for the
+      // warm rim to stand out at midday. Lift only the open crest.
+      if (overhead > 0.) {
+        float opening = 0.57 * litEdge + 0.43 * crown;
+        vec3 blue = vec3(0.175, 0.29, 0.48);
+        vec3 pearl = vec3(0.385, 0.37, 0.355);
+        vec3 summer = mix(blue, pearl, smoothstep(0.38, 0.94, opening));
+        // Let the colour open back into haze behind the tall
+        // buildings. Keep their profiles against the distant sky.
+        drop *= mix(vec3(1.), summer, pressure * keyShape * detail);
+      }
       colour += weight * drop;
       distanceSum += weight * d;
       shade += weight * (1. - min(1., direct));
