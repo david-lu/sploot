@@ -147,6 +147,30 @@ describe('saved shadows', () => {
     }
   });
 
+  it('limits the advance of a new sun over the clouds without exposing an unfinished tile', () => {
+    const city = new CityShadowScene();
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(16360, 16360, 10));
+    city.setCasters([{ mesh, storeys: [{ matrix: new THREE.Matrix4(), box: new THREE.Box3().setFromObject(mesh) }] }]);
+    city.revealStep = 80;
+    const eye = new THREE.Vector3();
+    const advance = () => {
+      city.prepare(alongZ, true, eye, 2048);
+      return city.uniforms.cityBakedRange.value;
+    };
+    // Four pages touch the eye. The last one opens the first strip.
+    expect([advance(), advance(), advance(), advance()]).toEqual([0, 0, 0, 80]);
+    let last = 80;
+    for (let i = 0; i < 48; ++i) {
+      const current = advance();
+      expect(current - last).toBeLessThanOrEqual(80);
+      expect(current).toBeGreaterThanOrEqual(last);
+      last = current;
+    }
+    expect(last).toBe(SHADOW_END);
+    eye.x = 6144;
+    expect(advance()).toBe(0);
+  });
+
   it('tracks the nearest missing edge during small moves between queue refreshes', () => {
     const plane = block(0, 0);
     plane.box.expandByScalar(8160);

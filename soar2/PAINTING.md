@@ -195,6 +195,8 @@ At roof height, a nearby wall can fill much of the picture. [City occlusion](../
 
 **In Clear day, turn slowly along the side of the pipe base.** A [short ray](engine/contact.ts) checks for narrow gaps the shadow map misses. Six depth samples cluster at the joint. Their depth intervals overlap more as the samples spread out, so a long straight edge casts a single shadow instead of a set of parallel bands. Only the strongest obstruction counts. The ray ends early when no remaining sample can exceed it.
 
+**Change the sun and look at the cloud bank beyond the plinth.** The [city shadow map](../soar/src/cityShadow.ts) fills one tile at a time. Several layers of cloud can catch a new shadow together. In Soar2 the light now advances through at most 80 metres of newly available coverage per frame. The fade takes longer to cross the city, with a smaller change in brightness at each step. It reaches the same 3,200 metres. The live shadows at your feet have their own maps.
+
 **Watch Fey take a step.** The [contact pass](engine/contact.ts) follows the heel and toes of each foot. A small patch of shade under a sole opens up as that foot rises. The long shadow still follows the sun.
 
 **Check where the stems meet the roof.** The [contact pass](engine/contact.ts) traces toward the sun only when some of the beam remains. Each sample has a lower maximum weight than the one before it. Tracing stops when no remaining sample could deepen the shadow. Ambient occlusion and light reflected by nearby surfaces still contribute in shade.

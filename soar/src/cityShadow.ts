@@ -42,6 +42,8 @@ export interface CityShadowBatch {
 export class CityShadowScene {
   readonly uniforms = cityShadowUniforms();
   readonly scene = new THREE.Scene();
+  /** Maximum metres of newly covered shadow per frame on tiled maps. */
+  revealStep = 160;
   private readonly casters: ShadowCaster[] = [];
   private readonly batches: THREE.InstancedMesh[] = [];
   private pages?: ShadowTiles;
@@ -117,7 +119,7 @@ export class CityShadowScene {
     // Retract immediately if a jump exposes missing pages. Reveal newly
     // complete coverage gradually through the same soft distance fade.
     const range = pages.coverage(eye);
-    u.cityBakedRange.value = pages.tiles.length === 1 ? range : Math.min(range, u.cityBakedRange.value + 160);
+    u.cityBakedRange.value = pages.tiles.length === 1 ? range : Math.min(range, u.cityBakedRange.value + this.revealStep);
     if (!clear && !tile) return;
     this.clear = false;
     const data = tile?.data;

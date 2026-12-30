@@ -147,6 +147,10 @@ export class ForwardRenderer extends RasterScene {
 
   constructor(...args: ConstructorParameters<typeof RasterScene>) {
     super(...args);
+    // A shadow arriving through several layers of cloud can change an
+    // entire fold at once. Limit the advance through the 1 km penumbra
+    // while keeping the same page requests and final shadow distance.
+    this.cityShadow.revealStep = 80;
     // Use one world palette. Only lighting, scattering and reflections
     // should respond to the angle between the view and the sun.
     this.painted.singlePalette.value = true;
