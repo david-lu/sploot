@@ -47,7 +47,9 @@ export class ContactLight extends Effect {
         float block = 0.;
         vec2 scale = 0.5 / vec2(clipToView[0][0], clipToView[1][1]);
         float reach = min(1.2, 0.39 + pixel * 26.);
-        for (int i = 1; i <= 10; i++) {
+        // The tenth sample has zero weight. Once the current blocker is
+        // stronger than the next sample can be, the rest cannot win.
+        for (int i = 1; i < 10; i++) {
           float t = float(i) * 0.1;
           vec3 q = p + sun * (reach * t * t + pixel);
           if (q.z > -0.10) break;
@@ -60,6 +62,7 @@ export class ContactLight extends Effect {
           float above = smoothstep(0.45 * pixel, 1.8 * pixel, dot(hit - p, n));
           float overlap = smoothstep(0., pixel, dz) * (1. - smoothstep(0.35 * thickness, thickness, dz));
           block = max(block, overlap * above * (1. - t * t));
+          if (block >= 1. - (t + 0.1) * (t + 0.1)) break;
         }
         return block * smoothstep(0.05, 0.44, facing) * smoothstep(0., 0.14, sunWorld.y)
           * (1. - smoothstep(17., 35., -p.z)) * shadowStrength;
@@ -108,11 +111,6 @@ export class ContactLight extends Effect {
           float light = pastSoldiers(world) * cloudSun(world, sunWorld, 0.7).y;
           result.rgb *= 1. - (1. - light) * sunShare;
         }
-        // This ray starts on the triangle reconstructed from camera depth.
-        // On Fey it carved wedges into the forehead and under the eyes.
-        // Keep her painted form shadow, mapped shadows and ambient occlusion.
-        // The ground still traces contact with her boots.
-        float contactShadow = fey ? 0. : contact(p, n, metres);
         bool ambient = radius >= 1.5 && aoIntensity > 0. && -p.z < 400.;
         float reach = metres * radius;
         float shade = 0.0;
@@ -172,10 +170,14 @@ export class ContactLight extends Effect {
         bool figure = !fey && playerOn > 0.5 && mask.g > 0.5 && brushwork > 0.;
         if ((cosine > 0. || rounded > 0.01 || figure) && shadowStrength > 0.) {
           visibility = cityVisibility(world, normal);
-          if (playerOn > 0.5 && mask.g < 0.5) visibility = min(visibility, pastActors(world));
-          visibility *= cloudSun(world, sunWorld, 0.7).y;
+          // A blocked beam cannot be further screened by actors or clouds.
+          if (visibility > 0. && playerOn > 0.5 && mask.g < 0.5) visibility = min(visibility, pastActors(world));
+          if (visibility > 0.) visibility *= cloudSun(world, sunWorld, 0.7).y;
           visibility = mix(1., visibility, shadowStrength);
         }
+        // The contact ray only attenuates the remaining beam. Trace it
+        // under Fey's boots, but keep her face free of depth creases.
+        float contactShadow = fey || visibility <= 0. ? 0. : contact(p, n, metres);
         vec3 beam = directLight * cosine * visibility;
         float weight = smoothstep(1.5, 5.0, radius) * (1.0 - smoothstep(250.0, 400.0, -p.z));
         // Enough occlusion to group the locks and folds, without letting
@@ -195,17 +197,20 @@ export class ContactLight extends Effect {
         }
         // Let sunlit corners catch a thin highlight. A recess, a flat
         // painted detail or an isolated silhouette casts no such light.
-        vec3 edge = directLight * max(0., incidence - cosine) * visibility;
-        edge += max(vec3(0.), skyAt(face) - sky);
-        vec3 reflectedSky = skyAt(reflect(mat3(viewToWorld) * normalize(p), face));
         float rim = pow(1. - clamp(dot(-normalize(p), n), 0., 1.), 4.);
-        float bank = normal.y < 0.95 && fade > 0. ?
-          nearbyBank(world, normal) * (1. - smoothstep(0.05, 0.95, normal.y)) : 0.;
-        vec3 under = skyAt(vec3(0., -1., 0.));
-        vec3 upper = skyAt(vec3(0., 1., 0.));
-        vec3 bounce = mix(under, upper, 0.32) * (0.06 * bank);
-        vec3 glint = edge * (0.078 * rounded) + reflectedSky * (0.016 * rim + 0.008 * rounded);
-        result.rgb = (result.rgb + ((fey ? vec3(0.) : glint) + bounce) * fade) * occlusion;
+        if (fade > 0.) {
+          vec3 edge = directLight * max(0., incidence - cosine) * visibility;
+          edge += max(vec3(0.), skyAt(face) - sky);
+          vec3 reflectedSky = skyAt(reflect(mat3(viewToWorld) * normalize(p), face));
+          float bank = normal.y < 0.95 ?
+            nearbyBank(world, normal) * (1. - smoothstep(0.05, 0.95, normal.y)) : 0.;
+          vec3 under = skyAt(vec3(0., -1., 0.));
+          vec3 upper = skyAt(vec3(0., 1., 0.));
+          vec3 bounce = mix(under, upper, 0.32) * (0.06 * bank);
+          vec3 glint = edge * (0.078 * rounded) + reflectedSky * (0.016 * rim + 0.008 * rounded);
+          result.rgb += ((fey ? vec3(0.) : glint) + bounce) * fade;
+        }
+        result.rgb *= occlusion;
 
         // A light stroke inside the silhouette. Look toward the sun and
         // to either side of it. The brush presses down on the shoulders
