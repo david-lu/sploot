@@ -336,8 +336,13 @@ const surface = /* glsl */ `
       vec2 span = tangent * vWallExtent.xz;
       mat3x2 pull = mat3x2(vec2(1., slant) * span.x, vec2(0., vWallExtent.y), vec2(1., slant) * span.y);
       vec2 uv = pull * (vShelter - vec3(0.5, 0., 0.5)) / size;
-      vec4 daub = textureGrad(tWeather, vec3(uv, 1.), pull * dx / size, pull * dy / size) - 0.502;
-      drag = clamp(dot(daub.rba, vec3(1.18, 0.72, 0.38)), -0.5, 0.5);
+      // Average the finest bristles as they shrink on a turning face.
+      // Keep the broad division between sun and shadow in panel space.
+      vec2 px = pull * dx / size, py = pull * dy / size;
+      float fine = smoothstep(1.e-6, 1.6e-5, max(dot(px, px), dot(py, py)));
+      float mip = 1. + 0.85 * fine;
+      vec4 daub = textureGrad(tWeather, vec3(uv, 1.), px * mip, py * mip) - 0.502;
+      drag = clamp(dot(daub.rba, vec3(1.18, 0.72, 0.38)), -0.5, 0.5) * (1. - 0.29 * fine);
     }
     float ridge = turn + 0.30 * drag;
     float light = 0.55 * smoothstep(-0.30, 0.32, turn) + 0.45 * smoothstep(-0.071, 0.085, ridge);
@@ -346,7 +351,7 @@ const surface = /* glsl */ `
     // Scale the beam after cast and cloud shadows. Only the return
     // from below can lift the cool foot of a fully shaded panel.
     direct *= 1. + load * (mix(vec3(-0.44, -0.47, -0.29), vec3(0.32, 0.37, 0.42), light)
-      + 0.39 * lip - 0.37 * shade + 0.26 * foot * drag);
+      + 0.34 * lip - 0.37 * shade + 0.26 * foot * drag);
     indirect *= 1. + load * (mix(vec3(-0.11, 0.11, 0.44), vec3(0.36, 0.30, 0.18), light)
       + 0.18 * lip - 0.43 * shade);
     indirect += load * bounce * vec3(0.012, 0.017, 0.042) * (1. - light) * (0.32 + 0.60 * foot);
