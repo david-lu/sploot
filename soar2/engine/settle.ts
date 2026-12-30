@@ -88,15 +88,19 @@ export const settle = /* glsl */ `
     vec3 mid = textureLod(inputBuffer, start, 0.).rgb;
     vec3 tail = textureLod(inputBuffer, start + 2.25 * tangent + 0.38 * offset, 0.).rgb;
     vec3 tip = textureLod(inputBuffer, start - 2.65 * tangent + 0.25 * offset, 0.).rgb;
-    vec3 paint = 0.44 * mid + 0.28 * (tip + tail);
+    // Keep a defined centre on short strokes. A long three-tap average
+    // tends to turn a row of petals or strands of hair into a soft band.
+    float focus = max(fey, 1. - smoothstep(8., 150., front));
+    vec3 paint = mid + (0.28 - 0.115 * focus) * (tip + tail - 2. * mid);
     paint *= 1. + 0.21 * dab.r + vec3(0.23,0.03,-0.16) * dab.g;
     float coverage = max(silhouette, 0.78 * seam) * smoothstep(0., 0.74, abs(load));
     // Split a little colour into the neighbouring bristles. Cut back
     // on carry across narrow gaps and at the ends of wisps.
     float agreement = 1. - 0.61 * smoothstep(0.10, 0.58, length(tip - tail));
     float carry = 0.83 * pressure * coverage * agreement * (1. - 0.24 * footprint * player);
+    carry *= 1. - focus * (0.16 * silhouette + 0.36 * (1. - silhouette));
     colour = mix(colour, paint, clamp(carry, 0., 0.76));
-    colour = mix(colour, feather, min(0.34, 0.372 * pressure) * (1. - 0.59 * close) * smoothstep(0.035, 0.18, length(contrast)));
+    colour = mix(colour, feather, min(0.34, 0.372 * pressure) * (1. - 0.84 * focus) * smoothstep(0.035, 0.18, length(contrast)));
     return fey;
   }
 
@@ -126,8 +130,10 @@ export const settle = /* glsl */ `
     vec3 span = max(abs(a - b), abs(c - d));
     float slope = max(span.r, max(span.g, span.b));
     float isolated = smoothstep(0.04, 0.17, detail - 0.23 * slope);
-    now.rgb += (0.32 + 0.19 * isolated) * smoothstep(0.012, 0.136, detail) * residual;
     vec4 guide = textureLod(tGuide, vUv, 0.);
+    float focus = guide.z > 0. ? 1. - smoothstep(24., 190., guide.z) : 0.;
+    float soften = mix(0.32 - 0.25 * focus, 0.51, isolated);
+    now.rgb += soften * smoothstep(0.012, 0.136, detail) * residual;
     vec3 ray = (clipToView * vec4(vUv * 2. - 1., 0., 1.)).xyz;
     vec2 actors = texelFetch(tActors, ivec2(gl_FragCoord.xy), 0).gb;
     vec2 contrast = vec2(dot(b - a, vec3(0.25,0.6,0.15)), dot(d - c, vec3(0.25,0.6,0.15)));

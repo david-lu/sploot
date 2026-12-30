@@ -78,11 +78,14 @@ const brush = /* glsl */ `
     dab = 0.72 * block + 0.62 * feyMark(pull + 0.039 * block.ba);
     across = pull.y;
     detail = 1. - smoothstep(0.032, 0.17, fwidth(across));
-  #elif defined(SOAR_SHAWL)
-    vec2 pull = vPaper.yx * vec2(0.155, 0.145);
-    pull.y += 0.048 * sin(4.4 * pull.x + 6.2 * pull.y);
+  #elif defined(SOAR_SHAWL) && defined(USE_MAP)
+    // The front fold has two copies of the same vertices at U=0 and
+    // U=1. Give the wash one turn and the fine marks two, with a
+    // periodic bend. Keep U unwrapped for the tangent and mip gradients.
+    vec2 pull = vec2(0.434 * vMapUv.y, vMapUv.x);
+    pull.y += 0.048 * sin(4.4 * pull.x + PI2 * pull.y);
     vec4 block = feyMark(pull + vec2(0.23, 0.41));
-    dab = block + 0.58 * feyMark(pull * vec2(2.51, 2.13) + 0.047 * block.ba);
+    dab = block + 0.58 * feyMark(pull * vec2(2.51, 2.) + 0.047 * block.ba);
     across = pull.y;
     detail = 1. - smoothstep(0.021, 0.11, fwidth(across));
   #else
@@ -278,7 +281,15 @@ export function paintFey(material: THREE.MeshLambertMaterial, name: string) {
   material.stencilRef = FIGURE_STENCIL;
   material.defines = { ...material.defines, SOAR_FIGURE: '' };
   if (name === 'portrait') material.defines.SOAR_PORTRAIT = '';
-  if (name === 'shawl') material.defines.SOAR_SHAWL = '';
+  if (name === 'shawl') {
+    material.defines.SOAR_SHAWL = '';
+    // Filter the woven border across the same join. The neck and hem
+    // are separate edges, so leave the vertical wrap clamped.
+    if (material.map && material.map.wrapS !== THREE.RepeatWrapping) {
+      material.map.wrapS = THREE.RepeatWrapping;
+      material.map.needsUpdate = true;
+    }
+  }
   const prepare = material.onBeforeCompile;
   material.onBeforeCompile = function (shader, renderer) {
     prepare.call(this, shader, renderer);

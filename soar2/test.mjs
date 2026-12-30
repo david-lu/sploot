@@ -300,6 +300,47 @@ try {
       && fine.some((v, i) => i % 4 === 3 && v > 0x3400)
       && fine.some((v, i) => i % 4 === 3 && v === 0);
   }), 'A small sun boost preserves most sky fill and holds exposure with Brushwork off. Strokes follow plants, carry oil on clouds, grow on far towers and protect the player.');
+  // Both sides of the front fold must see the same pigment and light.
+  // A quarter turn verifies that the cloth is visible and textured.
+  const cloth = await page.evaluate(() => {
+    const { fey, picture, renderer } = window.soar;
+    const uv = fey.wings.geometry.getAttribute('uv'), saved = uv.array.slice();
+    const gl = renderer.getContext();
+    const sample = offset => {
+      for (let i = 0; i < uv.count; i++) uv.setX(i, saved[2 * i] + offset);
+      uv.needsUpdate = true;
+      picture.dabs.invalidate();
+      picture.render(0);
+      const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+      const pixels = new Uint8Array(w * h * 4);
+      gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+      return pixels;
+    };
+    try {
+      const original = sample(0);
+      const mask = new Uint8Array(original.length);
+      const actors = picture.cloudShadows.u('tActorMask').value.renderTarget;
+      renderer.readRenderTargetPixels(actors, 0, 0, actors.width, actors.height, mask);
+      const changes = test => {
+        let n = 0;
+        for (let i = 0; i < test.length; i += 4) {
+          if (!mask[i + 2]) continue;
+          for (let c = i; c < i + 3; c++) {
+            if (Math.abs(test[c] - original[c]) > 5) { n++; break; }
+          }
+        }
+        return n;
+      };
+      return { turn: changes(sample(1)), quarter: changes(sample(0.25)), error: gl.getError() };
+    } finally {
+      uv.array.set(saved);
+      uv.needsUpdate = true;
+      picture.dabs.invalidate();
+      picture.render(0);
+    }
+  });
+  assert.ok(!cloth.error && cloth.quarter > 30 && cloth.turn < 0.05 * cloth.quarter,
+    `The wrap should repeat after a whole turn, got ${JSON.stringify(cloth)}`);
   // Flight changes the field of view continuously. Verify that zoom
   // reuses a distinct target and a camera cut drops the old colour.
   assert.ok(await page.evaluate(() => {
@@ -377,10 +418,15 @@ try {
         }
         if (kept < 0.75 * brush.length / 4) return false;
       }
+      // A short pan softens the detail boost without changing history.
+      camera.rotateY(0.01);
+      camera.updateMatrixWorld();
+      picture.render(0);
+      if (dabs.travel.x <= 1 || dabs.travel.y !== 0 || !dabs.lastPaint.value) return false;
       camera.rotateY(Math.PI / 2);
       camera.updateMatrixWorld();
       picture.render(0);
-      return dabs.lastPaint.value === null && dabs.lastGuide.value === null &&
+      return dabs.travel.lengthSq() === 0 && dabs.lastPaint.value === null && dabs.lastGuide.value === null &&
         renderer.getContext().getError() === 0;
     } finally {
       camera.fov = fov;

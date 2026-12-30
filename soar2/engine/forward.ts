@@ -136,6 +136,7 @@ export class ForwardRenderer extends RasterScene {
     // Use one world palette. Only lighting, scattering and reflections
     // should respond to the angle between the view and the sun.
     this.painted.singlePalette.value = true;
+    this.paint.uniforms.get('paintTravel')!.value = this.dabs.travel;
     this.aerial.defines.set('SOAR_SUN_COVERAGE', '1');
     this.tone.defines.set('SOFT_GAMUT', '1');
     bindSunFilter({ glsl: SURFACE_LIGHT_GLSL, uniforms: this.canopy.visibility });

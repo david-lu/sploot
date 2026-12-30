@@ -169,7 +169,12 @@ const analyse = /* glsl */ `
       alpha = mix(alpha, 0.93, close);
       if (textureLod(tActors, uv, 0.).g > 0.5) alpha = 0.;
     }
-    if (z > 0.) alpha *= interest;
+    if (z > 0.) {
+      // Use a finer point near the eye without changing the seed grid.
+      // Leave more of the full-resolution surface between adjacent marks.
+      size *= 0.78 + 0.22 * smoothstep(4., 70., z);
+      alpha *= interest;
+    }
     gl_FragColor = vec4(axis * size, z, alpha);
   }
 `;
@@ -455,6 +460,7 @@ function layer(fine: boolean) {
 export class StrokeField {
   strength = 1;
   detailed = true;
+  readonly travel = new THREE.Vector2();
   private readonly plants = new GrowthField();
   readonly growthWeight = new THREE.Uniform(1);
   readonly depthWeight = new THREE.Uniform(1);
@@ -584,9 +590,14 @@ export class StrokeField {
     // Reuse the previous projection only for continuous camera moves.
     // Reject teleports, resizes and first frames after edits. The FOV
     // varies with airspeed every frame. Keep both projections for zoom.
-    const cut = u.reset.value ||
-      this.view.position.distanceToSquared(this.previousPosition) > 28 * 28 ||
-      Math.abs(this.view.quaternion.dot(this.previousRotation)) < 0.99;
+    const distance = this.view.position.distanceTo(this.previousPosition);
+    const cosHalfAngle = Math.min(1, Math.abs(this.view.quaternion.dot(this.previousRotation)));
+    const cut = u.reset.value || distance > 28 || cosHalfAngle < 0.99;
+    // Approximate pixel travel from rotation and translation. The latter
+    // still needs the local view depth, available in the finishing pass.
+    const focal = 0.5 * height * this.view.projectionMatrix.elements[5];
+    if (cut || u.still.value) this.travel.set(0, 0);
+    else this.travel.set(2 * Math.acos(cosHalfAngle) * focal, distance * focal);
     this.previousPosition.copy(this.view.position);
     this.previousRotation.copy(this.view.quaternion);
     for (const layer of this.layers) {

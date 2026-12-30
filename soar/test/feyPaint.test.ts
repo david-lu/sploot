@@ -48,6 +48,10 @@ describe('Soar2 character finish', () => {
     expect(parts.get('portrait')?.map).toBeInstanceOf(THREE.Texture);
     expect(parts.get('hair')?.defines?.CHARCOAL_HAIR).toBeDefined();
     expect(parts.get('shawl')?.defines?.SOAR_SHAWL).toBeDefined();
+    // The front fold closes around U. Don't bleed the hem into the neck.
+    const cloth = parts.get('shawl')!.map!;
+    expect(cloth.wrapS).toBe(THREE.RepeatWrapping);
+    expect(cloth.wrapT).toBe(THREE.ClampToEdgeWrapping);
     const bands: string[] = [];
     for (const [name, m] of parts) {
       const { fragmentShader, uniforms } = shaderOf(m);

@@ -1244,6 +1244,29 @@ export class PaintEffect extends Effect {
       uniform float paintRadius, paintFrom;
       #ifdef SELECTIVE_PAINT
         uniform sampler2D paintGuide;
+        uniform vec2 paintTravel;
+
+        // Only on the finished image, after Soar2 saved its history.
+        // Restore the slope of resolved strokes without sharpening an
+        // isolated glint or introducing new light/dark outlines.
+        vec3 fineDetail(vec2 uv, vec3 centre, float z) {
+          vec2 x = vec2(texelSize.x, 0.), y = vec2(0., texelSize.y);
+          vec3 a = textureLod(inputBuffer, uv - x, 0.).rgb;
+          vec3 b = textureLod(inputBuffer, uv + x, 0.).rgb;
+          vec3 c = textureLod(inputBuffer, uv - y, 0.).rgb;
+          vec3 d = textureLod(inputBuffer, uv + y, 0.).rgb;
+          vec3 lo = min(centre, min(min(a,b), min(c,d)));
+          vec3 hi = max(centre, max(max(a,b), max(c,d)));
+          vec3 span = hi - lo;
+          float range = max(span.r, max(span.g, span.b));
+          float gain = smoothstep(0.006, 0.042, range) * (1. - smoothstep(0.26, 0.65, range));
+          vec3 detail = centre - 0.25 * (a + b + c + d);
+          // Back off smoothly when a thin stem travels by a pixel or
+          // more. Changing the display gain never extends its trail.
+          float travel = paintTravel.x + paintTravel.y / max(0.1, z);
+          float amount = mix(1.12, 0.38, smoothstep(0.12, 1.35, travel));
+          return clamp(centre + amount * gain * detail, lo, hi);
+        }
       #endif
       uniform sampler2D tClouds, tBasePigment;
       uniform vec3 edgeWash;
@@ -1253,13 +1276,16 @@ export class PaintEffect extends Effect {
         float far = depth >= 1.0 ? 1e6 : -getViewZ(depth);
         float radius = paintRadius * smoothstep(0.2 * paintFrom, paintFrom, far);
         #ifdef SELECTIVE_PAINT
-          // Soar2 has already deposited the individual strokes. Keep
-          // unworked faces and nearby detail out of the final filter.
+          // Sharpen nearby solids (including the unpainted features of
+          // the face). Keep the atmospheric wash on the far city and sky.
           vec4 guide = textureLod(paintGuide, uv, 0.);
-          if (guide.w <= 0. || radius < 0.6) { outputColor = inputColor; return; }
+          if (guide.z == 0.) { outputColor = inputColor; return; }
+          float focus = guide.z > 0. ? 1. - smoothstep(0.8 * paintFrom, 4. * paintFrom, guide.z) : 0.;
+          vec3 resolved = inputColor.rgb;
+          if (focus > 0.) resolved = mix(resolved, fineDetail(uv, resolved, guide.z), focus);
           float reach = smoothstep(0.35 * paintFrom, 1.8 * paintFrom, abs(guide.z));
-          float finish = reach * smoothstep(0., 0.29, guide.w);
-          if (finish <= 0.) { outputColor = inputColor; return; }
+          float finish = (1. - focus) * reach * smoothstep(0., 0.29, guide.w);
+          if (finish <= 0. || radius < 0.6) { outputColor = vec4(resolved, inputColor.a); return; }
         #endif
         #ifdef FAST_PAINT
           // A cross-shaped filter follows the depth ramp of the full
@@ -1274,7 +1300,7 @@ export class PaintEffect extends Effect {
             sum += vec4(tap, 1.0) / (1.0 + 2.0 * dot(delta, delta));
           }
           #ifdef SELECTIVE_PAINT
-            outputColor = vec4(mix(inputColor.rgb, sum.rgb / sum.a, 0.54 * finish), inputColor.a);
+            outputColor = vec4(mix(resolved, sum.rgb / sum.a, 0.54 * finish), inputColor.a);
           #else
             outputColor = vec4(sum.rgb / sum.a, inputColor.a);
           #endif
@@ -1318,7 +1344,7 @@ export class PaintEffect extends Effect {
         }
         vec3 painted = acc.rgb / acc.w;
         #ifdef SELECTIVE_PAINT
-          outputColor = vec4(mix(inputColor.rgb, painted * painted, 0.62 * finish), inputColor.a);
+          outputColor = vec4(mix(resolved, painted * painted, 0.62 * finish), inputColor.a);
         #else
           outputColor = vec4(painted * painted, inputColor.a);
         #endif
@@ -1335,6 +1361,7 @@ export class PaintEffect extends Effect {
     if (selective) {
       this.defines.set('SELECTIVE_PAINT', '1');
       this.uniforms.set('paintGuide', new THREE.Uniform(null));
+      this.uniforms.set('paintTravel', new THREE.Uniform(new THREE.Vector2()));
     }
   }
   /** Its breadth (the screen's own pixels) and from how far off it's at that (m). */
