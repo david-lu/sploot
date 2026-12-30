@@ -98,7 +98,7 @@ The concrete material used 17 fragment texture units including both directional 
 
 With wall relief off, Low and Medium skip ray tracing into the concrete and moss height fields. The surface still receives the same sunlight and sky fill, directional paint and normal shading. High and Ultra keep the parallax and small self shadows. At the minimum automatic mesh setting, the two default transitions start around 183 and 528 metres. The horizon and manually chosen distances stay in place. Medium traces the same cloud intervals on a 7/16 resolution grid, down from 1/2. Low uses 5/16.
 
-Soar2 starts adaptive rendering near 1.3 million pixels or below when possible, then uses measured frame time to increase or decrease resolution. Sustained severe slowdowns can reach half scale. Manual sharpness and Soar1 keep their original settings.
+Soar2 starts adaptive rendering near 1.3 million pixels or below when possible, then uses measured frame time to increase or decrease resolution. Sustained severe slowdowns can reach half scale. When entering fullscreen, the [resolution controller](../soar/src/frameSettings.ts) compares the new pixel count with the last size chosen by frame pacing, or the starting budget if it has no measurements. It allows small adjustments in window size before changing scale. Manual sharpness and Soar1 keep their original settings.
 
 ## Where to look
 

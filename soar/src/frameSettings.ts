@@ -54,10 +54,16 @@ export function targetBudgetRatio(width: number, height: number, nativeClouds: b
   return Math.sqrt(Math.max(1, (perPixel - 156) / 140));
 }
 
+function ratioForPixels(pixels: number, pageArea: number) {
+  return Math.max(0.5, Math.floor(Math.sqrt(pixels / pageArea) * 8) / 8);
+}
+
 /** Only pacing varies between resizes and edits. A temporary viewport or
  * device limit must never become the next requested sharpness. */
 export class FrameResolution {
   private pace?: FramePace;
+  private pageArea = 0;
+  private pacedPixels = 0;
 
   constructor(private readonly adaptiveStartPixels?: number) {}
   limit = 1;
@@ -70,22 +76,42 @@ export class FrameResolution {
     const budget = Math.min(mobile ? mobileRatio(width, height) : 2,
       targetBudgetRatio(width, height, nativeClouds, bytes));
     const limit = fitRatio(width, height, Math.min(sharpness, deviceRatio, budget), maxDimension);
-    if (limit !== this.limit || adaptive !== !!this.pace) {
+    const area = Math.max(1, width * height);
+    if (adaptive && this.pace && this.adaptiveStartPixels && area !== this.pageArea) {
+      // Entering fullscreen can multiply raster work without changing the
+      // device limit. Compare with the last pacing decision, so dragging
+      // slowly also counts. Leave more room before increasing detail on
+      // the way back to avoid bouncing between scales near a threshold.
+      const pixels = this.pacedPixels || this.adaptiveStartPixels;
+      const load = area * this.ratio ** 2 / pixels;
+      const refit = area > this.pageArea ? load > 1.1 : load < 0.65;
+      const ratio = Math.min(limit, refit ? ratioForPixels(pixels, area) : this.ratio);
+      this.limit = limit;
+      if (ratio !== this.ratio) {
+        this.ratio = ratio;
+        this.pace = new FramePace(true);
+      }
+    } else if (limit !== this.limit || adaptive !== !!this.pace) {
       this.limit = this.ratio = limit;
+      this.pacedPixels = 0;
       if (adaptive && this.adaptiveStartPixels) {
         // A large or high-DPI display can otherwise allocate several
         // generations of oversized targets before pacing has any data.
         // Keep the requested limit for recovery and cloud mesh selection.
-        const start = Math.sqrt(this.adaptiveStartPixels / Math.max(1, width * height));
-        this.ratio = Math.min(limit, Math.max(0.5, Math.floor(start * 8) / 8));
+        this.ratio = Math.min(limit, ratioForPixels(this.adaptiveStartPixels, area));
       }
       this.pace = adaptive ? new FramePace(!!this.adaptiveStartPixels) : undefined;
     }
+    this.pageArea = area;
     return this.ratio;
   }
 
   advance(seconds: number) {
-    if (this.pace) this.ratio = this.pace.sample(seconds, this.ratio, this.limit);
+    if (this.pace) {
+      const next = this.pace.sample(seconds, this.ratio, this.limit);
+      if (next !== this.ratio) this.pacedPixels = this.pageArea * next ** 2;
+      this.ratio = next;
+    }
     return this.ratio;
   }
 }

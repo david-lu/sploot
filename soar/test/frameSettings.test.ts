@@ -82,6 +82,48 @@ describe('resolved frame settings', () => {
     expect(resolution.ratio).toBe(2);
   });
 
+  it('bounds the first fullscreen frame even when the requested sharpness still fits', () => {
+    const small = { ...display, width: 640, height: 400 };
+    const large = { ...display, width: 1440, height: 900 };
+    const prefs = resolveFrameSettings(request, 'webgl');
+    const resolution = new FrameResolution(1440 * 900);
+    expect(resolution.configure(prefs, small)).toBe(2);
+    expect(resolution.configure(prefs, large)).toBe(1);
+    expect(resolution.limit).toBe(2);
+    expect(resolution.configure(prefs, { ...large, width: 1441 })).toBe(1);
+    expect(resolution.configure(prefs, small)).toBe(2);
+    expect(resolution.configure({ ...prefs, adaptive: false }, large)).toBe(2);
+    const original = new FrameResolution();
+    original.configure(prefs, small);
+    expect(original.configure(prefs, large)).toBe(2);
+  });
+
+  it('keeps recovered detail through small resizes and uses it to size a larger frame', () => {
+    const resolution = new FrameResolution(1440 * 900);
+    const prefs = resolveFrameSettings(request, 'webgl');
+    resolution.configure(prefs, display);
+    for (let i = 0; i < 540; i++) resolution.advance(1 / 60);
+    expect(resolution.ratio).toBe(1.375);
+    expect(resolution.configure(prefs, { ...display, width: 1281 })).toBe(1.375);
+    // A gradual drag must eventually reduce the work too.
+    for (let width = 1282; width <= 1920; width++) resolution.configure(prefs, { ...display, width });
+    expect(resolution.ratio).toBe(1.125);
+    for (let i = 0; i < 540; i++) resolution.advance(1 / 60);
+    expect(resolution.ratio).toBe(1.375);
+  });
+
+  it('never raises a slow Soar2 frame when growth lowers the memory limit', () => {
+    const resolution = new FrameResolution(1440 * 900);
+    const prefs = resolveFrameSettings(request, 'webgl');
+    resolution.configure(prefs, display);
+    for (let i = 0; i < 45; i++) resolution.advance(0.09);
+    expect(resolution.ratio).toBe(0.5);
+    expect(resolution.configure(prefs, { ...display, width: 1920, height: 1080 })).toBe(0.5);
+    expect(resolution.limit).toBeLessThan(2);
+    // Reversing the drag by a single pixel changes that limit again.
+    expect(resolution.configure(prefs, { ...display, width: 1919, height: 1080 })).toBe(0.5);
+  });
+
   it('can escape repeated multi-second frames without resizing on one hitch', () => {
     const resolution = new FrameResolution(1440 * 900);
     const prefs = resolveFrameSettings({ ...request, sharp: 1 }, 'webgl');
