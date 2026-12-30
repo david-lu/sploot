@@ -332,14 +332,14 @@ it('builds eight species with unit fold normals and continuous brush coordinates
   }
 });
 
-it('keeps the direction of the light across a twisting blade when its midrib drops out', () => {
+it('keeps the signed width of twisting leaves and bent stems at both detail levels', () => {
   const { plants, distant } = makeView();
   for (const g of [...plants, ...distant]) {
     const vertices = new Set(g.index!.array);
     const p = g.getAttribute('position'), ink = g.getAttribute('ink');
     const uv = g.getAttribute('uv'), axis = g.getAttribute('color');
     for (const i of vertices) {
-      if (ink.getX(i) >= PART.stem || uv.getY(i) !== -1) continue;
+      if (ink.getX(i) > PART.stem || uv.getY(i) !== -1) continue;
       const j = uv.getY(i + 1) === 0 ? i + 2 : i + 1;
       // The last distant triangle can end in a single pointed vertex.
       if (!vertices.has(j)) expect(uv.getX(i)).toBe(1);

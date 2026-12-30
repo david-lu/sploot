@@ -66,10 +66,10 @@ function buildPlant(kind: Plant) {
         const lift = fold * Math.abs(s) + s * slope;
         vertex([p[0] + dx * w * s, p[1] + lift * w, p[2] + dz * w * s],
           t, s, part, row, value, paint, part === PART.stem ? p[1] : node, w);
-        // Blades take their colour from the bed. Use those three free
-        // channels for the direction from the left edge to the right.
-        // Both detail levels keep this axis, even without a midrib.
-        if (part < PART.stem) {
+        // Stems and blades take their colour from the bed. Carry the
+        // signed width here even where a fern bends back down and the
+        // horizontal projection of its normal reverses.
+        if (part <= PART.stem) {
           colours[3 * b] = dx;
           colours[3 * b + 1] = slope;
           colours[3 * b + 2] = dz;

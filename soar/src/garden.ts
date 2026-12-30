@@ -279,11 +279,11 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
     shader.uniforms.leafStroke = { value: brush };
     shader.uniforms.viewportHeight = viewportHeight;
     const varyings = /* glsl */ `
-      centroid varying vec4 vStroke; // length, signed width, part, brush row
+      centroid varying vec4 vStroke; // length, signed width, part, brush row or stem tilt
       ${folded ? 'centroid ' : ''}varying vec3 vLeafNormal;
       flat varying vec3 vStem;
       // Height and fade at a leaf's attachment, or sun facing and local
-      // height on a flower. The last channel always holds width in pixels.
+      // height on a flower. Width is in pixels, negative on a pollen dome.
       centroid varying vec3 vRoot;
     `;
     shader.fragmentShader = varyings + /* glsl */ `
@@ -340,10 +340,13 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
           // strips have width. Keep the gold centre of a broad grain
           // and let its edges pick up the warmer colour of the cup.
           if (part > ${PART.pollen}.0 - 0.5 && vRoot.z > 0.) {
-            float tip = smoothstep(0.17, 0.94, t + 0.12 * side) * (1. - smoothstep(0.21, 0.96, abs(side)));
+            float slant = t + (0.30 - 0.10 * vStroke.w) * side;
+            float tip = smoothstep(0.26, 0.84, slant) * (1. - smoothstep(0.28, 0.95, abs(side + 0.09)));
             float gold = tip * smoothstep(0.6, 3.8, vRoot.z);
-            vec3 amber = mix(vec3(0.72, 0.42, 0.38), vec3(0.90, 0.70, 0.56), t);
+            vec3 amber = mix(vec3(0.62, 0.27, 0.29), vec3(0.98, 0.63, 0.45), t);
             diffuseColor.rgb *= mix(vec3(1.), amber, load * (1. - gold));
+            float grain = load * smoothstep(1.8, 7.5, vRoot.z);
+            diffuseColor.a *= 1. - 0.98 * grain * smoothstep(0.64, 0.94, abs(side) + 0.34 * (slant - 0.5));
           }
           if (pressure > 0. && flower) {
             stroke = petalStroke(t, side, pressure, diffuseColor.a);
@@ -361,20 +364,33 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
         #include <lights_fragment_end>
         #if NUM_DIR_LIGHTS > 0
           float thin = blade ? t : smoothstep(0.34, 0.94, t);
-          if (abs(part - ${PART.stem}.0) < 0.5) thin = 0.;
+          bool stalk = abs(part - ${PART.stem}.0) < 0.5;
           #ifdef SOAR_FIBRES
             vec3 l = directionalLights[0].direction;
-            vec2 fibre = fibreResponse(normal, geometryViewDir, l);
-            if (pressure > 0. && (blade || flower)) {
-              gardenLight(normal, geometryViewDir, l, stroke, pressure, vColor.b, fibre,
-                reflectedLight.directDiffuse, reflectedLight.indirectDiffuse);
-            }
             vec3 incident = directionalLights[0].color * (1. - soarCast);
-            float through = max(0., -dot(normal, l));
-            vec3 pigment = sqrt(max(diffuseColor.rgb, 0.)) * diffuseColor.rgb;
-            reflectedLight.directDiffuse += incident * thin * (0.45 + 0.55 * abs(side))
-              * (pigment * (0.1 + through) * fibre.y + 0.13 * fibre.x * surfaceSpecularity);
+            if (stalk) {
+              stemLight(t, load, incident * diffuseColor.rgb,
+                reflectedLight.directDiffuse, reflectedLight.indirectDiffuse);
+            } else if (vRoot.z < 0.) {
+              // The solid centre takes a low wash of reflected colour
+              // beneath the bright grains. Neither it nor a stem transmits.
+              float wet = load * keyShape * smoothstep(3., 13., -vRoot.z);
+              float crest = smoothstep(-0.16, 0.20, dot(normal, l) - beamDirection.y);
+              reflectedLight.directDiffuse *= 1. + wet * (0.73 * crest - 0.84);
+              reflectedLight.indirectDiffuse *= 1. + wet * mix(vec3(-0.62, -0.48, 0.07), vec3(0.08, 0.03, 0.15), crest);
+            } else {
+              vec2 fibre = fibreResponse(normal, geometryViewDir, l);
+              if (pressure > 0. && (blade || flower)) {
+                gardenLight(normal, geometryViewDir, l, stroke, pressure, vColor.b, fibre,
+                  reflectedLight.directDiffuse, reflectedLight.indirectDiffuse);
+              }
+              float through = max(0., -dot(normal, l));
+              vec3 pigment = sqrt(max(diffuseColor.rgb, 0.)) * diffuseColor.rgb;
+              reflectedLight.directDiffuse += incident * thin * (0.45 + 0.55 * abs(side))
+                * (pigment * (0.1 + through) * fibre.y + 0.13 * fibre.x * surfaceSpecularity);
+            }
           #else
+            if (stalk) thin = 0.;
             float towardSun = max(0., -dot(geometryViewDir, directionalLights[0].direction));
             reflectedLight.directDiffuse *= 1. + vec3(0.68, 0.43, 0.06) * thin * (0.45 + 0.55 * abs(side)) * towardSun * towardSun;
           #endif
@@ -450,6 +466,15 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
               crossLeaf.xz = turn * crossLeaf.xz;
               crossLeaf.xz += (0.32 + 1.12 * h) * push * crossLeaf.y;
               vColor.b = dot(beamDirection, normalize(mat3(modelMatrix) * (crossLeaf / size)));
+            } else {
+              // Use the projected width of each crossing strip. Both
+              // give the same tilt at the same place across the stem.
+              mat2 axes = mat2(modelMatrix[0].xz / size.x, modelMatrix[2].xz / size.z);
+              vec2 across = axes * (turn * color.xz);
+              vec3 eye = cameraPosition - (modelMatrix * vec4(transformed, 1.)).xyz;
+              vec2 tangent = vec2(eye.z, -eye.x) * inversesqrt(max(dot(eye.xz, eye.xz), 0.001 + 0.12 * dot(eye, eye)));
+              vStroke.w = uv.y * dot(across, tangent) * dot(tangent, beamDirection.xz)
+                + 0.075 * dot(vec2(-tangent.y, tangent.x), beamDirection.xz);
             }
           #endif
         } else {
@@ -476,6 +501,11 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
         vLeafNormal = mat3(modelViewMatrix) * (litNormal / size);
       `).replace('#include <project_vertex>', /* glsl */ `
         #include <project_vertex>
+        #ifdef SOAR_BLADE_LIGHT
+          // Dome vertices have no strip width. Project the flower
+          // centre's radius instead and keep its sign through the fade.
+          if (ink.x > ${PART.pollen}.0 - 0.5 && ink.w == 0.) vRoot.z = -0.025 * spread * scale;
+        #endif
         vRoot.z *= projectionMatrix[1][1] * viewportHeight / max(gl_Position.w, 1e-5);
       `);
   };

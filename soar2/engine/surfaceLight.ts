@@ -54,9 +54,24 @@ export const SURFACE_LIGHT_GLSL = /* glsl */ `
       vec2 ink = textureLod(leafPaint, uv, max(0., log2(72. / vRoot.z))).rg - 0.502;
       float bristle = clamp(0.48 + 1.6 * ink.r - 1.1 * ink.g, 0., 1.);
       float margin = max(abs(side), 2.7 * t - 1.7);
-      float notch = smoothstep(0.91, 1., margin + 0.15 * (bristle - 0.5));
-      alpha *= 1. - 0.55 * pressure * notch * smoothstep(0.48, 0.87, t) * smoothstep(7., 22., vRoot.z);
+      // Round the two corners by different amounts. Keep enough of
+      // the wash for the thin ends of the brush to stay connected.
+      float corner = smoothstep(0.69, 1., t) * side * side;
+      float rim = margin + (0.16 + 0.05 * side) * corner;
+      float notch = smoothstep(0.91, 1., rim + 0.15 * (bristle - 0.5));
+      alpha *= 1. - 0.98 * pressure * notch * smoothstep(0.52, 0.84, t) * smoothstep(8., 28., vRoot.z);
       return ink;
+    }
+
+    // The two strips of a stalk carry the same light across their join.
+    // Let the sunlit plane widen toward the leaves and lose it at the root.
+    void stemLight(float t, float load, vec3 incident, inout vec3 direct, inout vec3 indirect) {
+      float wet = load * keyShape * smoothstep(1.3, 6., vRoot.z);
+      float turn = smoothstep(-0.13, 0.26, vStroke.w + 0.12 * (t - 0.55));
+      float lift = (0.42 + 0.58 * smoothstep(0.06, 0.63, t)) * turn;
+      direct *= 1. + wet * (1.07 * lift - 0.54);
+      indirect *= 1. + wet * (vec3(-0.32, -0.21, 0.03) + lift * vec3(0.73, 0.47, -0.05));
+      direct += incident * (0.036 * wet * lift);
     }
 
     void gardenLight(vec3 n, vec3 v, vec3 l, vec2 stroke, float pressure, float tilt,
