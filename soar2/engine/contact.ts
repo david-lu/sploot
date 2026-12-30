@@ -157,7 +157,10 @@ export class ContactLight extends Effect {
         for (int i = 0; ambient && i < 6; ++i) {
           float horizon = 0.0;
           vec2 source = uv;
-          for (int j = 1; j <= 4; ++j) {
+          // Keep the three inner samples in place. The outer ring at
+          // the full radius had just 1.7% weight at that distance,
+          // often less after following the depth down a sloping face.
+          for (int j = 1; j <= 3; ++j) {
             float fraction = float(j) * 0.25;
             float stride = max(float(j), radius * fraction * fraction * fraction);
             vec2 tap = uv + round(axis * stride) * texelSize;
