@@ -92,6 +92,7 @@ interface Storey {
   /** The nearest version it's drawn as (-1: not at all, past the draw distance). */
   lod: number;
   casting: boolean;
+  clipPlane?: number;
 }
 
 // Each sun sees the ordinary scene plus its own set of building instances.
@@ -109,6 +110,26 @@ function bounds(s: Storey) { return BALL.set(s.centre, s.reach * 1.1 + 20); }
 // every wall and piece of rebar misses it. Use the same box for all LODs.
 function intersectsStorey(frustum: THREE.Frustum | THREE.FrustumArray, s: Storey) {
   return frustum.intersectsSphere(bounds(s)) && frustum.intersectsBox(s.box);
+}
+
+// placeRuins derives the sphere from the box, so the camera only needs
+// the box test. Try the plane that clipped it last time first. Always
+// test the current planes, even on a teleport or a change of lens.
+function outside({ normal: n, constant }: THREE.Plane, { min, max }: THREE.Box3) {
+  return n.x * (n.x > 0 ? max.x : min.x) + n.y * (n.y > 0 ? max.y : min.y)
+       + n.z * (n.z > 0 ? max.z : min.z) + constant < 0;
+}
+function inView(s: Storey) {
+  const planes = FRUSTUM.planes, first = s.clipPlane ?? -1;
+  if (first >= 0 && outside(planes[first], s.box)) return false;
+  for (let i = 0; i < 6; i++) {
+    if (i !== first && outside(planes[i], s.box)) {
+      s.clipPlane = i;
+      return false;
+    }
+  }
+  s.clipPlane = -1;
+  return true;
 }
 
 export class City {
@@ -537,7 +558,7 @@ export class City {
       const storey: Storey = {
         kind, matrix, box, centre: box.getCenter(new THREE.Vector3()), reach: box.getSize(size).length() / 2,
         washScale: new THREE.Vector4(1 / fw, 1 / (spans[sec.building] || Math.sqrt(fw * fd)), 1 / fd, 1 / Math.max(height, 1)),
-        tint: RUIN_TINT[spec.role === 'ring' ? 'scifi' : spec.style].clone(), lod: -1, casting: false,
+        tint: RUIN_TINT[spec.role === 'ring' ? 'scifi' : spec.style].clone(), lod: -1, casting: false, clipPlane: -1,
         // The launch complex should be visible only at the centre of the map.
         building: sec.building, column: sec.column && !!building && spec.role !== 'launch',
       };
@@ -796,6 +817,7 @@ export class City {
     const { visible, distances, occlusion } = this;
     // (Edges only on what's drawn in full, and no further than that.)
     const edgeReach = this.edges.on ? Math.min(this.edges.reach, near) : -Infinity;
+    const tightBounds = this.concreteFinish && this.ruins;
     const put = (s: Storey, lod: number, fade: number) => {
       const batch = this.kinds[s.kind].lods[lod];
       const at = batch.count++;
@@ -842,13 +864,12 @@ export class City {
         }
         this.gardens[gardens++].show(s.garden.moss, s.garden.matrix, eye, camera ? FRUSTUM : undefined, this.quality.plantDetail);
       }
-      const inRange = !camera || FRUSTUM.intersectsSphere(bounds(s));
-      const seen = inRange && (!camera || FRUSTUM.intersectsBox(s.box));
+      const seen = !camera || (tightBounds ? inView(s) : intersectsStorey(FRUSTUM, s));
       // A ribbon can extend past the viewport boundary. Only boxes outside
       // the main view need the extra check against the wider pencil view.
       const edges = this.kinds[s.kind].edges;
-      if (edges && inRange && d < edgeReach && s.box.distanceToPoint(eye) < this.edges.reach
-          && (seen || !pencil || pencil.intersectsBox(s.box))) {
+      if (edges && d < edgeReach && s.box.distanceToPoint(eye) < this.edges.reach
+          && (seen || (FRUSTUM.intersectsSphere(bounds(s)) && (!pencil || pencil.intersectsBox(s.box))))) {
         const slot = edges.count++;
         if (edges.slots[slot] !== s) {
           edges.slots[slot] = s;

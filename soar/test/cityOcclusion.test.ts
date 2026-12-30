@@ -109,5 +109,21 @@ describe('nearby city occlusion', () => {
     expect(draw(3)).toEqual([2, 0, 0]);
     expect(draw(0)).toEqual([1, 0, 0]);
     expect(draw(0, 4)).toEqual([1, 2, 0]);
+    // Leave through one side, re-enter at the other and widen the lens
+    // while only the last sliver of the distant wall is in view.
+    expect(draw(42)).toEqual([0, 0, 0]);
+    expect(draw(-42)).toEqual([0, 0, 0]);
+    expect(draw(-38)).toEqual([1, 0, 0]);
+    camera.fov = 45;
+    camera.updateProjectionMatrix();
+    expect(draw(-38)).toEqual([0, 0, 0]);
+    camera.fov = 80;
+    camera.updateProjectionMatrix();
+    expect(draw(-38)).toEqual([1, 0, 0]);
+    camera.rotation.y = Math.PI;
+    expect(draw(0)).toEqual([0, 0, 0]);
+    camera.rotation.y = 0;
+    expect(draw(0)).toEqual([1, 0, 0]);
+    expect(storeys.every(s => s.casting)).toBe(true);
   });
 });
