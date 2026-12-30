@@ -88,6 +88,10 @@ The reference for the balance between precise drawing and a quiet paint surface 
 
 ### Where towers meet the low clouds
 
+Look at a sunlit rib and its shaded return on the left of the launch ledge. The [skyline material](engine/skyline.ts) treats sunlight and reflected sky as separate colours. The high sunward face takes a warm stroke of light. The return keeps more blue from the sky, especially where the foot enters a peach cloud. The change follows world height across the stack. Starting the wash again on each storey would draw a stripe at every join.
+
+The marks on the stone still come from the original world coordinates and the shape of the façade. No image filter spreads the light across a silhouette. When comparing a slow turn, check the same shot at rest too. A lower contrast wall can give a smaller difference between frames while losing the shape of its windows.
+
 The wash in the valley used to flatten the shadows of the towers. The [march](engine/clouds.ts) now uses the same filtered sunlight as the rest of the bank to choose between the shadow and half-tone pigments. A tower blocking that light leaves a cooler shadow running across the folds. No extra shadow rays are needed.
 
 The [volume composite](../soar/src/cloudvol.ts) carries the lit cloud colour a little way up the wall. It checks height over the local cloud deck and the distance to each of the two cloud layers behind the wall. Both tests matter. A low tower well in front of a cloud should still have a clear silhouette. The extra colour fades away at 240 metres above the bank or 620 metres in front of it. Geometry within 65 metres of the camera keeps the ordinary foreground coverage. The effect uses one filtered height sample on eligible surfaces. It leaves cloud depth, collision, shadows on the wall and the original Soar renderer alone.

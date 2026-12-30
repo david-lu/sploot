@@ -81,6 +81,16 @@ export const skyline = /* glsl */ `
           lit = mix(1., through, castStrength) * nl * smoothstep(0., 0.085, nl);
           lit *= 0.78 * (1. + 0.55 * plane);
         }
+        // A continuous wash across the stacked storeys. Keep the
+        // reflected blue in shade and let the sun carry the warmer
+        // colour. Drive both from world height to avoid a seam
+        // where two differently turned storeys meet.
+        float wash = min(1., 1.45 * brushwork) * plane;
+        float cap = smoothstep(85., 585., p.y);
+        vec3 shade = mix(vec3(0.56, 0.72, 1.12), vec3(0.79, 0.92, 1.32), cap);
+        vec3 sunWash = mix(vec3(1.12, 1.02, 1.03), vec3(1.46, 1.37, 1.18), cap);
+        sky *= mix(vec3(1.), shade, wash);
+        beam *= mix(vec3(1.), sunWash, wash);
         float gloss = 0.039 * buildingSpecular * surfaceSpecularity * (1. + surfaceWetness);
         skylineLight = ((pigment + gloss) * sky + pigment * beam * lit) * RECIPROCAL_PI + emissive;
         if (skylineMix >= 1.) {
