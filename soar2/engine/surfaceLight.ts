@@ -63,6 +63,9 @@ export const SURFACE_LIGHT_GLSL = /* glsl */ `
                      inout vec2 fibre, inout vec3 direct, inout vec3 indirect) {
       float t = clamp(vStroke.x, 0., 1.), side = clamp(vStroke.y, -1., 1.);
       float along = dot(n, l), back = max(0., -dot(v, l));
+      // At high sun the direct and transmitted light can bleach the
+      // same strip. Reserve the brightest colour for the exposed tips.
+      float highSun = smoothstep(0.40, 0.78, beamDirection.y);
       if (vStroke.z < 1.5) {
         // The cross-section runs left to right. The folded half on
         // the left faces a light arriving from the right, and vice versa.
@@ -80,6 +83,10 @@ export const SURFACE_LIGHT_GLSL = /* glsl */ `
         indirect *= 1. + wet * (vec3(-0.24, -0.125, 0.11) + vec3(0.68, 0.39, -0.15) * light);
         fibre.y *= 1. + wet * (light * 1.54 - 0.53);
         fibre.x += wet * light * (0.11 + 0.24 * back) * (0.24 + 0.76 * max(0., along));
+        float foldShade = wet * highSun * (1. - 0.51 * light);
+        indirect *= 1. - foldShade * vec3(0.31, 0.18, 0.014);
+        direct *= 1. - foldShade * vec3(0.57, 0.47, 0.29);
+        fibre.y *= 1. - foldShade * 0.25;
         return;
       }
 
@@ -119,7 +126,8 @@ export const SURFACE_LIGHT_GLSL = /* glsl */ `
       // Carry the sun just over the folded lip in two ragged strokes.
       float rim = t + 0.13 * abs(side) + 0.37 * stroke.r - 0.46 * stroke.g;
       float broken = smoothstep(0.83, 0.98, rim) * (0.44 + 0.56 * smoothstep(-0.12, 0.11, stroke.r + 0.37 * stroke.g));
-      float rimLight = pressure * keyShape * broken * (spike ? 0.44 : 1. - 0.53 * bank);
+      float overhead = pressure * keyShape * highSun;
+      float rimLight = (pressure * keyShape - 0.30 * overhead) * broken * (spike ? 0.44 : 1. - 0.53 * bank);
       indirect *= 1. + rimLight * vec3(0.32, 0.22, -0.034);
       fibre.x += rimLight * (0.42 + 0.26 * back);
       fibre.y *= 1. + 0.62 * rimLight;
@@ -128,6 +136,10 @@ export const SURFACE_LIGHT_GLSL = /* glsl */ `
       fibre.y *= 1. + pressure * (1.22 * light - 0.67);
       fibre.x += pressure * lip * (0.065 + 0.12 * back * back) * smoothstep(0.01, 0.44, along);
       fibre.x += pressure * tip * 0.35 * max(0., along);
+      // Keep the petal's local pink or violet under the white of the
+      // turned lip. The same dry mark cuts through both layers.
+      direct *= 1. - overhead * (1. - 0.48 * tip) * vec3(0.43, 0.51, 0.30);
+      fibre *= 1. - overhead * vec2(0.47, 0.22);
     }
   #endif
 `;
