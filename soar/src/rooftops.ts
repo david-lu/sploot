@@ -21,6 +21,8 @@ export interface Roof {
   releaseLid?: () => void;
   active: boolean;
   distance: number;
+  /** Combined coverage of both mesh levels, including the arrival fade. */
+  coverage?: number;
   entered: number;
   opened?: number;
 }

@@ -2795,6 +2795,7 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   city.paint.rain.value.set(options.rain, clock);
   city.setEdgeScreen(renderer.domElement.width, renderer.domElement.height, renderer.getPixelRatio());
   city.update(camera.position, options.draw, dt || 1 / 60, buildingDetail, camera, sun.castShadow ? SHADOW_REACH : 0);
+  if ('concrete' in picture) picture.concrete.footings.update(camera.position, city.nearPlinths, roofProps.sites.active);
   // Three also needs the renderer-wide switch. WebGPU reads the flags
   // per light, so moving the near grid can reuse the wide map.
   if (renderer instanceof THREE.WebGLRenderer && (sun.shadow.needsUpdate || sunNear.shadow.needsUpdate)) picture.shadowsStale = true;

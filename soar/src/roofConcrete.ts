@@ -4,6 +4,7 @@ import type { Vec3 } from './world';
 
 export type RoofForm = 'intake' | 'lift' | 'exhaust' | 'parapet';
 export interface RoofPart { form: RoofForm; foot: Vec3; size: Vec3; yaw: number }
+export interface Plinth { foot: Vec3; yaw: number; width: number; depth: number; corner: number }
 
 // Shared solids in local metres. The tall volumes sit over a full plinth.
 // Only the fins and the ends of the cap extend beyond the walls below.
@@ -24,7 +25,7 @@ function model(form: RoofForm) {
       slab('spine', x, 0, 3.96, 0.87, h, h + 0.14, 0.06);
     }
     for (const x of [-5.6, 5.6]) slab('spine', x, 0, 0.47, 0.99, 0.22, 1, 0.08);
-    return { size: [12, 1, 1] as Vec3, blocks };
+    return { size: [12, 1, 1] as Vec3, blocks, plinthCorner: blocks[0].corner };
   }
 
   slab('spine', 0, 0, 12, 8, 0, 0.47, 0.6);
@@ -47,7 +48,7 @@ function model(form: RoofForm) {
     slab('slope', 0, 0, 11.36, 7.28, 3.12, 5.45, 0.45).pad = { x: 0, z: -0.86, w: 10.5, d: 4.66 };
     for (let i = -4; i <= 4; i++) slab('spine', i * 1.08, -0.86, 0.62, 4.17, 5.45, 6, 0.06);
   }
-  return { size: [12, 6, 8] as Vec3, blocks };
+  return { size: [12, 6, 8] as Vec3, blocks, plinthCorner: blocks[0].corner };
 }
 
 /** Add the roof concrete to the same instanced, shaded and collidable

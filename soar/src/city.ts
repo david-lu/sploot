@@ -42,6 +42,7 @@ import type { SkylineSource } from './skyline';
 import { random, type Block, type World } from './world';
 import { buildRuinKit, indexedRuin, loadKitTextures, WALL_TILE_METRES } from './ruinMeshes';
 import type { RuinPlan, RuinSection } from './ruins';
+import type { Plinth } from './roofConcrete';
 
 // Hysteresis at the draw distance keeps storeys from flickering in and out.
 const SLACK = 0.08;
@@ -74,6 +75,7 @@ interface Batch {
 }
 interface Kind { size: THREE.Vector3; shelter: Shelter; seat: number; lods: Batch[]; edges?: ReturnType<City['makeEdges']> }
 interface Storey {
+  plinth?: Plinth;
   kind: number; matrix: THREE.Matrix4; centre: THREE.Vector3; reach: number; tint: THREE.Color; box: THREE.Box3;
   roof?: Block;
   /** Every block whose top is one of this section's floors (a broken top has one for each bay). */
@@ -120,6 +122,7 @@ export class City {
   private kinds: Kind[] = [];
   private storeys: Storey[] = [];
   private readonly visible: Storey[] = [];
+  readonly nearPlinths: Plinth[] = [];
   private readonly distances: number[] = [];
   private readonly occlusion = new CityOcclusion();
   /** Each building's walls for the physics: positions (as the file packs them) and triangles, and the matrix that unpacks them. */
@@ -538,6 +541,10 @@ export class City {
         // The launch complex should be visible only at the centre of the map.
         building: sec.building, column: sec.column && !!building && spec.role !== 'launch',
       };
+      if (this.concreteFinish && spec.plinthCorner !== undefined) {
+        storey.plinth = { foot: sec.pos, yaw: sec.turn * Math.PI / 2, width: fw, depth: fd,
+          corner: spec.plinthCorner * Math.min(sec.scale[0], sec.scale[2]) };
+      }
       const shelter = shelters[kind];
       if (sec.roofs?.length || equipped.has(section)) {
         const toUV = shelter.toUV.clone().multiply(matrix.clone().invert());
@@ -785,6 +792,7 @@ export class City {
       }
     }
     let gardens = 0, count = 0;
+    this.nearPlinths.length = 0;
     const { visible, distances, occlusion } = this;
     // (Edges only on what's drawn in full, and no further than that.)
     const edgeReach = this.edges.on ? Math.min(this.edges.reach, near) : -Infinity;
@@ -820,6 +828,8 @@ export class City {
       }
       setCasting(s, s.lod >= 0 && shadowReach > 0);
       if (s.lod < 0) continue;
+      // A fitting just outside the picture still shades the floor in front of it.
+      if (d < 32 && s.plinth) this.nearPlinths.push(s.plinth);
       if (this.paint.gardens.value && s.garden && d < this.gardenReach.value
           && s.garden.bounds.distanceToPoint(eye) < this.gardenReach.value && (!camera || FRUSTUM.intersectsBox(s.garden.bounds))) {
         // Only the roofs in this view need plant buffers. Reuse a slot as

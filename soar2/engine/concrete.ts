@@ -1,11 +1,13 @@
 import * as THREE from 'three';
 import { skyline } from './skyline';
+import { FOOTING_LIGHT, RoofFootings } from './roofFootings';
 import type { Quality } from '../../soar/src/quality';
 import { BED_HEIGHT, BED_WIDTH, CAST_DEPTH, CAST_HEIGHT, CAST_WIDTH, castMap, weatherMap } from './concreteMaps';
 
 const surface = /* glsl */ `
   uniform highp sampler2DArray tCast, tWeather;
   uniform bool deepRelief;
+  ${FOOTING_LIGHT}
 
   #if defined(USE_SHADOWMAP) && defined(SHADOWMAP_TYPE_PCF) && NUM_DIR_LIGHT_SHADOWS > 1
     // Pair adjacent weights of a sliding 1,2,1 tent. Four hardware
@@ -503,6 +505,8 @@ const lighting = /* glsl */ `
     spec *= 1. - 0.60 * plane;
     fittingLight(planeNormal, sun, facing, wall * bareConcrete, distanceM, shelter,
       below * RECIPROCAL_PI * occlusion, direct, indirect);
+    footingLight(vConcrete.xyz, planeNormal, distanceM, diffuseColor.rgb * beam * (RECIPROCAL_PI * nl),
+      direct, indirect, spec);
     outgoingLight = (direct + indirect) * (1. - 0.035 * min(1., gain)) + spec + totalEmissiveRadiance;
   #endif
   outgoingLight = mix(outgoingLight, skylineLight, skylineMix) * towerGlaze;
@@ -513,6 +517,7 @@ const lighting = /* glsl */ `
 // Only allocate the mip chains when the city first draws. The park
 // and gallery can use the same renderer without paying for these maps.
 export class Concrete {
+  readonly footings = new RoofFootings();
   private cast?: THREE.DataArrayTexture;
   private weather?: THREE.DataArrayTexture;
   private readonly detailed = new THREE.Uniform(false);
@@ -535,6 +540,8 @@ export class Concrete {
     shader.uniforms.tWeather = { value: this.weather ??= weatherMap() };
     this.cast.anisotropy = this.weather.anisotropy = this.filtering;
     shader.uniforms.deepRelief = this.detailed;
+    shader.uniforms.footingCount = this.footings.count;
+    shader.uniforms.footings = this.footings.bases;
     const pipe = 'varying float vServicePipe;\n';
     shader.vertexShader = 'attribute float servicePipe;\n' + pipe + shader.vertexShader
       .replace('#include <begin_vertex>', '#include <begin_vertex>\n    vServicePipe = servicePipe;');

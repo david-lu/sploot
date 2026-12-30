@@ -223,11 +223,12 @@ export class RoofProps {
     let detailChanged = false;
     for (const site of this.sites.active) {
       const d = site.distance;
-      if (d >= draw) continue;
+      if (d >= draw) { site.coverage = 0; continue; }
       this.nearby ||= d < 360;
       // Roofs in the opening view are already in place. Ease in later arrivals together.
       const arrival = site.entered === 0 ? 1 : THREE.MathUtils.smoothstep(clock - site.entered, 0, 0.6);
       const fade = Math.min(arrival, 1 - THREE.MathUtils.smoothstep(d, draw * 0.56, draw));
+      site.coverage = fade;
       const detail = 1 - THREE.MathUtils.smoothstep(d, start, end);
       // At the inner edge of the dissolve only the far batch changes.
       // It still casts onto a close roof, so refresh it immediately.

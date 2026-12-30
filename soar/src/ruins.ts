@@ -502,6 +502,8 @@ export interface KindSpec {
   flush?: boolean;
   /** The solid masses of a generated building or a section of the launch spire. */
   blocks?: KitBlock[];
+  /** Roof furniture with a solid full-width plinth, in kit metres. */
+  plinthCorner?: number;
   /** A cut one: the one it was cut from. */
   uncut?: number;
 }
