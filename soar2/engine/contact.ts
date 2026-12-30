@@ -108,7 +108,11 @@ export class ContactLight extends Effect {
           float light = pastSoldiers(world) * cloudSun(world, sunWorld, 0.7).y;
           result.rgb *= 1. - (1. - light) * sunShare;
         }
-        float contactShadow = contact(p, n, metres);
+        // This ray starts on the triangle reconstructed from camera depth.
+        // On Fey it carved wedges into the forehead and under the eyes.
+        // Keep her painted form shadow, mapped shadows and ambient occlusion.
+        // The ground still traces contact with her boots.
+        float contactShadow = fey ? 0. : contact(p, n, metres);
         bool ambient = radius >= 1.5 && aoIntensity > 0. && -p.z < 400.;
         float reach = metres * radius;
         float shade = 0.0;
@@ -167,6 +171,9 @@ export class ContactLight extends Effect {
         }
         vec3 beam = directLight * cosine * visibility;
         float weight = smoothstep(1.5, 5.0, radius) * (1.0 - smoothstep(250.0, 400.0, -p.z));
+        // Enough occlusion to group the locks and folds, without letting
+        // individual depth triangles redraw the painted eye sockets.
+        if (fey) weight *= 0.53;
         vec3 loss = vec3(shade) - reflected * (luminous ? 0.80 : 0.64);
         vec3 blocked = clamp(loss * (2.6 / 6.0) * weight * aoIntensity, 0.0, 0.87);
         // Estimate the sky fraction before shadowing. This prevents
