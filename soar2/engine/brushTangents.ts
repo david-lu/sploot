@@ -105,9 +105,6 @@ export const FORM_GLSL = /* glsl */ `
     float rim = 1. - smoothstep(0.24, 0.97, bank.a);
     float wet = washPower * load * mix(0.48, 1., accent) * mix(foldWash, edgeWash.x, rim);
     float oil = oilPower * load * mix(0.37, 1.25, accent) * (1. - 0.57 * soft) * (1. - 0.32 * close);
-    // Alpha of the reference is free. It stores how much relief the
-    // oil may carry on this puff, independently of the brush pressure.
-    paint.a = min(1., oil);
     float width = clamp(sqrt(textureScale), 0.68, 1.64);
     size *= mix(1., width * (0.98 + 0.13*soft - 0.04*far), min(1., wet + oil));
     if (wet <= 0. && oil <= 0.) return;
@@ -119,26 +116,32 @@ export const FORM_GLSL = /* glsl */ `
     float stain = textureLod(tDabs, w.zxy * 1.94 + 0.11*normal, lod + 0.34).r - 0.502;
     // The oil catches in small groups where the wash collects. Leave
     // quieter stretches between them, even on a sunlit silhouette.
-    float broken = smoothstep(-0.16, 0.19, pool + 0.54 * stain);
-    paint.a *= mix(0.31, 0.96, broken);
-    pressure *= mix(0.85, 1., broken);
+    float firm = smoothstep(-0.16, 0.17, pool + 0.45 * stain + 0.12 * (0.5 - soft));
+    // Share the oil load between the strips and the display pass.
+    // An unloaded texel keeps the zero alpha set by the caller.
+    paint.a = min(1., oil * mix(0.25, 1.43, firm));
+    pressure = min(1., pressure * mix(0.94, 1.27, firm));
     if (wet <= 0.) return;
-    vec2 side = vec2(-axis.y, axis.x);
-    vec2 span = px * width * (6. + 4.*soft + 3.*far) * mix(0.55, 1., smoothstep(70., 760., dist));
-    vec2 start = uv + span * (axis * (1.21*pool + 0.86*stain) + side * (0.71*pool - 0.19*stain));
+    // Pick up colour inside the arc, towards higher coverage at a sky
+    // edge or the nearer puff at an overlap. Sampling across both sides
+    // can drag blue sky back over a bright crest.
+    vec2 inside = unit(mix(-overlap, silhouette, smoothstep(0., 0.5, outline)));
+    vec2 tangent = vec2(inside.y, -inside.x);
+    vec2 span = px * width * (5. + 3. * soft + 2. * far) * mix(0.55, 1., smoothstep(70., 760., dist));
     float depth = dist / length(ray);
-    vec3 body = wetTap(start, paint.rgb, depth);
-    vec3 a = wetTap(start - span*axis, paint.rgb, depth);
-    vec3 b = wetTap(start + span*axis, paint.rgb, depth);
-    vec3 c = wetTap(start + span*side*0.53, paint.rgb, depth);
-    vec3 d = wetTap(start - span*side*0.53, paint.rgb, depth);
-    vec3 wash = 0.36*body + 0.17*(a+b) + 0.15*(c+d);
-    // More pigment settles on the receding darker lip of a wash.
-    // Carry the difference between the neighbouring colours, leaving
-    // the centre transparent. No dark line around the silhouette.
-    vec3 join = (paint.rgb - 0.5*(c+d));
-    vec3 edge = min(join, vec3(0.)) * (0.35 + 0.42*pool);
+    vec2 start = uv + span * tangent * (0.98 * pool + 0.63 * stain);
+    vec3 inner = wetTap(start + span * inside * 0.79, paint.rgb, depth);
+    vec3 wash = mix(paint.rgb, inner, 0.12);
+    if (firm < 0.97) {
+      // Smudge along the curve. Reversing the stroke axis also swaps
+      // the weights so the smudge keeps its direction through a turn.
+      vec2 trail = span * axis;
+      vec3 a = wetTap(start - trail, paint.rgb, depth);
+      vec3 b = wetTap(start + trail, paint.rgb, depth);
+      vec3 carry = mix(a, b, 0.5 + dot(tangent, axis) * stain);
+      wash = mix(mix(carry, inner, 0.51), wash, smoothstep(0.03, 0.97, firm));
+    }
     vec3 tone = vec3(0.38,0.22,0.04)*pool + vec3(0.06,0.16,0.32)*stain;
-    paint.rgb = max(vec3(0.), mix(paint.rgb, wash * (1. + tone * mix(0.14, 0.74, accent)) + edge, min(0.87, 1.15 * wet)));
+    paint.rgb = max(vec3(0.), mix(paint.rgb, wash * (1. + tone * mix(0.14, 0.74, accent)), min(0.87, 1.15 * wet)));
   }
 `;

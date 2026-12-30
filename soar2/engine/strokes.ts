@@ -207,6 +207,7 @@ const advance = /* glsl */ `
     float life = mix(0.11, 0.25, jitter(uvec2(id) + uvec2(79u, 101u)).y);
     bool follow = false;
     float motion = 0.;
+    float drift = 0.;
     if (!reset) {
       vec4 last = texelFetch(tPrevious, id, 0);
       vec2 old = home + last.xy;
@@ -223,7 +224,9 @@ const advance = /* glsl */ `
       follow = all(lessThan(abs(next - 0.5), vec2(0.5))) && max(shift.x, shift.y) < life &&
                sign(z) == sign(last.z) && abs(abs(z) - distanceZ) < (z < 0. ? 0.45 : 0.12) * abs(z);
       if (follow) offset = still ? last.xy : next - home;
-      motion = smoothstep(0.003, 0.036, length(next - old));
+      float travel = length(next - old);
+      drift = smoothstep(0.00022, 0.0021, travel);
+      motion = smoothstep(0.003, 0.036, travel);
     }
     vec2 uv = home + offset;
     vec4 guide = textureLod(tGuide, uv, 0.);
@@ -268,6 +271,10 @@ const advance = /* glsl */ `
     // During fast pans broad highlights travel multiple bristle widths
     // each frame. Ease their contrast while retaining the painted edges.
     shape.z *= 1. - 0.48 * motion;
+    // A cloud tip can cross a translucent depth transition even on a
+    // slow turn. Ease the new deposit before mixing it with the tracked
+    // stroke so pressure returns gradually as the camera settles.
+    if (z < 0.) shape.z *= 1. - 0.6 * drift;
     float age = reset ? 1. : 0.;
     if (follow) {
       vec4 prior = texelFetch(tOldBrush, id, 0);
@@ -333,8 +340,10 @@ const place = /* glsl */ `
     vec3 sun = sunWorld * mat3(viewToWorld);
     impasto = vec3(oil, dot(side, sun.xy) / max(0.01, length(side)), dice.x - 0.5);
     if (state.z < 0.) {
-      span *= 0.86 * ((fine ? 0.94 : 0.73) + 0.16 * oil);
-      width *= mix(0.96, 1.87, oil);
+      // A soft drag stretches along the bank. Shorten the stroke and
+      // spread the bristles as the brush lays down a thicker edge.
+      span *= mix(1.16, 0.85, oil) * (fine ? 1.03 : 0.93);
+      width *= mix(1.08, 1.53, oil);
     }
     width *= 1. - oil * (fine ? 0.14 : 0.25);
     // Bend a segmented strip along the two neighbouring brush tangents.
@@ -392,7 +401,7 @@ const deposit = /* glsl */ `
     // into more distant sky. Never carry it over a nearer bank or wall.
     if (impasto.x > 0. && here.z < layer.x) {
       float belly = 1. - smoothstep(0.08, 0.34, abs(stamp.x - 0.5));
-      depth = max(depth, 0.46 * impasto.x * belly * paint);
+      depth = max(depth, 0.68 * impasto.x * belly * paint);
     }
     float near = closePaint * step(0., layer.x) * (1. - smoothstep(11., 42., layer.x));
     if (near > 0.) {
@@ -433,7 +442,8 @@ const deposit = /* glsl */ `
       // folds. At a second bank lift the bristles rather than smearing it.
       vec2 local = 2. * dab - 1.;
       float wet = 1. - smoothstep(0.09, 0.79, dot(local,local));
-      paint = mix(wet, paint, 0.32 + 0.68 * impasto.x) * (1. - 0.43 * contact);
+      float bristle = mix(paint, smoothstep(0.09, 0.66, paint), impasto.x);
+      paint = mix(wet, bristle, 0.41 + 0.59 * impasto.x) * (1. - 0.17 * contact);
     }
     // Let tips cross a border, but do not stamp the whole footprint
     // over the clean plane beside it.
@@ -448,13 +458,14 @@ const deposit = /* glsl */ `
     float contrast = smoothstep(0.032, 0.23, length(load.rgb - base));
     float ends = smoothstep(0.05, 0.44, abs(stamp.x - 0.5));
     float pickup = (layer.x < 0. ? 1. : near) * (0.15 + 0.36 * contrast + 0.22 * ends + 0.15 * contact);
+    pickup *= 1. - 0.31 * impasto.x;
     vec3 pigment = mix(load.rgb, base, pickup);
     if (impasto.x > 0.001 && here.z < 0.) {
       // Both flanks are prefiltered at the same footprint as the load.
       float ridge = (mark.b - mark.a) * impasto.y;
       float crest = max(0., ridge);
       float thickness = mark.g - 0.34*paint;
-      float stroke = 0.13 * impasto.z + 0.66 * (0.71 * ridge + 0.51 * thickness);
+      float stroke = 0.13 * impasto.z + 0.34 * (0.71 * ridge + 0.51 * thickness);
       vec3 drag = vec3(0.065,0.01,-0.055) * impasto.z;
       vec3 sheen = vec3(1.0,0.89,0.72) * 0.21 * crest * (0.21 + pigment.g);
       pigment = max(vec3(0.), pigment * (1. + impasto.x * (stroke + drag)) + impasto.x * sheen);
@@ -537,7 +548,7 @@ export class StrokeField {
     }
     this.stabilise = screen(settle, {
       ...near, inputBuffer: new THREE.Uniform(null), tLastPaint: this.lastPaint, tLastGuide: this.lastGuide,
-      tGuide: u.tGuide, reset: u.reset, invSize: u.invSize, toLastClip: this.toLastClip,
+      tGuide: u.tGuide, tRef: u.tRef, reset: u.reset, invSize: u.invSize, toLastClip: this.toLastClip,
       clipToView: new THREE.Uniform(view.projectionMatrixInverse), viewToWorld: new THREE.Uniform(view.matrixWorld),
       tEdgePaint: new THREE.Uniform(pigment()), edgePlayer: clouds.uniforms.get('cloudHazePlayer')!,
       pixel: u.pixel, pressure: u.pressure,

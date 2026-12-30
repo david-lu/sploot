@@ -3,7 +3,7 @@
 // view distance: negative for clouds and sky, positive for the city.
 export const settle = /* glsl */ `
   varying vec2 vUv;
-  uniform sampler2D inputBuffer, tLastPaint, tGuide, tLastGuide, tActors, tEdgePaint;
+  uniform sampler2D inputBuffer, tLastPaint, tGuide, tLastGuide, tActors, tEdgePaint, tRef;
   uniform mat4 clipToView, toLastClip, viewToWorld;
   uniform bool reset;
   uniform vec3 edgePlayer;
@@ -31,14 +31,36 @@ export const settle = /* glsl */ `
     return mix(edgeLoad(along, t), edgeLoad(across, t), vertical) - 0.502;
   }
 
+  // A thick stroke holds its colour to the lip of the cloud. Sample
+  // across the bristles at display resolution. Move along the measured
+  // colour change, leaving the two endpoints and flat washes alone.
+  void cloudLip(inout vec3 colour, vec2 axis) {
+    float oil = textureLod(tRef, vUv, 0.).a;
+    float load = smoothstep(0.015, 0.4, oil) * min(1., pressure);
+    if (load <= 0.) return;
+    vec2 tap = 4.2 * pixel * vec2(-axis.y, axis.x) / max(0.36, length(axis));
+    vec3 flank = textureLod(inputBuffer, vUv - tap, 0.).rgb;
+    vec3 gap = textureLod(inputBuffer, vUv + tap, 0.).rgb - flank;
+    float power = dot(gap, gap);
+    float t = clamp(dot(colour - flank, gap) / max(0.0001, power), 0., 1.);
+    load *= smoothstep(0.0004, 0.005, power);
+    // Widen the transition when a bristle spans only a few texels.
+    float tip = mix(0.11, 0.34, smoothstep(0.75, 1.46, pixel.y / invSize.y));
+    colour += load * (smoothstep(tip, 1. - tip, t) - t) * gap;
+  }
+
   // Pull a loaded brush across the actual boundary. The fore and back
   // samples come from this frame, including when the camera cuts.
-  float overpaint(inout vec3 colour, vec3 ray, float z, vec2 contrast, float player, vec3 feather) {
+  float overpaint(inout vec3 colour, vec3 ray, vec4 guide, vec2 contrast, float player, vec3 feather) {
+    float z = guide.z;
     vec2 reach = 4.6 * pixel;
     vec4 depths = vec4(solidDepth(vUv - vec2(reach.x,0.)), solidDepth(vUv + vec2(reach.x,0.)),
                        solidDepth(vUv - vec2(0.,reach.y)), solidDepth(vUv + vec2(0.,reach.y)));
     float front = min(z > 0. ? z : 65504., min(min(depths.x,depths.y),min(depths.z,depths.w)));
-    if (front > 3600.) return 0.;
+    if (front > 3600.) {
+      if (z < 0. && guide.w > 0.01 && player < 0.5) cloudLip(colour, guide.xy);
+      return 0.;
+    }
     vec4 back = smoothstep(0.04, 0.16, depths / front - 1.);
     vec2 normal = back.yw - back.xz;
     float silhouette = min(length(normal), 1.);
@@ -138,7 +160,7 @@ export const settle = /* glsl */ `
     vec3 ray = (clipToView * vec4(vUv * 2. - 1., 0., 1.)).xyz;
     vec2 actors = texelFetch(tActors, ivec2(gl_FragCoord.xy), 0).gb;
     vec2 contrast = vec2(dot(b - a, vec3(0.25,0.6,0.15)), dot(d - c, vec3(0.25,0.6,0.15)));
-    float moving = overpaint(now.rgb, ray, guide.z, contrast, actors.y, 0.25 * (a + b + c + d));
+    float moving = overpaint(now.rgb, ray, guide, contrast, actors.y, 0.25 * (a + b + c + d));
     gl_FragColor = now;
     // Quiet cloud faces need stable colour even where no brush was
     // loaded. An accent entering or leaving a pixel is not a camera cut.

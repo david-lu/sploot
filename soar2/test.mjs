@@ -297,6 +297,9 @@ try {
     // oil load alone can indicate thin mist, so also check pressure.
     // Half floats 0x3000 and 0x3800 represent 0.125 and 0.5.
     const cloud = i => i % 4 === 3 && field[i - 1] > 0x8000;
+    // The display pass samples the oil channel with linear filtering.
+    // Unloaded neighbours must fade to zero without exceeding full load.
+    if (reference.some((a, i) => cloud(i) && (a > 0x3c00 || (field[i] === 0 && a !== 0)))) return false;
     if (!reference.some((a, i) => cloud(i) && a > 0 && a < 0x3000 && field[i] < 0x3800) ||
         !reference.some((a, i) => cloud(i) && a > 0x3800 && a < 0x8000 && field[i] > 0x3800)) return false;
     // Unloaded parts of cloud and stone keep their own colour.
@@ -427,10 +430,13 @@ try {
       const directions = dabs.layers.map(layer => read(layer.state, 1));
       const prior = targets.history;
       const guide = dabs.map.textures[0];
+      const oil = pass.fullscreenMaterial.uniforms.tRef;
+      if (oil.value !== dabs.map.textures[1]) return false;
       camera.fov += 0.35;
       camera.updateProjectionMatrix();
       picture.render(0);
       if (dabs.lastPaint.value !== prior.texture || dabs.lastGuide.value !== guide ||
+          oil.value !== dabs.map.textures[1] ||
           targets.history === prior || dabs.map.textures[0] === guide ||
           targets.history === targets.a || targets.history === targets.b) return false;
       // The zoom moves centres across the half-size guide. A surviving
