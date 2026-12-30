@@ -193,11 +193,15 @@ try {
         contact.get('shadowStrength') !== picture.clouds.uniforms.get('hazeShadowStrength')) return false;
     // The ray march has no brush atlas. The separate colour join must
     // sample the raw bank, never the output of a previous join.
-    const { target, mixed, body } = picture.volume;
+    const { target, paint: change, body } = picture.volume;
     const join = body.fullscreenMaterial.uniforms;
-    if (bank.tBankPaint || join.tCur.value !== target.textures[0] ||
+    if (bank.tBankPaint || bank.tStreaks || join.tStreaks.value !== map ||
+        join.ccViewInv !== bank.ccViewInv || join.ccProjInv !== bank.ccProjInv ||
+        join.tCur.value !== target.textures[0] ||
         join.tCurDist.value !== target.textures[1] || join.tFront.value !== target.textures[2] ||
-        join.skyBrushwork !== amount || picture.clouds.drawn.dist !== mixed.textures[1] ||
+        join.skyBrushwork !== amount || picture.clouds.drawn.dist !== target.textures[1] ||
+        picture.clouds.uniforms.get('tCloudNear').value !== target.textures[2] ||
+        picture.clouds.basePigment.value !== change.texture ||
         !map.generateMipmaps ||
         wind.tWindPaint.value !== map || wind.windBrush !== amount ||
         bank.skyBrushwork !== amount || picture.air.uniforms.get('skyBrushwork') !== amount ||
@@ -659,19 +663,44 @@ try {
       return data;
     };
     const full = read();
-    const source = read(0, picture.volume.target), mixed = read(0);
-    const rawDepth = read(1, picture.volume.target);
-    const rawFront = read(2, picture.volume.target), front = read(2);
-    if (rawFront.some((v, i) => v !== front[i]) ||
-        rawDepth.some((v, i) => i % 4 !== 2 && v !== full[i])) throw Error('Colour join moved the cloud');
+    const shifts = () => read(0, picture.volume.paint);
+    const source = read(0), front = read(2), original = shifts();
     let joins = 0, quiet = 0;
-    for (let i = 0; i < full.length; i += 4) {
-      if (source[i + 3] !== mixed[i + 3]) throw Error('Colour join changed cloud opacity');
-      const changed = source[i] !== mixed[i] || source[i + 1] !== mixed[i + 1] || source[i + 2] !== mixed[i + 2];
-      if (full[i + 3] < 0x3800 && changed) throw Error('Pigment escaped the cloud interior');
-      if (changed) joins++;
-      else if (full[i + 3] > 0x3b00) quiet++;
+    for (let i = 0; i < original.length; i += 4) {
+      // Signed binary16 deltas. Either sign of zero leaves the colour alone.
+      if ((original[i] | original[i + 1] | original[i + 2]) & 0x7fff) joins++;
+      else quiet++;
     }
+    if (original.some(v => (v & 0x7c00) === 0x7c00)) throw Error('Invalid paint');
+    // Vary just the paint origin, keeping illumination, geometry and
+    // camera fixed. Restore the original seed after a different one.
+    // A frame counter, new random sample or history read fails the replay.
+    const baked = clouds.field.baked;
+    const seed = baked.paintSeed;
+    const position = picture.camera.position.clone();
+    if (!Number.isInteger(seed)) throw Error('Missing baked paint seed');
+    try {
+      baked.paintSeed = (seed ^ 0x36a2f15b) >>> 0;
+      clouds.prepare(renderer, 0);
+      const changed = shifts();
+      if (!changed.some((v, i) => i % 4 !== 3 && v !== original[i] && (v & 0x7fff) > 0x1400))
+        throw Error('Changing the cloud seed did not move the strokes');
+      if (read(0).some((v, i) => v !== source[i]) || read().some((v, i) => v !== full[i]) ||
+          read(2).some((v, i) => v !== front[i]))
+        throw Error('Changing the paint seed changed the volume');
+      // Leave the viewpoint, so the repeat also catches any history
+      // from another position leaking into the paint coordinates.
+      baked.paintSeed = seed;
+      picture.camera.translateZ(-53);
+      clouds.prepare(renderer, 0);
+      if (!read().some((v, i) => v !== full[i])) throw Error('Cloud view did not move with the camera');
+    } finally {
+      baked.paintSeed = seed;
+      picture.camera.position.copy(position);
+      clouds.prepare(renderer, 0);
+    }
+    if (shifts().some((v, i) => v !== original[i]) || read().some((v, i) => v !== full[i]))
+      throw Error('Same seed and position failed to reproduce the cloud');
     const brush = picture.canopy.uniforms.tPuffSoft;
     const pressure = brush.value;
     const version = pressure.version;
@@ -698,6 +727,7 @@ try {
       paint.value = 0;
       clouds.prepare(renderer, 0);
       const plain = read();
+      if (shifts().some(v => v & 0x7fff)) throw Error('Paint remained after disabling the brush');
       // Turning off paint can no longer change the shape or parallax.
       const stable = full.every((v, i) => i % 4 === 2 || v === plain[i]);
       paint.value = brushwork;
@@ -726,7 +756,7 @@ try {
   // The stroke guide has its own coverage test above.
   const joins = await page.evaluate(() => {
     const { renderer, picture } = window.soar;
-    const { target, mixed, body } = picture.volume;
+    const { target, paint: change, body } = picture.volume;
     const gl = renderer.getContext(), previous = renderer.getRenderTarget();
     const { skyBrushwork, textureStrength, colourWidth } = body.fullscreenMaterial.uniforms;
     const saved = [skyBrushwork.value, textureStrength.value, colourWidth.value];
@@ -741,21 +771,24 @@ try {
       clear(1, [depth, 21, 1 - value, 1]);
       clear(2, [depth, 1, pull, 0]);
     };
-    const read = (rt, x, i) => {
-      const pixel = new Uint16Array(4);
-      renderer.readRenderTargetPixels(rt, x, 10, 1, 1, pixel, undefined, i);
-      return Array.from(pixel);
-    };
     try {
+      // Use exactly representable texel centres on both grids. Even
+      // tiny interpolation across this step can turn a zero correction
+      // into a nonzero half-float. prepare() restores both grid sizes.
+      target.setSize(64, 32);
+      change.setSize(target.width, target.height);
       skyBrushwork.value = textureStrength.value = colourWidth.value = 1;
-      for (const [depth, alpha, pull] of [[100, 1, 1], [100, 1, -1], [500, 1, 1], [0, 0, 1], [100, 1, 0]]) {
-        fill(0, 100, 0.25, 1, pull);
+      for (const [depth, alpha, pull] of [[100, 1, 1], [100, 1, -1], [500, 1, 1], [0, 0, 1], [100, 1, 0], [100, 0.25, 1]]) {
+        // Test a colour step in thin mist as well as a bank against sky.
+        fill(0, 100, 0.25, alpha || 1, pull);
         fill(32, depth, 0.81, alpha, pull);
-        body.render(renderer, null, mixed);
+        body.render(renderer, null, change);
         for (const x of [20, 31, 32, 45]) {
-          const sample = rt => [0, 1, 2].map(i => read(rt, x, i));
-          const expected = depth === 100 && x === (pull > 0 ? 31 : 32) ? pull : 0;
-          rows.push({ expected, raw: sample(target), result: sample(mixed) });
+          const pixel = new Uint16Array(4);
+          renderer.readRenderTargetPixels(change, x, 10, 1, 1, pixel);
+          const expected = depth === 100 && alpha === 1 && x === (pull > 0 ? 31 : 32) ? pull : 0;
+          const signs = Array.from(pixel, v => !(v & 0x7fff) ? 0 : v & 0x8000 ? -1 : 1);
+          rows.push({ expected, signs, depth, alpha, pull, x });
         }
       }
     } finally {
@@ -767,15 +800,9 @@ try {
     }
     return rows;
   });
-  for (const { expected, raw, result } of joins) {
-    if (!expected) assert.deepEqual(result, raw, 'Flat colour, separate banks, sky and zero pull must remain unchanged');
-    else {
-      for (let i = 0; i < 3; ++i) assert.equal(Math.sign(result[0][i] - raw[0][i]), expected);
-      assert.equal(Math.sign(result[1][2] - raw[1][2]), -expected, 'Shadow fraction follows the colour');
-      assert.equal(result[0][3], raw[0][3]);
-      for (const i of [0, 1, 3]) assert.equal(result[1][i], raw[1][i]);
-      assert.deepEqual(result[2], raw[2]);
-    }
+  for (const row of joins) {
+    const s = row.expected;
+    assert.deepEqual(row.signs, [s, s, s, s ? -s : 0], JSON.stringify(row));
   }
   // Read all three half-float attachments in the actual city. For positive
   // half floats the stored bits sort in the same order as the values.

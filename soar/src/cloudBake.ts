@@ -10,6 +10,9 @@ export function bakeClouds(boxes: readonly Cloud[], compact = false) {
   const cards: Card[] = [], meta: PuffMeta = { cloud: [], form: [] };
   const list = puffsOf(boxes, 11, cards, meta, true);
   return {
+    // Generated layouts give the first bank a stable seed. Authored
+    // skies without individual seeds share a fixed brush origin.
+    paintSeed: boxes[0]?.seed ?? 107,
     cover: coverage(boxes), cards, sea: bakeSea(boxes, list, meta, SEA_RESOLUTION),
     // Keep all visible puffs. Limit the fog and shadow volume to 9 MiB on mobile.
     field: compact ? bakePuffs(list, 32, [256, 144, 256]) : bakePuffs(list), balls: ballData(list, meta),

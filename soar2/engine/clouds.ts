@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { ShaderPass } from 'postprocessing';
 import { cloudBody } from './cloudBody';
+import { pigment } from './pigment';
+import { random } from '../../soar/src/world';
 import type { CloudsEffect, VolumeRenderer } from '../../soar/src/cloudvol';
 import type { Quality } from '../../soar/src/quality';
 import { PUFF_FIELD_GLSL } from '../../soar/src/cloudHaze';
@@ -101,7 +103,7 @@ const march = /* glsl */ `
     vec3 hemisphere = mix(bounceLight, skylight, 0.5 + 0.5 * ray.y);
     float through = 1., distanceSum = 0., shade = 0., first = -1.;
     vec2 close = vec2(0.);
-    float pullSum = 0.;
+    vec2 brush = vec2(0.);
     vec3 colour = vec3(0.);
     for (int i = 0; i < 280; ++i) {
       if (t >= end || through < 0.004) break;
@@ -251,7 +253,9 @@ const march = /* glsl */ `
       colour += weight * (bank * (0.91 + 0.22 * sky) + scatter);
       distanceSum += weight * d;
       shade += weight * (1. - min(1., direct));
-      pullSum += weight * pull;
+      // Keep the broad warp and the individual puff's firmness at
+      // the same optical depth as the colour. No per-step atlas taps.
+      brush += weight * vec2(pull, 1. - 0.72 * soft);
       // Preserve a translucent foreground separately. A wall between
       // banks should be veiled only by the droplets in front of it.
       if (first < 0. && through < 0.985) first = d;
@@ -261,7 +265,7 @@ const march = /* glsl */ `
     if (alpha < 0.001) return;
     gl_FragColor = vec4(colour, alpha);
     depths = vec4(distanceSum, 21. * alpha, shade, alpha);
-    foreground = vec4(close, pullSum, 0.);
+    foreground = vec4(close, brush);
   }
 `;
 
@@ -271,18 +275,25 @@ export class CloudVolume implements VolumeRenderer {
   });
   private readonly pass: ShaderPass;
   private readonly body: ShaderPass;
-  private readonly mixed = this.target.clone();
+  private readonly paint = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
+  readonly colourShift = this.paint.texture;
   private readonly stepScale = new THREE.Uniform(1);
   private readonly detailed = new THREE.Uniform(false);
   private scale = 0.5;
 
-  constructor(clouds: CloudsEffect, private readonly canopy: CloudLight) {
+  private readonly brushOrigin = new THREE.Vector3();
+  private lastSeed?: number;
+
+  constructor(private readonly clouds: CloudsEffect, private readonly canopy: CloudLight) {
     const vertexShader = 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }';
     this.body = new ShaderPass(new THREE.ShaderMaterial({
       depthWrite: false, depthTest: false, vertexShader, fragmentShader: cloudBody,
       uniforms: {
         tCur: { value: this.target.textures[0] }, tCurDist: { value: this.target.textures[1] },
         tFront: { value: this.target.textures[2] }, colourWidth: clouds.uniforms.get('colourWidth')!,
+        tStreaks: { value: pigment() }, brushOrigin: { value: this.brushOrigin },
+        ccProjInv: clouds.uniforms.get('ccProjInv')!, ccViewInv: clouds.uniforms.get('ccViewInv')!,
+        textureScale: clouds.uniforms.get('textureScale')!,
         skyBrushwork: clouds.uniforms.get('skyBrushwork')!, textureStrength: clouds.uniforms.get('textureStrength')!,
       },
     }));
@@ -307,19 +318,27 @@ export class CloudVolume implements VolumeRenderer {
   }
 
   render(renderer: THREE.WebGLRenderer, width: number, height: number) {
+    const seed = this.clouds.field.paintSeed;
+    if (seed !== this.lastSeed) {
+      const rng = random(seed);
+      this.brushOrigin.set(rng(), rng(), rng());
+      this.lastSeed = seed;
+    }
     this.canopy.update(renderer);
     this.target.setSize(Math.ceil(width * this.scale), Math.ceil(height * this.scale));
     this.pass.render(renderer, null, this.target);
-    this.mixed.setSize(this.target.width, this.target.height);
-    this.body.render(renderer, null, this.mixed);
-    return this.mixed;
+    // Increase only the colour resolution. No extra optical rays or
+    // resampling of depth. Limit the small stroke buffer to page size.
+    this.paint.setSize(Math.min(width, 2 * this.target.width), Math.min(height, 2 * this.target.height));
+    this.body.render(renderer, null, this.paint);
+    return this.target;
   }
 
   dispose() {
     this.canopy.dispose();
     this.pass.dispose();
     this.target.dispose();
-    this.mixed.dispose();
+    this.paint.dispose();
     this.body.dispose();
   }
 }

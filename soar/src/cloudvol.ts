@@ -55,6 +55,7 @@ export class CloudField {
   private baked: CloudBake;
   get cards() { return this.baked.cards; }
   get balls() { return this.baked.balls; }
+  get paintSeed() { return this.baked.paintSeed; }
   /** Match the GPU's trilinear sampling at texel centres, including on a slow crossing of the cloud skin. */
   puffAt(x: number, y: number, z: number): number {
     const { min, max, nx, ny, nz, data } = this.baked.field;
@@ -610,6 +611,8 @@ const DEFAULT_RIM = new THREE.Vector2(0.51, 0.04);
 const SMOOTH_RIM = new THREE.Vector2(0.26, 0.04);
 
 export interface VolumeRenderer {
+  /** Signed premultiplied radiance and shade adjustments, independent of coverage. */
+  readonly colourShift: THREE.Texture;
   /** Premultiplied radiance, depth / width / shade / opacity, and near depth / opacity. */
   render(renderer: THREE.WebGLRenderer, width: number, height: number): THREE.WebGLRenderTarget;
   dispose(): void;
@@ -1382,7 +1385,7 @@ export class CloudsEffect extends Effect {
       try {
         const layers = this.volume.render(r, cw, ch);
         this.u('tClouds').value = layers.textures[0];
-        this.basePigment.value = layers.textures[0];
+        this.basePigment.value = this.volume.colourShift;
         this.u('tCloudDist').value = layers.textures[1];
         this.u('tCloudNear').value = layers.textures[2];
         this.u('nearPuffs').value = true;
@@ -2496,7 +2499,7 @@ const COLOUR_WIDTH_GLSL = /* glsl */ `
 
 // Both paint passes look at the same untextured, depth-tested colours.
 // Neither a wash nor the tip of a wide stroke can extend the boundary.
-export const CLOUD_BOUNDARY_GLSL = /* glsl */ `
+const CLOUD_BOUNDARY_GLSL = /* glsl */ `
   ${COLOUR_WIDTH_GLSL}
   uniform highp sampler2D tCur, tCurDist;
   uniform float brushShadow;
@@ -3820,6 +3823,11 @@ const COMPOSITE_GLSL = /* glsl */ `
     #ifdef CLOUD_VOLUME
     vec4 cl = textureLod(tClouds, uv, 0.0);
     vec4 data = textureLod(tCloudDist, uv, 0.0);
+    // Only the colour difference uses the finer brush grid. Keep
+    // coverage and layer depths on their native optical samples.
+    vec4 change = textureLod(tBasePigment, uv, 0.) * smoothstep(0.5, 0.72, data.a);
+    cl.rgb = max(vec3(0.), cl.rgb + change.rgb);
+    data.z = clamp(data.z + change.a, 0., data.a);
     vec4 layers = cloudLayers(uv, data);
     #else
     // The outer taps decide whether a filter can contribute. Wider
