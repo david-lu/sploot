@@ -653,6 +653,26 @@ try {
     }
   });
   assert.deepEqual(volume, { integrated: true, occluded: true, transported: true, clear: true, sameDensity: true });
+  // A layout change between frames must leave the displayed canvas alone.
+  // Resizing its drawing buffer here used to show a solid blue frame.
+  const resize = await page.evaluate(async () => {
+    const app = document.getElementById('app'), { renderer } = window.soar;
+    const width = app.style.width, before = renderer.domElement.width;
+    const smaller = app.clientWidth - 64;
+    try {
+      app.style.width = smaller + 'px';
+      window.dispatchEvent(new Event('resize'));
+      const retained = renderer.domElement.width === before;
+      await new Promise(requestAnimationFrame);
+      const applied = renderer.domElement.width === Math.floor(smaller * renderer.getPixelRatio());
+      return { retained, applied };
+    } finally {
+      app.style.width = width;
+      window.dispatchEvent(new Event('resize'));
+      await new Promise(requestAnimationFrame);
+    }
+  });
+  assert.deepEqual(resize, { retained: true, applied: true });
   for (const [i, quality] of ['Low', 'High'].entries()) {
     await page.setViewportSize({ width: 1170 + i * 60, height: 680 });
     await page.evaluate(quality => {

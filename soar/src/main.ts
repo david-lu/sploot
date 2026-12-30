@@ -243,18 +243,24 @@ const maxDimension = renderer instanceof THREE.WebGLRenderer
   ? Math.min(renderer.capabilities.maxTextureSize, renderer.getContext().getParameter(renderer.getContext().MAX_RENDERBUFFER_SIZE))
   : renderer.device.limits.maxTextureDimension2D;
 let pageWidth = 1, pageHeight = 1;
+let pendingCanvasResize = false;
 
 function configureResolution(resized = false) {
   const ratio = resolution.configure(frameSettings, {
     width: pageWidth, height: pageHeight, deviceRatio: devicePixelRatio, maxDimension, mobile: !!layout,
   });
-  if (resized || ratio !== renderer.getPixelRatio()) renderer.setDrawingBufferSize(pageWidth, pageHeight, ratio);
+  if (!resized && ratio === renderer.getPixelRatio()) return;
+  // ResizeObserver can run after the frame is painted. Resizing a WebGL
+  // canvas clears it immediately. Keep the last Soar2 picture on screen
+  // until draw can replace it, coalescing events during a window drag.
+  if (rendererName === 'Soar2') pendingCanvasResize = true;
+  else renderer.setDrawingBufferSize(pageWidth, pageHeight, ratio);
 }
 
 function keepPace(real: number) {
   const before = resolution.ratio;
   const next = resolution.advance(real);
-  if (next !== before) renderer.setPixelRatio(next);
+  if (next !== before && !pendingCanvasResize) renderer.setPixelRatio(next);
 }
 document.getElementById('app')!.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
@@ -2711,6 +2717,10 @@ function frame(now: number) {
 }
 
 function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: number, pace: number) {
+  if (pendingCanvasResize) {
+    renderer.setDrawingBufferSize(pageWidth, pageHeight, resolution.ratio);
+    pendingCanvasResize = false;
+  }
   // Drawn between the last two steps, by how far the clock is into the next: smooth at any frame rate.
   const a = acc / STEP, pp = flyer.prevPos, p = flyer.pos;
   flyer.renderAlpha = a;
