@@ -13,6 +13,10 @@ for (const reverse of [false, true]) for (const direct of [false, true]) {
     expect(world.depthTexture === depth).toBe(!direct);
     expect(depth.type).toBe(reverse ? THREE.FloatType : THREE.UnsignedInt248Type);
     expect(depth.format).toBe(THREE.DepthStencilFormat);
+    // prepareShaders can initialise the shared 1×1 depth via world
+    // before the mask's own render target has any dispose listeners.
+    const release = vi.fn();
+    depth.addEventListener('dispose', release);
 
     const blit = vi.fn(), setRenderTarget = vi.fn();
     const renderer = {
@@ -25,6 +29,7 @@ for (const reverse of [false, true]) for (const direct of [false, true]) {
     const scene = new THREE.Scene(), eye = new THREE.PerspectiveCamera();
     for (const [w, h] of [[640, 400], [1280, 800], [851, 532], [640, 400]]) {
       targets.resize(w, h);
+      targets.resize(w, h);
       targets.drawWorld(renderer, scene, eye);
       expect(depth.renderTarget).toBe(mask);
       expect(mask.depthTexture).toBe(depth);
@@ -34,5 +39,6 @@ for (const reverse of [false, true]) for (const direct of [false, true]) {
       if (direct) expect(blit).toHaveBeenLastCalledWith(0, 0, w, h, 0, 0, w, h, 1280, 9728);
     }
     expect(blit).toHaveBeenCalledTimes(direct ? 4 : 0);
+    expect(release).toHaveBeenCalledTimes(direct ? 0 : 4);
   });
 }

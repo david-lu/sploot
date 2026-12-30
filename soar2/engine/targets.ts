@@ -44,6 +44,12 @@ export class FrameTargets {
   get depth() { return this.snapshot.depthTexture!; }
 
   resize(width: number, height: number) {
+    // Actor shader warmup binds the 1×1 world before the mask has ever
+    // been drawn. Its owner then has no GPU disposal hook on the first
+    // resize. Release the old immutable storage even in that order.
+    if (this.world.depthTexture === this.depth && (this.world.width !== width || this.world.height !== height)) {
+      this.depth.dispose();
+    }
     for (const target of [this.world, this.snapshot, this.a, this.b]) target.setSize(width, height);
   }
 
