@@ -63,6 +63,27 @@ describe('sci-fi brutalist blocks', () => {
     }
   });
 
+  it('drops the two internal faces at each vent shoulder only from the exterior draw', () => {
+    const k = kind(map);
+    k.blocks = [{ face: 'mantle', x: 0, z: 0, w: 8, d: 6, y0: 0, y1: 4, corner: 0 }];
+    for (const lod of [0, 1]) {
+      const original = kindGeometry(k, lod).building;
+      const full = indexedRuin(original);
+      const visible = indexedRuin(original, true).toNonIndexed();
+      // Two cheeks per side, each sharing two oppositely facing quads.
+      expect(full.index!.count - visible.attributes.position.count).toBe(4 * 2 * 2 * 6);
+      expect(full.index!.count).toBe(original.attributes.position.count);
+      checkClosed(visible, 0, visible.attributes.position.count);
+      checkClosed(original, 0, original.attributes.position.count);
+    }
+    // A cut through the shoulders exposes the surfaces on both sides.
+    k.cuts = [{ x0: -6, x1: 6, z0: -5, z1: 5, y0: 0.7, y1: 1.9 }];
+    const cut = kindGeometry(k, 0, false).building;
+    const exterior = indexedRuin(cut, true).toNonIndexed();
+    expect(exterior.attributes.position.array).toEqual(cut.attributes.position.array);
+    checkClosed(exterior, 0, exterior.attributes.position.count);
+  });
+
   it('closes the service runs, seats them in the wall and simplifies them with distance', () => {
     const k = kind(map);
     k.size = [48, 164, 40];

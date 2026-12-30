@@ -457,7 +457,8 @@ export class City {
           }
           // A dissolving storey appears once in each of two different batches.
           const packed = lod === 2 && p === 'building' ? farWalls[i] : undefined;
-          const geometry = skyline ?? packed ?? (world.ruins ? indexedRuin(mesh.geometry) : mesh.geometry.clone());
+          const exteriorOnly = !!this.concreteFinish && p === 'building' && lod < 2;
+          const geometry = skyline ?? packed ?? (world.ruins ? indexedRuin(mesh.geometry, exteriorOnly) : mesh.geometry.clone());
           const inst = new THREE.InstancedMesh(geometry, plain(mesh, p === 'building', shelter), room);
           if (p === 'building') inst.layers.enable(WALL_LAYER);
           else maskBuildingLines(inst); // Exposed rebar can cross the edge of a slab.

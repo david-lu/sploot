@@ -1814,6 +1814,12 @@ function blockGeometry(k: KindSpec, lod: number, debris: boolean) {
   };
   const damage = debris && cuts.length ? new RuinDebris(k, lod, brush,
     (a, b, width, depth, tint) => { g.beam(a, b, width, depth); paint(tint); }, planesOf) : undefined;
+  // Two pours can share an entire cap, as at the bend in a vent.
+  // A sample on the dark side can catch the sunlit cap inside the
+  // joint. Record both faces for the exterior draws only. Keep the
+  // closed solids for contacts, baking and section cuts.
+  const buried: number[] = [];
+  let top: { ring: P2[]; y: number; start: number; end: number } | undefined;
   const pour = (lower: P2[], y0: number, y1: number, tint: V3, upper = lower) => {
     if (y1 - y0 < 1e-5) return;
     const active = cutters.filter(({ cut: c }) => c.y0 < y1 && c.y1 > y0 &&
@@ -1823,14 +1829,24 @@ function blockGeometry(k: KindSpec, lod: number, debris: boolean) {
           || (lower.every(p => p[axis] >= h) && upper.every(p => p[axis] >= h));
       }));
     if (!active.length) {
+      const previous = top;
       if (upper === lower) g.sides(lower, y0, y1);
       else g.frustum(lower, y0, upper, y1);
+      const base = g.p.length / 3;
       g.cap(lower, y0, false);
+      const start = g.p.length / 3;
+      if (previous && previous.y === y0 && previous.ring.length === lower.length
+          && previous.end - previous.start === start - base && start > base
+          && lower.every(([x, z], i) => previous.ring[i][0] === x && previous.ring[i][1] === z)) {
+        buried.push(previous.start, previous.end, base, start);
+      }
       g.cap(upper, y1, true);
+      top = { ring: upper, y: y1, start, end: g.p.length / 3 };
       if (damage && cuts.some(c => Math.abs(c.y0 - y1) < 1e-5)) damage.floor(upper.map(([x, z]) => [x, y1, z]));
       paint(tint);
       return;
     }
+    top = undefined;
     const solid = frustumOf(lower, y0, upper, y1);
     for (const { pts, n, broken } of cutPour(solid, active.map(c => c.faces))) {
       if (damage && n[1] > 0.999999) damage.floor(pts);
@@ -1856,6 +1872,7 @@ function blockGeometry(k: KindSpec, lod: number, debris: boolean) {
   const structure = g.p.length / 3;
   const solid = damage?.finish(() => g.p.length / 3);
   const geometry = g.geometry();
+  if (buried.length) geometry.userData.buriedCaps = buried;
   if (pipes.length) {
     const mask = new Uint8Array(g.p.length / 3);
     for (const [from, to] of pipes) mask.fill(1, from, to);
@@ -1937,7 +1954,7 @@ export async function loadKitTextures(base: string) {
 /** Geo.face emits a triangle fan with separate corners for physics and
  * painting. In the render copy, reuse the two corners shared with the
  * previous triangle only when every attribute matches, including rubble. */
-export function indexedRuin(source: THREE.BufferGeometry) {
+export function indexedRuin(source: THREE.BufferGeometry, exteriorOnly = false) {
   const attributes = Object.entries(source.attributes) as [string, THREE.BufferAttribute][];
   const n = source.attributes.position.count;
   const index = n < 65535 ? new Uint16Array(n) : new Uint32Array(n);
@@ -1957,8 +1974,22 @@ export function indexedRuin(source: THREE.BufferGeometry) {
       from[count++] = i;
     }
   }
+  // The ranges follow the original triangle order. Compact only the
+  // draw indices so all surviving vertices keep their paint and creases.
+  let drawCount = n;
+  const buried: number[] | undefined = source.userData.buriedCaps;
+  if (exteriorOnly && buried) {
+    let read = 0, write = 0;
+    for (let i = 0; i < buried.length; i += 2) {
+      index.copyWithin(write, read, buried[i]);
+      write += buried[i] - read;
+      read = buried[i + 1];
+    }
+    index.copyWithin(write, read);
+    drawCount = write + n - read;
+  }
   const geometry = new THREE.BufferGeometry();
-  geometry.setIndex(new THREE.BufferAttribute(index, 1));
+  geometry.setIndex(new THREE.BufferAttribute(index.subarray(0, drawCount), 1));
   for (const [name, { array, itemSize, normalized }] of attributes) {
     const packed = new (array.constructor as THREE.TypedArrayConstructor)(count * itemSize);
     for (let i = 0, j = 0; i < count; i++) {
