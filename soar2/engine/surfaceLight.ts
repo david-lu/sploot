@@ -1,5 +1,4 @@
 import { CLOUD_SUN_GLSL } from './cloudLight';
-import { STROKE_ROWS } from '../../soar/src/brushstroke';
 
 // Shared by Lambert scenery, concrete, characters and vegetation. The
 // material still has the diffuse, specular and emissive terms available
@@ -44,42 +43,70 @@ export const SURFACE_LIGHT_GLSL = /* glsl */ `
         through *= 1. - veil;
         sheen *= 1. - 0.7 * veil;
       #endif
-      #ifdef GARDEN_SURFACE
-        // Read along each bent petal. Its brush row travels with the
-        // flower and its projected width sets the smallest useful mark.
-        float pressure = min(1., 1.38 * brushwork) * smoothstep(2.5, 10., vRoot.z);
-        bool blade = vStroke.z < 1.5;
-        bool petal = vStroke.z > 2.5 && vStroke.z < 5.5;
-        if (pressure > 0. && (blade || petal)) {
-          float t = clamp(vStroke.x, 0., 1.);
-          float side = clamp(vStroke.y, -1., 1.);
-          float lod = max(0., log2(64. / vRoot.z));
-          vec2 uv = vec2(t, (vStroke.w + 0.5 + 0.5 * side) / ${STROKE_ROWS}.);
-          vec2 bristle = textureLod(leafStroke, uv, lod).rg;
-          float edge = 1. - bristle.r;
-          // The centre holds the local pigment. Thin, frayed tips pick
-          // up a narrow wash of the sun's own colour. Both go through
-          // the existing direct-light shadow test in the garden shader.
-          float tip = smoothstep(0.54, 0.98, t + 0.24 * edge);
-          float veil = 0.56 * edge + 0.44 * tip;
-          float back = max(0., -dot(v, l));
-          if (petal) {
-            through *= 1. + pressure * (0.77 * veil - 0.38);
-            sheen += pressure * veil * tip * (0.13 * nl + 0.25 * back * back);
-          }
-          // Fold a broad stroke of sunlight over one side of the midrib.
-          // vStroke is carried through the wind deformation. Let the
-          // reflection follow the light as the strip turns towards it.
-          float along = dot(n, l);
-          float cheek = side + 0.37 * (bristle.g - 0.5) + 0.14 * (t - 0.5);
-          float fold = smoothstep(-0.43, 0.31, cheek + 0.25 * along);
-          float glint = smoothstep(0.28, 0.80, t + 0.18 * edge) * fold;
-          float wet = keyShape * pressure;
-          through *= 1. + wet * (glint * 1.36 - 0.42);
-          sheen += wet * glint * (0.11 + 0.23 * back) * (0.32 + 0.68 * nl);
-        }
-      #endif
       return vec2(sheen, through);
+    }
+  #endif
+  #ifdef GARDEN_SURFACE
+    // Drag a mark from the cup towards the lip. Only the outside of a
+    // broad tip can turn translucent. Keep the overlapping bases closed.
+    vec2 petalStroke(float t, float side, float pressure, inout float alpha) {
+      vec2 uv = vec2(0.52 * t, 0.155 * side) + vStroke.w * vec2(0.37, 0.61);
+      vec2 ink = textureLod(leafPaint, uv, max(0., log2(72. / vRoot.z))).rg - 0.502;
+      float bristle = clamp(0.48 + 1.6 * ink.r - 1.1 * ink.g, 0., 1.);
+      float margin = max(abs(side), 2.7 * t - 1.7);
+      float notch = smoothstep(0.91, 1., margin + 0.15 * (bristle - 0.5));
+      alpha *= 1. - 0.55 * pressure * notch * smoothstep(0.48, 0.87, t) * smoothstep(7., 22., vRoot.z);
+      return ink;
+    }
+
+    void gardenLight(vec3 n, vec3 v, vec3 l, vec2 stroke, float pressure,
+                     inout vec2 fibre, inout vec3 direct, inout vec3 indirect) {
+      float t = clamp(vStroke.x, 0., 1.), side = clamp(vStroke.y, -1., 1.);
+      float along = dot(n, l), back = max(0., -dot(v, l));
+      if (vStroke.z < 1.5) {
+        // The blade already sampled its opacity and root wash. Reuse both
+        // to turn the light along the midrib as the leaf bends in the wind.
+        float edge = 1. - stroke.r;
+        float cheek = side + 0.37 * (stroke.g - 0.5) + 0.14 * (t - 0.5);
+        float fold = smoothstep(-0.43, 0.31, cheek + 0.25 * along);
+        float glint = smoothstep(0.28, 0.80, t + 0.18 * edge) * fold;
+        float wet = keyShape * pressure;
+        fibre.y *= 1. + wet * (glint * 1.36 - 0.42);
+        fibre.x += wet * glint * (0.11 + 0.23 * back) * (0.32 + 0.68 * max(0., along));
+        float turn = 0.30 * glint - 0.09;
+        direct *= 1. + wet * turn;
+        indirect *= 1. + wet * (0.65 * turn + vec3(-0.045, -0.02, 0.045) * (1. - glint));
+        return;
+      }
+
+      // Measure the tilt away from a level petal under the same sun.
+      // The stroke shifts where the cool cup opens into the light.
+      bool spike = vStroke.z > 4.5;
+      float slope = along - beamDirection.y;
+      float shoulder = 0.93 * t + 0.076 * side + 0.49 * stroke.r + 0.27 * stroke.g;
+      float turn = shoulder + (spike ? 0.35 : 0.94) * slope;
+      float opening = smoothstep(0.24, 0.49, turn);
+      float curl = smoothstep(0.48, 0.74, turn);
+      float facing = smoothstep(-0.18, 0.13, slope + 0.31 * stroke.g);
+      float light = mix(opening, curl, 0.67) * (0.66 + 0.34 * facing);
+      float lip = smoothstep(0.80, 0.98, t + 0.18 * abs(side) + 0.67 * stroke.g + 0.19 * stroke.r + 0.45 * slope);
+      float tip = smoothstep(0.852, 0.978, t + 0.43 * stroke.r - 0.33 * stroke.g) * (0.36 + 0.64 * facing);
+      light = light * (0.92 - 0.09 * abs(side)) + 0.22 * lip;
+
+      // The florets along a spike receive a broader sky wash. Confine
+      // bristle variation to its transition, even when lit from behind.
+      vec3 deep = spike ? vec3(0.76, 0.68, 0.89) : vec3(0.64, 0.55, 0.79);
+      vec3 bright = spike ? vec3(1.26, 1.28, 1.08) : vec3(1.06, 1.04, 1.12);
+      float sky = spike ? smoothstep(0.28, 0.87, shoulder + 0.58 * stroke.r + 0.31 * stroke.g) : light;
+      indirect *= mix(vec3(1.), mix(deep, bright, sky), pressure);
+      if (spike) {
+        vec3 variation = 0.37 * stroke.r + vec3(0.37, 0.27, -0.11) * stroke.g;
+        indirect *= 1. + pressure * variation * (4. * sky * (1. - sky));
+      }
+      direct *= 1. + pressure * (spike ? 1.18 * light - 0.52 : 1.12 * light - 0.79);
+      fibre.y *= 1. + pressure * (1.22 * light - 0.67);
+      fibre.x += pressure * lip * (0.065 + 0.12 * back * back) * smoothstep(0.01, 0.44, along);
+      fibre.x += pressure * tip * 0.35 * max(0., along);
     }
   #endif
 `;

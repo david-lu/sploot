@@ -277,6 +277,7 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
         materialKeepHue = KEEP_HUE_PLANTS;
         float t = clamp(vStroke.x, 0., 1.), side = clamp(vStroke.y, -1., 1.), part = vStroke.z;
         bool blade = part < ${PART.stem}.0 - 0.5;
+        vec2 stroke = vec2(0.);
         if (part < ${PART.stem}.0 + 0.5) {
           vec3 base = max(mix(vec3(luminance(vStem)), vStem, saturation), 0.) * 0.93;
           diffuseColor.rgb = base;
@@ -291,7 +292,7 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
             // width and keep at least 16 samples along the shade ramp.
             float pixel = 1. / max(vRoot.z, 1.);
             float lod = clamp(log2(${strokes.size / STROKE_ROWS}. * pixel), 0., 4.);
-            vec2 stroke = textureLod(leafStroke, coords, lod).rg;
+            stroke = textureLod(leafStroke, coords, lod).rg;
             diffuseColor.a *= mix(1., stroke.r, 1. - smoothstep(0.09, 0.44, pixel));
             stemShade = stroke.g;
             diffuseColor.rgb = base * (1. + vColor.rgb * mix(t, t * t, 0.7));
@@ -304,12 +305,20 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
         }
         // Carry the brush along the bent strip. Fade the fine strokes
         // with projected width before they can shimmer on distant leaves.
-        if ((blade || (part > 2.5 && part < 5.5)) && vRoot.z > 1.5 && brushwork > 0.) {
-          vec2 at = vec2(0.82 * t, 0.19 * side) + vStroke.w * vec2(0.37, 0.61);
-          vec2 ink = textureLod(leafPaint, at, max(0., log2(96. / vRoot.z))).rg - 0.5;
-          float amount = brushwork * smoothstep(1.5, 8., vRoot.z);
-          diffuseColor.rgb *= 1. + amount * (1.38 * ink.r + vec3(0.64, 0.12, -0.42) * ink.g);
-        }
+        #ifdef SOAR_FIBRES
+          float pressure = min(1., 1.38 * brushwork) * smoothstep(2.5, 10., vRoot.z);
+          bool flower = part > 2.5 && part < 5.5;
+          if (pressure > 0. && flower) {
+            stroke = petalStroke(t, side, pressure, diffuseColor.a);
+          }
+        #else
+          if ((blade || (part > 2.5 && part < 5.5)) && vRoot.z > 1.5 && brushwork > 0.) {
+            vec2 at = vec2(0.82 * t, 0.19 * side) + vStroke.w * vec2(0.37, 0.61);
+            vec2 ink = textureLod(leafPaint, at, max(0., log2(96. / vRoot.z))).rg - 0.5;
+            float amount = brushwork * smoothstep(1.5, 8., vRoot.z);
+            diffuseColor.rgb *= 1. + amount * (1.38 * ink.r + vec3(0.64, 0.12, -0.42) * ink.g);
+          }
+        #endif
       `).replace('#include <normal_fragment_begin>', 'vec3 normal = normalize(vLeafNormal);')
       .replace('#include <lights_fragment_end>', /* glsl */ `
         #include <lights_fragment_end>
@@ -319,6 +328,10 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
           #ifdef SOAR_FIBRES
             vec3 l = directionalLights[0].direction;
             vec2 fibre = fibreResponse(normal, geometryViewDir, l);
+            if (pressure > 0. && (blade || flower)) {
+              gardenLight(normal, geometryViewDir, l, stroke, pressure, fibre,
+                reflectedLight.directDiffuse, reflectedLight.indirectDiffuse);
+            }
             vec3 incident = directionalLights[0].color * (1. - soarCast);
             float through = max(0., -dot(normal, l));
             vec3 pigment = sqrt(max(diffuseColor.rgb, 0.)) * diffuseColor.rgb;
