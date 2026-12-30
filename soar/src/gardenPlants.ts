@@ -59,11 +59,20 @@ function buildPlant(kind: Plant) {
     for (let i = 0; i < profile.length; ++i) {
       const t = i / (profile.length - 1), p = centre(t), a = angle + twist * t;
       const w = width * profile[i], value = t < 0.5 ? mix(light[0], light[1], 2 * t) : mix(light[1], light[2], 2 * t - 1);
+      const dx = -Math.sin(a), dz = Math.cos(a), slope = part === PART.stem ? 0 : tilt + twist * (t - 0.5);
       for (let j = 0; j <= across; ++j) {
         const s = 2 * j / across - 1, b = vertices.length / 3;
-        const lift = fold * Math.abs(s) + (part === PART.stem ? 0 : s * (tilt + twist * (t - 0.5)));
-        vertex([p[0] - Math.sin(a) * w * s, p[1] + lift * w, p[2] + Math.cos(a) * w * s],
+        const lift = fold * Math.abs(s) + s * slope;
+        vertex([p[0] + dx * w * s, p[1] + lift * w, p[2] + dz * w * s],
           t, s, part, row, value, paint, part === PART.stem ? p[1] : node, w);
+        // Blades take their colour from the bed. Use those three free
+        // channels for the direction from the left edge to the right.
+        // Both detail levels keep this axis, even without a midrib.
+        if (part < PART.stem) {
+          colours[3 * b] = dx;
+          colours[3 * b + 1] = slope;
+          colours[3 * b + 2] = dz;
+        }
         if (i && j) {
           const prev = b - across - 1;
           indices.push(prev - 1, prev, b - 1, b - 1, prev, b);

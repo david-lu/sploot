@@ -232,6 +232,23 @@ it('paints translucent bristle edges around a continuous leaf centre', () => {
   }
 });
 
+it('carries a repeatable stroke along each fold without changing blade coverage', () => {
+  const { data, size } = leafStrokes('fold');
+  const shade = leafStrokes().data, replay = leafStrokes('fold').data;
+  expect(data.every((byte, i) => byte === replay[i])).toBe(true);
+  let along = 0, across = 0, coverage = 0;
+  for (let i = 0; i < data.length; i += 2) {
+    coverage += Math.abs(data[i] - shade[i]);
+    if (i % (2 * size)) along += Math.abs(data[i + 1] - data[i - 1]);
+    if (i % (2 * size ** 2 / STROKE_ROWS) >= 2 * size) {
+      across += Math.abs(data[i + 1] - data[i + 1 - 2 * size]);
+    }
+  }
+  expect(coverage).toBe(0);
+  expect(along).toBeGreaterThan(0);
+  expect(across).toBeGreaterThan(3 * along);
+});
+
 it('fades the stem shade along each leaf texture independently of the bristle opacity', () => {
   const { data, size } = leafStrokes();
   const shade = data.filter((_, i) => i % 2 === 1);
@@ -310,6 +327,27 @@ it('builds eight species with unit fold normals and continuous brush coordinates
         if (ink.getX(start) === PART.pollen) expect(ink.getW(index) > 0).toBe(ink.getW(start) > 0);
         if (ink.getX(start) < PART.stem) expect(ink.getZ(index)).toBe(ink.getZ(start));
       }
+    }
+  }
+});
+
+it('keeps the direction of the light across a twisting blade when its midrib drops out', () => {
+  const { plants, distant } = makeView();
+  for (const g of [...plants, ...distant]) {
+    const vertices = new Set(g.index!.array);
+    const p = g.getAttribute('position'), ink = g.getAttribute('ink');
+    const uv = g.getAttribute('uv'), axis = g.getAttribute('color');
+    for (const i of vertices) {
+      if (ink.getX(i) >= PART.stem || uv.getY(i) !== -1) continue;
+      const j = uv.getY(i + 1) === 0 ? i + 2 : i + 1;
+      // The last distant triangle can end in a single pointed vertex.
+      if (!vertices.has(j)) expect(uv.getX(i)).toBe(1);
+      expect(uv.getY(j)).toBe(1);
+      const across = new THREE.Vector3().fromBufferAttribute(axis, i);
+      expect(across).toEqual(new THREE.Vector3().fromBufferAttribute(axis, j));
+      const left = new THREE.Vector3().fromBufferAttribute(p, i);
+      const right = new THREE.Vector3().fromBufferAttribute(p, j);
+      expect(across.multiplyScalar(2 * ink.getW(i)).distanceTo(right.sub(left))).toBeLessThan(1e-6);
     }
   }
 });

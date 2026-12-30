@@ -59,34 +59,27 @@ export const SURFACE_LIGHT_GLSL = /* glsl */ `
       return ink;
     }
 
-    void gardenLight(vec3 n, vec3 v, vec3 l, vec2 stroke, float pressure,
+    void gardenLight(vec3 n, vec3 v, vec3 l, vec2 stroke, float pressure, float tilt,
                      inout vec2 fibre, inout vec3 direct, inout vec3 indirect) {
       float t = clamp(vStroke.x, 0., 1.), side = clamp(vStroke.y, -1., 1.);
       float along = dot(n, l), back = max(0., -dot(v, l));
       if (vStroke.z < 1.5) {
-        // The blade already sampled its opacity and root wash. Reuse both
-        // to turn the light along the midrib as the leaf bends in the wind.
+        // The cross-section runs left to right. The folded half on
+        // the left faces a light arriving from the right, and vice versa.
+        // Only break up the join once the blade resolves a few bristles.
         float edge = 1. - stroke.r;
-        float cheek = side + 0.37 * (stroke.g - 0.5) + 0.14 * (t - 0.5);
-        float fold = smoothstep(-0.43, 0.31, cheek + 0.25 * along);
-        float glint = smoothstep(0.28, 0.80, t + 0.18 * edge) * fold;
-        // Only a broad leaf resolves the short pull along its fold
-        // and frayed edge. Leave the intervening planes quiet.
-        float ridge = 1. - smoothstep(0.16, 0.62, abs(cheek));
-        float load = smoothstep(9., 24., vRoot.z) * (0.85 * ridge + 0.91 * edge);
-        if (load > 0.) {
-          vec2 uv = vec2(0.41 * t, 0.25 * side) + vStroke.w * vec2(0.37, 0.61);
-          vec2 ink = textureLod(leafPaint, uv, max(0., log2(88. / vRoot.z))).rg - 0.502;
-          float pull = clamp(load * (1.05 * ink.r + 0.66 * ink.g), -0.6, 0.6);
-          direct *= 1. + pull * pressure;
-          indirect *= 1. + 0.79 * pull * pressure;
-        }
+        float pull = (stroke.g - 0.5) * smoothstep(6., 23., vRoot.z);
+        float cheek = side + 0.37 * (0.5 - smoothstep(0., 0.68, t)) + 0.07 * (vStroke.w - 1.5);
+        float open = smoothstep(0.18, 0.64, t + 0.08 * edge + 0.25 * pull);
+        float fold = -clamp(tilt, -1., 1.) * cheek + 0.16 * (along - beamDirection.y);
+        float tip = smoothstep(0.51, 0.92, t + 0.19 * edge + 0.41 * pull);
+        float plane = smoothstep(-0.15, 0.19, fold + 0.39 * pull);
+        float light = 0.75 * open * plane + 0.44 * tip;
         float wet = keyShape * pressure;
-        fibre.y *= 1. + wet * (glint * 1.36 - 0.42);
-        fibre.x += wet * glint * (0.11 + 0.23 * back) * (0.32 + 0.68 * max(0., along));
-        float turn = 0.30 * glint - 0.09;
-        direct *= 1. + wet * turn;
-        indirect *= 1. + wet * (0.65 * turn + vec3(-0.045, -0.02, 0.045) * (1. - glint));
+        direct *= 1. + wet * (light * 1.29 - 0.47);
+        indirect *= 1. + wet * (vec3(-0.24, -0.125, 0.11) + vec3(0.68, 0.39, -0.15) * light);
+        fibre.y *= 1. + wet * (light * 1.54 - 0.53);
+        fibre.x += wet * light * (0.11 + 0.24 * back) * (0.24 + 0.76 * max(0., along));
         return;
       }
 

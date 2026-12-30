@@ -118,9 +118,9 @@ export function brushStrokes(size = 256): { data: Uint8Array; size: number } {
   return { data, size };
 }
 
-/** Red holds the bristle opacity. Green carries the stem shade along
- * the stroke, with the same smooth fade across the full blade width. */
-export function leafStrokes() {
+/** Red holds the bristle opacity. Green carries either the original
+ * root wash or the pull of the same bristles across a sunlit fold. */
+export function leafStrokes(green: 'shade' | 'fold' = 'shade') {
   const size = 256, data = new Uint8Array(size * size * 2), height = size / STROKE_ROWS;
   for (let row = 0; row < STROKE_ROWS; row++) {
     const rand = rng(2368 + row * 997);
@@ -129,6 +129,7 @@ export function leafStrokes() {
     for (let x = 0; x < size; x++) {
       const t = (x + 0.5) / size;
       const shade = Math.round(255 * (1 - smooth(0, 0.68, t)));
+      const bend = green === 'fold' ? noise1(edge, 2.7 * t + 39) - 0.5 : 0;
       for (let y = 0; y < height; y++) {
         const v = 2 * (y + 0.5) / height - 1;
         const u = t + (v > 0 ? 0 : 7.2);
@@ -141,7 +142,13 @@ export function leafStrokes() {
         const alpha = smooth(-0.14, 0.15, Math.max(0.46, reach) - Math.abs(v)) * (1 - smooth(0.85, 1, Math.abs(v)));
         const at = 2 * ((row * height + y) * size + x);
         data[at] = Math.round(255 * alpha);
-        data[at + 1] = shade;
+        if (green === 'fold') {
+          // A few neighbouring hairs stay together as the brush lifts.
+          // Bend the bundle continuously through the middle of the leaf.
+          const pull = noise1(bristles, 0.19 * y + 1.5 * bend + 22) - 0.5;
+          const ink = 0.71 * pull + 0.29 * load;
+          data[at + 1] = Math.round(255 * (0.5 + ink));
+        } else data[at + 1] = shade;
       }
     }
   }

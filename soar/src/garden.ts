@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { maskBuildingLines } from './actorShadows';
 import { uploadPrefix } from './uploads';
 import { brushTexture, leafStrokes, STROKE_ROWS } from './brushstroke';
-import { surfaceShadows } from './shadowColour';
+import { SHADOW_UNIFORMS, surfaceShadows } from './shadowColour';
 import { random } from './world';
 import { PART, plantGeometry, type Plant } from './gardenPlants';
 import { gardenShade, PLANT_SIZE, ROOT_LIGHT } from './gardenShade';
@@ -231,7 +231,8 @@ export const leafBrush = new WeakMap<THREE.Material, THREE.DataTexture>();
 
 export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value: 1 }, shadows = new THREE.Uniform(false),
   reach = new THREE.Uniform(GARDEN_REACH)) {
-  const strokes = leafStrokes();
+  const folded = SHADOW_UNIFORMS.naturalLight.value;
+  const strokes = leafStrokes(folded ? 'fold' : 'shade');
   const brush = new THREE.DataTexture(strokes.data, strokes.size, strokes.size, THREE.RGFormat);
   brush.magFilter = THREE.LinearFilter;
   brush.minFilter = THREE.LinearMipmapLinearFilter;
@@ -246,6 +247,7 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
   });
   leafBrush.set(material, brush);
   material.defines = { ...material.defines, GARDEN_SURFACE: '' };
+  if (folded) material.defines.SOAR_BLADE_LIGHT = '';
   const viewport = new THREE.Vector4(), viewportHeight = new THREE.Uniform(1);
   material.onBeforeRender = renderer => {
     viewportHeight.value = renderer.getCurrentViewport(viewport).w;
@@ -263,7 +265,7 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
     shader.uniforms.viewportHeight = viewportHeight;
     const varyings = /* glsl */ `
       centroid varying vec4 vStroke; // length, signed width, part, brush row
-      varying vec3 vLeafNormal;
+      ${folded ? 'centroid ' : ''}varying vec3 vLeafNormal;
       flat varying vec3 vStem;
       centroid varying vec3 vRoot; // attachment height, distance fade, blade width in pixels
     `;
@@ -294,8 +296,16 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
             float lod = clamp(log2(${strokes.size / STROKE_ROWS}. * pixel), 0., 4.);
             stroke = textureLod(leafStroke, coords, lod).rg;
             diffuseColor.a *= mix(1., stroke.r, 1. - smoothstep(0.09, 0.44, pixel));
-            stemShade = stroke.g;
-            diffuseColor.rgb = base * (1. + vColor.rgb * mix(t, t * t, 0.7));
+            #ifdef SOAR_BLADE_LIGHT
+              // The second channel now moves the fold. Recover the
+              // old root wash from the same length coordinate.
+              stemShade = 1. - smoothstep(0., 0.68, t);
+              vec3 tint = vec3(1.85, 1., 0.36) * vColor.g;
+            #else
+              stemShade = stroke.g;
+              vec3 tint = vColor.rgb;
+            #endif
+            diffuseColor.rgb = base * (1. + tint * mix(t, t * t, 0.7));
           }
           if (plantShadows) {
             // Tint the pigment at the stem attachment before lighting.
@@ -339,7 +349,7 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
             vec3 l = directionalLights[0].direction;
             vec2 fibre = fibreResponse(normal, geometryViewDir, l);
             if (pressure > 0. && (blade || flower)) {
-              gardenLight(normal, geometryViewDir, l, stroke, pressure, fibre,
+              gardenLight(normal, geometryViewDir, l, stroke, pressure, vColor.b, fibre,
                 reflectedLight.directDiffuse, reflectedLight.indirectDiffuse);
             }
             vec3 incident = directionalLights[0].color * (1. - soarCast);
@@ -354,6 +364,9 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
         #endif
       `);
     shader.vertexShader = varyings + /* glsl */ `
+      #ifdef SOAR_BLADE_LIGHT
+        uniform vec3 beamDirection;
+      #endif
       uniform float windTime;
       uniform float gardenReach;
       uniform float viewportHeight;
@@ -411,6 +424,17 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
           float light = fract(bloom.x * 1.73);
           float crown = smoothstep(-0.12, 0.16, value);
           vColor.rgb = (0.5 + (1.15 + 0.98 * crown) * light * light) * vec3(1.85, 1., 0.36);
+          #ifdef SOAR_BLADE_LIGHT
+            // The colour slot on a blade carries its cross-section.
+            // Shear it by the derivative of the same gust that bends
+            // the strip, then project it onto the incoming sunlight.
+            if (ink.x < 1.5) {
+              vec3 crossLeaf = color * stretch;
+              crossLeaf.xz = turn * crossLeaf.xz;
+              crossLeaf.xz += (0.32 + 1.12 * h) * push * crossLeaf.y;
+              vColor.b = dot(beamDirection, normalize(mat3(modelMatrix) * (crossLeaf / size)));
+            }
+          #endif
         } else {
           vColor.rgb *= vec3(1.0 + 0.22 * bloom.y, 1.0, 1.0 - 0.27 * bloom.y);
           if (ink.x == ${PART.poppyPetal}.) {
