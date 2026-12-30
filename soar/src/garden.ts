@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { maskBuildingLines } from './actorShadows';
+import { GARDEN_STENCIL, maskBuildingLines } from './actorShadows';
 import { uploadPrefix } from './uploads';
 import { brushTexture, leafStrokes, STROKE_ROWS } from './brushstroke';
 import { SHADOW_UNIFORMS, surfaceShadows } from './shadowColour';
@@ -70,7 +70,7 @@ function plantBatch(geometry: THREE.InstancedBufferGeometry, material: THREE.Mat
   geometry.setAttribute('bloom', blooms);
   geometry.instanceCount = 0;
   const mesh = new THREE.Mesh(geometry, material);
-  maskBuildingLines(mesh);
+  maskBuildingLines(mesh, GARDEN_STENCIL);
   mesh.name = name;
   mesh.frustumCulled = mesh.matrixAutoUpdate = false;
   mesh.receiveShadow = true;

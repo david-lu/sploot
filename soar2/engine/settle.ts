@@ -97,7 +97,8 @@ export const settle = /* glsl */ `
     vec2 slope = contrast * (dot(contrast, n) < 0. ? -1. : 1.);
     n = normalize(n + 0.72 * slope / max(0.10, length(slope)));
     vec3 surface = textureLod(tActors, vUv - 0.87 * reach * n, 0.).rgb;
-    float fey = max(player, step(0.5, surface.b));
+    // Blue alone is foliage. Only the cyan silhouette moves with Fey.
+    float fey = max(player, step(0.5, min(surface.g, surface.b)));
     // Green alone identifies the charcoal metal and props. Turn the
     // flat brush on edge along those fine panel lines. Two different
     // solids meeting in depth get a shorter stroke than an open rim.
@@ -194,7 +195,7 @@ export const settle = /* glsl */ `
     vec3 ray = (clipToView * vec4(vUv * 2. - 1., 0., 1.)).xyz;
     vec2 actors = texelFetch(tActors, ivec2(gl_FragCoord.xy), 0).gb;
     vec2 contrast = vec2(dot(b - a, vec3(0.25,0.6,0.15)), dot(d - c, vec3(0.25,0.6,0.15)));
-    float moving = overpaint(now.rgb, ray, guide, contrast, actors.y, 0.25 * (a + b + c + d));
+    float moving = overpaint(now.rgb, ray, guide, contrast, min(actors.x, actors.y), 0.25 * (a + b + c + d));
     gl_FragColor = now;
     // Quiet cloud faces need stable colour even where no brush was
     // loaded. An accent entering or leaving a pixel is not a camera cut.

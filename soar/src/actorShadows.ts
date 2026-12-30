@@ -10,14 +10,17 @@ export const PLAYER_STENCIL = 1;
 export const CHARCOAL_STENCIL = 2;
 export const FISH_STENCIL = 3;
 const SCENERY_STENCIL = 4;
-export const FIGURE_STENCIL = 5;
+// Soar2 resolves the garden bit to blue and the charcoal tag to green.
+// Fey belongs to both passes and retains the cyan mask.
+export const GARDEN_STENCIL = 8;
+export const FIGURE_STENCIL = CHARCOAL_STENCIL | GARDEN_STENCIL;
 
 /** Draw after concrete so only visible samples retain their depth for the pencil. A separate
  * value keeps this scenery out of the actor masks in CloudShadowEffect. */
-export function maskBuildingLines(mesh: THREE.Mesh<THREE.BufferGeometry, THREE.Material>) {
+export function maskBuildingLines(mesh: THREE.Mesh<THREE.BufferGeometry, THREE.Material>, stencilRef = SCENERY_STENCIL) {
   mesh.renderOrder = 1;
   mesh.material.stencilWrite = true;
-  mesh.material.stencilRef = SCENERY_STENCIL;
+  mesh.material.stencilRef = stencilRef;
   mesh.material.stencilZPass = THREE.ReplaceStencilOp;
 }
 

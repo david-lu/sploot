@@ -217,7 +217,9 @@ Both sun maps use [depth comparison](../soar/src/pcf.ts). A 4096 × 4096 map use
 
 **Watch Fey take a step.** The [contact pass](engine/contact.ts) follows the heel and toes of each foot. A small patch of shade under a sole opens up as that foot rises. The long shadow still follows the sun.
 
-**Check where the stems meet the roof.** The [contact pass](engine/contact.ts) traces toward the sun only when some of the beam remains. Each sample has a lower maximum weight than the one before it. Tracing stops when no remaining sample could deepen the shadow. Ambient occlusion and light reflected by nearby surfaces still contribute in shade.
+**Check where the stems meet the roof.** On moss and concrete the [contact pass](engine/contact.ts) traces toward the sun only when some of the beam remains. Ambient occlusion and light reflected by nearby surfaces still contribute in shade. On the thin stems themselves, estimating a slope across two intersecting strips used to draw black lines up the stalk. The leaves and flowers now keep their own light, including the cool wash at the root, and skip the solid surface probes.
+
+The [stencil draws](../soar/src/cloudvol.ts) already used for the figure identify these plants in the same three draws. Blue alone means foliage. Blue over green gives the figure her cyan mask. The [edge brush](engine/settle.ts) follows Fey only on cyan, so a turn through the sage keeps its strokes in the garden.
 
 **Follow a wall into the distance.** The [dry edge function](../soar/src/plaster.ts) measures the gap to the projected outside of the storey. Soar2 skips the pigment reads beyond a narrow band. The distant mesh groups small channels and retains the bounds checks at the top and bottom of every storey.
 

@@ -148,6 +148,11 @@ export class ContactLight extends Effect {
         float metres = max(0.001, -p.z * clipToView[1][1] * 2.0 * texelSize.y);
         float radius = min(aoRadius / metres, 0.1 * resolution.y);
         vec3 mask = texelFetch(tActorMask, ivec2(gl_FragCoord.xy), 0).rgb;
+        // Leaves receive the sky, sun, cast shadows and root wash in
+        // the material. Depth slopes across intersecting strips turn
+        // them into black seams. Leave the roof under them on the full
+        // path so a stem still blocks the light reaching the moss.
+        if (mask.b > 0.5 && mask.g < 0.5) return;
         bool fey = mask.b > 0.5;
         bool ambient = radius >= 1.5 && aoIntensity > 0. && -p.z < 400.;
         float footprint = mask.g > 0.5 && mask.r < 0.5 && !fey ? metres : 0.;
@@ -344,7 +349,7 @@ export class ContactLight extends Effect {
       ]),
     });
     this.soles = soles;
-    shadows.useFigureMask();
+    shadows.useSurfaceMask();
   }
 
   setLight(sun: THREE.DirectionalLight, sky: THREE.LightProbe) {

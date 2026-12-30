@@ -4,7 +4,7 @@ import { frameTargets } from './frameSettings';
 import * as THREE from 'three';
 import { uploadPrefix } from './uploads';
 import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
-import { ACTOR_SHADOW_GLSL, CHARCOAL_STENCIL, FIGURE_STENCIL, FISH_STENCIL, PLAYER_STENCIL } from './actorShadows';
+import { ACTOR_SHADOW_GLSL, CHARCOAL_STENCIL, FISH_STENCIL, GARDEN_STENCIL, PLAYER_STENCIL } from './actorShadows';
 import { Effect, EffectAttribute } from 'postprocessing';
 import { FADE_FROM, FADE_TO, PAINTED_SKY_GLSL } from './paintsky';
 import { DistanceHaze, HAZE_GLSL } from './haze';
@@ -219,16 +219,18 @@ export class CloudShadowEffect extends Effect {
       depthTest: false, depthWrite: false, stencilWrite: true, stencilWriteMask: 0,
       stencilFunc: THREE.EqualStencilFunc, stencilRef,
     })));
-  private figureMask = false;
+  private surfaceMask = false;
 
-  /** Forward lighting handles fish in their own material. Reuse the blue
-   * channel for Fey, including when the player disables cast shadows. */
-  useFigureMask() {
-    const [, , blue] = this.masks;
-    const material = blue.material as THREE.MeshBasicMaterial;
-    material.stencilRef = FIGURE_STENCIL;
-    material.color.setHex(0x00ffff);
-    this.figureMask = true;
+  /** Soar2 lights fish in their material. Reuse the third draw for plants
+   * and Fey, even with cast shadows off. Add blue after the green pass so
+   * that the figure keeps her original green silhouette for the brushes. */
+  useSurfaceMask() {
+    const [, green, blue] = this.masks;
+    green.material.stencilFuncMask = 0xff & ~GARDEN_STENCIL;
+    blue.material.stencilFuncMask = GARDEN_STENCIL;
+    blue.material.stencilRef = GARDEN_STENCIL;
+    blue.material.blending = THREE.AdditiveBlending;
+    this.surfaceMask = true;
   }
 
   constructor(private cam: THREE.PerspectiveCamera, field: CloudField, shadowDir: THREE.Vector3) {
@@ -333,7 +335,7 @@ export class CloudShadowEffect extends Effect {
   override update(r: THREE.WebGLRenderer) {
     const playerOn = this.u('playerOn').value;
     const mask = this.u('tActorMask').value?.renderTarget;
-    if ((playerOn || this.figureMask) && mask) {
+    if ((playerOn || this.surfaceMask) && mask) {
       const previous = r.getRenderTarget(), auto = r.autoClear;
       try {
         r.autoClear = false;
