@@ -28,7 +28,7 @@ const ground = /* glsl */ `
   #if defined(USE_MAP) && defined(CHARCOAL_HAIR)
     // Group the drawing into locks. Leave enough ink to separate them.
     vec4 silver = texture2D(map, vMapUv, 1.42);
-    silver.rgb = mix(silver.rgb, vec3(0.50), 0.13 * min(1., 1.5 * brushwork));
+    silver.rgb = mix(silver.rgb, vec3(0.50), 0.19 * min(1., 1.5 * brushwork));
     diffuseColor *= silver;
   #elif defined(USE_MAP) && defined(SOAR_PORTRAIT)
     // Soften the finest flecks of pencil before they slip between pixels.
@@ -215,6 +215,15 @@ const finish = /* glsl */ `
   // Compress the lit planes of the skin before adding the brush marks.
   // None of the cloth or metallic reflection is carried into these planes.
   under *= 1. - onSkin * (0.045 + 0.135 * lightSide);
+  #ifdef SOAR_SHAWL
+    // A single skylight plane travels along the upward fold. Its
+    // shadow shares the colour of the sky falling on the hair.
+    float fold = 0.58 * up + 0.42 * key + 0.27 * dab.r + 0.19 * dab.a;
+    float roll = smoothstep(0.16, 0.46, fold);
+    vec3 colour = mix(vec3(0.78, 0.81, 1.06), vec3(1.16, 1.14, 1.08), roll);
+    under *= mix(vec3(1.), colour, wet);
+    under += wet * roll * (0.05 + 0.21 * dry) * skyPaint;
+  #endif
   float paperEdge = 1.;
   float skinLight = onSkin;
   #if defined(SOAR_PORTRAIT) && defined(USE_MAP)
@@ -244,6 +253,16 @@ const finish = /* glsl */ `
     vec3 glaze = mix(vec3(1.12,1.26,1.19), vec3(0.73,0.80,0.98), bank);
     glaze += edge * vec3(0.095,0.032,0.026);
     under = mix(under, under * glaze + (0.078 + 0.085 * deep) * skyPaint, wet * front);
+    // One turn of the brush beneath the socket, lifted as the
+    // cheek turns away. Keep the colour on the skin in diffuse light.
+    float sweepY = pull.y + 0.053 * dab.b - 0.12 * side;
+    float cheekPlane = smoothstep(-0.122, -0.049, sweepY) * (1. - smoothstep(-0.006, 0.054, sweepY));
+    cheekPlane *= smoothstep(0.034, 0.149, side) * (1. - eyeWash);
+    float glow = smoothstep(0.10, 0.50, planes) * cheekPlane;
+    float brushLoad = wet * front * detail;
+    vec3 stain = mix(vec3(0.89, 0.91, 1.12), vec3(1., 1.11, 1.13), 1. - bank);
+    under *= 1. + brushLoad * (stain - 1. + glow * vec3(0.09, 0.24, 0.23));
+    under += brushLoad * glow * vec3(0.10, 0.075, 0.048) * fill;
     float eyeEdge = max(0.003, 0.5 * pixel);
     float rimEye = 1. - smoothstep(0.002, 0.003 + eyeEdge, abs(length(eye) - 0.035));
     under *= 1. - 0.21 * wet * front * rimEye * detail;
@@ -298,6 +317,9 @@ const finish = /* glsl */ `
     float ribbon = 1. - smoothstep(0.023, 0.107, abs(arc));
     under *= 1. + wet * (ribbon * (0.08 + 0.40 * dry) - 0.16);
     under *= mix(vec3(0.98,1.05,1.18), vec3(1.), lightSide);
+    // Reserve the ivory for the part of a lock facing the key.
+    float ivory = smoothstep(0.26, 0.68, key + 0.17 * up + 0.19 * bristle);
+    under *= mix(vec3(1.), mix(vec3(0.71, 0.78, 1.05), vec3(1.09, 1.12, 1.02), ivory), wet);
   #endif
   // A variable dry line with a narrower stroke of picked-up colour
   // inside it. Both ride on the painted surface. Averaging the width

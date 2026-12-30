@@ -239,7 +239,9 @@ const shade = /* glsl */ `
         float upright = 0.44 * smoothstep(0.545, 0.66, height) + 0.43 * smoothstep(0.11, 0.96, height);
         float exposure = mix(shoulder, upright, panelUpright);
         float underside = 1. - smoothstep(-0.51, -0.13, turn);
-        float glaze = 0.66 + 0.39 * exposure - 0.19 * underside + 0.085 * crown;
+        // The upper part of a vertical panel reflects the sky.
+        // Pull a softer reflection from the roof across the lower half.
+        float glaze = 0.59 + 0.56 * exposure - 0.19 * underside + 0.085 * crown;
         float ledge = panelUpright * (1. - smoothstep(0.036, 0.23, vEdges.w + 0.06 * panelDrag));
         float cut = panelUpright * (1. - smoothstep(0.018, 0.065, abs(height - 0.60)));
         float foot = panelUpright * (1. - smoothstep(0.048, 0.17, height));
@@ -248,7 +250,19 @@ const shade = /* glsl */ `
         vec3 enamel = outgoingLight * (glaze * vec3(0.80, 0.85, 1.03))
                     + reflectedLight.directDiffuse * vec3(0.51, 0.33, 0.18) * (0.39 + 0.61 * shine) * (1. - 0.48 * foot)
                     + fill * pigment * (0.069 * exposure + 0.081 * cut + 0.068 * crown);
-        enamel *= 1. - 0.33 * ledge - 0.17 * foot;
+        // Close, broken glints on the sun-facing lip. Don't run a
+        // highlight all the way around a panel or a pipe.
+        float keyFace = smoothstep(0.02, 0.55, light);
+        float upper = smoothstep(0.25, 0.88, exposure);
+        float lower = 1. - upper;
+        float face = smoothstep(-0.63, 0.52, dot(normal, directionalLights[0].direction));
+        vec3 cool = vec3(0.78, 0.91, 1.15);
+        vec3 warm = vec3(1.13, 1.04, 0.93);
+        enamel *= mix(cool, warm, 0.57 * face + 0.43 * keyFace);
+        enamel += pigment * fill * upper * vec3(0.019, 0.045, 0.079);
+        float accent = smoothstep(0.015, 0.16, grain + 0.61 * stroke);
+        enamel += reflectedLight.directDiffuse * (accent * (0.45 * cut + 0.31 * crown));
+        enamel *= 1. - 0.41 * ledge - 0.23 * foot - 0.17 * lower * (1. - face);
         #ifdef OUTPOST_MOSS
           // The warm deck sends light back up a plate, less onto a bend.
           // Drag that edge with the existing panel brush and leave a cool
