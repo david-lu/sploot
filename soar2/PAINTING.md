@@ -172,6 +172,8 @@ The last transition starts with a centre distance of at least 1,800 metres from 
 
 **Turn around a stalk.** The two crossed strips share a tapering stroke of light. Each strip carries its signed width, even where a fern curls down. The [shader](../soar/src/garden.ts) projects both widths onto the same direction across the view and measures the light along it. This keeps the division between reflected blue green and sunlit yellow green continuous where the strips cross. It fades as the stalk becomes a fine line.
 
+Walk around until the sun is behind the camera. The projection of the sun across the stalk is now close to zero. The [light on the stalk](engine/surfaceLight.ts) uses the projected width on its own as well, so the rounded sides and the shadow under the flower still show through. Above six pixels wide, one sample of the leaf paint breaks up the mark along the length of the stem. Its influence grows gradually up to seventeen pixels.
+
 **Move up to the flower.** The existing brush marks cut further into one corner of a petal than the other. At the centre, each pollen grain has a narrow gold tip over a wider amber base. A stroke of sunlight curves across the dome below the grains into a cool wash at its foot. The flower carries its own coordinates for that stroke. Only centres larger than twelve pixels in radius sample a brush. The dome and stem skip the light transmission calculation used for thin leaves.
 
 **Look down into the bed.** A cool plane reaches up from the moss along the lower leaves. Warm reflected colour catches on the open side of the fold just above it. Both use the stroke already shaping the blade. Leaves attached higher up the stem keep their light.

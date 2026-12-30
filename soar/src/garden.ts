@@ -369,7 +369,7 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
             vec3 l = directionalLights[0].direction;
             vec3 incident = directionalLights[0].color * (1. - soarCast);
             if (stalk) {
-              stemLight(t, load, incident * diffuseColor.rgb,
+              stemLight(t, vColor.b, load, incident * diffuseColor.rgb,
                 reflectedLight.directDiffuse, reflectedLight.indirectDiffuse);
             } else if (vRoot.z < 0.) {
               centreLight(load, incident, reflectedLight.directDiffuse, reflectedLight.indirectDiffuse);
@@ -468,7 +468,8 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
               vec2 across = axes * (turn * color.xz);
               vec3 eye = cameraPosition - (modelMatrix * vec4(transformed, 1.)).xyz;
               vec2 tangent = vec2(eye.z, -eye.x) * inversesqrt(max(dot(eye.xz, eye.xz), 0.001 + 0.12 * dot(eye, eye)));
-              vStroke.w = uv.y * dot(across, tangent) * dot(tangent, beamDirection.xz)
+              vColor.b = uv.y * dot(across, tangent);
+              vStroke.w = vColor.b * dot(tangent, beamDirection.xz)
                 + 0.075 * dot(vec2(-tangent.y, tangent.x), beamDirection.xz);
             }
           #endif

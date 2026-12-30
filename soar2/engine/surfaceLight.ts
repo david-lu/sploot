@@ -65,13 +65,29 @@ export const SURFACE_LIGHT_GLSL = /* glsl */ `
 
     // The two strips of a stalk carry the same light across their join.
     // Let the sunlit plane widen toward the leaves and lose it at the root.
-    void stemLight(float t, float load, vec3 incident, inout vec3 direct, inout vec3 indirect) {
+    void stemLight(float t, float widthCoord, float load, vec3 incident, inout vec3 direct, inout vec3 indirect) {
       float wet = load * keyShape * smoothstep(1.3, 6., vRoot.z);
-      float turn = smoothstep(-0.13, 0.26, vStroke.w + 0.12 * (t - 0.55));
+      if (wet <= 0.) return;
+      // The projected width is shared by the two crossed ribbons.
+      // At front light the solar tilt vanishes. Keep the soft sides
+      // of the cylinder and tuck its neck under the flower.
+      float across = clamp(widthCoord, -1., 1.);
+      float ink = 0.;
+      if (vRoot.z > 6.) {
+        vec2 uv = vec2(0.91 * t + 0.07, 0.103 * across + 0.54);
+        vec2 mark = textureLod(leafPaint, uv, max(0., log2(78. / vRoot.z))).rg - 0.502;
+        ink = (mark.r - 0.63 * mark.g) * smoothstep(6., 17., vRoot.z);
+      }
+      float turn = smoothstep(-0.13, 0.26, vStroke.w + 0.12 * (t - 0.55) + 0.19 * ink);
       float lift = (0.42 + 0.58 * smoothstep(0.06, 0.63, t)) * turn;
-      direct *= 1. + wet * (1.07 * lift - 0.54);
-      indirect *= 1. + wet * (vec3(-0.32, -0.21, 0.03) + lift * vec3(0.73, 0.47, -0.05));
-      direct += incident * (0.036 * wet * lift);
+      float side = smoothstep(0.23, 0.82, abs(across) - 0.26 * ink);
+      float bud = smoothstep(0.79, 0.983, t - 0.09 * ink);
+      float shade = 0.37 * side + 0.48 * bud * (1. - 0.59 * side);
+      float roll = smoothstep(0.56, 0.86, lift - 0.27 * side - 0.36 * bud + 0.38 * ink);
+      direct *= 1. + wet * (1.05 * lift - 0.50 - 0.49 * shade + 0.46 * roll);
+      indirect *= 1. + wet * (vec3(-0.32, -0.21, 0.03) + lift * vec3(0.73, 0.47, -0.05)
+        - shade * vec3(0.78, 0.56, 0.014) + roll * vec3(0.27, 0.21, -0.08));
+      direct += incident * (wet * (0.036 * lift + 0.073 * roll));
     }
 
     // Model the light across the entire flower centre. It rolls over
