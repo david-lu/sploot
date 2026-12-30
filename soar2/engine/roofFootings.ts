@@ -65,7 +65,9 @@ export class RoofFootings {
     while (i < LIMIT && this.slots[i].distance < end) {
       const item = this.slots[i], j = 8 * i++;
       const fade = Math.max(1 - item.fade, MathUtils.smoothstep(item.distance, start, end));
-      data[j] = item.x; data[j + 1] = item.y; data[j + 2] = item.z; data[j + 3] = item.radius - 0.71 * fade;
+      data[j] = item.x; data[j + 1] = item.y; data[j + 2] = item.z;
+      // At full fade even a sample inside a bevel must clear the 70 cm wash.
+      data[j + 3] = item.radius * (1 - fade) - 0.71 * fade;
       data[j + 4] = item.w; data[j + 5] = item.d; data[j + 6] = item.c; data[j + 7] = item.s;
     }
     this.count.value = i;

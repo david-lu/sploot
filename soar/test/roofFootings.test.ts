@@ -55,7 +55,7 @@ describe('light below the rooftop fittings', () => {
       const data = shift(x);
       expect(data).toHaveLength(8 * 8);
       expect(data[56]).toBe(Math.sign(x) * 10);
-      expect(data[59] - 0.08 * 0.83).toBeLessThan(-0.70);
+      expect(data[59]).toBeLessThan(-0.70);
     }
     const close = shift(0, [slab(-1), { ...slab(5), width: 10 }]);
     expect(close[0]).toBe(5);
