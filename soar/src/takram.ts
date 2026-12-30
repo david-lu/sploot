@@ -1266,12 +1266,16 @@ export class PaintEffect extends Effect {
           vec3 b = textureLod(inputBuffer, uv + x, 0.).rgb;
           vec3 c = textureLod(inputBuffer, uv - y, 0.).rgb;
           vec3 d = textureLod(inputBuffer, uv + y, 0.).rgb;
-          vec3 lo = min(centre, min(min(a,b), min(c,d)));
-          vec3 hi = max(centre, max(max(a,b), max(c,d)));
+          vec3 loX = min(a, b), loY = min(c, d);
+          vec3 hiX = max(a, b), hiY = max(c, d);
+          vec3 lo = min(centre, min(loX, loY));
+          vec3 hi = max(centre, max(hiX, hiY));
           vec3 span = hi - lo;
           float range = max(span.r, max(span.g, span.b));
           float gain = smoothstep(0.006, 0.042, range) * (1. - smoothstep(0.26, 0.65, range));
-          vec3 detail = centre - 0.25 * (a + b + c + d);
+          // Use the middle pair in each channel. One bright sample
+          // across a joint shouldn't carve a dark line into its neighbour.
+          vec3 detail = centre - 0.5 * (max(loX, loY) + min(hiX, hiY));
           // Back off smoothly when a thin stem travels by a pixel or
           // more. Changing the display gain never extends its trail.
           float travel = paintTravel.x + paintTravel.y / max(0.1, z);
