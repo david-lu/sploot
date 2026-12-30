@@ -68,6 +68,16 @@ On a tall cloud even the shaded face can sit well above the neighbouring ridges.
 
 This changes the light accumulated along the ray. The positions, density and opacity of the clouds stay the same. The effect fades out above the low deck and inside thick fog.
 
+### One passage of light across several folds
+
+In **Apricot sky**, turn from the station to the low banks beside the towers. The warm light should cross several shoulders, with a narrower gold crest inside it. The underside should still have colour. In **Last embers**, only the folds open to the low beam catch that light. In **Clear day**, the shader gives three quarters of this added colour back to the preset.
+
+The volume combines two slopes. One measures density towards the sun. The other measures density overhead. The same broad displacement that shapes a billow shifts the colour boundary along those slopes. The weight is proportional to `4w(1-w)`, where `w` is the warm light fraction, so it leaves both ends of the ramp in place. The ridge shared by neighbouring folds sets how much light can catch the crest. All three inputs come from samples the volume already takes.
+
+On the separate cloud colour buffer, the brush reads how much direct light reached that part of the bank. Where the light turns, it can leave a narrow, broken oil accent. Deeper down the colour mixes in a quieter wash. Both brush sizes keep their own fixed world coordinates. Neither pass adds a texture fetch or changes the density used to cast shadows on the city.
+
+The reference for the balance between precise drawing and a quiet paint surface is Frederic Edwin Church’s [*Twilight in the Wilderness*](https://www.clevelandart.org/art/1965.233), 1860. See the [collection data](https://github.com/joseamijares/frame-dashboard/blob/8cc81feaca6fd3a14b3d799a83abba512f4ec1ad/art/packs/cleveland-highlights.json#L23-L35) and an [account of Church’s handling of light](https://github.com/yangyuwang/wikiart_metadata/blob/71e08f62af3740031c8c87928f954c48a9fb6fef/artist_wikipedia_content/frederic-edwin-church.txt). Two tests come from John Ruskin’s [*Elements of Drawing*, §§149–150](https://github.com/GITenberg/The-Elements-of-Drawing-in-Three-Letters-to-Beginners_30325/blob/master/30325-8.txt#L3631-L3684) and [*Modern Painters*, volume V](https://github.com/GITenberg/Modern-Painters-Volume-5--of-5-_44329/blob/master/44329-8.txt#L4244-L4254). Can we still read the volume where the edge dissolves? Does light connect the layers of vapour?
+
 ### Where towers meet the low clouds
 
 The wash in the valley used to flatten the shadows of the towers. The [march](engine/clouds.ts) now uses the same filtered sunlight as the rest of the bank to choose between the shadow and half-tone pigments. A tower blocking that light leaves a cooler shadow running across the folds. No extra shadow rays are needed.

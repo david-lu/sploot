@@ -65,25 +65,21 @@ const march = /* glsl */ `
   // resolve the light at the surface, then the cone widens rapidly.
   // Reuse two of its samples for the slope of the whole shoulder.
   vec2 sunDepth(vec3 p, float high) {
-    float optical = 0.;
-    float shoulder = 0.;
-    float ds = mix(detailed ? 5. : 8., 19., high);
-    float at = 0.;
-    int count = detailed ? 7 : 6;
-    for (int j = 0; j < count; ++j) {
-      vec3 probe = p + sunWorld * (at + 0.5 * ds);
-      float f = field(probe);
-      // About 40 and 85 metres into the low bank across quality levels.
-      int offset = j - (detailed ? 3 : 2);
-      shoulder += f * (offset == 0 ? 0.62 : offset == 1 ? 0.38 : 0.);
-      if (f > emptyField) {
-        float rho = smoothstep(0.30, 0.75, f);
-        float sigma = mix(lowExtinction, upperExtinction, high);
-        optical += ds * rho * sigma;
-      }
-      at += ds;
-      ds *= 2.;
-    }
+    // Each interval doubles. Its midpoint is (1.5 * 2^i - 1)
+    // initial strides from p. Issue independent probes together so a
+    // texture read need not wait for the preceding loop iteration.
+    float stepM = mix(detailed ? 5. : 8., 19., high);
+    vec3 stride = sunWorld * stepM;
+    vec4 nearMass = vec4(field(p + 0.5 * stride), field(p + 2. * stride),
+                         field(p + 5. * stride), field(p + 11. * stride));
+    vec3 farMass = vec3(field(p + 23. * stride), field(p + 47. * stride), 0.);
+    if (detailed) farMass.z = field(p + 95. * stride);
+    vec2 slope = detailed ? vec2(nearMass.w, farMass.x) : nearMass.zw;
+    float shoulder = dot(slope, vec2(0.62, 0.38));
+    float sigma = mix(lowExtinction, upperExtinction, high);
+    vec4 inner = stepM * vec4(1., 2., 4., 8.) * smoothstep(0.30, 0.75, nearMass) * sigma;
+    vec3 outer = stepM * vec3(16., 32., 64.) * smoothstep(0.30, 0.75, farMass) * sigma;
+    float optical = inner.x + inner.y + inner.z + inner.w + outer.x + outer.y + outer.z;
     return vec2(densityScale * optical, shoulder);
   }
 
@@ -123,7 +119,11 @@ const march = /* glsl */ `
     vec3 skylight = max(hazeFill, vec3(0.)) / hazeExposure;
     vec3 bounceLight = max(hazeBelow, vec3(0.)) / hazeExposure;
     float illum = cloudIllumination(hazeBeam);
-    float overhead = smoothstep(0.39, 0.74, sunWorld.y) * illum * min(1., 1.45 * skyBrushwork);
+    float paint = min(1., 1.45 * skyBrushwork);
+    float highSun = smoothstep(0.39, 0.74, sunWorld.y);
+    float overhead = highSun * illum * paint;
+    // Let the cooler, high-sun palettes retain their own local colour.
+    float colourLoad = paint * keyShape * day * (1. - 0.75 * highSun);
     vec3 hemisphere = mix(bounceLight, skylight, 0.5 + 0.5 * ray.y);
     float through = 1., distanceSum = 0., shade = 0., first = -1.;
     vec2 close = vec2(0.);
@@ -246,13 +246,19 @@ const march = /* glsl */ `
       vec3 shadow = cloudShadowRoot(deep, shadeInk, halfTone, washSky, illum);
       // Carry a little more of the deep swatch up the shaded face.
       // The open crown still receives the full skylight and direct beam.
-      float paint = min(1., 1.45 * skyBrushwork);
       shadow = mix(shadow, deep, 0.34 * paint * (1. - washSky) * illum);
-      float feather = 0.084 + 0.092 * soft + 0.082 * (1. - detail);
+      // Place the colour break on the sunward shoulder of the whole bank.
+      // The same wind that shapes the silhouette carries the turn through
+      // the half-tone. Keep its ends fixed at full shade and full light.
+      float glaze = paint * form * (1. - 0.56 * soft);
+      float shoulderLight = 0.58 * facing + 0.42 * smoothstep(-0.18, 0.38, base - ceiling);
+      float lean = 0.09 * (shoulderLight - 0.65) + 0.053 * clamp(pull, -1., 1.);
+      warm += 4. * warm * (1. - warm) * glaze * lean;
+      float feather = 0.084 + 0.092 * soft + 0.082 * (1. - detail) - 0.012 * glaze;
       float shoulder = mix(smoothstep(0.14, 0.69, warm),
         smoothstep(0.414 - feather, 0.414 + feather, warm), 0.76);
       vec3 tint = mix(shadow, halfTone, shoulder);
-      float white = smoothstep(0.78 - feather, 0.78 + feather, warm) * (0.36 + 0.64 * sky);
+      float white = smoothstep(0.78 - feather, 0.78 + feather, warm - 0.028 * glaze) * (0.36 + 0.64 * sky);
       tint = mix(tint, crest, white * (1. - 0.14 * pressure - 0.62 * valley));
       float rim = (1. - rho) * smoothstep(0.025, 0.67, direct);
       // The lower banks retain their palette. In the upper layer the
@@ -303,6 +309,13 @@ const march = /* glsl */ `
         drop *= mix(vec3(1.), mix(shadeGain, vec3(1.19, 1.08, 1.), sunlit), deck);
         drop += sun * (2.5 * deck * ridge.y * light * sky * transmission.x);
       }
+      // Keep the large shadow plane cool. Overlap a warmer middle
+      // glaze with a narrower light on exposed folds of the same ridge.
+      float windowLight = mix(shoulderLight, ridge.x, 0.56 * deck);
+      float litEdge = smoothstep(0.38, 0.95, warm) * (0.18 + 0.82 * windowLight);
+      vec3 shadeWash = mix(vec3(0.71, 0.82, 1.13), vec3(1.18, 0.85, 0.88), shoulder);
+      vec3 stain = mix(shadeWash, vec3(1.33, 1.08, 0.75), litEdge);
+      drop *= mix(vec3(1.), stain, colourLoad * (1. - interior) * (1. - 0.58 * high));
       colour += weight * drop;
       distanceSum += weight * d;
       shade += weight * (1. - min(1., direct));

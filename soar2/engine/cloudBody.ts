@@ -54,8 +54,8 @@ export const cloudBody = /* glsl */ `
     // Give each size its own fixed bend. Distance changes the mix,
     // never the brush coordinates during an approach.
     vec4 fine = vec4(0.);
-    if (far < 1.) fine = swath(a, b, vec2(170., 93.), foot, weight, 0.074 * fold);
-    vec4 broad = swath(a, b, vec2(517., 283.), foot, weight, 0.105 * fold);
+    if (far < 1.) fine = swath(a, b, vec2(155., 64.), foot, weight, 0.074 * fold);
+    vec4 broad = swath(a, b, vec2(467., 198.), foot, weight, 0.105 * fold);
     return follow * mix(fine, broad, 0.12 + 0.88 * far);
   }
 
@@ -129,12 +129,16 @@ export const cloudBody = /* glsl */ `
     }
     // Carry the wet colour farther than the broken corner. A short
     // deposit on the trailing side can return some of the underpaint.
-    float wet = ink.r * 5.;
-    float oil = (ink.b - ink.r + 0.8 * ink.a) * 3.72;
+    // A longer wash in shadow. Save the loaded end of the brush for
+    // turns that still receive some direct light through the bank.
+    float beam = max(0., 1. - centre.a);
+    float glaze = smoothstep(0.006, 0.115, beam);
+    float wet = ink.r * 4.6;
+    float oil = (ink.b - ink.r + 0.86 * ink.a) * (2.78 + 1.21 * glaze);
     float drag = clamp(warp * (1. - 0.84 * firmness) + firmness * (wet + oil), -1., 1.);
-    drag = mix(drag, sign(drag) * smoothstep(0.11, 0.84, abs(drag)), 0.72 * firmness);
+    drag = mix(drag, sign(drag) * smoothstep(0.11, 0.84, abs(drag)), (0.29 + 0.35 * glaze) * firmness);
     float load = pressure * smoothstep(0.5, 0.94, bank.a) * turn
-      * mix(0.88, 1.41, firmness) * (1. - 0.25 * smoothstep(420., 1930., d));
+      * mix(0.78, 1.14 + 0.31 * glaze, firmness) * (1. - 0.25 * smoothstep(420., 1930., d));
     // Ease out at a local maximum or minimum. Carrying the extreme
     // value a full brush width tends to trace a ring around the crest.
     float balance = min(length(light.rgb), length(dark.rgb)) / max(0.001, extent);
@@ -149,7 +153,7 @@ export const cloudBody = /* glsl */ `
     // Ease the warm pigment out at deep violet shadow boundaries.
     float split = smoothstep(0.13, 0.38, contrast);
     dye.rgb += range * (1. - 0.79 * split) * (firmness * ink.g) * 1.22 * vec3(1., 0.07, -1.);
-    dye.rgb += centre.rgb * (1. - 0.65 * split) * (0.31 * firmness * (ink.b + ink.a));
+    dye.rgb += centre.rgb * (1. - 0.65 * split) * (firmness * (0.17 + 0.34 * glaze) * (ink.b + ink.a));
     vec3 lo = max(-0.28 * centre.rgb, dark.rgb - 0.072 * range);
     vec3 hi = min(0.36 * centre.rgb, light.rgb + 0.072 * range);
     vec3 shift = clamp(load * dye.rgb, lo, hi);
