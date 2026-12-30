@@ -229,6 +229,21 @@ const shade = /* glsl */ `
       // stays in shade when the sun goes behind a cloud or a wall.
       float coat = min(1., 1.65 * brushwork) * panelBrush * panelReach;
       #ifdef OUTPOST_MOSS
+        // The moss interrupts the enamel reflection. Carry the
+        // contact shadow through the growth at the foot of the plate.
+        float rooted = (1. - bareMetal) * coat;
+        if (rooted > 0.) {
+          float rise = max(0., vPropPoint.w);
+          float drag = clamp(0.51 * panelDrag + 0.31 * stroke, -0.18, 0.18);
+          float low = rise + 0.16 * drag;
+          float base = 1. - smoothstep(0.018, 0.17, low);
+          float tip = smoothstep(0.08, 0.36, rise + 0.38 * drag);
+          float upright = 1. - smoothstep(0.55, 0.95, up);
+          float pool = 0.22 * (1. - tip) + 0.33 * base;
+          vec3 hue = mix(vec3(0.76, 0.90, 1.23), vec3(1.05, 1.03, 0.97), tip);
+          outgoingLight *= mix(vec3(1.), hue * (1. - pool), rooted * upright);
+          outgoingLight += rooted * upright * tip * reflectedLight.directDiffuse * 0.09;
+        }
         coat *= bareMetal;
       #endif
       if (coat > 0.) {
@@ -239,9 +254,7 @@ const shade = /* glsl */ `
         float upright = 0.44 * smoothstep(0.545, 0.66, height) + 0.43 * smoothstep(0.11, 0.96, height);
         float exposure = mix(shoulder, upright, panelUpright);
         float underside = 1. - smoothstep(-0.51, -0.13, turn);
-        // The upper part of a vertical panel reflects the sky.
-        // Pull a softer reflection from the roof across the lower half.
-        float glaze = 0.59 + 0.56 * exposure - 0.19 * underside + 0.085 * crown;
+        float glaze = 0.61 + 0.53 * exposure - 0.19 * underside + 0.085 * crown;
         float ledge = panelUpright * (1. - smoothstep(0.036, 0.23, vEdges.w + 0.06 * panelDrag));
         float cut = panelUpright * (1. - smoothstep(0.018, 0.065, abs(height - 0.60)));
         float foot = panelUpright * (1. - smoothstep(0.048, 0.17, height));
@@ -250,19 +263,22 @@ const shade = /* glsl */ `
         vec3 enamel = outgoingLight * (glaze * vec3(0.80, 0.85, 1.03))
                     + reflectedLight.directDiffuse * vec3(0.51, 0.33, 0.18) * (0.39 + 0.61 * shine) * (1. - 0.48 * foot)
                     + fill * pigment * (0.069 * exposure + 0.081 * cut + 0.068 * crown);
-        // Close, broken glints on the sun-facing lip. Don't run a
-        // highlight all the way around a panel or a pipe.
+        // Cool reflected sky against a warm half-tone. Catch one
+        // broken light on the bevel and carry it around the pipe.
         float keyFace = smoothstep(0.02, 0.55, light);
-        float upper = smoothstep(0.25, 0.88, exposure);
-        float lower = 1. - upper;
-        float face = smoothstep(-0.63, 0.52, dot(normal, directionalLights[0].direction));
-        vec3 cool = vec3(0.78, 0.91, 1.15);
-        vec3 warm = vec3(1.13, 1.04, 0.93);
-        enamel *= mix(cool, warm, 0.57 * face + 0.43 * keyFace);
-        enamel += pigment * fill * upper * vec3(0.019, 0.045, 0.079);
-        float accent = smoothstep(0.015, 0.16, grain + 0.61 * stroke);
-        enamel += reflectedLight.directDiffuse * (accent * (0.45 * cut + 0.31 * crown));
-        enamel *= 1. - 0.41 * ledge - 0.23 * foot - 0.17 * lower * (1. - face);
+        float upper = smoothstep(0.27, 0.9, exposure);
+        float face = smoothstep(-0.65, 0.54, dot(normal, directionalLights[0].direction));
+        vec3 cool = vec3(0.79, 0.89, 1.08);
+        enamel *= mix(cool, vec3(1.10, 1.04, 0.91), 0.58 * face + 0.42 * keyFace);
+        float curve = 1. - smoothstep(0.04, 0.19, abs(turn - 0.68));
+        float touch = smoothstep(-0.03, 0.11, grain + 0.61 * stroke + 0.42 * panelDrag);
+        float accent = mix(curve * shoulder, 0.48 * cut, panelUpright) * touch;
+        float skim = smoothstep(0.74, 0.97, height) * (1. - ledge);
+        float reflection = mix(upper, skim + 0.24 * upper, panelUpright);
+        enamel += pigment * fill * (reflection * vec3(0.043, 0.071, 0.098)
+          + 0.23 * accent * vec3(1., 0.93, 0.74));
+        enamel += reflectedLight.directDiffuse * (1.04 * accent);
+        enamel *= 1. - 0.40 * ledge - 0.19 * foot - 0.12 * (1. - upper) * (1. - face);
         #ifdef OUTPOST_MOSS
           // The warm deck sends light back up a plate, less onto a bend.
           // Drag that edge with the existing panel brush and leave a cool
