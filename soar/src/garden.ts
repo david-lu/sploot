@@ -54,7 +54,10 @@ export function gardenMap(top: Float32Array, width: number, height: number) {
 class PlantRoot {
   readonly root = new THREE.Vector4();
   readonly bloom = new THREE.Vector4(); // rotation, warmth, spread, moss density
+  readonly place = new THREE.Vector3();
   readonly bounds = new THREE.Sphere();
+  radius = 0;
+  shadedRadius = 0;
   shade = 0;
   nearSq = 0;
   level = 0;
@@ -125,7 +128,8 @@ export class RoofGarden extends THREE.Group {
       let changed = rebuild;
       for (let i = 0; i < used; i++) {
         const plant = plants[i];
-        const d2 = eye ? plant.bounds.center.distanceToSquared(eye) : 0;
+        const d2 = eye ? plant.place.distanceToSquared(eye) : 0;
+        plant.bounds.radius = this.plantShadows.value ? plant.shadedRadius : plant.radius;
         const visible = d2 < this.reach.value ** 2 && (!frustum || frustum.intersectsSphere(plant.bounds));
         const level = !visible ? 0 : full || d2 < plant.nearSq ? 1 : 2;
         if (plant.level === level) continue;
@@ -172,6 +176,7 @@ export class RoofGarden extends THREE.Group {
     // Loose drifts share a species, colour and height. A thinner wash
     // produces shorter, more widely separated plants around the margins.
     const size = new THREE.Vector3().setFromMatrixScale(matrix);
+    const up = new THREE.Vector3().setFromMatrixColumn(matrix, 1).normalize();
     const metres = THREE.MathUtils.clamp(Math.sqrt(size.x * size.z) / 20, 0.6, 2.4) * PLANT_SIZE;
     for (const batch of this.batches) {
       const { plants, shape, patches, radius, count, spreadM } = batch;
@@ -204,12 +209,22 @@ export class RoofGarden extends THREE.Group {
           plant.bloom.set(rnd() * Math.PI * 2, 0.54 * (warmth - 0.5) + 0.19 * (rnd() - 0.5), 0.76 + 0.53 * rnd(), growth);
           const breadth = 0.42 + 0.58 * scale;
           plant.shade = spreadM * breadth;
-          // Bound the full gust plus lean from gardenMaterial, and the
-          // corners of the shade quad. Both shrink with the same fade.
-          const h = shape.height * scale;
-          const r = shape.radius * breadth * plant.bloom.z + h * (0.32 + 0.56 * h) * 0.58;
-          plant.bounds.center.set(u / width, y / height, v / width).applyMatrix4(matrix);
-          plant.bounds.radius = metres * Math.max(Math.hypot(h, r), Math.SQRT2 * plant.shade) + 0.002;
+          // Centre the sphere part way up the shoot. Enclose the root as
+          // well, since the distance fade pulls every vertex towards it.
+          const lift = shape.height * scale * 0.39;
+          let r2 = lift * lift;
+          for (const band of shape.profile) {
+            // Maximum gust (0.475) and lean (0.092) in gardenMaterial.
+            const h = Math.max(0, band.high * scale);
+            const r = band.radius * breadth * plant.bloom.z + h * (0.32 + 0.56 * h) * 0.58;
+            const dy = Math.max(lift - band.low * scale, band.high * scale - lift);
+            r2 = Math.max(r2, r * r + dy * dy);
+          }
+          plant.place.set(u / width, y / height, v / width).applyMatrix4(matrix);
+          plant.bounds.center.copy(plant.place).addScaledVector(up, metres * lift);
+          plant.radius = metres * Math.sqrt(r2) + 0.002;
+          const cornerSq = 2 * plant.shade * plant.shade + lift * lift;
+          plant.shadedRadius = metres * Math.sqrt(Math.max(r2, cornerSq)) + 0.002;
           // Stagger changes by the seeded orientation so a whole bed never
           // changes at once. Taller plants keep their folds for longer.
           plant.nearSq = (16 + 0.7 * plant.bloom.x) ** 2 * Math.max(1, metres ** 2 * scale);

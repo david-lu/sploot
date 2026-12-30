@@ -185,6 +185,8 @@ Soar2 starts adaptive rendering near 1.3 million pixels or below when possible, 
 
 At roof height, a nearby wall can fill much of the picture. [City occlusion](../soar/src/cityOcclusion.ts) uses up to eight opaque faces from the full detail mesh. It skips a distant section only if the whole bounding box falls behind a single face with room to spare around its edges. A doorway stays open and the shadow maps keep their own view of the city. The bounds tests take CPU time, and save the most drawing when looking toward a solid wall.
 
+The [garden](../soar/src/garden.ts) measures each species at six heights. The leaves near the ground can be much wider than the crown, which moves furthest in a gust. A sphere built once per shoot encloses both extremes, expanding to include the corners of its contact shadow when those marks are enabled. This saves work at the edges of the picture in both the colour draw and the brush guide. Distance and detail still follow the original root.
+
 During flight, a station can enter the draw range while the wide sun map stays fixed. [Rooftop batches](../soar/src/roofProps.ts) collect the bounds of the equipment that arrived or departed, including changes between detail levels. The [shadow pass](engine/roofShadow.ts) clears those columns of the map and redraws all casters along the light ray. The same projection and texel grid keep the boundary invisible. A change to the sun grid, city casters or shadow map requires a full update. The close shadow map keeps its regular refresh.
 
 ## Where to look

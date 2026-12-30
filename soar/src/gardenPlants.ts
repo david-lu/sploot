@@ -22,7 +22,7 @@ export function plantGeometry(kind: Plant) {
     shape = buildPlant(kind);
     species.set(kind, shape);
   }
-  const { attributes, near, far, radius, height } = shape;
+  const { attributes, near, far, profile, height } = shape;
   // A second roof needs private instance attributes and counts only.
   const batch = (index: THREE.BufferAttribute) => {
     const geometry = new THREE.InstancedBufferGeometry();
@@ -30,7 +30,7 @@ export function plantGeometry(kind: Plant) {
     for (const name in attributes) geometry.setAttribute(name, attributes[name]);
     return geometry;
   };
-  return { near: batch(near), far: batch(far), radius, height };
+  return { near: batch(near), far: batch(far), profile, height };
 }
 
 function buildPlant(kind: Plant) {
@@ -261,10 +261,18 @@ function buildPlant(kind: Plant) {
   geo.setAttribute('ink', new THREE.Float32BufferAttribute(ink, 4));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
   geo.computeVertexNormals();
-  let radius = 0, height = 0;
+  // A flower's low leaves spread much farther than its wind-blown crown.
+  // Measure them separately, once per species, before scaling each root.
+  let height = 0;
+  for (let i = 1; i < vertices.length; i += 3) height = Math.max(height, vertices[i]);
+  const bands = Array.from({ length: 6 }, () => ({ low: Infinity, high: -Infinity, radius: 0 }));
   for (let i = 0; i < vertices.length; i += 3) {
-    radius = Math.max(radius, Math.hypot(vertices[i], vertices[i + 2]));
-    height = Math.max(height, Math.abs(vertices[i + 1]));
+    const y = vertices[i + 1];
+    const band = bands[Math.min(bands.length - 1, Math.floor(Math.max(y, 0) * bands.length / height))];
+    band.low = Math.min(band.low, y);
+    band.high = Math.max(band.high, y);
+    band.radius = Math.max(band.radius, Math.hypot(vertices[i], vertices[i + 2]));
   }
-  return { attributes: geo.attributes, near: geo.index!, far: new THREE.Uint16BufferAttribute(distant, 1), radius, height };
+  const profile = bands.filter(b => b.high >= b.low);
+  return { attributes: geo.attributes, near: geo.index!, far: new THREE.Uint16BufferAttribute(distant, 1), profile, height };
 }

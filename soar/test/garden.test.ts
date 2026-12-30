@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { expect, it } from 'vitest';
 import { gardenMap, RoofGarden } from '../src/garden';
+import { PLANT_SIZE } from '../src/gardenShade';
 import { PART, plantGeometry } from '../src/gardenPlants';
 import { leafStrokes, STROKE_ROWS } from '../src/brushstroke';
 import { mossDabs } from '../src/moss';
@@ -463,6 +464,46 @@ it('keeps the same roots and shadows when switching to cheaper distant strips', 
   view.show(moss, roof, eye.setY(21));
   expect(layout()).toEqual(close);
   expect(marks.version).toBe(version);
+});
+
+it('bounds each seeded strip in a full gust and expands for the optional root contact', () => {
+  const shadows = new THREE.Uniform(false);
+  const { view, plants, shade } = makeView(shadows);
+  const moss = gardenMap(new Float32Array(width * width).fill(height), width, height);
+  const roof = new THREE.Matrix4().makeRotationY(0.73).scale(new THREE.Vector3(32, 42, 18));
+  const metres = PLANT_SIZE * Math.sqrt(32 * 18) / 20;
+  const frustum = new THREE.Frustum(), bounds: THREE.Sphere[] = [];
+  frustum.intersectsSphere = s => { bounds.push(s.clone()); return true; };
+  view.show(moss, roof, undefined, frustum);
+  const shoots = bounds.splice(0);
+  shadows.value = true;
+  view.show(moss, roof, undefined, frustum);
+  expect(bounds).toHaveLength(shade.instanceCount);
+  const marks = shade.getAttribute('root');
+  const place = new THREE.Vector3();
+  let k = 0, smaller = 0;
+  for (const g of plants) {
+    const p = g.getAttribute('position'), roots = g.getAttribute('root'), blooms = g.getAttribute('bloom');
+    for (let i = 0; i < g.instanceCount; i++, k++) {
+      place.fromBufferAttribute(roots, i).applyMatrix4(roof);
+      const clip = shoots[k], scale = roots.getW(i), spread = blooms.getZ(i) * (0.42 + 0.58 * scale);
+      expect(clip.containsPoint(place)).toBe(true);
+      const lift = clip.center.y - place.y;
+      // Test the widest possible bend of every actual vertex, including
+      // tips which curl below their attachments. Fade stays inside by convexity.
+      let reach = 0;
+      for (let j = 0; j < p.count; j++) {
+        const y = p.getY(j) * scale, h = Math.max(0, y);
+        const r = Math.hypot(p.getX(j), p.getZ(j)) * spread + h * (0.32 + 0.56 * h) * 0.58;
+        reach = Math.max(reach, Math.hypot(r * metres, y * metres - lift));
+      }
+      expect(clip.radius).toBeGreaterThanOrEqual(reach);
+      expect(bounds[k].radius).toBeGreaterThanOrEqual(Math.hypot(Math.SQRT2 * marks.getW(k) * metres, lift));
+      if (clip.radius < bounds[k].radius) smaller++;
+    }
+  }
+  expect(k).toBe(shoots.length);
+  expect(smaller).toBeGreaterThan(0);
 });
 
 it('culls plants with their contacts and keeps gusts and shade at the view edge', () => {
