@@ -220,9 +220,10 @@ const finish = /* glsl */ `
     // shadow shares the colour of the sky falling on the hair.
     float fold = 0.58 * up + 0.42 * key + 0.27 * dab.r + 0.19 * dab.a;
     float roll = smoothstep(0.16, 0.46, fold);
-    vec3 colour = mix(vec3(0.78, 0.81, 1.06), vec3(1.16, 1.14, 1.08), roll);
+    float skyFold = smoothstep(0.02, 0.51, up + 0.27 * dab.r);
+    vec3 colour = mix(vec3(1.06, 1.01, 0.95), vec3(1.23, 1.26, 1.10), roll);
     under *= mix(vec3(1.), colour, wet);
-    under += wet * roll * (0.05 + 0.21 * dry) * skyPaint;
+    under += wet * (roll + 0.51 * skyFold) * (0.07 + 0.31 * dry) * skyPaint;
   #endif
   float paperEdge = 1.;
   float skinLight = onSkin;
@@ -253,16 +254,19 @@ const finish = /* glsl */ `
     vec3 glaze = mix(vec3(1.12,1.26,1.19), vec3(0.73,0.80,0.98), bank);
     glaze += edge * vec3(0.095,0.032,0.026);
     under = mix(under, under * glaze + (0.078 + 0.085 * deep) * skyPaint, wet * front);
-    // One turn of the brush beneath the socket, lifted as the
-    // cheek turns away. Keep the colour on the skin in diffuse light.
-    float sweepY = pull.y + 0.053 * dab.b - 0.12 * side;
-    float cheekPlane = smoothstep(-0.122, -0.049, sweepY) * (1. - smoothstep(-0.006, 0.054, sweepY));
-    cheekPlane *= smoothstep(0.034, 0.149, side) * (1. - eyeWash);
-    float glow = smoothstep(0.10, 0.50, planes) * cheekPlane;
+    // Sweep a plane of diffuse light from the cheek towards the
+    // temple. A shorter turn across the brow shares the same key.
+    // Keep the reflected sky on the cheek away from the drawn eye.
+    float sweepY = pull.y + 0.082 * dab.b - 0.18 * side;
+    float cheekPlane = smoothstep(-0.15, -0.066, sweepY) * (1. - smoothstep(-0.008, 0.061, sweepY));
+    cheekPlane *= smoothstep(0.038, 0.143, side) * (1. - eyeWash);
+    float brow = (1. - smoothstep(0.28, 0.46, faceUV.y + 0.22 * dab.r)) * (1. - fringe);
     float brushLoad = wet * front * detail;
-    vec3 stain = mix(vec3(0.89, 0.91, 1.12), vec3(1., 1.11, 1.13), 1. - bank);
-    under *= 1. + brushLoad * (stain - 1. + glow * vec3(0.09, 0.24, 0.23));
-    under += brushLoad * glow * vec3(0.10, 0.075, 0.048) * fill;
+    float glow = smoothstep(0.092, 0.52, planes + 0.094 * dab.b) * (cheekPlane + 0.47 * brow);
+    vec3 stain = mix(vec3(0.92, 0.94, 1.055), vec3(1., 1.12, 1.09), 1. - bank);
+    under *= 1. + brushLoad * (stain - 1. + glow * vec3(0.07, 0.21, 0.19));
+    under += brushLoad * glow * (fill * vec3(0.18, 0.24, 0.14)
+      + directPaint * vec3(0.021, 0.067, 0.043));
     float eyeEdge = max(0.003, 0.5 * pixel);
     float rimEye = 1. - smoothstep(0.002, 0.003 + eyeEdge, abs(length(eye) - 0.035));
     under *= 1. - 0.21 * wet * front * rimEye * detail;
@@ -319,7 +323,7 @@ const finish = /* glsl */ `
     under *= mix(vec3(0.98,1.05,1.18), vec3(1.), lightSide);
     // Reserve the ivory for the part of a lock facing the key.
     float ivory = smoothstep(0.26, 0.68, key + 0.17 * up + 0.19 * bristle);
-    under *= mix(vec3(1.), mix(vec3(0.71, 0.78, 1.05), vec3(1.09, 1.12, 1.02), ivory), wet);
+    under *= mix(vec3(1.), mix(vec3(0.68, 0.76, 0.99), vec3(1.09, 1.15, 1.02), ivory), wet);
   #endif
   // A variable dry line with a narrower stroke of picked-up colour
   // inside it. Both ride on the painted surface. Averaging the width
