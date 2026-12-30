@@ -36,6 +36,8 @@ The figure material places ink on the inside of the mesh. The [last brush pass](
 
 The brush picks up the current colour at its centre and two shorter tips along the tangent. Pressure from the [pigment map](engine/pigment.ts) pulls colour out from the foreground or cuts a little background into the edge. A difference between the two ends reduces the load, which helps keep fine gaps open. The map blends between two physical sizes as projected detail changes. Width grows slightly with distance and follows page size across changes in render scale.
 
+Fey needs a different balance in flight. The brush estimates how much of her hand a stroke can cover from the camera distance, field of view and page height. As one unit of brush width grows from 4 to 14 mm, the stroke gradually shortens. On the inside it also picks up less colour from the sky. The outside tips reach farther, leaving a broken edge on the shawl and locks. Close portraits keep the full strokes. This adjustment leaves the architecture and props alone.
+
 The city uses world coordinates. At the moving outline of the player, the brush instead uses the viewing ray at the player’s distance relative to her position. This helps when the depth probe jumps from a lock to the shoulder behind it. The edge uses the current pose only. These outer marks can move over an animated limb, while the inner pigment follows the rig. The pass shares the existing colour, depth guide and actor mask. It adds no render target or draw call.
 
 ### How the brush turns

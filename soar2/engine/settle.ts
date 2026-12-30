@@ -69,7 +69,12 @@ export const settle = /* glsl */ `
     // as well, with less paint reaching the far ends of the stroke.
     float load = clamp(4.1 * dab.b + 3.4 * dab.r + 0.36, -1., 1.);
     float width = mix(1.8, 4.05, silhouette) * (1. + 0.13 * smoothstep(20., 210., front));
-    vec2 tangent = pixel * vec2(-n.y,n.x);
+    // At chase distance a full stroke can carry sky across an entire
+    // hand. Cut back farther inside her outline than outside it, so the
+    // tips still break the silhouette. Use page size, independent of DPR.
+    float footprint = fey * smoothstep(0.004, 0.014, metres);
+    width *= 1. - (0.29 + 0.26 * player) * footprint;
+    vec2 tangent = pixel * vec2(-n.y,n.x) * (1. - 0.34 * footprint);
     vec2 offset = width * load * n * pixel;
     vec2 start = vUv - offset;
     vec3 mid = textureLod(inputBuffer, start, 0.).rgb;
@@ -81,7 +86,8 @@ export const settle = /* glsl */ `
     // Split a little colour into the neighbouring bristles. Cut back
     // on carry across narrow gaps and at the ends of wisps.
     float agreement = 1. - 0.61 * smoothstep(0.10, 0.58, length(tip - tail));
-    colour = mix(colour, paint, clamp(0.83 * pressure * coverage * agreement, 0., 0.76));
+    float carry = 0.83 * pressure * coverage * agreement * (1. - 0.24 * footprint * player);
+    colour = mix(colour, paint, clamp(carry, 0., 0.76));
     colour = mix(colour, feather, min(0.34, 0.372 * pressure) * smoothstep(0.035, 0.18, length(contrast)));
     return fey;
   }
