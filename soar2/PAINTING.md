@@ -64,6 +64,12 @@ On a tall cloud even the shaded face can sit well above the neighbouring ridges.
 
 This changes the light accumulated along the ray. The positions, density and opacity of the clouds stay the same. The effect fades out above the low deck and inside thick fog.
 
+### Where towers meet the low clouds
+
+The wash in the valley used to flatten the shadows of the towers. The [march](engine/clouds.ts) now uses the same filtered sunlight as the rest of the bank to choose between the shadow and half-tone pigments. A tower blocking that light leaves a cooler shadow running across the folds. No extra shadow rays are needed.
+
+The [volume composite](../soar/src/cloudvol.ts) carries the lit cloud colour a little way up the wall. It checks height over the local cloud deck and the distance to each of the two cloud layers behind the wall. Both tests matter. A low tower well in front of a cloud should still have a clear silhouette. The extra colour fades away at 240 metres above the bank or 620 metres in front of it. Geometry within 65 metres of the camera keeps the ordinary foreground coverage. The effect uses one filtered height sample on eligible surfaces. It leaves cloud depth, collision, shadows on the wall and the original Soar renderer alone.
+
 ### Blending inside a cloud
 
 The [interior shader](engine/cloudBody.ts) compares the original colour with four neighbours in square-root radiance at equal coverage. A depth test rejects separate banks. Uniform fills return before the brush lookup. The tangent runs perpendicular to the light gradient, following the idea of curved marks in [Aaron Hertzmann’s 1998 paper](https://mrl.cs.nyu.edu/publications/painterly98/). The shader samples a short stretch of the brush in both directions. That symmetry keeps the same mark when a gradient changes sign.

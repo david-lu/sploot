@@ -291,12 +291,13 @@ const march = /* glsl */ `
       vec3 scatter = sun * (lining + (0.10 + 0.48 * rim) * max(0., energy - 0.65));
       vec3 drop = bank * (0.91 + 0.22 * sky) + scatter;
       if (deck > 0.) {
-        // Give the valleys a continuous wash in the current palette.
-        // Keep local shadowing at the foot of a tower. The narrowest
-        // glints require both a high point and an unobstructed beam.
-        vec3 wash = mix(shadeInk, halfTone, 0.35 + 0.19 * ridge.x);
-        float pool = 0.69 * deck * ridge.z;
-        drop = mix(drop, wash * wash * (0.68 + 0.32 * transmission.y), pool);
+        // A flat wash hid the shadows cast across the valley. Keep the
+        // broad shape, but carry the city's filtered shadow into the
+        // wet pigment. Exposed folds receive more of the warm half-tone.
+        float sunPath = throughBank.y * transmission.y;
+        vec3 wash = mix(shadeInk, halfTone, 0.10 + 0.17 * ridge.x + 0.66 * sunPath);
+        float pool = 0.73 * deck * ridge.z;
+        drop = mix(drop, wash * wash * (0.35 + 0.96 * transmission.y), pool);
         float sunlit = smoothstep(0.07, 0.45, light);
         vec3 shadeGain = mix(vec3(0.52, 0.62, 0.88), vec3(0.78, 0.81, 1.04), sky);
         drop *= mix(vec3(1.), mix(shadeGain, vec3(1.19, 1.08, 1.), sunlit), deck);
