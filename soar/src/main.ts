@@ -2750,7 +2750,7 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   placeCamera(inputTime * pace);
   whale.update(Math.max(0, clock - STEP));
   roofProps.update(camera.position, Math.min(ROOF_REACH, options.draw), clock, frameSettings.quality);
-  if (roofProps.refreshShadows(camera.position, clock)) sun.shadow.needsUpdate = sunNear.shadow.needsUpdate = true;
+  const roofRefresh = roofProps.refreshShadows(camera.position, clock);
   if (roofProps.raysChanged) native?.transport.invalidateInstances();
   // Let Three set up the rooftop buffers even for batches with zero instances.
   // The next update hides them again until there's something to draw.
@@ -2796,6 +2796,12 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   city.setEdgeScreen(renderer.domElement.width, renderer.domElement.height, renderer.getPixelRatio());
   city.update(camera.position, options.draw, dt || 1 / 60, buildingDetail, camera, sun.castShadow ? SHADOW_REACH : 0);
   if ('concrete' in picture) picture.concrete.footings.update(camera.position, city.nearPlinths, roofProps.sites.active);
+  // Let the sun grid and the city request full refreshes first. Only a
+  // change confined to static rooftop equipment may reuse the wide map.
+  if ('roofShadowBounds' in picture) {
+    picture.roofShadowBounds = roofRefresh && !sun.shadow.needsUpdate ? roofProps.shadowBounds : undefined;
+  }
+  if (roofRefresh) sun.shadow.needsUpdate = sunNear.shadow.needsUpdate = true;
   // Three also needs the renderer-wide switch. WebGPU reads the flags
   // per light, so moving the near grid can reuse the wide map.
   if (renderer instanceof THREE.WebGLRenderer && (sun.shadow.needsUpdate || sunNear.shadow.needsUpdate)) picture.shadowsStale = true;

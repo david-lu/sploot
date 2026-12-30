@@ -15,6 +15,7 @@ import type { Look } from '../../soar/src/looks';
 import { Sunlight } from './sunlight';
 import { SURFACE_LIGHT_GLSL } from './surfaceLight';
 import { FrameTargets } from './targets';
+import { drawRoofShadow } from './roofShadow';
 import { StrokeField } from './strokes';
 import { paintWind } from './wind';
 import { paintCharcoalSurfaces } from './fibres';
@@ -116,6 +117,7 @@ export class ForwardRenderer extends RasterScene {
   private readonly deck = new THREE.Color();
 
   readonly concrete = new Concrete();
+  roofShadowBounds: THREE.Box3 | undefined = undefined;
   private readonly targets = new FrameTargets(!!this.worldCamera);
   protected get worldTarget() { return this.targets.world; }
   private readonly highlights = new THREE.Uniform(false);
@@ -253,7 +255,12 @@ export class ForwardRenderer extends RasterScene {
   protected draw(dt: number) {
     const r = this.renderer, { a, b, world } = this.targets;
     this.figure?.update(this.camera, world.height, this.dabs.detailed);
-    this.targets.drawWorld(r, this.scene, this.worldCamera ?? this.camera);
+    const region = this.roofShadowBounds, sun = this.clouds.shadowLight;
+    this.roofShadowBounds = undefined;
+    const camera = this.worldCamera ?? this.camera;
+    if (region && sun?.castShadow && r.shadowMap.enabled && r.shadowMap.type !== THREE.VSMShadowMap) {
+      drawRoofShadow(sun.shadow, region, () => this.targets.drawWorld(r, this.scene, camera));
+    } else this.targets.drawWorld(r, this.scene, camera);
     this.figure?.writeSoles(this.contact.soles);
 
     // Read the opaque plant batches now. Drawing wisps later reuses

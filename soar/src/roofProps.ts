@@ -21,6 +21,7 @@ interface Batch {
   moss?: THREE.InstancedInterleavedBuffer;
   moving: boolean;
   props: Prop[];
+  casters?: Set<Prop>;
   poses: number[];
   count: number;
   dirty: boolean;
@@ -64,6 +65,10 @@ export class RoofProps {
   nearby = false;
   raysChanged = false;
   private pendingShadows = false;
+  private readonly pendingBounds = new THREE.Box3();
+  readonly shadowBounds = new THREE.Box3();
+  private readonly propBox = new THREE.Box3();
+  private readonly propSphere = new THREE.Sphere();
   private readonly fullDetail = new WeakSet<Roof>();
   private readonly shadowEye = new THREE.Vector3();
   private shadowTime = -Infinity;
@@ -149,6 +154,20 @@ export class RoofProps {
 
   private at({ foot, yaw, scale }: Prop) {
     return this.matrix.makeRotationY(yaw).scale(this.scale.setScalar(scale)).setPosition(...foot);
+  }
+
+  // Layout replaces a prop when its transform changes. Compare by identity
+  // within each detail level, as removing one instance can shift every slot.
+  // Include departures too, so their old shadows are erased on the next flush.
+  private changedCasters(batch: Batch) {
+    const previous = batch.casters;
+    batch.casters = new Set(batch.props);
+    const include = (prop: Prop) => {
+      this.propSphere.copy(batch.mesh.geometry.boundingSphere!).applyMatrix4(this.at(prop));
+      this.pendingBounds.union(this.propSphere.getBoundingBox(this.propBox));
+    };
+    for (const prop of batch.casters) if (!previous?.has(prop)) include(prop);
+    if (previous) for (const prop of previous) if (!batch.casters.has(prop)) include(prop);
   }
 
   private put(site: Roof, prop: Prop, kind: Model, far: boolean, amount: number, pose = 0) {
@@ -248,10 +267,12 @@ export class RoofProps {
     }
     let redraw = false;
     this.raysChanged = false;
-    for (const { mesh, props, moving, fade, moss, count, dirty, fadeDirty } of this.batches.values()) {
+    for (const batch of this.batches.values()) {
+      const { mesh, props, moving, fade, moss, count, dirty, fadeDirty } = batch;
       props.length = count;
       const moved = dirty || count !== mesh.count;
       if (!moving && moved && (count || mesh.count)) {
+        this.changedCasters(batch);
         redraw = true;
         if (!mesh.name.endsWith('Far')) this.raysChanged = true;
       }
@@ -277,6 +298,8 @@ export class RoofProps {
     const elapsed = clock - this.shadowTime;
     if (elapsed >= 0 && elapsed < 0.2 && this.shadowEye.distanceToSquared(eye) < 24 ** 2) return false;
     this.pendingShadows = false;
+    this.shadowBounds.copy(this.pendingBounds);
+    this.pendingBounds.makeEmpty();
     this.shadowEye.copy(eye);
     this.shadowTime = clock;
     return true;

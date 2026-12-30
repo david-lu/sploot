@@ -591,6 +591,23 @@ describe('robot rooftops', () => {
     expect(at(91, 2.17)).toEqual([true, false]);
   });
 
+  it('keeps removed equipment in the shadow bounds until the delayed refresh', () => {
+    const npcs = new Gunners(town);
+    const { view } = render(npcs);
+    const eye = new THREE.Vector3(...npcs.gunners[0].roofStart);
+    eye.x += 649;
+    view.update(eye, ROOF_REACH, 1, QUALITY_PRESETS.Medium);
+    expect(view.refreshShadows(eye, 1)).toBe(true);
+    const first = view.shadowBounds.clone();
+    expect(first.isEmpty()).toBe(false);
+    eye.x += 2;
+    view.update(eye, ROOF_REACH, 1.01, QUALITY_PRESETS.Medium);
+    expect(view.refreshShadows(eye, 1.01)).toBe(false);
+    view.update(eye, ROOF_REACH, 1.25, QUALITY_PRESETS.Medium);
+    expect(view.refreshShadows(eye, 1.25)).toBe(true);
+    expect(view.shadowBounds).toEqual(first);
+  });
+
   it('skips empty shadow tiles between roofs and reuses settled fades', () => {
     const other: Block = { kind: 'rock', min: [90, 0, -30], max: [150, 80, 30] };
     const { view, mesh } = render(new Gunners({ ...town, blocks: [roof, other] }));
