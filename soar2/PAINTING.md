@@ -146,7 +146,11 @@ Where plant and opaque depths agree, that direction overrides the colour estimat
 
 [Garden lighting](engine/surfaceLight.ts) uses the bent strip coordinates, width and normal of each leaf. The light transmitted through a blade changes towards its tip, with a wider, warmer glint across one side of its fold. The mark moves with the plant’s wind deformation. The normal, the actual solar colour and the shadow test still drive that light.
 
-On the rooftop equipment, [the panel shader](../soar/src/outpostFinish.ts) uses distance to a seam and the grazing angle of the view to select marks. The middle of a metal plate can skip the pigment reads. Marks follow the orientation of each surface and break up the [half-tone](../soar/src/charcoal.ts) along its edge. Soar2 selects this variant in [the material setup](engine/fibres.ts).
+On the rooftop, look across the three pipes toward the generator. [The panel shader](../soar/src/outpostFinish.ts) projects a brush along each face of the metal. It shares the same pigment sample between wear at the seams and the edge of a reflection. A flat patch outside those areas can skip the lookup.
+
+[The lighting shader](../soar/src/charcoal.ts) uses the upward component of the normal to group the light on a pipe into a broad shoulder and a smaller crown. On a tall cabinet the cooler reflection of the sky meets the darker colour of the roof at an angle across the panel. Height comes from the distances to the panel edges. The offset comes from the instance. Both stay attached to the metal when the camera turns. The raised side of the brush shifts the light boundary. The warm accent uses the direct diffuse light after shadowing. Moss keeps its own response. The extra light shapes fade from 9 to 28 metres.
+
+Soar2 selects this variant in [the material setup](engine/fibres.ts). [Contact light](engine/contact.ts) skips the four depth probes for hard bevels on masked equipment. Those probes turned the joins between triangles into thin glints on a smooth pipe. Occlusion, mapped shadows and the sunward silhouette stroke remain.
 
 ### Painting the lit frame
 

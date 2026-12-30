@@ -222,6 +222,35 @@ const shade = /* glsl */ `
     // Lift only the missing light, keeping the two shadow tones distinct.
     vec3 shadedPaint = diffuseColor.rgb * shadow * fill * (1.5 * RECIPROCAL_PI);
     outgoingLight += 0.46 * max(shadedPaint - outgoingLight, 0.0);
+    #if defined(SOAR_PANEL) && defined(OUTPOST_EDGES)
+      // Block the reflected sky into two broad strokes over a curved
+      // shoulder. On upright plates draw it down from the top instead.
+      // Only the light boundary follows the bristles. The lower brush
+      // stays in shade when the sun goes behind a cloud or a wall.
+      float coat = min(1., 1.65 * brushwork) * panelBrush * panelReach;
+      #ifdef OUTPOST_MOSS
+        coat *= bareMetal;
+      #endif
+      if (coat > 0.) {
+        float turn = up + 0.54 * panelDrag;
+        float shoulder = 0.54 * smoothstep(0.33, 0.47, turn) + 0.46 * smoothstep(-0.38, 0.88, up);
+        float crown = smoothstep(0.74, 0.90, turn);
+        float height = panelLevel + 0.19 * panelDrag;
+        float upright = 0.44 * smoothstep(0.545, 0.66, height) + 0.43 * smoothstep(0.11, 0.96, height);
+        float exposure = mix(shoulder, upright, panelUpright);
+        float underside = 1. - smoothstep(-0.51, -0.13, turn);
+        float glaze = 0.66 + 0.39 * exposure - 0.19 * underside + 0.085 * crown;
+        float ledge = panelUpright * (1. - smoothstep(0.036, 0.23, vEdges.w + 0.06 * panelDrag));
+        float cut = panelUpright * (1. - smoothstep(0.018, 0.065, abs(height - 0.60)));
+        float foot = panelUpright * (1. - smoothstep(0.048, 0.17, height));
+        float shine = smoothstep(0.21, 0.40, light + 0.45 * panelDrag);
+        vec3 enamel = outgoingLight * (glaze * vec3(0.80, 0.85, 1.03))
+                    + reflectedLight.directDiffuse * vec3(0.51, 0.33, 0.18) * (0.39 + 0.61 * shine) * (1. - 0.48 * foot)
+                    + fill * RECIPROCAL_PI * sqrt(max(diffuseColor.rgb, 0.)) * (0.069 * exposure + 0.081 * cut + 0.068 * crown);
+        enamel *= 1. - 0.33 * ledge - 0.17 * foot;
+        outgoingLight = mix(outgoingLight, enamel, coat);
+      }
+    #endif
     #ifdef SOAR_FIBRES
       // Silvery hair and rough cloth catch grazing light. Modulate the
       // width with the existing strands, leaving the drawn face alone.

@@ -29,6 +29,9 @@ const pigment = /* glsl */ `
 const finish = /* glsl */ `
 #ifdef SOAR_PANEL
   vec2 panelPressure;
+  #ifdef OUTPOST_EDGES
+    float panelReach, panelUpright, panelLevel, panelDrag;
+  #endif
 #endif
 {
   vec3 base = diffuseColor.rgb;
@@ -51,20 +54,35 @@ const finish = /* glsl */ `
     vec3 face = cross(dFdx(vViewPosition), dFdy(vViewPosition));
     float grazing = abs(dot(face, normalize(vViewPosition))) / max(1.e-12, length(face));
     float accent = 1. - smoothstep(0.09, 0.42, grazing);
+    float turn = 0.;
     #ifdef OUTPOST_EDGES
       vec2 gaps = min(vEdges.xz, vEdges.yw);
       accent = max(accent, 1. - smoothstep(0.025, 0.16, min(gaps.x, gaps.y)));
+      // Break the sky reflection where it meets the darker roof. Tilt
+      // the boundary across a broad upright plate. A curved pipe uses
+      // its lighting normal instead. Both stay in the prop's own space.
+      panelReach = 1. - smoothstep(9., 28., length(vViewPosition));
+      float height = vEdges.z + vEdges.w;
+      panelUpright = smoothstep(0.5, 1.05, height) * (1. - w.y);
+      panelLevel = vEdges.z / max(0.01, height) + 0.061 * (vEdges.x - vEdges.y)
+                 + dot(vOffset.xy - 0.5, vec2(0.12, 0.26));
+      float change = max(1. - smoothstep(0.12, 0.32, abs(panelLevel - 0.62)),
+                         1. - smoothstep(0.08, 0.27, panelLevel));
+      turn = panelReach * mix(1. - smoothstep(0.84, 1., w.y), change, panelUpright);
     #endif
-    // Flat metal takes the light directly. Spend the pigment lookup
-    // along a join, or as a pipe turns away from the eye.
+    // Share the lookup between wear at a join and the light turning
+    // across the metal. Keep pigment out of the flat colour between them.
     vec3 dx = dFdx(d), dy = dFdy(d);
     vec4 pigment = vec4(0.);
-    if (accent > 0.) {
+    if (accent > 0. || turn > 0.) {
       if (w.x > 0.) pigment += w.x * (textureGrad(tActorBrush, tilt * d.yz, tilt * dx.yz, tilt * dy.yz) - 0.502);
       if (w.y > 0.) pigment += w.y * (textureGrad(tActorBrush, tilt * d.xz, tilt * dx.xz, tilt * dy.xz) - 0.502);
       if (w.z > 0.) pigment += w.z * (textureGrad(tActorBrush, tilt * d.yx, tilt * dx.yx, tilt * dy.yx) - 0.502);
-      pigment *= accent;
     }
+    #ifdef OUTPOST_EDGES
+      panelDrag = turn * dot(pigment.rab, vec3(1., 0.55, 0.53));
+    #endif
+    pigment *= accent;
     vec2 broad = 0.59 * pigment.rg;
     vec2 fleck = 0.49 * pigment.ba;
     // Use the same pressure at the half-tone and on the lit metal. Keep
@@ -215,6 +233,11 @@ export function bindOutpostFinish(shader: THREE.WebGLProgramParametersWithUnifor
     #endif
     #ifdef OUTPOST_EDGES
       vEdges = edges;
+      #ifdef SOAR_PANEL
+        // Non-box parts carry four ones. Keep their seam distances
+        // above the wear threshold but outside the upright height range.
+        if (all(equal(edges, vec4(1.)))) vEdges = vec4(0.25);
+      #endif
     #endif
     #include <begin_vertex>
   `);

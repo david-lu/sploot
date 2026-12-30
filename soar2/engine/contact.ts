@@ -152,10 +152,11 @@ export class ContactLight extends Effect {
         // sky and key. Fade the micro-glints before one sample spans
         // several changes of plane, particularly on lit tower ribs.
         float fade = 1. - smoothstep(360., 1040., distanceM);
-        // Reconstruct hard corners on scenery only. On a skinned mesh
-        // these slopes trace triangle boundaries through the soft light.
+        // The material already turns the light across the figure and
+        // equipment. Four screen-space bevel taps here would draw bright
+        // triangle boundaries down a curved pipe or through a face.
         vec3 turn = vec3(0.);
-        if (!fey && metres < 0.36) {
+        if (!fey && mask.g < 0.5 && metres < 0.36) {
           vec2 width = vec2(clamp(0.065 / metres, 1., 7.), 0.);
           float span = width.x * metres;
           turn = roll(p, n, uv + width * texelSize, span) + roll(p, n, uv - width * texelSize, span)
