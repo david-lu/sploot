@@ -40,9 +40,10 @@ export class ContactLight extends Effect {
       // bend the resolved MSAA sample can sit slightly ahead of both
       // neighbours. Measure across the pair there, so that one sample
       // can't reverse the normal and draw a dotted shadow on the enamel.
-      vec3 tangentAt(vec2 uv, vec2 stepUV, vec3 centre, float pixel, inout float bend) {
-        vec3 a = centre - surfaceViewAt(uv - stepUV, readDepth(uv - stepUV), clipToView);
-        vec3 b = surfaceViewAt(uv + stepUV, readDepth(uv + stepUV), clipToView) - centre;
+      vec3 tangentAt(vec2 uv, vec2 stepUV, vec3 centre, float pixel, inout float bend, out vec2 pairDepth) {
+        pairDepth = vec2(readDepth(uv - stepUV), readDepth(uv + stepUV));
+        vec3 a = centre - surfaceViewAt(uv - stepUV, pairDepth.x, clipToView);
+        vec3 b = surfaceViewAt(uv + stepUV, pairDepth.y, clipToView) - centre;
         vec3 side = abs(a.z) < abs(b.z) ? a : b;
         if (pixel <= 0.) return side;
         float change = abs(a.z - b.z);
@@ -157,8 +158,9 @@ export class ContactLight extends Effect {
         bool ambient = radius >= 1.5 && aoIntensity > 0. && -p.z < 400.;
         float footprint = mask.g > 0.5 && mask.r < 0.5 && !fey ? metres : 0.;
         float bend = 0.;
-        vec3 dx = tangentAt(uv, vec2(texelSize.x, 0.), p, footprint, bend);
-        vec3 dy = tangentAt(uv, vec2(0., texelSize.y), p, footprint, bend);
+        vec2 xPair, yPair;
+        vec3 dx = tangentAt(uv, vec2(texelSize.x, 0.), p, footprint, bend, xPair);
+        vec3 dy = tangentAt(uv, vec2(0., texelSize.y), p, footprint, bend, yPair);
         vec3 n = normalize(cross(dx, dy));
         vec3 world = (viewToWorld * vec4(p, 1.)).xyz;
         vec3 normal = mat3(viewToWorld) * n;
@@ -187,9 +189,19 @@ export class ContactLight extends Effect {
           for (int j = 1; j <= 3; ++j) {
             float fraction = float(j) * 0.25;
             float stride = max(float(j), radius * fraction * fraction * fraction);
-            vec2 tap = uv + round(axis * stride) * texelSize;
+            vec2 offset = round(axis * stride);
+            vec2 tap = uv + offset * texelSize;
             if (any(lessThanEqual(tap, vec2(0.0))) || any(greaterThanEqual(tap, vec2(1.0)))) continue;
-            vec3 ray = surfaceViewAt(tap, readDepth(tap), clipToView) - p;
+            // The inner ring often lands on an axial neighbour
+            // already read for the normal. Keep the exact depth,
+            // including at a discontinuity. Diagonals and longer
+            // strides still sample their own texel.
+            float prior;
+            if (j == 1 && abs(offset.x) + abs(offset.y) == 1.) {
+              prior = offset.x == 0. ? (offset.y < 0. ? yPair.x : yPair.y)
+                                    : (offset.x < 0. ? xPair.x : xPair.y);
+            } else prior = readDepth(tap);
+            vec3 ray = surfaceViewAt(tap, prior, clipToView) - p;
             float d = max(length(ray), 0.001);
             float elevation = max((dot(n, ray) - 0.25 * metres) / d - threshold, 0.0);
             float block = elevation * (1.0 - smoothstep(0.06 * reach, 1.08 * reach, d));
