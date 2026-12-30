@@ -13,19 +13,23 @@ export const SURFACE_DEPTH_GLSL = /* glsl */ `
     return d;
   }`;
 
-/** View-space position and geometric normal for contact shading and moving shadows. */
-export const SURFACE_NORMAL_GLSL = /* glsl */ `
-  vec3 surfaceViewAt(vec2 uv, float depth, mat4 projInv) {
-    vec4 v = projInv * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
-    return v.xyz / v.w;
-  }
+/** Uses the pass's surfaceViewAt to reconstruct the neighbouring positions. */
+export const SURFACE_SLOPE_GLSL = /* glsl */ `
   // At a ledge the two neighbours may be on different faces. Use the slope
   // with the smaller depth change on each axis to stay on the current face.
   vec3 surfaceSlope(vec2 uv, vec2 stepUV, vec3 centre, mat4 projInv) {
     vec3 a = centre - surfaceViewAt(uv - stepUV, readDepth(uv - stepUV), projInv);
     vec3 b = surfaceViewAt(uv + stepUV, readDepth(uv + stepUV), projInv) - centre;
     return abs(a.z) < abs(b.z) ? a : b;
+  }`;
+
+/** View-space position and geometric normal for contact shading and moving shadows. */
+export const SURFACE_NORMAL_GLSL = /* glsl */ `
+  vec3 surfaceViewAt(vec2 uv, float depth, mat4 projInv) {
+    vec4 v = projInv * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+    return v.xyz / v.w;
   }
+  ${SURFACE_SLOPE_GLSL}
   vec3 surfaceViewNormal(vec2 uv, float depth, mat4 projInv) {
     vec3 centre = surfaceViewAt(uv, depth, projInv);
     vec3 dx = surfaceSlope(uv, vec2(texelSize.x, 0.0), centre, projInv);

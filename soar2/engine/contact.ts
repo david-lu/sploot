@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { BlendFunction, Effect, EffectAttribute } from 'postprocessing';
-import { SURFACE_NORMAL_GLSL } from '../../soar/src/cloudDepth';
+import { SURFACE_SLOPE_GLSL } from '../../soar/src/cloudDepth';
 import { ACTOR_SHADOW_GLSL } from '../../soar/src/actorShadows';
 import type { CloudsEffect, CloudShadowEffect } from '../../soar/src/cloudvol';
 import type { OcclusionEffect } from '../../soar/src/takram';
@@ -27,7 +27,16 @@ export class ContactLight extends Effect {
       uniform float aoIntensity, aoRadius;
       uniform float brushwork;
       uniform bool luminous;
-      ${SURFACE_NORMAL_GLSL}
+      // Every horizon and contact tap uses the same perspective camera.
+      // Only x and y scale with screen position. Keep the off-axis offsets
+      // and use conventional depth here even when the world draws reversed.
+      vec3 surfaceViewAt(vec2 uv, float depth, mat4 projInv) {
+        vec2 scale = vec2(projInv[0][0], projInv[1][1]);
+        vec4 v = vec4((uv * 2.0 - 1.0) * scale + projInv[3].xy, projInv[3].z,
+                      projInv[2].w * (depth * 2.0 - 1.0) + projInv[3].w);
+        return v.xyz / v.w;
+      }
+      ${SURFACE_SLOPE_GLSL}
       ${ACTOR_SHADOW_GLSL}
       ${CLOUD_SUN_GLSL}
 
@@ -121,7 +130,9 @@ export class ContactLight extends Effect {
         if (distanceM >= 4200.) return;
         float metres = max(0.001, -p.z * clipToView[1][1] * 2.0 * texelSize.y);
         float radius = min(aoRadius / metres, 0.1 * resolution.y);
-        vec3 n = surfaceViewNormal(uv, depth, clipToView);
+        vec3 dx = surfaceSlope(uv, vec2(texelSize.x, 0.), p, clipToView);
+        vec3 dy = surfaceSlope(uv, vec2(0., texelSize.y), p, clipToView);
+        vec3 n = normalize(cross(dx, dy));
         vec3 world = (viewToWorld * vec4(p, 1.)).xyz;
         vec3 normal = mat3(viewToWorld) * n;
         vec3 mask = texelFetch(tActorMask, ivec2(gl_FragCoord.xy), 0).rgb;
