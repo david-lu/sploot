@@ -30,65 +30,35 @@ export const PHASE_GLSL = /* glsl */ `
 `;
 
 export const DROPLETS_GLSL = /* glsl */ `
-  uniform highp sampler3D tShape, tDetail, tCloudWash, tPuffSoft;
-  uniform float skyBrushwork, textureScale, textureStrength;
+  uniform highp sampler3D tShape, tDetail, tPuffSoft;
   const float lowExtinction = 0.173;
   const float upperExtinction = 0.019;
   const float emptyField = 0.16;
 
-  // Smooth maximum of two signed offsets. Only their join rounds
-  // over. Away from it each lobe keeps its own slope and silhouette.
-  float joinRolls(float a, float b) {
-    const float width = 0.13;
-    float overlap = max(width - abs(a - b), 0.);
-    return max(a, b) + overlap * overlap / (4. * width);
+  // The two broad scales describe the silhouette. Keep the optical
+  // field independent of paint, including in shadows cast on the city.
+  float water(vec3 p, float f, float detail, float soft, out float pull) {
+    pull = 0.;
+    if (f <= emptyField) return 0.;
+    if (f >= 0.82) return 1.;
+    vec4 drift = textureLod(tDetail, p.zxy / 540., 0.);
+    vec3 q = p + 37. * (drift.bag - 0.5);
+    float roll = textureLod(tShape, q / 460., 0.).r;
+    // A broad signed field for the colour join. This does not change
+    // density or shadowing and reuses the two existing shape samples.
+    pull = 3.4 * (drift.r - 0.5) - 2.1 * (roll - 0.5);
+    float v = f + (0.14 * (drift.r - 0.5) + 0.24 * (roll - 0.5))
+      * (1. - smoothstep(0.53, 0.82, f));
+    float width = 0.072 + 0.065 * soft + 0.054 * (1. - detail);
+    float centre = 0.506 + 0.034 * soft;
+    return smoothstep(centre - width, centre + width, v);
   }
 
-  // brush.xyz carries the stroke direction and reach in metres.
-  // Its signed load in w moves both the boundary and its lighting.
-  float water(vec3 p, float f, float detail, float soft, out vec4 brush) {
-    brush = vec4(0.);
-    if (f <= emptyField) return 0.;
-    if (f > 0.90) return 1.;
-    // The detail volume stores its three slopes in GBA. Undo the
-    // coordinate permutation to bend both scales in world space.
-    vec4 drift = textureLod(tDetail, p.zxy / 465., 0.);
-    vec3 flow = drift.bag - 0.5;
-    vec3 q = p + 57. * flow;
-    float roll = textureLod(tShape, q / 396., 0.).r;
-    vec4 curl = textureLod(tDetail, (q + 125. * (roll - 0.48) * flow) / 142., 0.);
-    float shoulder = 0.50 * (roll - 0.505);
-    float edge = 0.29 * (curl.r - 0.58) + 0.26 * shoulder;
-    float v = f - 0.029 + (drift.r - 0.5) * 0.22 + joinRolls(shoulder, edge);
-    float paint = min(1.5, skyBrushwork * textureStrength);
-    if (paint > 0.) {
-      vec3 s = (q + 23. * (curl.gba - 0.5) + vec3(6., 7., -9.) * (roll - 0.47)) / textureScale;
-      // Cross two oblique strokes. Switch their dominance as the
-      // form turns so a streak cannot run through an entire bank.
-      vec3 sweep = vec3(dot(s, vec3(0.8, 0.6, 0.)), dot(s, vec3(-0.48, 0.64, 0.6)), dot(s, vec3(0.36, -0.48, 0.8)));
-      float lod = 0.48 * soft + 0.40 * (1. - detail);
-      float broad = textureLod(tCloudWash, sweep / 268., lod).r;
-      float trace = textureLod(tCloudWash, (sweep.zxy + vec3(5., 2., 7.) * broad) / 143., lod).r;
-      float wash = mix(broad, trace, smoothstep(0.23, 0.80, drift.r + flow.z)) - 0.5;
-      vec3 turn = flow + 0.62 * (curl.gba - 0.5);
-      float stroke = paint * wash * (1. - smoothstep(0.72, 0.90, f));
-      brush = vec4(vec3(3., 3., -2.) + cross(turn, vec3(33., 0., 66.)), stroke);
-      v += 0.059 * stroke;
-    }
-    if (detail > 0.) {
-      vec3 tip = q.yzx + 9. * (curl.bag - 0.5);
-      v += (textureLod(tDetail, tip / 55., 0.).r - 0.51) * 0.097 * detail;
-    }
-    float width = 0.038 + 0.078 * soft + 0.075 * (1. - detail);
-    float centre = 0.505 + 0.040 * soft;
-    return smoothstep(centre - width, centre + width, mix(v, f, smoothstep(0.61, 0.90, f)));
-  }
   // Use the same extinction in the sun projection and the view march,
   // in inverse metres. The upper layer still breaks into thin sheets.
   float highExtinction(vec3 p) {
     float fold = textureLod(tDetail, p / vec3(432., 750., 510.), 0.).r;
-    float fine = textureLod(tDetail, p.zxy / vec3(207., 316., 251.), 0.).r;
-    return upperExtinction * exp2(2.5 * (fold - 0.55) + 1.3 * (fine - 0.55));
+    return upperExtinction * exp2(2.45 * (fold - 0.55));
   }
 `;
 
@@ -200,9 +170,9 @@ const project = /* glsl */ `
       vec3 q = (p - puffMin) / (puffMax - puffMin);
       float puff = textureLod(tPuff, q.yxz, 0.).r;
       if (puff <= emptyField) continue;
-      vec4 stroke;
       float soft = textureLod(tPuffSoft, q.yxz, 0.).r;
-      float amount = water(p, puff, 0., soft, stroke) * highExtinction(p) * smoothstep(1000., 1450., p.y) * stride;
+      float unused;
+      float amount = water(p, puff, 0., soft, unused) * highExtinction(p) * smoothstep(1000., 1450., p.y) * stride;
       tau += amount;
       moment += amount * p.y;
     }
@@ -225,7 +195,6 @@ export class CloudLight {
   private readonly up = new THREE.Vector3();
   private revision = -1;
   private density = -1;
-  private readonly paint = new THREE.Vector2(-1, -1);
   private readonly softness = new THREE.Data3DTexture();
   readonly uniforms = {
     keyShape: new THREE.Uniform(0),
@@ -254,8 +223,6 @@ export class CloudLight {
       fragmentShader: project,
       uniforms: {
         lightFrame: this.uniforms.lightFrame, tPuffSoft: this.uniforms.tPuffSoft, tShape: clouds.field.uniforms.tShape,
-        tCloudWash: clouds.puffSettings.tWash, skyBrushwork: u.get('skyBrushwork')!,
-        textureScale: u.get('textureScale')!, textureStrength: u.get('textureStrength')!,
         tDetail: clouds.field.uniforms.tDetail, tPuff: u.get('tPuff')!,
         densityScale: u.get('densityScale')!,
         puffMin: u.get('puffMin')!, puffMax: u.get('puffMax')!,
@@ -267,17 +234,13 @@ export class CloudLight {
     const sun = this.clouds.uniforms.get('sunWorld')!.value as THREE.Vector3;
     const version = (this.clouds.uniforms.get('tPuff')!.value as THREE.Texture).version;
     const u = this.clouds.uniforms;
-    const paint = u.get('skyBrushwork')!.value * u.get('textureStrength')!.value;
-    const scale = u.get('textureScale')!.value as number;
     const density = u.get('densityScale')!.value as number;
-    if (version === this.revision && density === this.density && this.axis.distanceToSquared(sun) < 1e-10 &&
-        paint === this.paint.x && scale === this.paint.y) return;
+    if (version === this.revision && density === this.density && this.axis.distanceToSquared(sun) < 1e-10) return;
     if (version !== this.revision) {
       this.softness.dispose();
       this.softness.image = puffSoftness(this.clouds.field);
       this.softness.needsUpdate = true;
     }
-    this.paint.set(paint, scale);
     this.revision = version;
     this.density = density;
     this.axis.copy(sun);

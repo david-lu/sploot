@@ -99,7 +99,7 @@ const analyse = /* glsl */ `
       // strokes. Thin their paint as they grow so distant cornices
       // and the cool plane of each facade still show through.
       alpha = 0.88 * smoothstep(5., 16., z) * (1. - 0.76 * smoothstep(42., 245., z));
-      if (z > 11.) {
+      if (z > 11. && rim > 0.) {
         // A guide texel covers four display pixels. Unload the brush
         // where those pixels straddle a distant roofline, so the
         // resolved outline can show through the larger marks.
@@ -111,9 +111,8 @@ const analyse = /* glsl */ `
         alpha *= 1. - 0.76 * contour * smoothstep(11., 42., z);
       }
     } else {
-      vec2 flow = front.zw;
       vec2 horizon = vec2(viewToWorld[1].y, -viewToWorld[0].y);
-      axis = unit(horizon + 8. * flow + vec2(0.13, 0.13));
+      axis = unit(horizon + vec2(0.13, 0.13));
       // Opacity interpolates inverse depth. Thin wisps then track the
       // bank in parallax instead of jumping back and forth to the sky.
       z = -1. / mix(1. / 15000., length(ray) / max(2., frontRange), smoothstep(0., 0.63, bank.w));
@@ -121,17 +120,25 @@ const analyse = /* glsl */ `
       size = mix(1.05, mix(0.47, 1.66, remoteness(-frontRange)), solidBank);
       alpha = mix(0.38, 1., smoothstep(0., 0.64, bank.w));
     }
-    // Turn towards an isophote where the value gradient is decisive.
-    vec2 r = px * 4.;
+    reference = vec4(textureLod(inputBuffer, uv, 0.).rgb, 0.);
+    if (z < 0.) {
+      onCloud(uv, px, ray, bank, frontRange, axis, size, alpha, reference);
+      gl_FragColor = vec4(axis * size, z, alpha);
+      return;
+    }
+    // Only a real cut can load the brush on the city. Within arm's
+    // reach also pick up the strongest seams and the tips of plants.
+    if ((rim <= 0. && z >= 42.) || (z < 42. && textureLod(tActors, uv, 0.).g > 0.5)) {
+      gl_FragColor = vec4(axis * size, z, 0.);
+      return;
+    }
+    vec2 r = px * 2.4;
     vec2 g = vec2(valueAt(uv + vec2(r.x, 0.)) - valueAt(uv - vec2(r.x, 0.)),
                   valueAt(uv + vec2(0., r.y)) - valueAt(uv - vec2(0., r.y)));
     vec2 tangent = unit(vec2(-g.y, g.x));
-    if (dot(tangent, axis) < 0.) tangent = -tangent;
-    axis = unit(mix(axis, tangent, (z > 0. ? 0.64 : 0.86) * smoothstep(0.02, 0.15, length(g))));
-    reference = vec4(textureLod(inputBuffer, uv, 0.).rgb, 0.);
-    float interest = max(rim, smoothstep(0.025, 0.145, length(g)));
-    if (z < 0.) onCloud(uv, px, ray, bank, frontRange, tangent, length(g), axis, size, alpha, reference);
-    if (z > 0. && z < 42. && closePaint > 0.) {
+    axis = turnTo(axis, tangent, 0.78 * smoothstep(0.04, 0.19, length(g)));
+    float interest = rim;
+    if (z < 42. && closePaint > 0.) {
       float close = closePaint * (1. - smoothstep(11., 42., z));
       vec3 m = tensor(uv, 1.55 * px) + 0.63 * tensor(uv, 3.55 * px);
       float trace = m.x + m.z;
@@ -144,7 +151,7 @@ const analyse = /* glsl */ `
       axis = unit(mix(axis, leaf, 0.86 * close * turn));
       // Equal-value colour changes also deserve a mark. Leave a quiet
       // face alone and turn the brush on its side at narrow seams.
-      interest = max(interest, close * smoothstep(0.004, 0.073, trace));
+      interest = max(interest, 0.44 * close * turn * smoothstep(0.12, 0.40, trace));
       size *= 1. - 0.17 * close * smoothstep(0.03, 0.43, trace);
       if (havePlants && growthWeight > 0.) {
         vec4 plant = textureLod(tGrowth, uv, 0.);
@@ -159,22 +166,15 @@ const analyse = /* glsl */ `
           axis = unit(mix(axis, stem, follows));
           float width = length(plant.xy);
           size = mix(size, 0.34 + 0.22 * width - 0.11 * plant.w, follows);
-          interest = max(interest, follows * smoothstep(0.42, 0.9, plant.w));
+          interest = max(interest, follows * smoothstep(0.74, 0.97, plant.w));
           // Negative reference alpha encodes a stroke from root to tip.
           reference.a = -follows * (0.60 + 0.40 * plant.w);
         }
       }
-      // Protect the figure by stencil instead of leaving the entire
-      // garden unpainted at the same distance as the player.
       alpha = mix(alpha, 0.93, close);
-      if (textureLod(tActors, uv, 0.).g > 0.5) alpha = 0.;
     }
-    if (z > 0.) {
-      // Use a finer point near the eye without changing the seed grid.
-      // Leave more of the full-resolution surface between adjacent marks.
-      size *= 0.78 + 0.22 * smoothstep(4., 70., z);
-      alpha *= interest;
-    }
+    size *= 0.78 + 0.22 * smoothstep(4., 70., z);
+    alpha *= interest;
     gl_FragColor = vec4(axis * size, z, alpha);
   }
 `;
@@ -228,6 +228,14 @@ const advance = /* glsl */ `
     vec2 uv = home + offset;
     vec4 guide = textureLod(tGuide, uv, 0.);
     float z = guide.z;
+    // Keep an empty seed in motion for the next frame, without doing
+    // colour reconstruction. Fade surviving deposits over the boundary.
+    if (guide.w == 0. && (!follow || texelFetch(tOldBrush, id, 0).z < 0.012)) {
+      brush = vec4(guide.xy, 0., 0.);
+      pigment = vec4(0.);
+      gl_FragColor = vec4(offset, z, 0.);
+      return;
+    }
     // The filter footprint often straddles a roof or a moving leaf.
     // Interpolate colour and direction only on this side of the edge.
     ivec2 size = textureSize(tGuide, 0);
@@ -267,10 +275,13 @@ const advance = /* glsl */ `
       // A tangent and its negative describe the same line, but swapping
       // them flips the coloured tip and the lit face of the bristles.
       if (dot(shape.xy, prior.xy) < 0.) shape.xy = -shape.xy;
-      shape = mix(prior.xyz, shape, z < 0. ? 0.19 : 0.28);
+      if (prior.w > 0.) {
+        shape = mix(prior.xyz, shape, z < 0. ? 0.23 : 0.32);
+        if (guide.w == 0.) shape.z *= 0.55;
+      }
       // Follow slow shading changes. Release a new light or silhouette
       // immediately rather than dragging pigment from the previous view.
-      ink = mix(oldInk, ink, mix(0.28, 1., smoothstep(0.065, 0.28, length(oldInk.rgb - ink.rgb))));
+      if (prior.w > 0.) ink = mix(oldInk, ink, mix(0.28, 1., smoothstep(0.065, 0.28, length(oldInk.rgb - ink.rgb))));
       age = min(1., prior.w + 0.25);
     }
     vec2 shift = abs(offset);
@@ -419,7 +430,13 @@ const deposit = /* glsl */ `
       float wet = 1. - smoothstep(0.09, 0.79, dot(local,local));
       paint = mix(wet, paint, 0.32 + 0.68 * impasto.x) * (1. - 0.43 * contact);
     }
-    float pressure = load.a * paint * depth;
+    // Let tips cross a border, but do not stamp the whole footprint
+    // over the clean plane beside it.
+    float edge = max(contact, smoothstep(0., 0.31, here.w));
+    float pressure = load.a * paint * depth * (0.22 + 0.78 * edge);
+    // Concentrate the remaining oil on the lip itself. A grazing mark
+    // can still reach beyond it, with less pigment at either end.
+    pressure *= 1. + 0.64 * impasto.x * edge;
     // A loaded brush carries its centre colour through a stroke, picking
     // up the local wash towards either end. Preserve the hue of a petal
     // against grass even when their brightnesses happen to match.
@@ -432,7 +449,7 @@ const deposit = /* glsl */ `
       float ridge = (mark.b - mark.a) * impasto.y;
       float crest = max(0., ridge);
       float thickness = mark.g - 0.34*paint;
-      float stroke = 0.075 * impasto.z + 0.54 * ridge + 0.39 * thickness;
+      float stroke = 0.13 * impasto.z + 0.71 * ridge + 0.51 * thickness;
       vec3 drag = vec3(0.065,0.01,-0.055) * impasto.z;
       vec3 sheen = vec3(1.0,0.89,0.72) * 0.21 * crest * (0.21 + pigment.g);
       pigment = max(vec3(0.), pigment * (1. + impasto.x * (stroke + drag)) + impasto.x * sheen);
@@ -603,7 +620,7 @@ export class StrokeField {
     for (const layer of this.layers) {
       // A sparse correction layer still resolves the same residual,
       // with fewer nearly transparent strips over flat washes.
-      const pitch = scale * (this.detailed ? (layer.fine ? 5.6 : 7.2) : (layer.fine ? 8.2 : 8.8));
+      const pitch = scale * (this.detailed ? (layer.fine ? 6.6 : 7.5) : (layer.fine ? 10.8 : 9.3));
       const x = Math.ceil(page.x / pitch), y = Math.ceil(page.y / pitch);
       u.grid.value.set(x, y);
       u.reset.value = cut || layer.state.width !== x || layer.state.height !== y;

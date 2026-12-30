@@ -17,13 +17,20 @@ export function simplifyWall({ positions, indices }: WallSurface) {
   if (indices.length < 240) return;
   // The kit splits hard normals and UV seams at nearly every corner.
   // Allow collapses across those seams without welding or moving vertices.
-  const [kept] = MeshoptSimplifier.simplify(new Uint32Array(indices), positions, 3,
-    Math.floor(indices.length / 24) * 3, 0.018, ['Permissive']);
-  if (kept.length < 36 || kept.length >= indices.length * 0.8) return;
-  const before = bounds(positions, indices), after = bounds(positions, kept);
-  for (let axis = 0; axis < 3; axis++) {
-    const limit = (before[axis + 3] - before[axis]) * 0.025;
-    if (after[axis] - before[axis] > limit || before[axis + 3] - after[axis + 3] > limit) return;
+  // Only the camera batch beyond 1.8 km uses this index. Group small
+  // channels there, retrying at the original tolerance if a corner,
+  // roof or supporting slab would be lost.
+  const source = new Uint32Array(indices);
+  const before = bounds(positions, indices);
+  for (const [divisor, error] of [[48, 0.025], [24, 0.018]]) {
+    const [kept] = MeshoptSimplifier.simplify(source, positions, 3,
+      Math.floor(indices.length / divisor) * 3, error, ['Permissive']);
+    if (kept.length < 36 || kept.length >= indices.length * 0.8) continue;
+    const after = bounds(positions, kept);
+    const fits = [0, 1, 2].every(axis => {
+      const limit = (before[axis + 3] - before[axis]) * 0.025;
+      return after[axis] - before[axis] <= limit && before[axis + 3] - after[axis + 3] <= limit;
+    });
+    if (fits) return indices instanceof Uint16Array ? new Uint16Array(kept) : kept;
   }
-  return indices instanceof Uint16Array ? new Uint16Array(kept) : kept;
 }

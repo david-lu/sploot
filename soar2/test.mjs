@@ -191,7 +191,14 @@ try {
     if (contact.get('tActorMask') !== picture.cloudShadows.u('tActorMask') ||
         contact.get('sunWorld') !== picture.clouds.uniforms.get('sunWorld') ||
         contact.get('shadowStrength') !== picture.clouds.uniforms.get('hazeShadowStrength')) return false;
-    if (bank.tBankPaint.value !== map || !map.generateMipmaps ||
+    // The ray march has no brush atlas. The separate colour join must
+    // sample the raw bank, never the output of a previous join.
+    const { target, mixed, body } = picture.volume;
+    const join = body.fullscreenMaterial.uniforms;
+    if (bank.tBankPaint || join.tCur.value !== target.textures[0] ||
+        join.tCurDist.value !== target.textures[1] || join.tFront.value !== target.textures[2] ||
+        join.skyBrushwork !== amount || picture.clouds.drawn.dist !== mixed.textures[1] ||
+        !map.generateMipmaps ||
         wind.tWindPaint.value !== map || wind.windBrush !== amount ||
         bank.skyBrushwork !== amount || picture.air.uniforms.get('skyBrushwork') !== amount ||
         contact.get('brushwork') !== amount) return false;
@@ -219,7 +226,7 @@ try {
     return bound && panels > 0 && sums.every(sum => Math.abs(sum * 4 / data.length - 128) < 1)
       && data.some(byte => byte < 70) && data.some(byte => byte > 185);
   });
-  assert.ok(paint, 'Brushwork shares a centred pigment map across stone, metal panels, Fey’s portrait and costume, wind, air and cloud lighting');
+  assert.ok(paint, 'Stone, metal, Fey, wind and sky share pigment. Cloud colour is mixed separately from its outer strokes.');
   const ambient = page.getByLabel('Ambient source', { exact: true });
   for (const look of ['Clear day', 'Last embers', 'Blue hour', 'Apricot sky']) {
     await page.locator('[aria-label="Style preset"]').selectOption(look, { force: true });
@@ -255,7 +262,10 @@ try {
       brush.value = 0;
       const [beam, fill, exposure] = measure(0);
       const [key, ambient, same] = measure(1);
-      if (key < 1.05 * beam || key > 1.18 * beam || ambient < 0.85 * fill || ambient > 1.08 * fill || same !== exposure) return false;
+      // Apricot sky is just below the high-sun rolloff. Verify the
+      // new key-to-fill balance independently of the stroke strength.
+      if (key < 1.24 * beam || key > 1.28 * beam || ambient < 0.65 * fill ||
+          ambient > 1.08 * fill || key * fill < 1.18 * beam * ambient || same !== exposure) return false;
     } finally {
       brush.value = paint;
       measure(prior);
@@ -284,14 +294,15 @@ try {
     // Unloaded parts of cloud and stone keep their own colour.
     // Exclude the figure and props by testing only distant solids.
     // Binary16 limits exclude open sky at -15000 and stone within 42 metres.
-    let quietCloud = 0, quietStone = 0;
+    let quietCloud = 0, quietStone = 0, cloudPixels = 0;
     for (let i = 3; i < field.length; i += 4) {
-      if (field[i] !== 0) continue;
       const z = field[i - 1];
+      if (z > 0x8000 && z < 0xf300) cloudPixels++;
+      if (field[i] !== 0) continue;
       if (z > 0x8000 && z < 0xf300) quietCloud++;
       if (z > 0x5140 && z < 0x7c00) quietStone++;
     }
-    if (quietCloud < 32 || quietStone < 32) return false;
+    if (quietCloud < Math.max(32, 0.60 * cloudPixels) || quietStone < 32) return false;
     const fine = read(dabs.layers[1].state);
     // The rooftop contains both the character and the garden at close
     // range. Check for masked pixels and loaded brush centres inside
@@ -313,7 +324,7 @@ try {
       && field.some((v, i) => i % 4 === 2 && v > 0 && v < 0x8000)
       && fine.some((v, i) => i % 4 === 3 && v > 0x3400)
       && fine.some((v, i) => i % 4 === 3 && v === 0);
-  }), 'A small sun boost preserves most sky fill and holds exposure with Brushwork off. Strokes follow plants, carry oil on clouds, grow on far towers and protect the player.');
+  }), 'The stronger key holds exposure with Brushwork off. Strokes follow plants, carry oil on clouds, grow on far towers and protect the player.');
   // Both sides of the front fold must see the same pigment and light.
   // A quarter turn verifies that the cloth is visible and textured.
   const cloth = await page.evaluate(() => {
@@ -420,17 +431,24 @@ try {
         const old = directions[index], brush = read(layer.state, 1);
         const state = read(layer.state, 0), ink = read(layer.state, 2);
         if ([state, brush, ink].some(data => data.some(v => (v & 0x7c00) === 0x7c00))) return false;
-        let kept = 0;
+        // Empty sites deliberately skip colour and direction history.
+        // Count survival among previously loaded strokes only.
+        let kept = 0, loaded = 0;
         for (let i = 0; i < brush.length; i += 4) {
+          if (old[i + 3] === 0x3c00 && old[i + 2] > 0x2400) loaded++;
           if (brush[i + 3] === 0) {
             if (state[i + 3] !== 0) return false;
             continue;
           }
+          if (old[i + 3] === 0) {
+            if (brush[i + 3] !== 0x3400) return false; // first quarter of fade-in
+            continue;
+          }
           if (brush[i + 3] !== 0x3c00 ||
               half(old[i]) * half(brush[i]) + half(old[i+1]) * half(brush[i+1]) < -0.001) return false;
-          kept++;
+          if (old[i + 2] > 0x2400) kept++;
         }
-        if (kept < 0.75 * brush.length / 4) return false;
+        if (loaded === 0 || kept < 0.75 * loaded) return false;
       }
       // A short pan softens the detail boost without changing history.
       camera.rotateY(0.01);
@@ -634,14 +652,26 @@ try {
     const paint = clouds.uniforms.get('skyBrushwork');
     const brushwork = paint.value;
     const prior = density.value;
-    const read = () => {
-      const target = clouds.drawn.dist.renderTarget;
+    const read = (attachment = 1, target = clouds.drawn.dist.renderTarget) => {
       const { width, height } = target;
       const data = new Uint16Array(width * height * 4);
-      renderer.readRenderTargetPixels(target, 0, 0, width, height, data, undefined, 1);
+      renderer.readRenderTargetPixels(target, 0, 0, width, height, data, undefined, attachment);
       return data;
     };
     const full = read();
+    const source = read(0, picture.volume.target), mixed = read(0);
+    const rawDepth = read(1, picture.volume.target);
+    const rawFront = read(2, picture.volume.target), front = read(2);
+    if (rawFront.some((v, i) => v !== front[i]) ||
+        rawDepth.some((v, i) => i % 4 !== 2 && v !== full[i])) throw Error('Colour join moved the cloud');
+    let joins = 0, quiet = 0;
+    for (let i = 0; i < full.length; i += 4) {
+      if (source[i + 3] !== mixed[i + 3]) throw Error('Colour join changed cloud opacity');
+      const changed = source[i] !== mixed[i] || source[i + 1] !== mixed[i + 1] || source[i + 2] !== mixed[i + 2];
+      if (full[i + 3] < 0x3800 && changed) throw Error('Pigment escaped the cloud interior');
+      if (changed) joins++;
+      else if (full[i + 3] > 0x3b00) quiet++;
+    }
     const brush = picture.canopy.uniforms.tPuffSoft;
     const pressure = brush.value;
     const version = pressure.version;
@@ -668,7 +698,8 @@ try {
       paint.value = 0;
       clouds.prepare(renderer, 0);
       const plain = read();
-      const strokes = full.some((v, i) => i % 4 === 3 && Math.abs(v - plain[i]) > 100);
+      // Turning off paint can no longer change the shape or parallax.
+      const stable = full.every((v, i) => i % 4 === 2 || v === plain[i]);
       paint.value = brushwork;
       density.value = prior * 0.25;
       clouds.prepare(renderer, 0);
@@ -681,15 +712,71 @@ try {
         if (thin[i + 3] + 64 < alpha) transmitted++;
         if (alpha > 0x3c00 || full[i] >= 0x7c00 || full[i + 2] > alpha + 1) invalid++;
       }
-      return { strokes, wisps, thick, transmitted, invalid, feathered, cores, reused: pressure.version === version };
+      return { stable, joins, quiet, wisps, thick, transmitted, invalid, feathered, cores, reused: pressure.version === version };
     } finally {
       paint.value = brushwork;
       density.value = prior;
       clouds.prepare(renderer, 0);
     }
   });
-  assert.ok(cloud.strokes && cloud.wisps > 0 && cloud.thick > 0 && cloud.transmitted > 0 && cloud.invalid === 0, JSON.stringify(cloud));
+  assert.ok(cloud.stable && cloud.joins > 0 && cloud.quiet > 0 && cloud.wisps > 0 && cloud.thick > 0 && cloud.transmitted > 0 && cloud.invalid === 0, JSON.stringify(cloud));
   assert.ok(cloud.feathered > 50 && cloud.cores > 100 && cloud.reused, JSON.stringify(cloud));
+  // The number of colour joins depends on the lighting and the pixel
+  // ratio. Check their location and direction against a known boundary.
+  // The stroke guide has its own coverage test above.
+  const joins = await page.evaluate(() => {
+    const { renderer, picture } = window.soar;
+    const { target, mixed, body } = picture.volume;
+    const gl = renderer.getContext(), previous = renderer.getRenderTarget();
+    const { skyBrushwork, textureStrength, colourWidth } = body.fullscreenMaterial.uniforms;
+    const saved = [skyBrushwork.value, textureStrength.value, colourWidth.value];
+    const rect = target.scissor.clone(), enabled = target.scissorTest;
+    const rows = [];
+    const fill = (x, depth, value, coverage, pull) => {
+      target.scissorTest = true;
+      target.scissor.set(x, 0, target.width - x, target.height);
+      renderer.setRenderTarget(target);
+      const clear = (i, values) => gl.clearBufferfv(gl.COLOR, i, new Float32Array(values.map(v => v * coverage)));
+      clear(0, [value, value, value, 1]);
+      clear(1, [depth, 21, 1 - value, 1]);
+      clear(2, [depth, 1, pull, 0]);
+    };
+    const read = (rt, x, i) => {
+      const pixel = new Uint16Array(4);
+      renderer.readRenderTargetPixels(rt, x, 10, 1, 1, pixel, undefined, i);
+      return Array.from(pixel);
+    };
+    try {
+      skyBrushwork.value = textureStrength.value = colourWidth.value = 1;
+      for (const [depth, alpha, pull] of [[100, 1, 1], [100, 1, -1], [500, 1, 1], [0, 0, 1], [100, 1, 0]]) {
+        fill(0, 100, 0.25, 1, pull);
+        fill(32, depth, 0.81, alpha, pull);
+        body.render(renderer, null, mixed);
+        for (const x of [20, 31, 32, 45]) {
+          const sample = rt => [0, 1, 2].map(i => read(rt, x, i));
+          const expected = depth === 100 && x === (pull > 0 ? 31 : 32) ? pull : 0;
+          rows.push({ expected, raw: sample(target), result: sample(mixed) });
+        }
+      }
+    } finally {
+      target.scissor.copy(rect);
+      target.scissorTest = enabled;
+      [skyBrushwork.value, textureStrength.value, colourWidth.value] = saved;
+      picture.clouds.prepare(renderer, 0);
+      renderer.setRenderTarget(previous);
+    }
+    return rows;
+  });
+  for (const { expected, raw, result } of joins) {
+    if (!expected) assert.deepEqual(result, raw, 'Flat colour, separate banks, sky and zero pull must remain unchanged');
+    else {
+      for (let i = 0; i < 3; ++i) assert.equal(Math.sign(result[0][i] - raw[0][i]), expected);
+      assert.equal(Math.sign(result[1][2] - raw[1][2]), -expected, 'Shadow fraction follows the colour');
+      assert.equal(result[0][3], raw[0][3]);
+      for (const i of [0, 1, 3]) assert.equal(result[1][i], raw[1][i]);
+      assert.deepEqual(result[2], raw[2]);
+    }
+  }
   // Read all three half-float attachments in the actual city. For positive
   // half floats the stored bits sort in the same order as the values.
   const volume = await page.evaluate(() => {

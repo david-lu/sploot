@@ -10,6 +10,8 @@ export class FramePace {
   private beforeDrop = 0;
   private trial = 0;
   private retry = 0;
+  private overloaded = 0;
+  private slowTime = 0;
 
   constructor(private readonly allowHalfScale = false) {}
 
@@ -20,6 +22,22 @@ export class FramePace {
     // needs to be able to leave its starting resolution.
     if (this.allowHalfScale) dt = Math.min(0.125, dt);
     else if (dt > 0.25) return ratio;
+    // Soar2 can spend most of a frame supersampling a large display.
+    // After six consecutive misses below 24 Hz, estimate the area that
+    // fits a 45 Hz budget. Do it in one allocation, keeping at least 1x.
+    // The slower path below still controls any sub-native reduction.
+    if (this.allowHalfScale && ratio > 1 && dt > 1 / 24) {
+      this.slowTime += dt;
+      if (++this.overloaded >= 6) {
+        const scale = Math.sqrt(this.overloaded / (45 * this.slowTime));
+        this.slowTime = this.overloaded = 0;
+        this.frames = this.seconds = this.late = this.good = 0;
+        if (this.sinceRaise < 8) this.hold = 180;
+        return Math.max(1, Math.round(8 * ratio * scale) / 8);
+      }
+    } else {
+      this.slowTime = this.overloaded = 0;
+    }
     this.frames++;
     this.seconds += dt;
     if (this.seconds < 0.5) return ratio;
@@ -53,6 +71,7 @@ export class FramePace {
     }
     if (this.late >= 2 && ratio > 0.75 && (ratio > 1 || this.retry <= 0)) {
       if (this.sinceRaise < 8) this.hold = 180;
+      this.slowTime = this.overloaded = 0;
       this.late = this.good = 0;
       if (ratio > 1) return Math.max(1, ratio - (mean > 1 / 30 ? 0.5 : 0.25));
       this.beforeDrop = mean;

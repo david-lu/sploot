@@ -114,7 +114,7 @@ export class EnvironmentLighting {
     this.directionality.value = power;
     if (!power) return;
     const high = THREE.MathUtils.smoothstep(elevation, 0.4, 0.8);
-    sun.intensity *= 1 + power * (0.17 - 0.07 * high);
+    sun.intensity *= 1 + power * (0.27 - 0.15 * high);
     const c = probe.coefficients;
     if (this.source === 'Colour') {
       probe.scale(1 - power * 0.12);
@@ -126,10 +126,10 @@ export class EnvironmentLighting {
     const axis = this.returnAxis.copy(direction).normalize();
     axis.set(-0.44 * axis.x - 0.898 * axis.z, 0.54, 0.898 * axis.x - 0.44 * axis.z).normalize();
     const back = probe.getIrradianceAt(axis, this.returnLight).max(ZERO);
-    probe.scale(1 - power * 0.21);
+    probe.scale(1 - power * (0.35 - 0.07 * high));
     // Leave a cool opening high in the shade. Reuse the selected sky's
     // channels so an artist can still remove any of them entirely.
-    back.multiply(COOL).multiplyScalar(0.166 * power);
+    back.multiply(COOL).multiplyScalar(0.205 * power);
     c[0].addScaledVector(back, 1 / 0.886227);
     c[1].addScaledVector(back, axis.y / 1.023328);
     c[2].addScaledVector(back, axis.z / 1.023328);

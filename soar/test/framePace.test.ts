@@ -11,6 +11,24 @@ function screen(limit = 1) {
 }
 
 describe('adaptive sharpness', () => {
+  it('sheds excessive Soar2 supersampling in one resize after a run of 17 fps frames', () => {
+    const pace = new FramePace(true);
+    let ratio = 2;
+    for (let i = 0; i < 5; i++) expect(pace.sample(0.0598, ratio, 2)).toBe(2);
+    ratio = pace.sample(0.0598, ratio, 2);
+    expect(ratio).toBe(1.25);
+    for (let i = 0; i < 180; i++) expect(pace.sample(1 / 60, ratio, 2)).toBe(ratio);
+  });
+
+  it('keeps supersampling across a hitch and never cuts below native in the fast response', () => {
+    const pace = new FramePace(true);
+    for (const dt of [0.2, 0.2, 0.2, 0.2, 0.2, 1 / 60, 0.05]) expect(pace.sample(dt, 2, 2)).toBe(2);
+    const slow = new FramePace(true);
+    let ratio = 1.5;
+    for (let i = 0; i < 6; i++) ratio = slow.sample(0.15, ratio, 2);
+    expect(ratio).toBe(1);
+  });
+
   it('responds to a sustained slow start without needing a faster opening view', () => {
     const draw = screen();
     expect(draw(32, 0.5)).toBe(1);

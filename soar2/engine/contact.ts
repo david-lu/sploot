@@ -148,7 +148,10 @@ export class ContactLight extends Effect {
           axis = mat2(0.5, 0.8660254, -0.8660254, 0.5) * axis;
         }
         float cosine = max(dot(sunWorld, normal), 0.);
-        float fade = 1. - smoothstep(1350., 2600., -p.z);
+        // At skyline distances the material already integrated the broad
+        // sky and key. Fade the micro-glints before one sample spans
+        // several changes of plane, particularly on lit tower ribs.
+        float fade = 1. - smoothstep(360., 1040., distanceM);
         // Reconstruct hard corners on scenery only. On a skinned mesh
         // these slopes trace triangle boundaries through the soft light.
         vec3 turn = vec3(0.);
@@ -178,7 +181,7 @@ export class ContactLight extends Effect {
         // individual depth triangles redraw the painted eye sockets.
         if (fey) weight *= 0.53;
         vec3 loss = vec3(shade) - reflected * (luminous ? 0.80 : 0.64);
-        vec3 blocked = clamp(loss * (2.6 / 6.0) * weight * aoIntensity, 0.0, 0.87);
+        vec3 blocked = clamp(loss * ((fey ? 2.6 : 3.05) / 6.0) * weight * aoIntensity, 0.0, 0.87);
         // Estimate the sky fraction before shadowing. This prevents
         // contact darkening from increasing when the beam is unblocked.
         vec3 skyFraction = sky / max(0.5 * directLight * cosine + sky, vec3(1e-6));
@@ -248,7 +251,7 @@ export class ContactLight extends Effect {
           float peak = max(directLight.r, max(directLight.g, directLight.b));
           vec3 tint = directLight / max(peak, 1e-6);
           float neutral = min(tint.r, min(tint.g, tint.b));
-          float strength = mix(0.54, 1.10, smoothstep(1.5, 12., distanceM));
+          float strength = mix(0.54, 1.10, smoothstep(1.5, 12., distanceM)) * (0.37 + 0.63 * fade);
           result.rgb *= 1. + (tint - neutral) * (strength * sun);
         }
       }`, {

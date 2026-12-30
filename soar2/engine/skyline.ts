@@ -22,30 +22,32 @@ export const skyline = /* glsl */ `
       vec3 p = vConcrete.xyz;
       vec3 n = normalize(vNormal) * mat3(viewMatrix);
       bool roof = abs(n.y) > 0.72;
-      vec2 uv = roof ? vec2(dot(p.xz, vec2(0.84, 0.54)), dot(p.xz, vec2(-0.54, 0.84)))
-                     : vec2(-p.y + 0.12 * (p.x + p.z), p.x - p.z);
-      uv /= roof ? vec2(145., 81.) : vec2(423., 216.);
-      vec2 dx = dFdx(uv), dy = dFdy(uv);
       vec3 sx = dFdx(vShelter), sy = dFdy(vShelter);
       skylineMix = smoothstep(240., 465., wallRange);
       if (skylineMix > 0.) {
-        float wet = min(1., 1.45 * brushwork);
-        vec4 mark = wet * (textureGrad(tWeather, vec3(uv, 1.), dx, dy) - 0.502);
-        // One loaded pull carries the tint through several floors.
-        // Leave the broken, dark marks on the lee side of each stroke.
+        // At range, a row of window returns can alternate between
+        // sun and shade every pixel. Limit their diffuse response to
+        // the supporting wall, keeping the actual roof and cast shadows.
+        vec2 local = vShelter.xz - 0.5;
+        vec2 gap = (0.5 - abs(local)) * vWallExtent.xz;
+        vec2 sideAxis = gap.x < gap.y ? sign(local.x) * vWallX
+          : sign(local.y) * vec2(-vWallX.y, vWallX.x);
+        vec3 planeN = vec3(sideAxis.x, 0., sideAxis.y);
+        float group = roof ? 0. : smoothstep(310., 1120., wallRange)
+          * smoothstep(0.24, 0.43, max(abs(local.x), abs(local.y)));
+        vec3 face = mix(n, planeN, 0.75 * group);
         vec3 pigment = diffuse * vec3(0.256, 0.254, 0.240);
         #if defined(USE_COLOR) || defined(USE_COLOR_ALPHA)
           pigment *= vColor.rgb;
         #endif
         pigment *= mix(vec3(0.84, 0.88, 0.94), vec3(1.), smoothstep(470., 1850., wallRange));
-        pigment *= 1. + 0.91 * mark.r + vec3(0.91, 0.04, -0.68) * mark.g;
         pigment = max(vec3(0.), mix(vec3(luminance(pigment)), pigment, saturation));
 
         float detail = 1. - smoothstep(1030., 1850., wallRange);
         float cover = 0.;
         if (detail > 0.) cover = detail * max(textureLod(tShelter, vShelter, 0.).r, slabShelter());
         // Read one filtered footprint from the same planted side or roof as
-        // the near moss. The long stroke breaks up its boundary, without a
+        // the near moss. Preserve the planted boundary without a
         // second set of height-field rays for a subpixel cushion.
         if (gardens && detail > 0.) {
           float growth = 0.;
@@ -60,24 +62,24 @@ export const skyline = /* glsl */ `
               : wallGrowth(vShelter.xy, sx.xy, sy.xy, vShelter.z, 3.);
             growth *= 1. - 0.86 * cover;
           }
-          float fringe = smoothstep(0.14, 0.64, growth + 0.24 * mark.g);
-          pigment = mix(pigment, vec3(0.06, 0.16, 0.048) * (1. + 0.8 * mark.r), detail * fringe);
+          float fringe = smoothstep(0.14, 0.64, growth);
+          pigment = mix(pigment, vec3(0.06, 0.16, 0.048), detail * fringe);
         }
-        float access = 1. - 0.61 * cover;
+        float access = 1. - (0.61 - 0.23 * group) * cover;
         float ambient = mix(1., skyTransmissionAt(p), castStrength);
-        vec3 sky = max(shGetIrradianceAt(n, lightProbe), 0.) * (ambient * access);
+        vec3 sky = max(shGetIrradianceAt(face, lightProbe), 0.) * (ambient * access);
         vec3 sun = normalize(shadowSun);
-        float nl = max(0., dot(n, sun));
+        float nl = max(0., dot(face, sun));
         vec3 beam = directionalLights[0].color;
-        float high = smoothstep(0.39, 0.74, sun.y) * smoothstep(0., 0.32, luminance(beam));
-        float plane = roof ? 0. : wet * high * (1. - smoothstep(1600., 3500., wallRange));
-        sky *= 1. - 0.65 * plane;
+        float high = smoothstep(0., 0.32, luminance(beam)) * mix(0.73, 1., smoothstep(0.39, 0.74, sun.y));
+        float plane = roof ? 0. : high * (1. - smoothstep(1600., 3500., wallRange));
+        sky *= 1. - vec3(0.70, 0.61, 0.44) * plane;
         float lit = 0.;
         if (nl > 0.) {
           float shade = bakedCover(p + n * cityBakedBias.y, wallRange);
           float through = shade < 1. ? (1. - shade) * sunTransmission(p) : 0.;
           lit = mix(1., through, castStrength) * nl * smoothstep(0., 0.085, nl);
-          lit *= (0.78 + 0.54 * mark.a) * (1. + 0.475 * plane);
+          lit *= 0.78 * (1. + 0.55 * plane);
         }
         float gloss = 0.039 * buildingSpecular * surfaceSpecularity * (1. + surfaceWetness);
         skylineLight = ((pigment + gloss) * sky + pigment * beam * lit) * RECIPROCAL_PI + emissive;

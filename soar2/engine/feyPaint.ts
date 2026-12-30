@@ -112,6 +112,12 @@ const brush = /* glsl */ `
     across = mix(q.x + 0.43 * q.z, -q.y, horizontal);
     detail = 1. - smoothstep(0.035, 0.21, length(fwidth(q)));
   #endif
+  #if !defined(SOAR_PORTRAIT)
+    // Leave broad cloth and hair planes to the light. Keep the loaded
+    // tip on the turn of a fold and where a lock meets the sky.
+    float facingEye = abs(dot(normal, normalize(vViewPosition)));
+    dab *= 1. - 0.84 * smoothstep(0.21, 0.73, facingEye);
+  #endif
   // Save the brush pressure before thinning the colour on skin. The edge
   // of each dry stroke still cuts a clear shape out of the reflected light.
   float bristle = wet * detail * (dab.a + 0.53 * dab.r - 0.23 * dab.b);

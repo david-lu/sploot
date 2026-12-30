@@ -50,31 +50,18 @@ const surface = /* glsl */ `
     vec2 uv = pos / span + vec2(0.13, 0.07);
     vec2 dx = dFdx(uv), dy = dFdy(uv);
     result.pigment = vec3(1.19, 1.20, 1.17);
-    // Drag a loaded brush down a wall and across a roof. A single
-    // projection spans the storeys, even over a change of mesh LOD.
-    float wet = min(1., 1.45 * brushwork) * (1. - smoothstep(850., 2450., range));
-    if (wet > 0.) {
+    // A single oblique impression on grazing planes. The actual
+    // silhouette gets its broken edge from the depth-aware brush.
+    float wet = min(1., 1.45 * brushwork);
+    float skim = 1. - smoothstep(0.12, 0.51, abs(dot(n, eye)) / max(0.001, range));
+    float load = wet * skim * (1. - smoothstep(65., 290., range));
+    if (load > 0.) {
       mat2 along = roof ? mat2(0.84, 0.54, -0.54, 0.84) : mat2(0., 1., -1., 0.);
       vec2 face = along * pos + dot(p, cross(a, b)) * vec2(0.26, 0.46);
       vec2 fx = along * (dx * span), fy = along * (dy * span);
-      vec2 size = roof ? vec2(12., 8.) : vec2(144., 79.);
-      vec4 base = textureGrad(tWeather, vec3(face / size, 1.), fx / size, fy / size) - 0.502;
-      vec2 mid = roof ? vec2(2.62, 2.34) : vec2(18., 10.);
-      vec4 scuff = vec4(0.);
-      if (roof || range < 480.) scuff = textureGrad(tWeather, vec3(face / mid + 0.28, 1.), fx / mid, fy / mid) - 0.502;
-      // Merge the marks on a single storey into long pulls before
-      // the windows narrow to a few pixels.
-      float merge = roof ? 0. : smoothstep(80., 480., range);
-      vec4 mark = mix(base + 0.75 * scuff, 1.22 * base, merge);
-      if (!roof && range < 60.) {
-        mark += 0.6 * (1. - smoothstep(12., 60., range))
-          * (textureGrad(tWeather, vec3(face / 2.6, 1.), fx / 2.6, fy / 2.6) - 0.502);
-      }
-      result.paint = wet * mark;
-      vec3 temper = vec3(0.43, 0.015, -0.42) * mark.g + vec3(0.36 * mark.r);
-      result.pigment *= max(vec3(0.55), 1. + wet * temper);
-      pos += wet * vec2(0.09, 0.21) * mark.ba;
-      uv += wet * 0.019 * mark.ba;
+      vec2 size = roof ? vec2(12., 8.) : vec2(44., 21.);
+      result.paint = load * (textureGrad(tWeather, vec3(face / size, 1.), fx / size, fy / size) - 0.502);
+      result.pigment *= 1. + vec3(0.36, 0.015, -0.35) * result.paint.g + 0.27 * result.paint.r;
     }
     // The ruin kit batches service pipes and broken edges with walls.
     // On those faces use the kit's vertex colours and aggregate texture
@@ -93,6 +80,18 @@ const surface = /* glsl */ `
     // Gradients along the surface for a unit change in each projected
     // coordinate. This also works on a battered wall or a sloping cap.
     vec3 u = a - n * dot(a, n), v = b - n * dot(b, n);
+    if (!deepRelief) {
+      // One broad measure of weathering on fast presets. Pores, scuffs
+      // and multiple layers of runoff cannot all read at this scale.
+      vec2 scale = span / (roof ? vec2(13.) : vec2(22., 38.));
+      vec4 grain = textureGrad(tWeather, vec3(uv * scale, 0.), dx * scale, dy * scale);
+      float age = 1. - smoothstep(110., 420., range);
+      result.moisture = age * (0.33 + 0.32 * (grain.r - grain.g));
+      result.pigment *= vec3(0.91, 0.93, 0.96) + age * (0.21 * (grain.g - 0.5));
+      result.roughness = 0.74 - 0.17 * result.moisture;
+      result.slope = 0.046 * age * (u * (grain.g - 0.5) + v * (grain.b - 0.5));
+      return result;
+    }
     eye /= max(range, 1.e-4);
     float cosine = clamp(dot(n, eye), 0., 1.);
     // On the fast presets keep the colour, pores and normal response
@@ -166,7 +165,7 @@ const surface = /* glsl */ `
     tint *= vec3(1.) - vec3(0.18, 0.093, 0.03) * moisture;
     // Let the colour of the pour show through, but group the pinholes
     // and weathering into the ground colour between strokes.
-    result.pigment *= mix(vec3(1.), mix(value * tint, vec3(0.94, 0.96, 0.98), 0.56 * wet), age);
+    result.pigment *= mix(vec3(1.), mix(value * tint, vec3(0.94, 0.96, 0.98), 0.78 * wet), age);
     // The cast stores physical slopes. Sample a coarser octave as well
     // so a grazing reflection breaks up across a slab from flight distance.
     vec2 wide = vec2(0.17, 0.12);
@@ -176,7 +175,7 @@ const surface = /* glsl */ `
     slope = slope * fine * (1.26 + exposed) + (reliefSlope * 255. - 128.) / 75. * middle;
     vec2 turn = 0.17 * (vec2(mineral.b, weather.g) - 0.5) + 0.095 * (pour.gb - 0.5);
     slope += turn * age;
-    result.slope = (u * slope.x + v * slope.y) * (1. - 0.7 * wet)
+    result.slope = (u * slope.x + v * slope.y) * (1. - 0.86 * wet)
       + 0.14 * (u * result.paint.b + v * result.paint.a);
     result.cavity = 1. - age * (0.35 * pit + 0.30 * fracture + 0.13 * moisture);
     float roughness = (roof ? 0.66 : 0.69) + 0.32 * (lime.b - 0.5) + 0.16 * pit + 0.12 * exposed - 0.33 * moisture;
@@ -356,16 +355,16 @@ const lighting = /* glsl */ `
         spec += wetReflection(n, eye, sky * occlusion, beam, film * (1. - stone.moss), 0.);
       }
     }
-    // With high sunlight, the cloud deck can fill a whole wall with
+    // In sunlight, the cloud deck can fill a whole wall with
     // reflected sky. Separate that broad plane from the sunlit stone
     // while it is still in front of the pale horizon. Keep the colours
     // of both incident lights and the actual visibility of the beam.
-    float rangeWeight = smoothstep(75., 425., distanceM) * (1. - smoothstep(1600., 3500., distanceM));
+    float rangeWeight = mix(0.47, 1., smoothstep(40., 305., distanceM)) * (1. - smoothstep(1600., 3500., distanceM));
     float wall = 1. - smoothstep(0.22, 0.71, abs(planeNormal.y));
     float daylight = smoothstep(0., 0.32, luminance(directionalLights[0].color));
-    float plane = rangeWeight * wall * daylight * smoothstep(0.39, 0.74, sun.y) * min(1., 1.4 * brushwork);
-    indirect *= 1. - 0.65 * plane;
-    direct *= 1. + 0.475 * plane;
+    float plane = rangeWeight * wall * daylight * mix(0.73, 1., smoothstep(0.39, 0.74, sun.y));
+    indirect *= 1. - vec3(0.70, 0.61, 0.44) * plane;
+    direct *= 1. + 0.55 * plane;
     spec *= 1. - 0.60 * plane;
     outgoingLight = (direct + indirect) * (1. - 0.035 * min(1., gain)) + spec + totalEmissiveRadiance;
   #endif

@@ -55,28 +55,33 @@ export const FORM_GLSL = /* glsl */ `
     if (solid > 0. && solid < depth + 3.) return c;
     return textureLod(inputBuffer, uv, 0.).rgb;
   }
-  void onCloud(vec2 uv, vec2 px, vec3 ray, vec4 bank, float dist, vec2 contour, float slope,
+  // Divide out coverage before comparing adjacent banks. A change in
+  // opacity alone should never turn a continuous surface into an overlap.
+  vec2 bankCut(vec2 uv, vec2 stepUV, float dist) {
+    vec4 a = textureLod(tCloudDist, uv - stepUV, 0.);
+    vec4 b = textureLod(tCloudDist, uv + stepUV, 0.);
+    float jump = (b.x * a.w - a.x * b.w) / max(95., dist);
+    return vec2(b.w - a.w, clamp(jump, -1., 1.));
+  }
+
+  void onCloud(vec2 uv, vec2 px, vec3 ray, vec4 bank, float dist,
                inout vec2 axis, inout float size, inout float pressure, inout vec4 paint) {
     float coverage = smoothstep(0.014, 0.68, bank.a);
     if (coverage <= 0.) { pressure = 0.; return; }
     float far = smoothstep(1450., 5100., dist);
-    // Look for a turn first, before probing the volume or sampling a
-    // wet brush. Smooth fields keep the colour of the ray march.
-    vec2 spanPx = px * (6. + 5. * far);
-    vec2 dx = textureLod(tCloudDist, uv + vec2(spanPx.x,0.), 0.).zw
-            - textureLod(tCloudDist, uv - vec2(spanPx.x,0.), 0.).zw;
-    vec2 dy = textureLod(tCloudDist, uv + vec2(0.,spanPx.y), 0.).zw
-            - textureLod(tCloudDist, uv - vec2(0.,spanPx.y), 0.).zw;
-    vec2 silhouette = vec2(dx.y, dy.y);
-    vec2 sunlight = silhouette - vec2(dx.x, dy.x);
-    float outline = length(silhouette), fold = length(sunlight);
-    float accent = max(smoothstep(0.125, 0.55, max(outline, fold)), 0.94 * smoothstep(0.045, 0.16, slope));
-    pressure *= coverage * smoothstep(0.025, 0.76, accent);
-    if (pressure <= 0.) return;
-    // A sunlit fold can move through a silhouette. Blend its tangent
-    // into the rim continuously, including where the two have equal weight.
-    if (dot(silhouette, sunlight) < 0.) sunlight = -sunlight;
-    vec2 border = mix(silhouette, sunlight, smoothstep(-0.19, 0.19, fold - outline));
+    vec2 spanPx = px * (3.6 + 2.6 * far);
+    vec2 dx = bankCut(uv, vec2(spanPx.x, 0.), dist);
+    vec2 dy = bankCut(uv, vec2(0., spanPx.y), dist);
+    vec2 silhouette = vec2(dx.x, dy.x);
+    vec2 overlap = vec2(dx.y, dy.y);
+    float outline = smoothstep(0.11, 0.65, length(silhouette));
+    float lip = smoothstep(0.10, 0.38, length(overlap));
+    float accent = max(outline, lip);
+    pressure *= coverage * accent;
+    // No marks for albedo variation, ripples or a gentle lighting ramp.
+    // Stop here before the six normal probes and the wet colour pickup.
+    if (pressure <= 0.005) { pressure = 0.; return; }
+    vec2 border = turnTo(unit(overlap), unit(silhouette), smoothstep(0., 0.5, outline));
     vec3 eyeRay = normalize(mat3(viewToWorld) * ray);
     vec3 p = viewToWorld[3].xyz + eyeRay * dist;
     vec3 q = (p - puffMin) / (puffMax - puffMin);
@@ -89,21 +94,20 @@ export const FORM_GLSL = /* glsl */ `
     vec3 normal = grad * inversesqrt(max(0.00001, dot(grad,grad)));
     // A tangent shared by the isodensity surface and the image plane
     // describes the arc around a billow. On a frontal cap fall back to
-    // the projected cloud flow and the colour contour.
+    // the local horizon and the tangent of the visible rim.
     vec3 arc = cross(normal, eyeRay);
     float bend = smoothstep(0.025, 0.23, length(grad)) * smoothstep(0.08, 0.61, length(arc));
     vec2 t = projectTangent(arc, ray);
     axis = turnTo(axis, t, 0.94 * bend * coverage * formFollow);
-    axis = turnTo(axis, contour, 0.54 * smoothstep(0.05, 0.24, slope) * formFollow);
-    axis = turnTo(axis, unit(vec2(-border.y, border.x)), 0.74 * smoothstep(0.105, 0.55, length(border)) * formFollow);
+    axis = turnTo(axis, vec2(-border.y, border.x), 0.81 * formFollow);
     pressure *= 1. - 0.24 * close;
     float load = min(1.26, textureStrength) * coverage * (1. - 0.49 * far);
     float rim = 1. - smoothstep(0.24, 0.97, bank.a);
     float wet = washPower * load * mix(0.48, 1., accent) * mix(foldWash, edgeWash.x, rim);
-    float oil = oilPower * load * mix(0.075, 1., accent) * (1. - 0.57 * soft) * (1. - 0.32 * close);
+    float oil = oilPower * load * mix(0.37, 1.25, accent) * (1. - 0.57 * soft) * (1. - 0.32 * close);
     // Alpha of the reference is free. It stores how much relief the
     // oil may carry on this puff, independently of the brush pressure.
-    paint.a = oil;
+    paint.a = min(1., oil);
     float width = clamp(sqrt(textureScale), 0.68, 1.64);
     size *= mix(1., width * (0.98 + 0.13*soft - 0.04*far), min(1., wet + oil));
     if (wet <= 0.) return;

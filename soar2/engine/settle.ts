@@ -44,7 +44,8 @@ export const settle = /* glsl */ `
     float silhouette = min(length(normal), 1.);
     // Also catch panel seams and changes of plane inside a prop. Keep
     // the eyes, mouth and other drawn features on the figure intact.
-    float seam = (1. - player) * smoothstep(0.042, 0.18, length(contrast));
+    float seam = (1. - player) * (1. - smoothstep(8., 40., front))
+      * smoothstep(0.14, 0.34, length(contrast));
     if (max(silhouette, seam) <= 0.01) return 0.;
     vec2 n = silhouette > 0.01 ? normalize(normal) : normalize(contrast);
     // On either side of the coverage transition there may be two

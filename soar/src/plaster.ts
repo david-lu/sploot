@@ -159,8 +159,6 @@ export const DISTANT_PAINT = /* glsl */ `
     vec2 uv = vec2(p.x - p.z, p.y + dot(p.xz, vec2(0.13, 0.21)));
     vec2 dx = dFdx(uv), dy = dFdy(uv);
     if (amount <= 0.0) return vec3(0.0, 0.0, 1.0);
-    vec4 broad = textureGrad(plaster, uv / 472.0, dx / 236.0, dy / 236.0) - 0.5;
-
     // Only fray the outer contour. A shared floor must stay closed, and
     // even a thin spire should retain most of its projected width.
     vec2 side = vec2(-eye.z, eye.x) / max(length(eye.xz), 1e-5);
@@ -171,6 +169,13 @@ export const DISTANT_PAINT = /* glsl */ `
       gap = min(gap, roofGap(at.zy, radius.zy, eye.zy));
     }
     float band = amount * min(0.0048 * span, 0.17 * halfWidth);
+    #ifdef CONCRETE_RELIEF
+      // Keep the loaded stroke in a narrow band along the projected
+      // side or crown. Most of the wall never needs a paint sample.
+      if (gap >= 3.6 * band) return vec3(0., 0., 1.);
+      amount *= 1. - smoothstep(1.2 * band, 3.6 * band, gap);
+    #endif
+    vec4 broad = textureGrad(plaster, uv / 472.0, dx / 236.0, dy / 236.0) - 0.5;
     float coverage = 1.0;
     if (gap < 1.4 * band && band > 0.0) {
       // Filter the bristles together and feather both sides of the cut.
@@ -323,7 +328,7 @@ const CONCRETE_PAINT = /* glsl */ `
     if (paintConcrete) {
       #ifdef USE_MAP
         float detail = 1. - smoothstep(4., 36., length(vViewPosition));
-        diffuseColor.rgb = mix(diffuse, diffuseColor.rgb / vec3(0.560, 0.530, 0.492), 0.62 * detail);
+        diffuseColor.rgb = mix(diffuse, diffuseColor.rgb / vec3(0.560, 0.530, 0.492), 0.29 * detail);
       #endif
       diffuseColor.rgb *= vec3(0.215, 0.212, 0.205);
     }

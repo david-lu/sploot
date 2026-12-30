@@ -48,9 +48,23 @@ const finish = /* glsl */ `
     // shoulders of a pipe. The local projection follows moving props.
     vec3 d = p * vec3(0.26, 0.17, 0.24) + vOffset;
     mat2 tilt = mat2(0.99, -0.14, 0.14, 0.99);
-    vec4 pigment = w.x * texture2D(tActorBrush, tilt * d.yz)
-                 + w.y * texture2D(tActorBrush, tilt * d.xz)
-                 + w.z * texture2D(tActorBrush, tilt * d.yx) - 0.502;
+    vec3 face = cross(dFdx(vViewPosition), dFdy(vViewPosition));
+    float grazing = abs(dot(face, normalize(vViewPosition))) / max(1.e-12, length(face));
+    float accent = 1. - smoothstep(0.09, 0.42, grazing);
+    #ifdef OUTPOST_EDGES
+      vec2 gaps = min(vEdges.xz, vEdges.yw);
+      accent = max(accent, 1. - smoothstep(0.025, 0.16, min(gaps.x, gaps.y)));
+    #endif
+    // Flat metal takes the light directly. Spend the pigment lookup
+    // along a join, or as a pipe turns away from the eye.
+    vec3 dx = dFdx(d), dy = dFdy(d);
+    vec4 pigment = vec4(0.);
+    if (accent > 0.) {
+      if (w.x > 0.) pigment += w.x * (textureGrad(tActorBrush, tilt * d.yz, tilt * dx.yz, tilt * dy.yz) - 0.502);
+      if (w.y > 0.) pigment += w.y * (textureGrad(tActorBrush, tilt * d.xz, tilt * dx.xz, tilt * dy.xz) - 0.502);
+      if (w.z > 0.) pigment += w.z * (textureGrad(tActorBrush, tilt * d.yx, tilt * dx.yx, tilt * dy.yx) - 0.502);
+      pigment *= accent;
+    }
     vec2 broad = 0.59 * pigment.rg;
     vec2 fleck = 0.49 * pigment.ba;
     // Use the same pressure at the half-tone and on the lit metal. Keep
@@ -61,7 +75,11 @@ const finish = /* glsl */ `
     vec2 broad = outpostBrush(q, w, mat2(0.97, -0.24, 0.24, 0.97));
     vec2 fleck = outpostBrush(2.36 * q + 0.37, w, mat2(0.76, 0.65, -0.65, 0.76));
   #endif
-  float pool = textureSize(tDabs, 0).x > 1 ? texture(tDabs, q * 1.24).r - 0.5 : 0.0;
+  #ifdef SOAR_PANEL
+    float pool = 0.;
+  #else
+    float pool = textureSize(tDabs, 0).x > 1 ? texture(tDabs, q * 1.24).r - 0.5 : 0.0;
+  #endif
   // Keep the pale reflector and concrete quiet, with most of the colour
   // variation on the larger painted metal panels.
   float amount = brushwork * panelBrush;

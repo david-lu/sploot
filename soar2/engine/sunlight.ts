@@ -102,7 +102,7 @@ const resolve = /* glsl */ `
   uniform vec2 paintSunShape;
   uniform float hazeExposure, inCloud;
   uniform sampler2D tCloudDist, tSunlight, tExtinction, tScattered;
-  uniform sampler2D tSkyPaint, tCloudNear;
+  uniform sampler2D tSkyPaint;
   uniform float skyBrushwork;
   uniform bool luminous, paintSingle;
   uniform float keyShape;
@@ -121,7 +121,7 @@ const resolve = /* glsl */ `
   // the bearing through an integer number of tiles. Explicit footprints
   // keep the wrap invisible when a pixel straddles the azimuth seam.
   vec3 skyMarks(vec3 ray, float cover) {
-    float amount = min(1.2, skyBrushwork * 1.5) * (1. - 0.86 * cover);
+    float amount = min(1.2, skyBrushwork * 1.5) * (1. - smoothstep(0.02, 0.68, cover));
     if (amount <= 0. || paintSingle) return vec3(0.);
     float r = max(0.001, length(ray.xz));
     float bearing = r > 0.001 ? atan(ray.z, ray.x) / 6.2831853 : 0.;
@@ -133,31 +133,6 @@ const resolve = /* glsl */ `
     return (groundWash + 0.7 * tip) * amount * smoothstep(0.12, 0.54, r);
   }
 
-  // A short mixer-brush stroke in linear light. The volume supplies the
-  // direction and pressure. Neither tap may borrow a nearer silhouette.
-  vec3 pullCloud(vec3 paint, vec2 uv, float range, vec3 ray) {
-    vec2 pull = textureLod(tCloudNear, uv, 0.).zw;
-    float reach = mix(0.035, 0.078, smoothstep(120., 580., range))
-      * (1. - 0.6 * smoothstep(1400., 3600., range));
-    vec2 delta = (pull / (1. + 2. * length(pull))) * reach * vec2(resolution.y / resolution.x, 1.);
-    vec2 tip = uv + delta;
-    vec2 heel = uv + delta * 0.43;
-    if (readDepth(heel) < 1. || readDepth(tip) < 1.) return paint;
-    vec3 stain = mix(textureLod(inputBuffer, heel, 0.).rgb, textureLod(inputBuffer, tip, 0.).rgb, 0.64);
-    // Stop the stroke before it could pull a second solar disc into
-    // the bank. Use the angle covered by the brush at this resolution.
-    float arc = 2. * ccProjInv[1][1] * length(delta * vec2(resolution.x / resolution.y, 1.));
-    float gap = length(ray - sunWorld) - max(0.0047, paintSunShape.x) - arc;
-    float clear = smoothstep(0., 0.006, gap);
-    // Cap the light carried by a very bright neighbour at the peak
-    // of the mixing curve. Past this point, increasing incident light
-    // must never reduce the value dragged into the shaded fold.
-    float lift = dot(stain - paint, luma) / max(dot(paint, luma), 1e-5);
-    float knee = min(1.5, lift);
-    float weight = 0.75 / (1. + 0.44 * knee * knee) * (1.5 / max(1.5, lift));
-    return mix(paint, stain, clear * weight);
-  }
-
   void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth, out vec4 result) {
     vec3 view = (ccProjInv * vec4(uv * 2. - 1., 0., 1.)).xyz;
     vec3 ray = mat3(ccViewInv) * normalize(view);
@@ -166,7 +141,6 @@ const resolve = /* glsl */ `
     float front = cloud.x / max(cloud.w, 0.001);
     float cover = cloud.w * smoothstep(-max(1., cloud.y), max(1., cloud.y), wall - front);
     vec3 c = inputColor.rgb;
-    if (depth >= 1. && skyBrushwork > 0. && cover > 0.001) c = pullCloud(c, uv, front, ray);
     vec4 w = mix(column(wall), column(min(wall, front)), cover);
     float loss = dot(w, textureLod(tExtinction, uv, 0.));
     float light = dot(w, textureLod(tSunlight, uv, 0.));
@@ -210,13 +184,14 @@ const resolve = /* glsl */ `
     float rayleigh = 0.75 * (1. + mu * mu);
     float wide = aureole + 0.14 * rayleigh * broad + 0.10 * low * loss;
     float ambient = (0.22 + 0.09 * low + 0.05 * (1. - visibility)) * loss;
-    // Looking away from a high sun, the hazed stone already carries
+    // Looking away from the sun, the hazed stone already carries
     // much of the sky return. Count less of that broad light a second
     // time on the middle row of towers. Fade back to the full horizon
     // through the far rows, and to the full mist over a covered wall.
-    float highSun = smoothstep(0.44, 0.76, sunWorld.y) * (1. - smoothstep(0.05, 0.83, mu));
+    float separation = day * (0.74 + 0.26 * smoothstep(0.44, 0.76, sunWorld.y))
+      * (1. - smoothstep(0.05, 0.93, mu));
     float middle = smoothstep(120., 790., wall) * (1. - smoothstep(1660., 4100., wall));
-    float stone = highSun * middle * paint * (1. - cover);
+    float stone = separation * middle * paint * (1. - cover);
     vec3 fill = (diffuse * ambient + hazeBeam * wide) * (1. - 0.72 * stone);
     vec3 radiance = (fill + hazeBeam * shafts) / hazeExposure;
     // Scale optical depth, keeping transmittance positive. The underlying
@@ -281,7 +256,7 @@ export class Sunlight extends Effect {
         ...view,
         skyBrushwork: clouds.uniforms.get('skyBrushwork')!, tSkyPaint: new THREE.Uniform(pigment()),
         ...use('paintAmount', 'paintSunShape', 'paintSingle', 'hazeBeam', 'hazeFill', 'hazeBelow', 'hazeExposure',
-          'inCloud', 'tCloudDist', 'tCloudNear'),
+          'inCloud', 'tCloudDist'),
         lowSky: new THREE.Uniform(new THREE.Color()), highSky: new THREE.Uniform(new THREE.Color()),
         skyTint: new THREE.Uniform(new THREE.Color()), sunTint: new THREE.Uniform(new THREE.Color()),
         keyShape: canopy.uniforms.keyShape, luminous, tSunlight: new THREE.Uniform(shafts.textures[0]), tExtinction: new THREE.Uniform(shafts.textures[1]),

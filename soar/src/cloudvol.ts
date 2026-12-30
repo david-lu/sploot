@@ -2496,7 +2496,7 @@ const COLOUR_WIDTH_GLSL = /* glsl */ `
 
 // Both paint passes look at the same untextured, depth-tested colours.
 // Neither a wash nor the tip of a wide stroke can extend the boundary.
-const CLOUD_BOUNDARY_GLSL = /* glsl */ `
+export const CLOUD_BOUNDARY_GLSL = /* glsl */ `
   ${COLOUR_WIDTH_GLSL}
   uniform highp sampler2D tCur, tCurDist;
   uniform float brushShadow;
