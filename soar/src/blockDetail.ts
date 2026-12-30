@@ -3,8 +3,10 @@ import { footprint, rng, type Foot, type KitBlock } from './kitBlocks';
 type Point = [number, number];
 type Tint = [number, number, number];
 /** Every part, from a service rail to an entire concrete pier, is a convex
- * solid. Lower and upper rings have corresponding vertices and planar sides. */
-export type Pour = (lower: Point[], y0: number, y1: number, tint: Tint, upper?: Point[]) => void;
+ * solid. Lower and upper rings have corresponding vertices and planar sides.
+ * A panel can lap its neighbour at the start (−) or end (+) of the first edge
+ * in the exterior draw. The solid itself keeps its original dimensions. */
+export type Pour = (lower: Point[], y0: number, y1: number, tint: Tint, upper?: Point[], lap?: number) => void;
 export interface ServicePipe {
   port: Point;
   normal: Point;
@@ -239,10 +241,10 @@ export function detailBlock(b: KitBlock, seed: number, lod: number, pour: Pour, 
     const [ax, az] = core[i], [bx, bz] = core[(i + 1) % core.length];
     const dx = bx - ax, dz = bz - az, L = Math.hypot(dx, dz);
     const point = (u: number, n: number): Point => [ax + dx * u - dz / L * n * depth, az + dz * u + dx / L * n * depth];
-    const panel = (u: number, v: number, left: number, right: number, n: number, tint: Tint, back = -0.025, topN = n) => {
+    const panel = (u: number, v: number, left: number, right: number, n: number, tint: Tint, back = -0.025, topN = n, lap = 0) => {
       if (v <= u || right <= left) return;
       const ring = (out: number) => [point(left, back), point(right, back), point(right, out), point(left, out)];
-      pour(ring(n), low + height * u, low + height * v, tint, topN === n ? undefined : ring(topN));
+      pour(ring(n), low + height * u, low + height * v, tint, topN === n ? undefined : ring(topN), lap);
     };
     if (dx && dz) {
       // Folded corner guards with a narrow joint down the middle.
@@ -355,8 +357,12 @@ export function detailBlock(b: KitBlock, seed: number, lod: number, pour: Pour, 
       if (mid) {
         const u = left === 0 ? a - 0.056 : b;
         const rim = bay ? 0.78 : 1, back = bay ? 0.55 : 0.76;
-        panel(0.015, 0.78, u, u + 0.056, rim, chalk, back);
-        panel(0.78, 0.85, u, u + 0.056, rim, chalk, back, back + 0.02);
+        // On a single panel the spine and the side of the panel end
+        // in the same plane. Let the spine cover the sunlit joint.
+        // Leave the pipe bay and the joints between levels open.
+        const lap = !bay && levels === 1 ? (left === 0 ? 1 : -1) * Math.min(0.012, 0.005 * L) : 0;
+        panel(0.015, 0.78, u, u + 0.056, rim, chalk, back, rim, lap);
+        panel(0.78, 0.85, u, u + 0.056, rim, chalk, back, back + 0.02, lap);
       }
     }
     if (bay) {

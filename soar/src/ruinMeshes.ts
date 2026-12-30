@@ -1764,6 +1764,8 @@ function servicePipe(g: Geo, run: ServicePipe, lod: number, cuts: Chunk[], paint
   paint(dark);
 }
 
+type PanelLap = { start: number; end: number; axis: 0 | 2; edge: number; offset: number };
+
 /** Clip the structural parts and the architectural relief together. All
  * pieces use the same coordinate system and cutters, at every detail level. */
 function blockGeometry(k: KindSpec, lod: number, debris: boolean) {
@@ -1819,8 +1821,9 @@ function blockGeometry(k: KindSpec, lod: number, debris: boolean) {
   // joint. Record both faces for the exterior draws only. Keep the
   // closed solids for contacts, baking and section cuts.
   const buried: number[] = [];
+  const laps: PanelLap[] = [];
   let top: { ring: P2[]; y: number; start: number; end: number } | undefined;
-  const pour = (lower: P2[], y0: number, y1: number, tint: V3, upper = lower) => {
+  const pour = (lower: P2[], y0: number, y1: number, tint: V3, upper = lower, lap = 0) => {
     if (y1 - y0 < 1e-5) return;
     const active = cutters.filter(({ cut: c }) => c.y0 < y1 && c.y1 > y0 &&
       ![0, 1].some(axis => {
@@ -1830,6 +1833,7 @@ function blockGeometry(k: KindSpec, lod: number, debris: boolean) {
       }));
     if (!active.length) {
       const previous = top;
+      const first = g.p.length / 3;
       if (upper === lower) g.sides(lower, y0, y1);
       else g.frustum(lower, y0, upper, y1);
       const base = g.p.length / 3;
@@ -1842,6 +1846,12 @@ function blockGeometry(k: KindSpec, lod: number, debris: boolean) {
       }
       g.cap(upper, y1, true);
       top = { ring: upper, y: y1, start, end: g.p.length / 3 };
+      if (lap && !cuts.length) {
+        const axis = lower[0][0] === lower[1][0] ? 1 : 0;
+        const edge = Math.fround(lower[lap > 0 ? 1 : 0][axis]);
+        const offset = lap * Math.sign(lower[1][axis] - lower[0][axis]);
+        laps.push({ start: first, end: top.end, axis: axis ? 2 : 0, edge, offset });
+      }
       if (damage && cuts.some(c => Math.abs(c.y0 - y1) < 1e-5)) damage.floor(upper.map(([x, z]) => [x, y1, z]));
       paint(tint);
       return;
@@ -1873,6 +1883,7 @@ function blockGeometry(k: KindSpec, lod: number, debris: boolean) {
   const solid = damage?.finish(() => g.p.length / 3);
   const geometry = g.geometry();
   if (buried.length) geometry.userData.buriedCaps = buried;
+  if (laps.length) geometry.userData.panelLaps = laps;
   if (pipes.length) {
     const mask = new Uint8Array(g.p.length / 3);
     for (const [from, to] of pipes) mask.fill(1, from, to);
@@ -1997,6 +2008,22 @@ export function indexedRuin(source: THREE.BufferGeometry, exteriorOnly = false) 
       for (let k = 0; k < itemSize; k++) packed[j++] = array[start + k];
     }
     geometry.setAttribute(name, new THREE.BufferAttribute(packed, itemSize, normalized));
+  }
+  // At a flush joint, multisampling can pick up the side of a panel
+  // through the dark face of its spine. Move the entire outer edge,
+  // including its caps and sloping shoulder. The packed source indices
+  // and the ranges are both in pour order.
+  const laps: PanelLap[] | undefined = source.userData.panelLaps;
+  if (exteriorOnly && laps) {
+    const p = geometry.attributes.position.array;
+    let i = 0;
+    for (const { start, end, axis, edge, offset } of laps) {
+      while (i < count && from[i] < start) i++;
+      for (; i < count && from[i] < end; i++) {
+        const j = 3 * i + axis;
+        if (p[j] === edge) p[j] += offset;
+      }
+    }
   }
   geometry.boundingBox = source.boundingBox?.clone() ?? null;
   geometry.boundingSphere = source.boundingSphere?.clone() ?? null;

@@ -84,6 +84,31 @@ describe('sci-fi brutalist blocks', () => {
     checkClosed(exterior, 0, exterior.attributes.position.count);
   });
 
+  it('laps the spines over flush joints without moving the solid or opening the shoulder', () => {
+    const k = kind(map);
+    k.blocks = [{ face: 'slope', x: 0, z: 0, w: 3.6, d: 5, y0: 0, y1: 3, corner: 0 }];
+    for (const lod of [0, 1]) {
+      const original = kindGeometry(k, lod).building;
+      const before = original.attributes.position.array.slice();
+      const solid = indexedRuin(original), exterior = indexedRuin(original, true);
+      const visible = exterior.toNonIndexed();
+      checkClosed(visible, 0, visible.attributes.position.count);
+      const moved = new Set<number>();
+      const xyz = exterior.attributes.position.array;
+      for (let i = 0; i < xyz.length; i++) {
+        const delta = xyz[i] - solid.attributes.position.array[i];
+        if (!delta) continue;
+        expect(Math.abs(delta)).toBeCloseTo(0.012, 5);
+        moved.add(Math.sign(delta) * (1 + i % 3));
+      }
+      expect(moved).toEqual(new Set([-3, -1, 1, 3]));
+      expect(original.attributes.position.array).toEqual(before);
+    }
+    k.cuts = [{ x0: 0, x1: 3, z0: -3, z1: 3, y0: 0.5, y1: 1.5 }];
+    const cut = kindGeometry(k, 0, false).building;
+    expect(indexedRuin(cut, true).attributes.position.array).toEqual(indexedRuin(cut).attributes.position.array);
+  });
+
   it('closes the service runs, seats them in the wall and simplifies them with distance', () => {
     const k = kind(map);
     k.size = [48, 164, 40];
