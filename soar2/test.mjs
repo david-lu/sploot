@@ -885,6 +885,9 @@ try {
     const air = picture.air;
     const target = air.uniforms.get('tSunlight').value.renderTarget;
     const { width, height } = target;
+    const stride = 4 * Math.max(1, renderer.getPixelRatio());
+    if (width !== Math.ceil(renderer.domElement.width / stride)
+        || height !== Math.ceil(renderer.domElement.height / stride)) throw Error('Unexpected shaft grid');
     const read = attachment => {
       const values = new Uint16Array(width * height * 4);
       renderer.readRenderTargetPixels(target, 0, 0, width, height, values, undefined, attachment);

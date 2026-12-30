@@ -277,8 +277,12 @@ export class Sunlight extends Effect {
     }));
   }
 
-  override setSize(width: number, height: number) {
-    this.shafts.setSize(Math.ceil(width / 4), Math.ceil(height / 4));
+  resizeShafts(width: number, height: number, pixelRatio: number) {
+    // The integral through air has no surface edges. Share it across a
+    // four CSS pixel square on dense displays. Resolve still uses each
+    // physical pixel's own wall and cloud depths, including at silhouettes.
+    const stride = 4 * Math.max(1, pixelRatio);
+    this.shafts.setSize(Math.ceil(width / stride), Math.ceil(height / stride));
   }
 
   override update(renderer: THREE.WebGLRenderer) {

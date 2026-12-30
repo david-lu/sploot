@@ -236,6 +236,7 @@ export class ForwardRenderer extends RasterScene {
   protected resize() {
     const { x, y } = this.renderer.getDrawingBufferSize(this.size);
     this.targets.resize(x, y);
+    this.air.resizeShafts(x, y, this.renderer.getPixelRatio());
     for (const pass of this.effects) pass.setSize(x, y);
     this.smaa.blendMode.opacity.value = 0.25 * Math.min(1, this.renderer.getPixelRatio());
     this.setPaint(this.radius, this.from);
