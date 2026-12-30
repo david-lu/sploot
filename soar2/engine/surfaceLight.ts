@@ -70,6 +70,17 @@ export const SURFACE_LIGHT_GLSL = /* glsl */ `
         float cheek = side + 0.37 * (stroke.g - 0.5) + 0.14 * (t - 0.5);
         float fold = smoothstep(-0.43, 0.31, cheek + 0.25 * along);
         float glint = smoothstep(0.28, 0.80, t + 0.18 * edge) * fold;
+        // Only a broad leaf resolves the short pull along its fold
+        // and frayed edge. Leave the intervening planes quiet.
+        float ridge = 1. - smoothstep(0.16, 0.62, abs(cheek));
+        float load = smoothstep(9., 24., vRoot.z) * (0.85 * ridge + 0.91 * edge);
+        if (load > 0.) {
+          vec2 uv = vec2(0.41 * t, 0.25 * side) + vStroke.w * vec2(0.37, 0.61);
+          vec2 ink = textureLod(leafPaint, uv, max(0., log2(88. / vRoot.z))).rg - 0.502;
+          float pull = clamp(load * (1.05 * ink.r + 0.66 * ink.g), -0.6, 0.6);
+          direct *= 1. + pull * pressure;
+          indirect *= 1. + 0.79 * pull * pressure;
+        }
         float wet = keyShape * pressure;
         fibre.y *= 1. + wet * (glint * 1.36 - 0.42);
         fibre.x += wet * glint * (0.11 + 0.23 * back) * (0.32 + 0.68 * max(0., along));
@@ -82,6 +93,8 @@ export const SURFACE_LIGHT_GLSL = /* glsl */ `
       // Measure the tilt away from a level petal under the same sun.
       // The stroke shifts where the cool cup opens into the light.
       bool spike = vStroke.z > 4.5;
+      // Let reflected colour reach the pollen at the bottom of a cup.
+      if (!spike) pressure *= 0.48 + 0.52 * smoothstep(0.08, 0.39, t);
       float slope = along - beamDirection.y;
       float shoulder = 0.93 * t + 0.076 * side + 0.49 * stroke.r + 0.27 * stroke.g;
       float turn = shoulder + (spike ? 0.35 : 0.94) * slope;

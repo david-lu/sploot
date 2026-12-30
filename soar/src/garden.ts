@@ -306,8 +306,18 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
         // Carry the brush along the bent strip. Fade the fine strokes
         // with projected width before they can shimmer on distant leaves.
         #ifdef SOAR_FIBRES
-          float pressure = min(1., 1.38 * brushwork) * smoothstep(2.5, 10., vRoot.z);
-          bool flower = part > 2.5 && part < 5.5;
+          float load = min(1., 1.38 * brushwork);
+          float pressure = load * smoothstep(2.5, 10., vRoot.z);
+          bool flower = part > ${PART.petal}.0 - 0.5 && part < ${PART.pollen}.0 - 0.5;
+          // The dome and the pollen share a material. Only the little
+          // strips have width. Keep the gold centre of a broad grain
+          // and let its edges pick up the warmer colour of the cup.
+          if (part > ${PART.pollen}.0 - 0.5 && vRoot.z > 0.) {
+            float tip = smoothstep(0.17, 0.94, t + 0.12 * side) * (1. - smoothstep(0.21, 0.96, abs(side)));
+            float gold = tip * smoothstep(0.6, 3.8, vRoot.z);
+            vec3 amber = mix(vec3(0.72, 0.42, 0.38), vec3(0.90, 0.70, 0.56), t);
+            diffuseColor.rgb *= mix(vec3(1.), amber, load * (1. - gold));
+          }
           if (pressure > 0. && flower) {
             stroke = petalStroke(t, side, pressure, diffuseColor.a);
           }
