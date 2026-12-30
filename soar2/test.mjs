@@ -427,6 +427,53 @@ try {
         if (inside && outside) break;
       }
       if (!inside || !outside) throw Error('Brush did not cross both sides of Fey’s silhouette');
+      // A distant wall must hold a narrow edge. Draw the same depth
+      // step with a constant fill, then a four-pixel colour transition.
+      // The flat fill must stay quiet. On the transition the brush
+      // should vary along the contour and keep the two sides distinct.
+      const u = pass.fullscreenMaterial.uniforms;
+      const saved = Object.fromEntries(['tActors', 'tGuide', 'inputBuffer', 'pixel', 'invSize', 'pressure', 'reset']
+        .map(k => [k, u[k].value]));
+      const priorTarget = renderer.getRenderTarget(), gl = renderer.getContext();
+      const buffers = Array.from({ length: 4 }, () => targets.history.clone());
+      const [source, result, blank, wall] = buffers;
+      const fill = (target, x, rgba) => {
+        target.scissorTest = true;
+        target.scissor.set(x, 0, 96 - x, 64);
+        renderer.setRenderTarget(target);
+        gl.clearBufferfv(gl.COLOR, 0, new Float32Array(rgba));
+        renderer.setRenderTarget(null);
+      };
+      try {
+        for (const target of buffers) target.setSize(96, 64);
+        fill(blank, 0, [0, 0, 0, 0]);
+        fill(wall, 0, [0, 0, 850, 0]);
+        fill(wall, 48, [0, 0, -15000, 0]);
+        u.tActors.value = blank.texture;
+        u.tGuide.value = wall.texture;
+        u.reset.value = true;
+        u.pixel.value = u.invSize.value = saved.pixel.clone().set(1 / 96, 1 / 64);
+        pressure.value = 0.8;
+        fill(source, 0, [0.25, 0.25, 0.25, 1]);
+        pass.render(renderer, source, result);
+        if (read(result, 0).some((v, i) => i % 4 !== 3 && v !== 0x3400))
+          throw Error('The skyline brush marked a constant colour');
+        for (let x = 46; x < 50; x++) {
+          const v = 0.25 + (x - 45) / 8;
+          fill(source, x, [v, v, v, 1]);
+        }
+        pass.render(renderer, source, result);
+        const ramp = read(result, 0);
+        const column = x => Array.from({ length: 64 }, (_, y) => half(ramp[4 * (96 * y + x)]));
+        const mean = x => column(x).reduce((s, v) => s + v / 64, 0);
+        const rim = column(47);
+        if (mean(49) - mean(46) < 0.36 || Math.max(...rim) - Math.min(...rim) < 0.01)
+          throw Error('Lost the narrow, broken edge of a distant building');
+      } finally {
+        for (const [k, value] of Object.entries(saved)) u[k].value = value;
+        renderer.setRenderTarget(priorTarget);
+        for (const target of buffers) target.dispose();
+      }
       const directions = dabs.layers.map(layer => read(layer.state, 1));
       const prior = targets.history;
       const guide = dabs.map.textures[0];

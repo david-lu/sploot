@@ -34,9 +34,10 @@ export const settle = /* glsl */ `
   // A thick stroke holds its colour to the lip of the cloud. Sample
   // across the bristles at display resolution. Move along the measured
   // colour change, leaving the two endpoints and flat washes alone.
-  void cloudLip(inout vec3 colour, vec2 axis) {
+  void cloudLip(inout vec3 colour, vec2 axis, float depth) {
     float oil = textureLod(tRef, vUv, 0.).a;
-    float load = smoothstep(0.015, 0.4, oil) * min(1., pressure);
+    // Stop concentrating the rim when it recedes into the horizon wash.
+    float load = smoothstep(0.015, 0.4, oil) * min(1., pressure) * (1. - smoothstep(3150., 4350., depth));
     if (load <= 0.) return;
     vec2 tap = 4.2 * pixel * vec2(-axis.y, axis.x) / max(0.36, length(axis));
     vec3 flank = textureLod(inputBuffer, vUv - tap, 0.).rgb;
@@ -49,6 +50,27 @@ export const settle = /* glsl */ `
     colour += load * (smoothstep(tip, 1. - tip, t) - t) * gap;
   }
 
+  // Hold the two sides of a distant cornice apart. Project the current
+  // colour onto the wall / air interval and change the coverage along
+  // that interval. Only the broken ends leave a streak of pigment.
+  vec3 stoneEdge(vec3 colour, vec2 n, vec3 dab, float silhouette) {
+    float stroke = clamp(dot(dab, vec3(3.2, 0.9, 3.7)), -1., 1.);
+    vec2 edge = 1.86 * pixel * n;
+    vec2 flick = pixel * vec2(-n.y, n.x) * stroke;
+    vec3 under = textureLod(inputBuffer, vUv + edge, 0.).rgb;
+    vec3 stone = textureLod(inputBuffer, vUv - edge + flick, 0.).rgb;
+    vec3 delta = stone - under;
+    float energy = dot(delta, delta);
+    float t = clamp(dot(colour - under, delta) / max(energy, 1.e-5), 0., 1.);
+    // Keep fractional coverage for a cornice narrower than a pixel.
+    float tip = mix(0.19, 0.32, smoothstep(0.75, 1.46, pixel.y / invSize.y));
+    float mark = smoothstep(tip, 1. - tip, t + 0.39 * stroke);
+    float load = min(1., pressure) * silhouette * smoothstep(0.001, 0.011, energy);
+    vec3 line = stone * (0.70 * dab.b + vec3(1., 0.06, -0.98) * 0.43 * dab.g);
+    float broken = smoothstep(0.11, 0.34, abs(dab.r) + abs(dab.b));
+    return max(vec3(0.), colour + load * ((mark - t) * delta + line * mark * broken));
+  }
+
   // Pull a loaded brush across the actual boundary. The fore and back
   // samples come from this frame, including when the camera cuts.
   float overpaint(inout vec3 colour, vec3 ray, vec4 guide, vec2 contrast, float player, vec3 feather) {
@@ -58,7 +80,7 @@ export const settle = /* glsl */ `
                        solidDepth(vUv - vec2(0.,reach.y)), solidDepth(vUv + vec2(0.,reach.y)));
     float front = min(z > 0. ? z : 65504., min(min(depths.x,depths.y),min(depths.z,depths.w)));
     if (front > 3600.) {
-      if (z < 0. && guide.w > 0.01 && player < 0.5) cloudLip(colour, guide.xy);
+      if (z < 0. && guide.w > 0.01 && player < 0.5) cloudLip(colour, guide.xy, -z);
       return 0.;
     }
     vec4 back = smoothstep(0.04, 0.16, depths / front - 1.);
@@ -93,6 +115,17 @@ export const settle = /* glsl */ `
     }
     float metres = 2. * front * pixel.y * clipToView[1][1];
     vec3 dab = edgeDab(point, metres, n.x * n.x);
+    // Crossfade in metres. On the skyline skip the wide three-tap
+    // pickup and feather, which can swallow a pier or a whole spire.
+    float tower = (1. - fey) * smoothstep(65., 235., front);
+    vec3 stone = colour;
+    if (tower > 0.) {
+      stone = stoneEdge(colour, n, dab, silhouette);
+      if (tower >= 1.) {
+        colour = stone;
+        return 0.;
+      }
+    }
     // Signed pressure alternates a stroke of foreground into the sky
     // with a shorter cut back into the object. Pull along the tangent
     // as well, with less paint reaching the far ends of the stroke.
@@ -124,6 +157,7 @@ export const settle = /* glsl */ `
     carry *= 1. - focus * (0.16 * silhouette + 0.36 * (1. - silhouette));
     colour = mix(colour, paint, clamp(carry, 0., 0.76));
     colour = mix(colour, feather, min(0.34, 0.372 * pressure) * (1. - 0.84 * focus) * smoothstep(0.035, 0.18, length(contrast)));
+    colour = mix(colour, stone, tower);
     return fey;
   }
 
@@ -170,18 +204,23 @@ export const settle = /* glsl */ `
     vec2 uv = 0.5 + 0.5 * p.xy / p.w;
     if (any(greaterThanEqual(abs(uv - 0.5), vec2(0.5)))) return;
     vec4 old = textureLod(tLastGuide, uv, 0.);
-    if (sign(old.z) != sign(guide.z)) return;
-    float dz = abs(abs(old.z) - p.w) / max(p.w, 0.1);
-    float keep = 1. - smoothstep(0.02, guide.z < 0. ? 0.28 : 0.085, dz);
-    if (guide.z < 0.) {
-      // At a translucent rim a tiny opacity change can shift the mean
-      // depth by kilometres. During a pure turn the same world ray
-      // still lands on the same old pixel at every depth. Only reject
-      // that history if translation moves the two depths apart on screen.
+    // The nearest guide texel can jump between a cornice and the sky.
+    // During a pure turn the same world ray lands on the same old
+    // pixel at either depth. Keep rejecting nearby moving objects.
+    bool same = sign(old.z) == sign(guide.z);
+    float z = abs(old.z);
+    float dz = abs(z - p.w) / max(p.w, 0.1);
+    float keep = same ? 1. - smoothstep(0.02, guide.z < 0. ? 0.28 : 0.085, dz) : 0.;
+    float wall = smoothstep(90., 235., min(z, p.w)) * step(0., max(old.z, guide.z));
+    if (!same && wall <= 0.) return;
+    if (keep < 1.) {
+      // Translation separates those rays. A solid silhouette needs
+      // tighter agreement than two estimates of translucent cloud depth.
       vec4 travel = toLastClip[3];
       vec2 pixels = (travel.xy - (2. * uv - 1.) * travel.w) * 0.5 / invSize;
-      float shift = length(pixels) * abs(1. / p.w - 1. / max(0.1, -old.z));
-      keep = max(keep, 1. - smoothstep(0.12, 0.95, shift));
+      float shift = length(pixels) * abs(1. / p.w - 1. / max(0.1, z));
+      if (same && guide.z < 0.) keep = max(keep, 1. - smoothstep(0.12, 0.95, shift));
+      else keep = max(keep, 0.90 * wall * (1. - smoothstep(0.04, 0.40, shift)));
     }
     // Light, wind and translucent effects can move without any depth
     // change. Bound the old paint by today's local range and reject
@@ -190,7 +229,9 @@ export const settle = /* glsl */ `
     hi = max(hi, now.rgb);
     vec3 history = textureLod(tLastPaint, uv, 0.).rgb;
     vec3 delta = abs(history - now.rgb);
-    keep *= 1. - smoothstep(0.10, 0.29, max(delta.x, max(delta.y, delta.z)));
+    // Alternating sun and shadow on a thin pier can span a wider
+    // range. The depth test above still gates the previous sample.
+    keep *= 1. - smoothstep(0.10 + 0.09 * wall, 0.29 + 0.13 * wall, max(delta.x, max(delta.y, delta.z)));
     vec3 safe = clamp(history, lo - 0.016, hi + 0.016);
     // Release old colour quickly once the camera comes to rest.
     vec2 shift = (uv - vUv) / invSize;
@@ -199,8 +240,8 @@ export const settle = /* glsl */ `
     // Give the current deposit a little more weight at those phases.
     vec2 phase = fract(shift);
     float blur = dot(phase, 1. - phase) * 2.;
-    float weight = mix(0.48, 0.80, motion) * keep;
+    float weight = mix(0.48, 0.80 - 0.01 * wall, motion) * keep;
     if (guide.z < 0.) weight = mix(0.62, 0.86, motion) * keep;
-    gl_FragColor.rgb = mix(now.rgb, safe, weight * (1. - 0.13 * blur));
+    gl_FragColor.rgb = mix(now.rgb, safe, weight * (1. - (0.13 - 0.025 * wall) * blur));
   }
 `;

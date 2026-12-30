@@ -118,7 +118,7 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
       // branches increase with surface luminance for the same path.
       float value = max(0., dot(colour, hazeLuma));
       float relative = value / max(1e-6, dot(bank, hazeLuma));
-      float weight = 0.90 * spread * (1.5 / max(1.5, relative));
+      float weight = 0.49 * spread * (1.5 / max(1.5, relative));
       vec3 shaded = mix(colour, bank * sqrt(relative), weight);
 
       // The direct component sees the same sun and bright shoulders as
@@ -133,7 +133,7 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
       float shoulderY = dot(shoulder, hazeLuma);
       if (shoulderY > 1e-6) beam = mix(beam, shoulder / shoulderY, 0.60);
       vec3 lit = mix(colour / max(value, 1e-6), beam, 0.70);
-      lit *= 1.12 * max(value, dot(shaded, hazeLuma));
+      lit *= 1.22 * max(value, dot(shaded, hazeLuma));
       return mix(shaded, lit, 0.96 * sun * spread);
     }
   #endif
@@ -199,7 +199,11 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
         float spread = path * smoothstep(0., 0.65, densityScale) * (1. - fade);
         float low = 1. - smoothstep(280., 880., top);
         colour = surfaceInBankLight(colour, low, spread, clamp(1. - shade, 0., 1.));
-        depth *= 1. + spread * (0.12 + 0.54 * low);
+        // Leave mist pooled at the base. A clearer middle distance
+        // separates the lit and shaded faces before the skyline fades.
+        float clear = spread * smoothstep(110., 530., metres) * (1. - smoothstep(1800., 3350., metres));
+        depth *= (1. + spread * (0.12 + 0.54 * low)) * (1. - 0.33 * clear);
+        colour *= mix(1., 0.86, clear);
       }
     #endif
 
