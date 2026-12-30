@@ -118,7 +118,8 @@ export class ForwardRenderer extends RasterScene {
 
   readonly concrete = new Concrete();
   roofShadowBounds: THREE.Box3 | undefined = undefined;
-  private readonly targets = new FrameTargets(!!this.worldCamera);
+  private readonly targets = new FrameTargets(!!this.worldCamera,
+    this.renderer.extensions.has('WEBGL_multisampled_render_to_texture'));
   protected get worldTarget() { return this.targets.world; }
   private readonly highlights = new THREE.Uniform(false);
   get luminous() { return this.highlights.value; }

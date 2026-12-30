@@ -25,15 +25,19 @@ export class FrameTargets {
     this.history = target;
   }
 
-  constructor(reversed: boolean) {
-    this.world = new THREE.WebGLRenderTarget(1, 1, {
-      type: THREE.HalfFloatType, samples: 4, stencilBuffer: true, depthTexture: depthStencil(reversed),
-    });
-    // The pencil mask modifies live depth/stencil. Preserve the opaque depth
-    // once for every reader, including smoke and streaks drawn after clouds.
-    // CloudShadowEffect converts the stencil IDs to RGB in this target.
+  constructor(reversed: boolean, directToTexture: boolean) {
+    // Own the depth texture here. CloudShadowEffect finds its RGB mask
+    // through depth.renderTarget and reads the stencil without writing it.
     this.snapshot = new THREE.WebGLRenderTarget(1, 1, {
       stencilBuffer: true, depthTexture: depthStencil(reversed),
+    });
+    // With separate MSAA renderbuffers the resolve can write straight to
+    // the mask's depth/stencil attachment. Later effects sample it while
+    // drawing into the renderbuffers, with only colour resolves enabled.
+    // Direct multisample textures would feed back, so keep a copy there.
+    this.world = new THREE.WebGLRenderTarget(1, 1, {
+      type: THREE.HalfFloatType, samples: 4, stencilBuffer: true,
+      depthTexture: directToTexture ? depthStencil(reversed) : this.depth,
     });
   }
 
@@ -49,16 +53,18 @@ export class FrameTargets {
     renderer.setRenderTarget(world);
     renderer.clear(true, true, true);
     renderer.render(scene, camera);
-    // Three's copyTextureToTexture copies only depth. Blit both aspects
-    // from the resolved framebuffer so the mask retains all the actor IDs.
-    const gl = renderer.getContext() as WebGL2RenderingContext;
-    const { width, height } = world;
-    const resolved = renderer.properties.get(world) as { __webglFramebuffer: WebGLFramebuffer };
-    renderer.setRenderTarget(this.snapshot);
-    renderer.state.bindFramebuffer(gl.READ_FRAMEBUFFER, resolved.__webglFramebuffer);
-    gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height,
-      gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT, gl.NEAREST);
-    renderer.state.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+    if (world.depthTexture !== this.depth) {
+      // Three's copyTextureToTexture copies only depth. Blit both aspects
+      // from the resolved framebuffer so the mask retains all the actor IDs.
+      const gl = renderer.getContext() as WebGL2RenderingContext;
+      const { width, height } = world;
+      const resolved = renderer.properties.get(world) as { __webglFramebuffer: WebGLFramebuffer };
+      renderer.setRenderTarget(this.snapshot);
+      renderer.state.bindFramebuffer(gl.READ_FRAMEBUFFER, resolved.__webglFramebuffer);
+      gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height,
+        gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT, gl.NEAREST);
+      renderer.state.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+    }
     renderer.setRenderTarget(null);
     // Later draws only change colour. Keep the original depth for the frame.
     world.resolveDepthBuffer = false;

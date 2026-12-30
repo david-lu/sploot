@@ -175,6 +175,8 @@ This WebGL2 adaptation uses camera reprojection and depth. It lacks per-object m
 
 ### WebGL 2 limits and frame time
 
+The [frame targets](engine/targets.ts) resolve four samples of world depth and stencil into the texture owned by the actor mask. This saves one full-size attachment and a second depth and stencil copy per frame. The mask tests stencil IDs without changing them, so clouds, foliage, wisps and edge strokes can read the original depth. Multisampled effects draw into separate renderbuffers and resolve only colour. Devices that render directly into multisampled textures keep the copy to avoid reading the texture being drawn to.
+
 The concrete material used 17 fragment texture units including both directional shadow maps. WebGL 2 only guarantees 16. The [material maps](engine/concreteMaps.ts) now share two texture arrays. Wall, roof and moss relief occupy the 1024-pixel array. Weather and the shared brush pigment occupy the 512-pixel array. This brings the launch city to 15 texture units. Each layer has its own mip chain. The test counts the linked shader’s active sampler array elements.
 
 With wall relief off, Low and Medium skip ray tracing into the concrete and moss height fields. The surface still receives the same sunlight and sky fill, directional paint and normal shading. High and Ultra keep the parallax and small self shadows. At the minimum automatic mesh setting, the two default transitions start around 183 and 528 metres. The horizon and manually chosen distances stay in place. Medium traces the same cloud intervals on a 7/16 resolution grid, down from 1/2. Low uses 5/16.
