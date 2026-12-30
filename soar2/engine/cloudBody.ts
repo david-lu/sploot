@@ -8,52 +8,58 @@ export const cloudBody = /* glsl */ `
   uniform vec3 brushOrigin;
   uniform float skyBrushwork, textureStrength, textureScale, colourWidth;
 
-
   // Compare a neighbour only to the same bank. An unrelated colour
-  // has zero influence even on the direction of the brush.
-  vec4 difference(vec2 uv, vec4 bank, vec4 centre) {
+  // has zero influence even on the direction of the brush. Keep the
+  // signed rise for the tangent. The neighbour's depth is premultiplied
+  // by its coverage, so the rise needs no division at a wispy edge.
+  vec4 difference(vec2 uv, vec2 layer, vec4 centre, out float rise) {
     vec4 other = textureLod(tCurDist, uv, 0.);
-    float gap = abs(other.x * bank.a - bank.x * other.a);
-    float span = other.y * bank.a + bank.y * other.a;
-    float same = other.a * (1. - smoothstep(0.5, 1.5, gap / max(0.001, span)));
+    float gap = other.x - layer.x * other.a;
+    float span = other.y + layer.y * other.a;
+    float same = 1. - smoothstep(0.5, 1.5, abs(gap) / max(0.001, span));
+    rise = same * gap;
     vec4 sampleInk = vec4(textureLod(tCur, uv, 0.).rgb, other.z) / max(other.a, 0.001);
-    return same * (vec4(sqrt(sampleInk.rgb), sampleInk.a) - centre);
+    return other.a * same * (vec4(sqrt(sampleInk.rgb), sampleInk.a) - centre);
   }
 
-  // Two fixed projections through the volume. The long dimension
-  // follows the shoulder. A broad warp from the density samples bends
-  // the track. Filter along the colour contour, equally both ways so
-  // reversing a gradient never reverses the phase of the stroke.
-  vec2 streak(vec2 uv, vec2 tangent, float foot) {
-    float lod = max(0.5, log2(max(1., foot * float(textureSize(tStreaks, 0).x))));
-    // Both ends pick up the wash and the shorter, loaded corner of
-    // the brush. The raised fibres break the stroke as it runs dry.
-    vec4 pigment = 0.5 * (textureLod(tStreaks, uv - tangent, lod)
-      + textureLod(tStreaks, uv + tangent, lod)) - 128. / 255.;
-    float wet = pigment.r;
-    float ridge = pigment.b + pigment.a;
-    return vec2(mix(wet, ridge, 0.57), pigment.g + 0.32 * pigment.a);
+  // Each field is painted twice, on crossing planes in world space.
+  // Prefer the stroke whose long side runs along the turn of the light.
+  // Squaring the cross-stroke component makes the two directions of
+  // a tangent equivalent, including at the top of a curl.
+  vec4 swath(vec2 a, vec2 b, vec2 span, float foot, float weight, float fold) {
+    // The paint grid spans up to two samples per optical texel.
+    float lod = log2(max(1.37, 0.46 * foot * float(textureSize(tStreaks, 0).x) / span.y));
+    vec4 left = textureLod(tStreaks, a / span + brushOrigin.xy + vec2(0., fold), lod);
+    vec4 right = textureLod(tStreaks, b / span + brushOrigin.zy - vec2(0., fold), lod);
+    return mix(left, right, weight) - 128. / 255.;
   }
 
-  vec2 brush(vec3 p, vec3 axis, float footprint, float distanceM, float warp) {
-    vec3 q = p / max(0.25, textureScale);
-    vec2 a = vec2(dot(q.xz, vec2(0.79, -0.61)), dot(q, vec3(0.37, 0.73, 0.48)));
-    vec2 b = vec2(dot(q.xz, vec2(0.48, 0.88)), dot(q, vec3(-0.65, 0.69, 0.35)));
-    vec2 dirA = vec2(dot(axis.xz, vec2(0.79, -0.61)), dot(axis, vec3(0.37, 0.73, 0.48)));
-    vec2 dirB = vec2(dot(axis.xz, vec2(0.48, 0.88)), dot(axis, vec3(-0.65, 0.69, 0.35)));
-    float foot = footprint / max(0.25, textureScale);
-    float far = smoothstep(320., 1740., distanceM);
-    vec2 shortMark = vec2(0.);
-    if (far < 1.) shortMark = streak(a / vec2(261.2, 164.3) + brushOrigin.xy + vec2(0.018, 0.052) * warp,
-      dirA * 0.012, foot / 430.);
-    vec2 longMark = streak(b / vec2(681.2, 439.6) + brushOrigin.zy + vec2(0.032, -0.047) * warp,
-      dirB * 0.014, foot / 1030.);
-    // Blend fixed fields, never scale the coordinates with the camera.
-    return mix(shortMark, longMark, 0.16 + 0.84 * far);
+  vec4 brush(vec3 p, vec3 axis, float footprint, float distanceM, float warp, float fold) {
+    float scale = max(0.25, textureScale);
+    vec3 q = p / scale;
+    const vec3 acrossA = vec3(0.37, 0.73, 0.48);
+    const vec3 acrossB = vec3(-0.65, 0.69, 0.35);
+    vec2 a = vec2(dot(q.xz, vec2(0.79, -0.61)), dot(q, acrossA));
+    vec2 b = vec2(dot(q.xz, vec2(0.48, 0.88)), dot(q, acrossB));
+    // The bend in the density field carries both the short loaded
+    // corner and the tail of the stroke around the same billow.
+    a += vec2(4., 8.) * warp;
+    b += vec2(8., -9.) * warp;
+    // Back off where both projections cut across the form.
+    float da = dot(axis, acrossA), db = dot(axis, acrossB);
+    float weight = smoothstep(-0.34, 0.34, da * da - db * db);
+    float follow = 1. - 0.64 * smoothstep(0.14, 0.65, min(abs(da), abs(db)));
+    float foot = footprint / scale;
+    float far = smoothstep(210., 990., distanceM);
+    // Give each size its own fixed bend. Distance changes the mix,
+    // never the brush coordinates during an approach.
+    vec4 fine = vec4(0.);
+    if (far < 1.) fine = swath(a, b, vec2(170., 93.), foot, weight, 0.074 * fold);
+    vec4 broad = swath(a, b, vec2(517., 283.), foot, weight, 0.105 * fold);
+    return follow * mix(fine, broad, 0.12 + 0.88 * far);
   }
 
   void main() {
-    vec4 raw = textureLod(tCur, vUv, 0.);
     vec4 bank = textureLod(tCurDist, vUv, 0.);
     // Store only the signed change to radiance and shadow. The original
     // depth, coverage and foreground textures go straight to composite.
@@ -61,61 +67,89 @@ export const cloudBody = /* glsl */ `
     float widthM = fwidth(bank.x / max(0.01, bank.a));
     float pressure = min(1., skyBrushwork * 1.5) * min(1., textureStrength);
     if (bank.a < 0.5 || pressure <= 0.) return;
-    vec4 centre = vec4(sqrt(raw.rgb / bank.a), bank.z / bank.a);
+    vec3 raw = textureLod(tCur, vUv, 0.).rgb;
+    vec4 centre = vec4(sqrt(raw / bank.a), bank.z / bank.a);
     vec2 size = vec2(textureSize(tCur, 0));
     vec2 uv = vUv;
     float reach = clamp(size.y / 57., 2.4, 8.) * mix(1., colourWidth, smoothstep(0., 0.12, centre.a));
-    vec2 stepUV = 1.54 * reach / size;
-    vec4 l = difference(uv - vec2(stepUV.x, 0.), bank, centre);
-    vec4 r = difference(uv + vec2(stepUV.x, 0.), bank, centre);
-    vec4 b = difference(uv - vec2(0., stepUV.y), bank, centre);
-    vec4 t = difference(uv + vec2(0., stepUV.y), bank, centre);
+    vec4 foreground = textureLod(tFront, vUv, 0.);
+    float warp = clamp(foreground.z / bank.a, -1., 1.);
+    float d = bank.x / bank.a;
+    vec3 view = (ccProjInv * vec4(uv * 2. - 1., 0., 1.)).xyz;
+    vec3 direction = normalize(view);
+    vec3 ray = mat3(ccViewInv) * direction;
+    vec3 p = ccViewInv[3].xyz + ray * d;
+    float high = smoothstep(850., 1580., p.y);
+    // High sheets scatter over a longer path than the dense low deck.
+    // Give adjacent samples in a single sheet room to share pigment.
+    vec2 layer = vec2(d, (bank.y / bank.a) * (1. + 3.5 * high));
+    float distanceFade = smoothstep(260., 1750., d);
+    vec2 stepUV = (1.59 - 0.38 * distanceFade + 0.52 * warp) * reach / size;
+    vec4 slope;
+    vec4 l = difference(uv - vec2(stepUV.x, 0.), layer, centre, slope.x);
+    vec4 r = difference(uv + vec2(stepUV.x, 0.), layer, centre, slope.y);
+    vec4 b = difference(uv - vec2(0., stepUV.y), layer, centre, slope.z);
+    vec4 t = difference(uv + vec2(0., stepUV.y), layer, centre, slope.w);
     vec4 dark = min(vec4(0.), min(min(l, r), min(b, t)));
     vec4 light = max(vec4(0.), max(max(l, r), max(b, t)));
     vec3 range = light.rgb - dark.rgb;
-    float contrast = length(range) / max(0.001, length(2. * centre.rgb + light.rgb + dark.rgb));
-    float turn = smoothstep(0.027, 0.121, contrast);
+    float extent = length(range);
+    float contrast = extent / max(0.001, length(2. * centre.rgb + light.rgb + dark.rgb));
+    float turn = smoothstep(0.013, 0.078, contrast);
     if (turn <= 0.) return;
 
-    vec4 foreground = textureLod(tFront, vUv, 0.);
     vec3 tone = vec3(0.24, 0.64, 0.12);
     vec2 gradient = vec2(dot((r-l).rgb, tone), dot((t-b).rgb, tone));
     vec2 tangent = vec2(-gradient.y, gradient.x) * inversesqrt(1.e-6 + dot(gradient, gradient));
-    vec3 view = (ccProjInv * vec4(uv * 2. - 1., 0., 1.)).xyz;
-    vec3 ray = mat3(ccViewInv) * normalize(view);
+    // Lift the light contour onto the sloping cloud. The rise between
+    // opposite taps gives its component along the view ray. Ignoring
+    // that rise turns the brush across the grain on steep shoulders.
     vec3 axis = mat3(ccViewInv) * vec3(tangent, 0.);
-    float d = bank.x / bank.a;
+    axis -= ray * dot(ray, axis);
+    float span = 4. * d * stepUV.y * abs(ccProjInv[1][1]) * abs(direction.z);
+    axis += ray * (dot(tangent, slope.yw - slope.xz) / max(0.1, span));
+    axis *= inversesqrt(0.01 + dot(axis, axis));
     // A mean depth between layers can travel across the sky in one
     // pixel. Only put paint on a contiguous foreground.
-    float coherence = smoothstep(0.59, 0.95, foreground.y / bank.a);
-    float firmness = clamp(foreground.w / bank.a, 0., 1.) * coherence;
-    float warp = clamp(foreground.z / bank.a, -1., 1.);
+    float coherence = smoothstep(0.59 - 0.22 * high, 0.95 - 0.22 * high, foreground.y / bank.a);
+    float firmness = mix(clamp(foreground.w / bank.a, 0., 1.), 1., 0.42 * high) * coherence;
     float foot = 2. * d * abs(ccProjInv[1][1]) / size.y;
     // A slit between overlapping banks can span kilometres. Filter
     // before the projected stroke becomes narrower than a sample.
     float stretch = widthM / max(0.1, foot);
     foot += min(1.75 * foot, 0.64 * widthM);
     firmness *= 1. - smoothstep(0.81, 4.65, stretch);
-    vec2 ink = vec2(0.);
-    if (firmness > 0.) ink = brush(ccViewInv[3].xyz + ray * d, axis, foot, d, warp);
-    // Modulate the colour join itself. A dry mark holds one plane of
-    // colour a little longer, a wet one pulls its neighbour across.
-    // Open gaps between loaded bristles on a coherent shoulder.
-    float drag = clamp(warp * (1. - 0.86 * firmness) + firmness * 7.34 * ink.r, -1., 1.);
-    drag = mix(drag, sign(drag) * smoothstep(0.12, 0.94, abs(drag)), 0.82 * firmness);
+    vec4 ink = vec4(0.);
+    if (firmness > 0.) {
+      // Pull the bristle tracks around the light, keeping the bend
+      // bounded even on a bright silver lining.
+      float luma = dot(centre.rgb, tone);
+      float fold = (luma - 0.3) / (luma + 0.3);
+      ink = brush(p, axis, foot, d, warp, fold);
+    }
+    // Carry the wet colour farther than the broken corner. A short
+    // deposit on the trailing side can return some of the underpaint.
+    float wet = ink.r * 5.;
+    float oil = (ink.b - ink.r + 0.8 * ink.a) * 3.72;
+    float drag = clamp(warp * (1. - 0.84 * firmness) + firmness * (wet + oil), -1., 1.);
+    drag = mix(drag, sign(drag) * smoothstep(0.11, 0.84, abs(drag)), 0.72 * firmness);
     float load = pressure * smoothstep(0.5, 0.94, bank.a) * turn
-      * mix(1., 1.24, firmness) * (1. - 0.25 * smoothstep(420., 1930., d));
+      * mix(0.88, 1.41, firmness) * (1. - 0.25 * smoothstep(420., 1930., d));
+    // Ease out at a local maximum or minimum. Carrying the extreme
+    // value a full brush width tends to trace a ring around the crest.
+    float balance = min(length(light.rgb), length(dark.rgb)) / max(0.001, extent);
+    load *= mix(0.44 + 0.20 * distanceFade, 1., smoothstep(0., 0.25, balance));
     // Deep folds can pick up more light from a neighbouring crest
     // than reaches the same fold in sunlight. Keep the underpaint.
-    load *= 1. - 0.46 * smoothstep(0.84, 1., centre.a);
+    load *= 1. - 0.36 * smoothstep(0.84, 1., centre.a);
     vec4 picked = drag > 0. ? vec4(light.rgb, dark.a) : vec4(dark.rgb, light.a);
     vec4 dye = picked * (abs(drag) * min(0.94, 0.133 / max(0.001, contrast)));
-    float dry = 0.5 * firmness * (1. - 0.45 * abs(drag));
+    float dry = 0.39 * firmness * (1. - 0.45 * abs(drag));
     dye -= dry * (l + r + b + t) * 0.25;
     // Ease the warm pigment out at deep violet shadow boundaries.
-    float split = smoothstep(0.11, 0.36, contrast);
-    dye.rgb += range * (1. - 0.79 * split) * (firmness * ink.g) * 0.62 * vec3(1., 0.07, -1.);
-    dye.rgb += centre.rgb * (1. - 0.65 * split) * (0.14 * firmness * ink.r);
+    float split = smoothstep(0.13, 0.38, contrast);
+    dye.rgb += range * (1. - 0.79 * split) * (firmness * ink.g) * 1.22 * vec3(1., 0.07, -1.);
+    dye.rgb += centre.rgb * (1. - 0.65 * split) * (0.31 * firmness * (ink.b + ink.a));
     vec3 lo = max(-0.28 * centre.rgb, dark.rgb - 0.072 * range);
     vec3 hi = min(0.36 * centre.rgb, light.rgb + 0.072 * range);
     vec3 shift = clamp(load * dye.rgb, lo, hi);

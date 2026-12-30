@@ -16,17 +16,20 @@ export function cloudImpressions() {
   for (let i = 0; i < 198; i++) {
     const x = Math.floor(rand() * size), y = Math.floor(rand() * size);
     const length = Math.floor((i < 68 ? 64 : 25) * (0.72 + rand() * 0.85));
-    const width = length * (0.14 + 0.22 * rand());
-    const slope = 0.40 * (rand() - 0.5), curve = 0.64 * (rand() - 0.5);
+    const width = length * (0.16 + 0.18 * rand());
+    const slope = 0.31 * (rand() - 0.5), curve = 0.84 * (rand() - 0.5);
     const shade = (rand() < 0.5 ? -1 : 1) * (55 + 70 * rand());
     const tint = 176 * (rand() - 0.5);
     const row = rows * Math.floor(rand() * STROKE_ROWS);
     const corner = rand() < 0.5 ? -1 : 1;
+    // Vary the spread and the point at which the loaded edge lifts.
+    // Keep a few locks of bristles together instead of thin parallel lines.
+    const spread = 2.3 + 1.2 * rand(), lift = 0.58 + 0.35 * rand();
     for (let k = 0; k < length; k++) {
       const u = (k + 0.5) / length;
       const belly = 4 * u * (1 - u);
       const centre = slope * k + width * curve * belly;
-      const half = width * (0.56 - 0.23 * u) * Math.sqrt(belly);
+      const half = width * (0.49 + 0.08 * corner * (u - 0.5)) * Math.sqrt(Math.min(1, belly * 1.45));
       const start = Math.floor(centre - half), end = Math.ceil(centre + half);
       for (let j = start; j < end; j++) {
         const v = (j + 0.5 - centre) / half;
@@ -35,9 +38,13 @@ export function cloudImpressions() {
         const texel = 4 * ((row + s) * size + Math.floor(u * size));
         const bristle = oil[texel] / 255;
         const height = oil[texel + 1] / 255;
-        const edge = fade((1 - Math.abs(v)) * 2.4);
-        const wet = fade(belly * 1.5) * edge * (0.64 + 0.34 * bristle);
-        const dry = bristle * fade(1.15 + corner * v - 0.92 * u);
+        const side = corner * v;
+        const edge = fade((1 - side) * 4.5) * fade((1 + side) * 1.6);
+        const wet = fade(belly * 1.5) * edge * (0.68 + 0.31 * bristle);
+        // A flat brush separates into short tongues as it leaves the paper.
+        const tuft = Math.cos(Math.PI * (side * spread + 0.33 * u));
+        const end = lift + 0.13 * tuft + 0.16 * side;
+        const dry = bristle * fade(1.25 + side) * fade((end - u) * 6) * (0.82 + 0.18 * tuft);
         const at = 4 * (((y + j + size) % size) * size + (x + k) % size);
         data[at] += wet * (128 + shade - data[at]);
         data[at + 1] += wet * (128 + tint - data[at + 1]);

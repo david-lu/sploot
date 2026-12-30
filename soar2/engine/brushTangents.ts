@@ -119,8 +119,11 @@ export const FORM_GLSL = /* glsl */ `
     float firm = smoothstep(-0.16, 0.17, pool + 0.45 * stain + 0.12 * (0.5 - soft));
     // Share the oil load between the strips and the display pass.
     // An unloaded texel keeps the zero alpha set by the caller.
-    paint.a = min(1., oil * mix(0.25, 1.43, firm));
-    pressure = min(1., pressure * mix(0.94, 1.27, firm));
+    // At the open sky, carry colour from just inside a loaded lip.
+    // Overlaps keep the lighter pickup so the two banks stay separate.
+    float crest = outline * (1. - 0.52 * far) * (1. - 0.7 * close);
+    paint.a = min(1., oil * (mix(0.25, 1.43, firm) + crest * firm));
+    pressure = min(1., pressure * mix(0.94, 1.27 + 0.39 * crest, firm));
     if (wet <= 0.) return;
     // Pick up colour inside the arc, towards higher coverage at a sky
     // edge or the nearer puff at an overlap. Sampling across both sides
@@ -131,7 +134,7 @@ export const FORM_GLSL = /* glsl */ `
     float depth = dist / length(ray);
     vec2 start = uv + span * tangent * (0.98 * pool + 0.63 * stain);
     vec3 inner = wetTap(start + span * inside * 0.79, paint.rgb, depth);
-    vec3 wash = mix(paint.rgb, inner, 0.12);
+    vec3 wash = mix(paint.rgb, inner, 0.12 + 0.53 * crest);
     if (firm < 0.97) {
       // Smudge along the curve. Reversing the stroke axis also swaps
       // the weights so the smudge keeps its direction through a turn.
