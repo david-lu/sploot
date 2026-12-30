@@ -1,4 +1,4 @@
-import { Color, SphericalHarmonics3, Vector3 } from 'three';
+import { Color, DirectionalLight, SphericalHarmonics3, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
 import { ENVIRONMENT_LIGHT, type EnvironmentLight } from '../src/environmentLight';
 import { EnvironmentLighting, rotateSky } from '../../soar2/engine/lighting';
@@ -16,6 +16,28 @@ function illuminate(settings: Partial<EnvironmentLight>, measured?: SphericalHar
 }
 
 describe('forward environment lighting', () => {
+  it('lights one side of a shaded corner from the sky and preserves flat or disabled light', () => {
+    const rig = new EnvironmentLighting();
+    const light = new DirectionalLight();
+    const side = (x: number, y: number, source: EnvironmentLight['ambientSource']) => {
+      rig.set({ ...ENVIRONMENT_LIGHT, ambientSource: source });
+      const sh = new SphericalHarmonics3();
+      sh.coefficients[0].setScalar(1);
+      light.intensity = 1;
+      rig.shape(light, sh, new Vector3(x, y, 0).normalize(), y);
+      const at = (z: number) => sh.getIrradianceAt(new Vector3(0, 0, z), new Vector3());
+      return at(1).sub(at(-1));
+    };
+    const opening = side(1, 0.3, 'Gradient');
+    expect(opening.x).toBeGreaterThan(0);
+    expect(opening.z).toBeGreaterThan(opening.x);
+    expect(side(-1, 0.3, 'Gradient').add(opening).length()).toBeLessThan(1e-6);
+    expect(side(0, 1, 'Atmosphere').length()).toBe(0);
+    expect(side(1, 0.3, 'Colour').length()).toBe(0);
+    expect(side(1, -0.1, 'Gradient').length()).toBe(0);
+    expect(light.intensity).toBe(1);
+  });
+
   it('turns the entire sky with the sun, preserving roof energy and the original sample', () => {
     const sky = new SphericalHarmonics3();
     sky.coefficients.forEach((v, i) => v.set(Math.cos(i), Math.sin(i), (i - 3) / 7));

@@ -387,7 +387,9 @@ well as triangle counts before replacing the game asset.
    crossing shade together before receiving individual light up close.
    The cloud pass preserves the same diffuse fill on other charcoal surfaces.
    Fey's materials use her surface normals to receive shadows from the
-   walrus and soldiers before MSAA resolves. They skip her own atlas tile.
+   walrus and soldiers before MSAA resolves. Original Soar skips her own atlas tile.
+   [Soar2](../soar2/PAINTING.md#painting-fey) also reads this tile near the
+   camera for shadows beneath her fringe and chin and across the shawl.
    Check a moving edge across the crown and shawl together, especially
    while passing under the walrus. In **Apricot sky**, compare the shaded side
    of a cargo container and a soldier under cloud cover. The armour plates

@@ -8,6 +8,7 @@
     "dev": "vite",
     "build": "vite build",
     "bake:walrus": "node scripts/bake-walrus.mjs",
+    "bake:fey": "node scripts/bake-fey.mjs",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

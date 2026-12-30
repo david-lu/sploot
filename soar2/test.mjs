@@ -56,6 +56,20 @@ try {
   assert.equal(await page.locator('#view-toward, #view-away, .away-only').count(), 0);
   assert.equal(await page.locator('[aria-label="Even shadows"], [aria-label="Watercolour shadows"], [aria-label="Facade contrast"]').count(), 0);
   assert.ok(await page.evaluate(() => window.soar.picture.naturalLight));
+  // A cold load must have the chase indices before building the merged
+  // caster. A visible player alone also passes with the full mesh fallback.
+  assert.ok(await page.evaluate(() => {
+    const { picture, fey } = window.soar;
+    const parts = picture.figure?.parts;
+    if (parts?.length !== 3 || !parts.every(p => p.chase.count < p.full.count)) return false;
+    let visible = 0, shadow = 0;
+    fey.root.traverse(o => {
+      if (!o.isSkinnedMesh) return;
+      if (o.layers.isEnabled(0)) visible += o.geometry.index.count;
+      else if (o.layers.isEnabled(7)) shadow += o.geometry.index.count;
+    });
+    return shadow > 0 && shadow === visible - parts.reduce((n, p) => n + p.geometry.index.count - p.chase.count, 0);
+  }), 'The baked index buffers are active in the player shadow on the first frame');
   await page.locator('#view-palette').click();
   assert.equal(await page.locator('.sky-ramp').count(), 1);
   // A custom sky still has one elevation ramp, even with a legacy Away

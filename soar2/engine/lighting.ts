@@ -99,7 +99,7 @@ export class EnvironmentLighting {
 
   // Art direction in incident light. The meter has already seen the physical
   // sky, so a change in key to fill survives auto exposure. The new lobe is
-  // the diffuse response of a hemisphere opposite the sun. In irradiance
+  // the diffuse response of an opening to one side of the sun. In irradiance
   // space it is E * (1 + dot(n, axis)) / 2 and needs only the first band.
   // A flat ambient swatch must stay flat, including between the poles.
   readonly directionality = new THREE.Uniform(0);
@@ -114,15 +114,22 @@ export class EnvironmentLighting {
     this.directionality.value = power;
     if (!power) return;
     const high = THREE.MathUtils.smoothstep(elevation, 0.4, 0.8);
-    sun.intensity *= 1 + power * (0.12 - 0.04 * high);
+    sun.intensity *= 1 + power * (0.17 - 0.07 * high);
     const c = probe.coefficients;
-    const axis = this.returnAxis.copy(direction).normalize().multiplyScalar(-1).setY(0.64).normalize();
+    if (this.source === 'Colour') {
+      probe.scale(1 - power * 0.12);
+      return;
+    }
+    // A fill directly opposite the key hits both sides of a backlit
+    // tower equally. Rotate it towards the open sky on one side instead.
+    // Its horizontal component vanishes continuously as the sun rises.
+    const axis = this.returnAxis.copy(direction).normalize();
+    axis.set(-0.44 * axis.x - 0.898 * axis.z, 0.54, 0.898 * axis.x - 0.44 * axis.z).normalize();
     const back = probe.getIrradianceAt(axis, this.returnLight).max(ZERO);
-    probe.scale(1 - power * 0.12);
-    if (this.source === 'Colour') return;
+    probe.scale(1 - power * 0.21);
     // Leave a cool opening high in the shade. Reuse the selected sky's
     // channels so an artist can still remove any of them entirely.
-    back.multiply(COOL).multiplyScalar(0.105 * power);
+    back.multiply(COOL).multiplyScalar(0.166 * power);
     c[0].addScaledVector(back, 1 / 0.886227);
     c[1].addScaledVector(back, axis.y / 1.023328);
     c[2].addScaledVector(back, axis.z / 1.023328);

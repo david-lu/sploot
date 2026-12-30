@@ -18,6 +18,7 @@ import { FrameTargets } from './targets';
 import { StrokeField } from './strokes';
 import { paintWind } from './wind';
 import { paintCharcoalSurfaces } from './fibres';
+import { FeyDetail } from './feyDetail';
 
 /** Forward HDR renderer. Three handles visibility, sorting, instancing,
  * skinned meshes, the light probe and the two directional shadow maps.
@@ -26,6 +27,19 @@ export class ForwardRenderer extends RasterScene {
   override get naturalLight() { return true; }
   private readonly environment = new SkyEnvironment(this.lowExtinction, this.highExtinction);
   private readonly lighting = new EnvironmentLighting();
+  private figure?: FeyDetail;
+
+  override batchPlayerShadow(root: THREE.Object3D) {
+    this.figure = new FeyDetail(root);
+    // The shadow texel is almost 8 mm wide. Keep one fixed index set
+    // in the merged caster, independent of camera distance and zoom.
+    this.figure.setChase(true);
+    try {
+      super.batchPlayerShadow(root);
+    } finally {
+      this.figure.setChase(false);
+    }
+  }
 
   override setLightColours(look: Look) {
     this.lighting.set(look);
@@ -233,6 +247,7 @@ export class ForwardRenderer extends RasterScene {
 
   protected draw(dt: number) {
     const r = this.renderer, { a, b, world } = this.targets;
+    this.figure?.update(this.camera, world.height, this.dabs.detailed);
     this.targets.drawWorld(r, this.scene, this.worldCamera ?? this.camera);
 
     // Read the opaque plant batches now. Drawing wisps later reuses

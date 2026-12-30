@@ -152,11 +152,14 @@ export class ContactLight extends Effect {
         // Reconstruct hard corners on scenery only. On a skinned mesh
         // these slopes trace triangle boundaries through the soft light.
         vec3 turn = vec3(0.);
-        if (!fey) {
+        if (!fey && metres < 0.36) {
           vec2 width = vec2(clamp(0.065 / metres, 1., 7.), 0.);
           float span = width.x * metres;
           turn = roll(p, n, uv + width * texelSize, span) + roll(p, n, uv - width * texelSize, span)
                + roll(p, n, uv + width.yx * texelSize, span) + roll(p, n, uv - width.yx * texelSize, span);
+          // Once the bevel is a fraction of a pixel, a one-pixel probe
+          // would widen it into a flashing line across distant storeys.
+          turn *= 1. - smoothstep(0.13, 0.36, metres);
         }
         float rounded = min(1., length(turn)) / (1. + 3. * metres);
         vec3 face = mat3(viewToWorld) * normalize(n + 1.35 * turn);
@@ -180,17 +183,20 @@ export class ContactLight extends Effect {
         // contact darkening from increasing when the beam is unblocked.
         vec3 skyFraction = sky / max(0.5 * directLight * cosine + sky, vec3(1e-6));
         vec3 beamFraction = beam / max(beam + sky, vec3(1e-6));
-        vec3 open = normalize(normal + 0.38 * mat3(viewToWorld) * bent);
-        vec3 returnLight = skyAt(open) / max(sky, vec3(1e-6));
         vec3 occlusion = (1. - blocked * skyFraction) * (1. - 0.87 * contactShadow * beamFraction);
-        occlusion *= mix(vec3(1.), clamp(returnLight, 0.55, 1.35), weight * min(1., shade) * skyFraction);
+        if (shade > 0.) {
+          vec3 open = normalize(normal + 0.38 * mat3(viewToWorld) * bent);
+          vec3 returnLight = skyAt(open) / max(sky, vec3(1e-6));
+          occlusion *= mix(vec3(1.), clamp(returnLight, 0.55, 1.35), weight * min(1., shade) * skyFraction);
+        }
         // Let sunlit corners catch a thin highlight. A recess, a flat
         // painted detail or an isolated silhouette casts no such light.
         vec3 edge = directLight * max(0., incidence - cosine) * visibility;
         edge += max(vec3(0.), skyAt(face) - sky);
         vec3 reflectedSky = skyAt(reflect(mat3(viewToWorld) * normalize(p), face));
         float rim = pow(1. - clamp(dot(-normalize(p), n), 0., 1.), 4.);
-        float bank = nearbyBank(world, normal) * (1. - smoothstep(0.05, 0.95, normal.y));
+        float bank = normal.y < 0.95 && fade > 0. ?
+          nearbyBank(world, normal) * (1. - smoothstep(0.05, 0.95, normal.y)) : 0.;
         vec3 under = skyAt(vec3(0., -1., 0.));
         vec3 upper = skyAt(vec3(0., 1., 0.));
         vec3 bounce = mix(under, upper, 0.32) * (0.06 * bank);

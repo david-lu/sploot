@@ -62,11 +62,17 @@ const brush = /* glsl */ `
     vec3 faceX = feyTangent(normal, eyeSpace, faceUV.x, faceDirection);
     vec3 faceY = feyTangent(normal, eyeSpace, faceUV.y, faceDirection);
     float front = smoothstep(0.09, 0.22, vPaper.z);
-    vec2 faceTurn = clamp((faceUV - vec2(0.5,0.56)) * vec2(1.85, 1.34), -0.61, 0.61);
-    // A small plane beneath each brow turns away from the key.
+    vec2 faceTurn = clamp((faceUV - vec2(0.5,0.56)) * vec2(2.38, 1.85), -0.79, 0.79);
+    // Turn in at the sockets, back out at the cheeks, then under the
+    // jaw. Fade the smaller planes when the whole nose covers a pixel.
     float side = abs(cheek.x);
     float orbit = length((vec2(side, faceUV.y) - vec2(0.17,0.519)) / vec2(0.162,0.094));
-    faceTurn.y += 0.20 * (1. - smoothstep(0.57,1.06,orbit));
+    float bone = length((vec2(side, faceUV.y) - vec2(0.181,0.637)) / vec2(0.173,0.094));
+    faceTurn.y += 0.33 * (1. - smoothstep(0.37,1.13,orbit))
+                - 0.24 * (1. - smoothstep(0.16,1.14,bone)) + 0.40 * smoothstep(0.81,0.93,faceUV.y);
+    vec2 nose = vec2(cheek.x / 0.064, (faceUV.y - 0.69) / 0.105);
+    vec2 bridge = vec2(nose.x, max(0., nose.y) * 1.45);
+    faceTurn += detail * bridge * (1. - smoothstep(0.29,1.19,length(nose)));
     normal = normalize(normal + front * (faceTurn.x * faceX + faceTurn.y * faceY));
   #elif defined(CHARCOAL_HAIR)
     // A broad wash spans adjacent strips. Drag a second load from root to
@@ -145,6 +151,32 @@ const finish = /* glsl */ `
   #if NUM_DIR_LIGHTS > 0
     vec3 l = directionalLights[0].direction;
     float nl = dot(normal, l);
+    #if defined(SOAR_CAST_RECEIVER) && !defined(CHARCOAL_HAIR)
+      // The same animated tile that casts onto the roof also shades
+      // the face, neck and folds. Use a much shorter bias for overlaps
+      // between locks and skin. Leave the thin strips themselves alone.
+      float local = smoothstep(0.10,0.48,nl) * (1. - smoothstep(7.,18.,vViewPosition.z));
+      if (playerOn > 0.5 && local > 0. && soarCast < opacityCast) {
+        vec3 sc = (playerViewProj * vec4(castPoint,1.)).xyz * 0.5 + 0.5;
+        if (all(greaterThan(sc, vec3(0.))) && all(lessThan(sc, vec3(1.)))) {
+          // Integrate a 1:2:1 tent with four linear depth comparisons.
+          // The paired weights keep the penumbra continuous across texels.
+          float size = float(textureSize(tPlayer,0).x);
+          vec2 centre = clamp(sc.xy * (0.5 * size), 1.5, 0.5 * size - 1.5);
+          vec2 f = fract(centre - 0.5);
+          vec2 a = 3. - 2. * f, b = 1. + 2. * f;
+          vec2 lo = (centre - f - (1. - f) / a) / size;
+          vec2 hi = (centre - f + 1. + f / b) / size;
+          float d = sc.z - playerBias * (0.26 + 0.46 * (1. - smoothstep(0.18,0.78,nl)));
+          float lit = a.y * (a.x * texture(tPlayer, vec3(lo,d)) + b.x * texture(tPlayer,vec3(hi.x,lo.y,d)))
+                    + b.y * (a.x * texture(tPlayer, vec3(lo.x,hi.y,d)) + b.x * texture(tPlayer,vec3(hi,d)));
+          float shade = 0.76 * local * (1. - lit / 16.);
+          float extraCast = (opacityCast - soarCast) * shade;
+          directPaint *= 1. - extraCast / max(1.e-5, 1. - soarCast);
+          soarCast += extraCast;
+        }
+      }
+    #endif
     key = min(nl, nl * (1. - soarCast));
     incident = directionalLights[0].color * (1. - soarCast);
   #endif
@@ -153,7 +185,7 @@ const finish = /* glsl */ `
   float turn = key + pressure;
   float lightSide = smoothstep(0.24 - feather, 0.29 + feather, turn);
   float deep = 1. - smoothstep(-0.34 - feather, -0.06 + feather, turn);
-  vec3 shade = mix(vec3(0.70,0.61,0.59), vec3(0.50,0.43,0.45), deep);
+  vec3 shade = mix(vec3(0.58,0.56,0.66), vec3(0.38,0.37,0.51), deep);
   vec3 tone = mix(shade, vec3(1.10,1.04,0.96), lightSide);
   tone = mix(tone, vec3(1.01, 0.99, 0.98), 0.36 * skin);
   vec3 fill = skyPaint;
@@ -169,7 +201,7 @@ const finish = /* glsl */ `
   #endif
   float bounce = (0.31 + 0.12 * deep) * (1.05 - 0.5 * up) * (1. - lightSide);
   vec3 under = 0.78 * (directPaint + (1.22 + bounce) * skyPaint) * tone;
-  under += 0.46 * max(1.5 * shade * fill - under, vec3(0.));
+  under += 0.38 * max(1.5 * shade * fill - under, vec3(0.));
   // Let the marks run into the lit side of a fold and fade into its trough.
   float dry = smoothstep(-0.089, 0.14, dab.a + 0.55 * dab.r);
   float sweep = wet * (0.28 + 0.72 * dry);
@@ -201,11 +233,11 @@ const finish = /* glsl */ `
     // Keep a wide band of warm light and a lilac shadow. Bend the
     // junction around the cheekbones and break it with the same marks.
     float planes = key + 0.16 * dab.r + 0.035 * dab.b;
-    float bank = 1. - smoothstep(0.38 - feather, 0.47 + feather, planes);
-    float edge = 1. - smoothstep(0.04,0.27,abs(planes - 0.43));
-    vec3 glaze = mix(vec3(1.05,1.14,1.16), vec3(0.77,0.82,0.97), bank);
+    float bank = 1. - smoothstep(0.39 - feather, 0.63 + feather, planes);
+    float edge = 1. - smoothstep(0.04,0.27,abs(planes - 0.51));
+    vec3 glaze = mix(vec3(1.12,1.26,1.19), vec3(0.73,0.80,0.98), bank);
     glaze += edge * vec3(0.095,0.032,0.026);
-    under = mix(under, under * glaze + 0.078 * skyPaint, wet * front);
+    under = mix(under, under * glaze + (0.078 + 0.085 * deep) * skyPaint, wet * front);
     float eyeEdge = max(0.003, 0.5 * pixel);
     float rimEye = 1. - smoothstep(0.002, 0.003 + eyeEdge, abs(length(eye) - 0.035));
     under *= 1. - 0.21 * wet * front * rimEye * detail;
@@ -232,6 +264,11 @@ const finish = /* glsl */ `
       float grazing = (1. - facing) * (1. - facing);
       float gleam = (fibre.x * 0.36 + gloss * sweep * (0.022 + 0.012 * hair)) * strength;
       float scatter = (0.074 + 0.096 * hair) * grazing * fibre.y;
+      // Low sunlight through a lock or fabric edge picks up the warm
+      // beam. Weight the broad form so individual ridges don't sparkle.
+      float backlight = smoothstep(0.25,0.88,-dot(geometryViewDir,l));
+      float shoulder = smoothstep(-0.32,0.42,dot(broadNormal,l)) * (1. - facing);
+      scatter += (0.055 + 0.089 * hair) * backlight * shoulder * (0.74 + 0.34 * sweep);
       under += dye * incident * (gleam + scatter) * (0.66 + 0.52 * hair);
     #else
       // Diffuse the reflection across the whole lit plane of the skin.
