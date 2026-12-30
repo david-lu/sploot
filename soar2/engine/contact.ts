@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import { BlendFunction, Effect, EffectAttribute } from 'postprocessing';
-import { SURFACE_SLOPE_GLSL } from '../../soar/src/cloudDepth';
 import { ACTOR_SHADOW_GLSL } from '../../soar/src/actorShadows';
 import type { CloudsEffect, CloudShadowEffect } from '../../soar/src/cloudvol';
 import type { OcclusionEffect } from '../../soar/src/takram';
@@ -36,7 +35,22 @@ export class ContactLight extends Effect {
                       projInv[2].w * (depth * 2.0 - 1.0) + projInv[3].w);
         return v.xyz / v.w;
       }
-      ${SURFACE_SLOPE_GLSL}
+
+      // At a silhouette use the neighbour closest in depth. Inside a
+      // bend the resolved MSAA sample can sit slightly ahead of both
+      // neighbours. Measure across the pair there, so that one sample
+      // can't reverse the normal and draw a dotted shadow on the enamel.
+      vec3 tangentAt(vec2 uv, vec2 stepUV, vec3 centre, float pixel, inout float bend) {
+        vec3 a = centre - surfaceViewAt(uv - stepUV, readDepth(uv - stepUV), clipToView);
+        vec3 b = surfaceViewAt(uv + stepUV, readDepth(uv + stepUV), clipToView) - centre;
+        vec3 side = abs(a.z) < abs(b.z) ? a : b;
+        if (pixel <= 0.) return side;
+        float change = abs(a.z - b.z);
+        float continuous = 1. - smoothstep(4. * pixel, 8. * pixel, change);
+        bend = max(bend, change * continuous);
+        return mix(side, 0.5 * (a + b), continuous);
+      }
+
       ${ACTOR_SHADOW_GLSL}
       ${CLOUD_SUN_GLSL}
 
@@ -133,19 +147,24 @@ export class ContactLight extends Effect {
         if (distanceM >= 4200.) return;
         float metres = max(0.001, -p.z * clipToView[1][1] * 2.0 * texelSize.y);
         float radius = min(aoRadius / metres, 0.1 * resolution.y);
-        vec3 dx = surfaceSlope(uv, vec2(texelSize.x, 0.), p, clipToView);
-        vec3 dy = surfaceSlope(uv, vec2(0., texelSize.y), p, clipToView);
+        vec3 mask = texelFetch(tActorMask, ivec2(gl_FragCoord.xy), 0).rgb;
+        bool fey = mask.b > 0.5;
+        bool ambient = radius >= 1.5 && aoIntensity > 0. && -p.z < 400.;
+        float footprint = mask.g > 0.5 && mask.r < 0.5 && !fey ? metres : 0.;
+        float bend = 0.;
+        vec3 dx = tangentAt(uv, vec2(texelSize.x, 0.), p, footprint, bend);
+        vec3 dy = tangentAt(uv, vec2(0., texelSize.y), p, footprint, bend);
         vec3 n = normalize(cross(dx, dy));
         vec3 world = (viewToWorld * vec4(p, 1.)).xyz;
         vec3 normal = mat3(viewToWorld) * n;
-        vec3 mask = texelFetch(tActorMask, ivec2(gl_FragCoord.xy), 0).rgb;
-        bool fey = mask.b > 0.5;
         // Unlit attachments are the only geometry without a shadow receiver.
         if (playerOn > 0.5 && mask.r > 0.5) {
           float light = pastSoldiers(world) * cloudSun(world, sunWorld, 0.7).y;
           result.rgb *= 1. - (1. - light) * sunShare;
         }
-        bool ambient = radius >= 1.5 && aoIntensity > 0. && -p.z < 400.;
+        // Reject shallow self-occlusion where the two slopes disagree.
+        // A deep recess can still intercept the light at the same joint.
+        float threshold = 0.06 + 0.46 * smoothstep(0.12 * metres, 0.75 * metres, bend);
         float reach = metres * radius;
         float shade = 0.0;
         vec3 reflected = vec3(0.0);
@@ -167,7 +186,7 @@ export class ContactLight extends Effect {
             if (any(lessThanEqual(tap, vec2(0.0))) || any(greaterThanEqual(tap, vec2(1.0)))) continue;
             vec3 ray = surfaceViewAt(tap, readDepth(tap), clipToView) - p;
             float d = max(length(ray), 0.001);
-            float elevation = max((dot(n, ray) - 0.25 * metres) / d - 0.06, 0.0);
+            float elevation = max((dot(n, ray) - 0.25 * metres) / d - threshold, 0.0);
             float block = elevation * (1.0 - smoothstep(0.06 * reach, 1.08 * reach, d));
             if (block > horizon) { horizon = block; source = tap; }
           }
