@@ -96,7 +96,8 @@ const surface = /* glsl */ `
     vec4 lime = textureGrad(tWeather, vec3(pos / size + 0.033 * pour.gb, 0.), metresX / size, metresY / size);
     float detail = (1. - smoothstep(0.013, 0.072, foot)) * (1. - smoothstep(12., 21., range));
     if (!deepRelief && detail > 0.) {
-      skin = textureGrad(tCast, vec3(uv + 0.055 * (pour.gb - 0.5), layer), dx, dy);
+      float radius = roof ? 1.31 : 1.;
+      skin = textureGrad(tCast, vec3(uv + 0.055 * (pour.gb - 0.5), layer), dx * radius, dy * radius);
     }
     float mixTone = 0.54 * (pour.g - 0.5) + 0.31 * (lime.g - 0.5) + 0.15 * (lime.b - 0.5);
     float loss = smoothstep(0.02, 0.22, -mixTone + 0.22 * (lime.b - 0.5));
@@ -107,10 +108,25 @@ const surface = /* glsl */ `
     float load = 1.27 * local * (deepRelief ? 0.66 : 1.);
     vec3 tone = vec3(0.14, 0.105, 0.054) * mineral - vec3(0.182, 0.143, 0.106) * wet;
     tone += 0.13 * (lime.g - 0.5) + 0.13 * (lime.b - 0.5) + (0.83 + 1.07 * loss) * sand;
+    vec2 grit = detail * ((skin.rg * 255. - 128.) / 48.);
+    // Expose the aggregate only where the chalky surface has worn
+    // through. Use the cast pore depth for both skylight occlusion and
+    // shelter from the beam. The slope and cavity fade out together.
+    if (roof) {
+      float worn = smoothstep(0.018, 0.134, -mixTone + 0.21 * (lime.b - 0.5));
+      float grain = detail * (0.12 + 0.88 * worn);
+      float pocket = smoothstep(0.145, 0.225, skin.a);
+      vec3 chalk = vec3(0.156, 0.124, 0.087) * mineral;
+      vec3 slate = vec3(0.192, 0.153, 0.086) * worn;
+      tone += 1.03 * (chalk - slate) + grain * (0.92 * sand + 0.045 * (0.5 - pocket));
+      s.cavity *= 1. - grain * 0.54 * pocket;
+      s.sun *= 1. - grain * 0.32 * pocket;
+      s.roughness += load * (0.075 * mineral - 0.033 * worn);
+      grit *= 1. + 0.78 * grain;
+    }
     s.pigment *= 1. + load * clamp(tone, vec3(-0.47), vec3(0.39));
     s.cavity *= 1. - load * min(0.53, 0.44 * voids + 0.05 * loss);
     s.roughness = clamp(s.roughness + load * (0.092 * mineral - 0.082 * wet + 0.25 * voids), 0.32, 0.94);
-    vec2 grit = detail * ((skin.rg * 255. - 128.) / 48.);
     vec2 swell = 0.061 * (lime.bg - 0.5) + 0.029 * (pour.gb - 0.5);
     vec2 incline = swell + clamp(grit, -0.24, 0.24) * (0.41 + 0.29 * loss);
     s.slope += load * (u * incline.x + v * incline.y);
