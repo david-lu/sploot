@@ -33,10 +33,11 @@ export const DROPLETS_GLSL = /* glsl */ `
   uniform highp sampler3D tShape, tDetail, tPuffSoft;
   const float lowExtinction = 0.173;
   const float upperExtinction = 0.018;
-  // Below this field value the largest possible rise still falls
-  // short of the shallowest water threshold, even on a soft rim.
-  // 0.255 + 0.317 * smoothstep(0.16, 0.34, 0.255) < 0.429
-  const float emptyField = 0.255;
+  // At f <= 0.26 even the largest displacement cannot make water.
+  // At that endpoint, 0.317 * smoothstep(0.16, 0.34, f) < 0.185.
+  // With softness s, the maximum field is then 0.445 - 0.083 * s
+  // or less, below the minimum threshold 0.452 - 0.023 * s.
+  const float emptyField = 0.26;
 
   // The dense lower deck has taller, more strongly wind-sheared
   // heads. The smaller tips drift with their parent on both levels.

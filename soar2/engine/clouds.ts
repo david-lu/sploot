@@ -147,18 +147,19 @@ const march = /* glsl */ `
       float ds = stepScale * (4.1 + 15. * far) * (1. + 1.14 * thin);
       // Keep the original spacing through the visible rim. Integrate
       // wider intervals behind it as the foreground becomes opaque.
-      ds *= 1. + 1.42 * (1. - smoothstep(0., 0.57, through));
+      ds *= 1. + 1.74 * (1. - smoothstep(0., 0.60, through));
       ds = min(ds, end - t);
       // The same world ray must hit the same probes during a pan.
       // Pixel-indexed jitter also perturbed every following empty step.
       float d = t + ds * 0.5;
       vec3 p = eye + ray * d;
       float base = field(p);
+      // Travel farther through empty air. Ease back to the exact
+      // optical interval as we approach the first damp layer.
+      float gap = (41. + 43. * far) * max(1., stepScale);
+      float extra = max(0., gap - ds) * (1. - smoothstep(0.036, 0.36, base));
       if (base <= emptyField) {
-        // Ease into short steps before entering the cloud. An abrupt
-        // stride change shifts all subsequent samples across the rim.
-        float gap = (31. + 34. * far) * max(1., stepScale);
-        t += mix(gap, ds, smoothstep(0.036, 0.247, base));
+        t += ds + extra;
         continue;
       }
       t += ds;
@@ -168,6 +169,9 @@ const march = /* glsl */ `
       vec4 dab;
       float pull;
       float rho = water(p, base, detail, soft, pull, dab);
+      // Keep the midpoint spacing and opacity of a wet sample.
+      // Only the dry space behind a probe can be skipped.
+      t += extra * (1. - smoothstep(0., 0.026, rho));
       rho *= smoothstep(2., 16., d);
       if (rho < 0.001) continue;
       float baseVeil;

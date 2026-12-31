@@ -107,7 +107,9 @@ The [cloud march](engine/clouds.ts) samples the midpoint of each interval. [The 
 
 When looking up from the city, follow a high cloud from its shadowed belly to its golden rim. [The cloud grid](engine/cloudSoftness.ts) records the height above the parent cloud’s base beside the softness of the nearest puff. Children of one cloud share a floor even where their individual radii differ. A gentle displacement lets the bottom thin into streaks. The view and the sun projection both use this density cutoff. The view still estimates short-range self-shadow with a few samples of the broad mass. The extra height channel takes about 6.2 MiB at the largest grid size.
 
-The volume takes short steps at an exposed crest. When the light getting back to the camera falls below 57% of the original beam, the intervals gradually widen inside the cloud. A second shortcut skips the fine shape and softness samples where even the tallest tuft would fall short of the water threshold. Both grids keep their original resolution.
+In the lower deck the brush field rises more steeply and leans with the wind. Between 286 and 493 metres the shader mixes the two displacements at fixed world positions so their strokes stay anchored. A ridge that opens onto clear sky receives a stronger crest light, with diffuse sky colour returning into its folds.
+
+The volume takes long steps through open air and short ones at an exposed crest. When the light getting back to the camera falls below 60% of the original beam, the intervals gradually widen inside the cloud. A second shortcut skips the fine shape and softness samples where even the tallest tuft would fall short of the water threshold. Both grids keep their original resolution.
 
 ### Lighting a whole bank
 
