@@ -75,7 +75,7 @@ export class Character {
   readonly pace = { walk: 0, run: 0, sprint: 0 };
 
   private model!: SkinnedModel;
-  private clips!: Record<'idle' | 'walk' | 'run' | 'sprint' | 'air' | 'land' | 'fall' | 'airIdle' | 'leapL' | 'leapR' | 'crouch' | 'sneak' | 'slide', Clip | null>;
+  private clips!: Record<'idle' | 'walk' | 'run' | 'sprint' | 'air' | 'land' | 'fall' | 'airIdle' | 'leapL' | 'leapR', Clip | null>;
   private index = new Map<string, number>();
   private hands!: Hands;
   private mirrorPose!: (p: Pose) => void;
@@ -206,7 +206,6 @@ export class Character {
       airIdle: find(/^airIdle$/i), fall: find(/^fall$/i),
       land: find(/^land/i),
       leapL: find(/^leapL$/i), leapR: find(/^leapR$/i),
-      ...(this.lowClips ?? { crouch: null, sneak: null, slide: null }),
     };
     // A jump clip is the whole jump: the air pose is from it, by how it's rising or falling (or else from near its top).
     const air = this.clips.air;
@@ -395,8 +394,8 @@ export class Character {
     at(C.run, this.phase * (C.run?.duration ?? 0), P.run);
     at(C.sprint, this.phase * (C.sprint?.duration ?? 0), P.sprint);
     blendPoses(P.ground, [[P.idle, st.idle], [P.walk, st.walk], [P.run, st.run], [P.sprint, st.sprint]]);
-    if (st.crouch && C.crouch && C.sneak && C.slide) {
-      this.phase = this.sneak.blend(dt, target / m, this.phase, this.idleTime, J, P, C.crouch, C.sneak, C.slide, this.hands, this.mirrorPose);
+    if (st.crouch && this.lowClips) {
+      this.phase = this.sneak.blend(dt, target / m, this.phase, this.idleTime, J, P, this.lowClips, this.hands, this.mirrorPose);
     } else this.sneak.stand(st.speed / m);
     if (st.land > 0 && (C.land || C.air)) {
       if (C.land) sampleClip(C.land, Math.min(this.landAt + this.landClock, C.land.duration), J, P.land, false);
@@ -421,7 +420,7 @@ export class Character {
     const lift = Math.max(this.hipsHeight() - this.hips.rest, 0);
     let ground = (drop === Infinity ? 0 : (drop < 0 ? drop : drop * (1 - st.run - st.sprint)) * (1 - st.air)) + lift * st.air;
 
-    if ((k.crouch || this.sneak.slide) && C.crouch) {
+    if ((k.crouch || this.sneak.slide) && this.lowClips) {
       const toe = Math.min(this.heightOf(this.index.get('toeL')!), this.heightOf(this.index.get('toeR')!));
       ground = this.sneak.support(ground * HERO_HEIGHT, this.hipsHeight() * HERO_HEIGHT, toe * HERO_HEIGHT) / HERO_HEIGHT;
     } else if (st.leap > 1e-3 && Number.isFinite(drop)) {

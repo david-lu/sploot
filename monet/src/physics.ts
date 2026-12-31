@@ -2,7 +2,7 @@ import type { CollisionGrid } from './collision';
 import { normalize, cross, type OrbitControls, type Vec3 } from 'sploot';
 
 import {
-  CROUCH_DROP, SNEAK_SPEED, DEFAULT_PACE, Endurance, GRAVITY, JUMP_LIFT, JUMP_SPEED, PHYSICS_STEP, STEP_DOWN, STEP_UP,
+  CROUCH_DROP, DEFAULT_PACE, Endurance, GRAVITY, JUMP_LIFT, JUMP_SPEED, PHYSICS_STEP, STEP_DOWN, STEP_UP,
   GroundStance, airVelocity, cameraMove, groundVelocity, pace, runningLanding, stepRise, takeOff, type Motion,
 } from './locomotion';
 
@@ -328,7 +328,7 @@ export class Physics {
     const jump = this.pendingJump && this.jumpHeight > 0;
     const slideJump = this.sliding && jump;
     const stance = this.stance.step(sprint, jump || !wasGrounded, body.braking, dt, () => this.roomToStand(eye, up));
-    const speed = stance.sneaking ? SNEAK_SPEED : pace(body, this.walking, sprint);
+    const speed = pace(body, this.walking, sprint, stance.sneaking);
     const amount = Math.hypot(x, z), factor = speed / Math.max(1, amount);
     const coasting = this.sliding;
     if (!wasGrounded) airVelocity(body, forward, dt, undefined, gravity);

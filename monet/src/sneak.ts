@@ -1,13 +1,14 @@
-import { MathUtils } from 'three';
+import { MathUtils, Matrix4, Quaternion, Vector3 } from 'three';
 import { supportBaker, type SupportKey } from './support';
-import { SNEAK_SPEED } from './locomotion';
+import { SNEAK_SPEED, SNEAK_WALK_SPEED } from './locomotion';
 import { SlidePose, slideClip } from './slide';
 import { smooth01 } from './runningJump';
-import { blendPoses, sampleClip, type Clip, type Joint, type Pose } from './rig';
+import { blendPoses, sampleClip, type Joint, type Pose } from './rig';
 import type { Hands } from './hands';
 
-/** Metres per full cycle. At full speed the feet change over every 0.35 s. */
+/** Metres per full cycle. Short, quick steps keep the run quiet. */
 export const SNEAK_STRIDE = 1.4;
+const RUN_STRIDE = 1.2;
 /** Distance from the toe hinge to the underside of Fey's foot, in metres. */
 export const TOE_HEIGHT = 0.064;
 // A single step, from the left foot touching down to just before the right one does.
@@ -45,6 +46,36 @@ const SWING = [
   [0.99,  1,   -1,   0,  10],
 ];
 
+// Catch the run on the forefoot. Sink into the loaded knee while the
+// heel folds up behind her, then pitch the chest over the push-off to
+// keep her gaze level. The arm on the opposite side leads just after contact.
+const RUN_STEP = [
+  // hips x, y, z,   pelvis pitch, yaw,   chest pitch, yaw,   hand lead
+  [ 0,   70,   -7,     50, -12,              72,  15,         0.96],
+  [ 1,   68,   -6,     48, -10,              70,  16,         1],
+  [ 2,   66,   -5,     46,  -7,              68,  15,         0.92],
+  [ 2.7, 64.5, -4.5,   45,  -3,              66,  12,         0.75],
+  [ 3,   64,   -4.5,   45,   1,              65,   8,         0.49],
+  [ 3,   65,   -5,     46,   5,              66,   3,         0.16],
+  [ 2.8, 67,   -6,     48,   8,              68,  -2,        -0.19],
+  [ 2.3, 69,   -7,     50,  11,              70,  -7,        -0.49],
+  [ 1.6, 70.5, -7.5,   51,  13,              72, -11,        -0.71],
+  [ 0.8, 71,   -7.5,   51,  13,              73, -14,        -0.86],
+];
+const RUN_ROLL = [12, 6, 3, 4, 8, 15, 24, 35, 46, 55];
+const RUN_SWING = [
+  [0,     0,   60, -60, 9],
+  [0.012, 3,   68, -46, 9],
+  [0.064, 9,   73, -22, 9],
+  [0.16,  15,  72,  -8, 9],
+  [0.31,  17,  62,   0, 8],
+  [0.47,  15,  48,   0, 8],
+  [0.64,  12,  34,   0, 8],
+  [0.81,  9,   21,   0, 9],
+  [0.94,  5,   13,  -3, 9],
+  [0.995, 2,   13,  -9, 9],
+];
+
 export function sneakKeys(toe: number[]) {
   // Rotate about the ball rather than the ankle. Uncurl the toes against
   // the floor as the heel rises, then release them on the way through.
@@ -55,25 +86,35 @@ export function sneakKeys(toe: number[]) {
     return [x - reach * Math.sin(b), TOE_HEIGHT * 100 + lift + drop, z - reach * Math.cos(b), pitch, yaw, 0, bend];
   }
 
-  const stride = SNEAK_STRIDE * 100;
-  const sneak = Array.from({ length: 2 * STEP.length + 1 }, (_, i): SupportKey => {
-    const k = i % STEP.length, side = i >= STEP.length && i < 2 * STEP.length ? -1 : 1;
-    const [shift, height, depth, tilt, twist, lean, turn, lead] = STEP[k];
-    const [travel, lift, pitch, bend, width] = SWING[k];
-    const z = 29 - stride * k / (2 * STEP.length);
-    const support = foot(side * 10, z, 0, ROLL[k], side * 7);
-    const free = foot(-side * width, z + stride * (travel - 0.5), lift, pitch, -side * 7, bend);
-    const x = side * shift;
-    // Elbows trail the ribs. The wrists stay outside the knees, with just
-    // enough counter-swing to absorb the turn of the shoulders.
-    const swing = side * lead * 0.55;
-    return [
-      i / (2 * STEP.length),
-      [x, height, depth], [tilt, side * twist, x], [lean, side * turn, 1.1 * x], [5, 0.15 * side * turn, -0.25 * x],
-      side > 0 ? support : free, side > 0 ? free : support,
-      [25 + 0.55 * x, 58 - 0.35 * swing, 16 - swing, 1.15, -1, -2.5],
-      [-25 + 0.55 * x, 55 + 0.35 * swing, 11 + swing, -1.15, -1, -2.5],
-    ];
+  function cycle(step: number[][], roll: number[], swing: number[][], stride: number, reach: number,
+    hand: (side: number, x: number, lead: number) => SupportKey[7]) {
+    const count = 2 * step.length, plantWidth = swing[0][4];
+    return Array.from({ length: count + 1 }, (_, i): SupportKey => {
+      const k = i % step.length, side = i % count < step.length ? 1 : -1;
+      const [shift, height, depth, tilt, twist, lean, turn, lead] = step[k];
+      const [travel, lift, pitch, bend, width] = swing[k];
+      const z = reach - stride * k / count;
+      const support = foot(side * plantWidth, z, 0, roll[k], side * 7);
+      const free = foot(-side * width, z + stride * (travel - 0.5), lift, pitch, -side * 7, bend);
+      const x = side * shift;
+      return [
+        i / count,
+        [x, height, depth], [tilt, side * twist, x], [lean, side * turn, 1.1 * x], [5, 0.15 * side * turn, -0.25 * x],
+        side > 0 ? support : free, side > 0 ? free : support,
+        hand(1, x, -side * lead), hand(-1, x, side * lead),
+      ];
+    });
+  }
+
+  // At a walk the wrists stay just outside the knees. On the run drive
+  // each elbow back, then bring the hand up in an arc past the ribs.
+  const sneak = cycle(STEP, ROLL, SWING, SNEAK_STRIDE * 100, 29, (side, x, lead) => {
+    const swing = lead * 0.55;
+    return [side * 25 + 0.55 * x, (side > 0 ? 58 : 55) + 0.35 * swing, (side > 0 ? 16 : 11) + swing, side * 1.15, -1, -2.5];
+  });
+  const stealthRun = cycle(RUN_STEP, RUN_ROLL, RUN_SWING, RUN_STRIDE * 100, 25, (side, x, lead) => {
+    const height = 58 + 8 * lead + 12 * lead * lead;
+    return [side * (25 - 3 * lead) + 0.6 * x, height, 19 + 23 * lead, side * (1.5 - 0.6 * lead), -0.8, -2.5];
   });
 
   // Wait in a deeper stagger with the back heel free. The soles stay put
@@ -84,24 +125,41 @@ export function sneakKeys(toe: number[]) {
     foot(14, 26, 0, 0, 13), foot(-15, -17, 0, 42, -16),
     [28, 47 + breath, 10, 1, -1, -2.5], [-26, 49 + breath, 15, -1, -1, -2.5],
   ]);
-  return { crouch, sneak };
+  return { crouch, sneak, stealthRun };
 }
 
 /** Both games bake the same foot targets on Fey, at her physical height. */
 export function sneakClips(joints: Joint[], scale: number, bake = supportBaker(joints, scale)) {
   const toe = joints.find(j => j.name === 'toeL')!.t.map(v => v * scale * 100);
-  const { crouch, sneak } = sneakKeys(toe);
+  const { crouch, sneak, stealthRun } = sneakKeys(toe);
   return {
     crouch: bake('crouch', crouch, 3.6, { loop: true }),
-    sneak: bake('sneak', sneak, SNEAK_STRIDE / SNEAK_SPEED, { loop: true }),
+    sneak: bake('sneak', sneak, SNEAK_STRIDE / SNEAK_WALK_SPEED, { loop: true }),
+    stealthRun: bake('stealthRun', stealthRun, RUN_STRIDE / SNEAK_SPEED, {
+      loop: true,
+      // Carry the thumb up the arc and keep the palm facing her ribs.
+      poseHand(_, side, forearm) {
+        const sign = side === 'L' ? 1 : -1;
+        const along = forearm.clone().multiplyScalar(sign);
+        const out = new Vector3(sign, 0, 0).projectOnPlane(along).normalize();
+        return new Quaternion().setFromRotationMatrix(new Matrix4().makeBasis(along, out, along.clone().cross(out)));
+      },
+    }),
     slide: slideClip(bake),
   };
+}
+
+function curlHands(hands: Hands, pose: Pose, curl: number, spread: number) {
+  const fingers = { curl, spread, time: 0, flutter: 0 };
+  hands.fingers(pose, 'L', 1, fingers);
+  hands.fingers(pose, 'R', -1, fingers);
 }
 
 /** Crouch and sneak share the leading leg with each other and the standing gaits. */
 export class SneakPose {
   private amount = 0;
   private moving = 0;
+  private run = 0;
   private rightFootForward = false;
   private low = 0;
   private wasSliding = false;
@@ -128,9 +186,14 @@ export class SneakPose {
     return this.low = MathUtils.lerp(smooth01(this.amount), 1, this.slide);
   }
 
-  advance(phase: number, rate: number, target: number, dt: number) {
-    const step = MathUtils.lerp(rate, target / SNEAK_STRIDE, this.low - this.slide);
-    return (phase + step * (1 - this.slide) * dt) % 1;
+  advance(phase: number, rate: number, target: number, dt: number, strideScale = 1) {
+    // Both clips plant on the same phase. Match their blended travel as
+    // the stride shortens, even when she takes quicker steps up a slope.
+    const run = MathUtils.smoothstep(target, SNEAK_WALK_SPEED, SNEAK_SPEED);
+    this.run += MathUtils.clamp(run - this.run, -dt / 0.16, dt / 0.16);
+    const stride = MathUtils.lerp(SNEAK_STRIDE, RUN_STRIDE, this.run);
+    const step = MathUtils.lerp(rate, target / stride, this.low - this.slide);
+    return (phase + step * (1 - this.slide) * dt / strideScale) % 1;
   }
 
   stand(speed: number) {
@@ -138,7 +201,8 @@ export class SneakPose {
   }
 
   blend(dt: number, target: number, phase: number, idleTime: number, joints: Joint[],
-    p: { idle: Pose; walk: Pose; ground: Pose; tmp: Pose; key: Pose }, crouch: Clip, sneak: Clip, slide: Clip,
+    p: { idle: Pose; walk: Pose; run: Pose; ground: Pose; tmp: Pose; key: Pose },
+    { crouch, sneak, stealthRun, slide }: ReturnType<typeof sneakClips>,
     hands: Hands, mirror: (pose: Pose) => void, keepPhase = false) {
     const moving = MathUtils.clamp((target - 0.04) / 0.31, 0, 1);
     this.moving += MathUtils.clamp(moving - this.moving, -dt / 0.21, dt / 0.2);
@@ -148,15 +212,20 @@ export class SneakPose {
     else if (!this.slide && step === 1) this.rightFootForward = phase > 0.25 && phase < 0.75;
     if (!step && !keepPhase) phase = this.rightFootForward ? 0.5 : 0;
     const sneakWeight = this.low - this.slide;
-    if (sneakWeight) {
+    const idleWeight = sneakWeight * (1 - step);
+    const walkWeight = sneakWeight * step * (1 - this.run), runWeight = sneakWeight * step * this.run;
+    if (idleWeight) {
       sampleClip(crouch, idleTime, joints, p.idle);
       if (this.rightFootForward) mirror(p.idle);
+      curlHands(hands, p.idle, 0.43, 0.06);
+    }
+    if (walkWeight) {
       sampleClip(sneak, phase * sneak.duration, joints, p.walk);
-      for (const side of ['L', 'R']) {
-        const sign = side === 'L' ? 1 : -1;
-        hands.fingers(p.idle, side, sign, { curl: 0.43, spread: 0.06, time: 0, flutter: 0 });
-        hands.fingers(p.walk, side, sign, { curl: 0.51, spread: 0.05, time: 0, flutter: 0 });
-      }
+      curlHands(hands, p.walk, 0.51, 0.05);
+    }
+    if (runWeight) {
+      sampleClip(stealthRun, phase * stealthRun.duration, joints, p.run);
+      curlHands(hands, p.run, 0.84, 0.03);
     }
     if (this.slide) {
       sampleClip(slide, this.skid.time, joints, p.key, false);
@@ -166,8 +235,8 @@ export class SneakPose {
       // Start the recovery stride with the extended leg in front.
       if (this.slide === 1) phase = this.rightFootForward ? 0.52 : 0.02;
     }
-    blendPoses(p.tmp, [[p.ground, 1 - this.low], [p.idle, sneakWeight * (1 - step)],
-      [p.walk, sneakWeight * step], [p.key, this.slide]]);
+    blendPoses(p.tmp, [[p.ground, 1 - this.low], [p.idle, idleWeight],
+      [p.walk, walkWeight], [p.run, runWeight], [p.key, this.slide]]);
     p.ground.copy(p.tmp);
     return phase;
   }

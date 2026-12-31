@@ -92,11 +92,12 @@ it('matches Soar when crouching, sprinting, jumping and toggling again', () => {
       physics.toggleCrouch();
       f.toggleCrouch();
     }
-    const shift = i >= 90 && i < 130, jump = i === 190;
+    const walk = i >= 30 && i < 65, shift = i >= 90 && i < 130, jump = i === 190;
     const moveForward = i > 30 && i < 400 ? 1 : 0;
+    physics.walking = walk;
     Object.assign(input, { move: [0, 0, moveForward], fast: shift, jump });
     physics.step(DT);
-    f.step(keys({ moveForward, shift, jump }), DT);
+    f.step(keys({ moveForward, walk, shift, jump }), DT);
     expect(physics.crouch, `tick ${i}, ${f.mode}, braking ${f.braking}, busy ${f.busy}`).toBeCloseTo(f.crouch, 7);
     expect(physics.inAir).toBe(f.mode === 'air');
     expect(physics.stamina).toBeCloseTo(f.stamina, 7);

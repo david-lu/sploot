@@ -1428,7 +1428,7 @@ export class Flyer {
     // Step through a moving strike. A targeted approach has already
     // closed the gap and planted before it reaches this recovery stride.
     const sprint = c.shift && this.canSprint && !stance.blocked;
-    const pace = stance.sneaking ? SNEAK_SPEED : groundPace(this, !!c.walk, sprint);
+    const pace = groundPace(this, !!c.walk, sprint, stance.sneaking);
     const opener = this.attack?.index === 0 ? this.attack : null;
     const speed = !this.attack ? pace : opener ? Math.min(this.sprintSpeed, pace * (opener.landed ? 1 : 1.28)) : pace * 0.65;
     // Cap keyboard diagonals without turning a slight tilt into a full run.

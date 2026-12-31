@@ -112,6 +112,7 @@ export class Character {
   private idleTime = 0;
   private lastSpawn?: symbol;
   private sneak!: SneakPose;
+  private lowClips!: ReturnType<typeof sneakClips>;
   private jump!: JumpPose;
   private landClock = Infinity;
   private comboCatch = { knee: 'R' as 'L' | 'R', t: 0, weight: 0 };
@@ -318,7 +319,8 @@ export class Character {
     }
     const palm = (s: string) => new THREE.Quaternion(...this.handTurn(s, norm([s === 'L' ? 0.18 : -0.18, -0.14, 1]), [0, -1, 0]));
     const bake = supportBaker(J, scale, palm);
-    Object.assign(this.clips, sneakClips(J, scale, bake));
+    this.lowClips = sneakClips(J, scale, bake);
+    Object.assign(this.clips, this.lowClips);
     this.clips.runOut = bake('runOut', RUN_KEYS, LANDING_TIME.run, { inPlace: true });
     // Turn the palms down as the hands reach out for balance.
     const brace = { release: (t: number) => 1 - 0.65 * smooth01((t - 0.08) / 0.22) * (1 - smooth01((t - 0.4) / 0.32)) };
@@ -549,7 +551,7 @@ export class Character {
     const rate = (opener ? target : st.speed) / stride;
     const low = this.sneak.lower(f.crouch, dt, f.sliding, hs, inAir || !!f.attack || !!f.jumpKick);
     const length = gait && !inAir && !f.attack ? this.hill.strideScale : 1;
-    st.phase = this.sneak.advance(st.phase, rate / length, target / length, dt);
+    st.phase = this.sneak.advance(st.phase, rate, target, dt, length);
     // Only line up the recovery step once the lunge has taken both legs.
     if (opener && aiming && aiming.elapsed >= aiming.plantAt) st.phase = aiming.lead === 'L' ? 0.96 : 0.46;
     // Match the planted foot before sampling the first grounded frame.
@@ -574,8 +576,8 @@ export class Character {
     sampleClip(C.run!, st.phase * C.run!.duration, J, P.run);
     sampleClip(C.sprint!, st.phase * C.sprint!.duration, J, P.sprint);
     blendPoses(P.ground, [[P.idle, st.idle - slope], [P.tmp, slope], [P.walk, st.walk], [P.run, st.run], [P.sprint, st.sprint]]);
-    if (low > 0 && C.crouch && C.sneak && C.slide) {
-      st.phase = this.sneak.blend(dt, target, st.phase, this.idleTime, J, P, C.crouch, C.sneak, C.slide, this.hands, this.mirrorPose, !!opener);
+    if (low > 0) {
+      st.phase = this.sneak.blend(dt, target, st.phase, this.idleTime, J, P, this.lowClips, this.hands, this.mirrorPose, !!opener);
     } else this.sneak.stand(st.speed);
 
     // --- In the air, and landing.

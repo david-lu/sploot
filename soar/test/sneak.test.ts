@@ -23,6 +23,7 @@ describe('sneaking', () => {
     expect(len(f.vel)).toBeCloseTo(f.sprintSpeed);
     run(f, 1, walk);
     expect(f.crouch).toBe(1);
+    expect(len(f.vel)).toBeCloseTo(1.2);
     f.toggleCrouch();
     run(f, 1, walk);
     expect(f.crouch).toBe(0);
@@ -177,7 +178,7 @@ describe('sneak attacks', () => {
 describe('crouch animation', () => {
   const fey = useCharacter();
   const joint = (name: string) => fey.root.getObjectByName(name)!.getWorldPosition(new Vector3());
-  it.each([0.4, 1])('transfers weight over a fixed toe at %s stick input', moveForward => {
+  it.each([0.4, 0.8, 1])('transfers weight over a fixed toe at %s stick input', moveForward => {
     const f = ground();
     f.hip = fey.hipHeight;
     f.respawn();
@@ -209,13 +210,14 @@ describe('crouch animation', () => {
     expect(high - low).toBeLessThan(0.035);
   });
 
-  it('lowers her head and hips and alternates planted feet over a stride', () => {
+  it.each(['walk', 'run'])('stays low and alternates planted feet through a stealth %s', gait => {
     const f = ground();
     f.hip = fey.hipHeight;
     f.respawn();
+    const walk = gait === 'walk';
     const frames = (count: number, forward = false) => {
       for (let i = 0; i < count; i++) {
-        run(f, 1 / 60, keys({ forward }));
+        run(f, 1 / 60, keys({ forward, walk }));
         fey.update(f, 1 / 60);
       }
     };
@@ -233,7 +235,7 @@ describe('crouch animation', () => {
     const lifted = new Set<string>();
     const hands = ['handL', 'handR'].map(joint);
     const swing: number[][] = [[], []];
-    for (let i = 0; i < 48; i++) {
+    for (let i = 0; i < (walk ? 72 : 40); i++) {
       frames(1, true);
       const hips = joint('hips');
       expect(hips.y).toBeGreaterThan(idleHips.y + 0.1);
@@ -241,23 +243,29 @@ describe('crouch animation', () => {
       // Check the actual soles. The ankle rises as the toes flex on push-off.
       expect(Math.abs(new Box3().setFromObject(fey.root, true).min.y)).toBeLessThan(0.01);
       const left = joint('toeL').y, right = joint('toeR').y;
-      // Keep both wrists beside her hips, clear of the passing knees.
+      // Keep both wrists clear of the passing knees.
       for (const [j, name] of ['handL', 'handR'].entries()) {
         const hand = joint(name);
         expect((hand.x - hips.x) * (j === 0 ? 1 : -1)).toBeGreaterThan(0.2);
-        expect(hands[j].distanceTo(hand)).toBeLessThan(0.05);
+        expect(hands[j].distanceTo(hand)).toBeLessThan(walk ? 0.05 : 0.095);
         swing[j].push(hand.z - f.pos[2]);
         hands[j] = hand;
       }
-      if (left > 0.14) lifted.add('L');
-      if (right > 0.14) lifted.add('R');
+      const lift = walk ? 0.14 : 0.21;
+      if (left > lift) lifted.add('L');
+      if (right > lift) lifted.add('R');
+      if (!walk && Math.abs(left - right) > 0.15) {
+        // The arm opposite the planted leg drives forward as the heel folds up.
+        const lead = left > right ? 0 : 1;
+        expect(hands[lead].z).toBeGreaterThan(hands[1 - lead].z);
+      }
     }
     expect(lifted.size).toBe(2);
-    // Keep a little counter-swing without reaching far forward on each step.
+    // The quiet walk barely swings the arms. The run pumps them past the ribs.
     for (const samples of swing) {
       const travel = Math.max(...samples) - Math.min(...samples);
-      expect(travel).toBeGreaterThan(0.06);
-      expect(travel).toBeLessThan(0.09);
+      expect(travel).toBeGreaterThan(walk ? 0.06 : 0.4);
+      expect(travel).toBeLessThan(walk ? 0.09 : 0.5);
     }
     frames(35);
     expect(joint('hips').y).toBeCloseTo(idleHips.y, 1);

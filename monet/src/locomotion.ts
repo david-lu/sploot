@@ -5,7 +5,7 @@ export const HERO_HEIGHT = 1.7, CROUCH_DROP = 0.42;
 export const PHYSICS_STEP = 1 / 120;
 export const GRAVITY = 9.81;
 export const STEP_UP = 0.4, STEP_DOWN = 0.6;
-export const BRAKE = 6.5, SNEAK_SPEED = 2;
+export const BRAKE = 6.5, SNEAK_WALK_SPEED = 1.2, SNEAK_SPEED = 2;
 export const JUMP_SPEED = 5.2, JUMP_LIFT = 0.05;
 export const DEFAULT_PACE = { walk: 1.8, run: 3.6, sprint: 6 };
 
@@ -18,7 +18,8 @@ export interface Motion {
   sprintSpeed: number;
 }
 
-export function pace(m: Motion, walk: boolean, sprint: boolean) {
+export function pace(m: Motion, walk: boolean, sprint: boolean, sneaking = false) {
+  if (sneaking) return walk ? SNEAK_WALK_SPEED : SNEAK_SPEED;
   return sprint ? m.sprintSpeed : walk ? m.walkSpeed : m.runSpeed;
 }
 
