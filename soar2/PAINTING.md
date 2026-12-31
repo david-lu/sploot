@@ -16,9 +16,9 @@ Two sources supply nearby indirect light. [ContactLight](engine/contact.ts) take
 
 ## Poured concrete at player height
 
-Look down from the station’s southwest corner and follow a cut from the lit side of the slab into the shade. [The concrete shader](engine/concrete.ts) works in metres. Aggregate, pores, curing colour and the direction of runoff come from the same [cast and weather maps](engine/concreteMaps.ts) as the high quality material. On the faster settings a single filtered lookup supplies the depth, colour and two slopes of the paste when the grain is visible. High and Ultra reuse the sample from the relief pass. The stone changes its diffuse colour, roughness, normal and cavity shading together. The broad dry reflection still depends on the sun reaching the slab.
+Look down from the southwest corner of the station roof. The same patch of stone runs through the cabinet’s shadow into sunlight. [The concrete shader](engine/concrete.ts) works in metres and treats the rooftop as a continuous pour. The [cast and weather maps](engine/concreteMaps.ts) give the paste its shallow relief, mineral colour and pockets of exposed aggregate. The depth of each pocket changes the light it receives. Dry patches scatter the light over a broad area, while the darker, damp areas pick up a smaller reflection. Direct reflections depend on sunlight reaching the slab.
 
-The joint follows the building axes. A short stroke of lime runs along the lip, with deeper wear where it meets a pocket in the cement. The apparent bevel comes from surface normals, so it does not move the floor or change collision. The shader averages the width of the joint over the pixel footprint. The fine aggregate falls away between 12 and 21 metres and the remaining close treatment fades by 36 metres. There is no extra material sampler or render pass. Low and Medium spend up to three additional filtered reads on the near edge of a joint.
+Low and Medium use one filtered sample for the paste where the grain is visible. High and Ultra use the sample from the relief pass. The fine aggregate fades from 12 to 21 metres and the local colour treatment fades by 36 metres. The roof has no simulated joints or crack overlay. Runoff and weather fractures remain on the vertical faces.
 
 ## A tower casting onto cloud
 

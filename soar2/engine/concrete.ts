@@ -81,7 +81,7 @@ const surface = /* glsl */ `
     return uv + ray;
   }
 
-  // The deck is a series of pours in the frame of the building. Keep
+  // Use continuous mineral colour across the entire slab. Keep
   // the relief of the cement paste even on presets without parallax.
   void finishCast(inout ConcreteSample s, vec2 pos, vec3 u, vec3 v, vec2 uv,
                   vec2 dx, vec2 dy, vec2 span, float layer, float range, vec4 pour, vec4 skin) {
@@ -91,7 +91,7 @@ const surface = /* glsl */ `
     vec2 metresX = dx * span, metresY = dy * span;
     float foot = max(length(metresX), length(metresY));
     // Follow the shallow ripples left by the float. Break up damp
-    // patches with finer mineral deposits and sparse shrinkage cracks.
+    // patches with finer mineral deposits.
     vec2 size = roof ? vec2(5.8, 4.6) : vec2(4.4, 8.3);
     vec4 lime = textureGrad(tWeather, vec3(pos / size + 0.033 * pour.gb, 0.), metresX / size, metresY / size);
     float detail = (1. - smoothstep(0.013, 0.072, foot)) * (1. - smoothstep(12., 21., range));
@@ -103,55 +103,17 @@ const surface = /* glsl */ `
     float mineral = smoothstep(-0.02, 0.17, mixTone);
     float sand = detail * (skin.b - 0.53);
     float voids = detail * smoothstep(0.215, 0.58, skin.a);
-    float crack = lime.a * (0.26 + 0.74 * detail);
     float wet = roof ? loss : smoothstep(0.37, 0.76, 0.64 * lime.r + 0.36 * pour.r);
     float load = 1.27 * local * (deepRelief ? 0.66 : 1.);
     vec3 tone = vec3(0.14, 0.105, 0.054) * mineral - vec3(0.182, 0.143, 0.106) * wet;
     tone += 0.13 * (lime.g - 0.5) + 0.13 * (lime.b - 0.5) + (0.83 + 1.07 * loss) * sand;
     s.pigment *= 1. + load * clamp(tone, vec3(-0.47), vec3(0.39));
-    s.cavity *= 1. - load * min(0.53, 0.44 * voids + 0.69 * crack + 0.05 * loss);
+    s.cavity *= 1. - load * min(0.53, 0.44 * voids + 0.05 * loss);
     s.roughness = clamp(s.roughness + load * (0.092 * mineral - 0.082 * wet + 0.25 * voids), 0.32, 0.94);
     vec2 grit = detail * ((skin.rg * 255. - 128.) / 48.);
     vec2 swell = 0.061 * (lime.bg - 0.5) + 0.029 * (pour.gb - 0.5);
     vec2 incline = swell + clamp(grit, -0.24, 0.24) * (0.41 + 0.29 * loss);
     s.slope += load * (u * incline.x + v * incline.y);
-
-    // A shallow control cut with two worn shoulders. Integrate over
-    // the projected footprint so a thin joint recedes without flashing.
-    if (!roof || vWallExtent.y < 3. || min(vWallExtent.x, vWallExtent.z) < 5.) return;
-    vec2 x = vWallX, z = vec2(-x.y, x.x);
-    vec2 slab = (vShelter.xz - 0.5) * vWallExtent.xz;
-    vec2 spacing = vec2(4.85, 3.74);
-    vec2 seam = (fract(slab / spacing + vec2(0.28, 0.55)) - 0.5) * spacing;
-    bool first = abs(seam.x) < abs(seam.y);
-    float delta = first ? seam.x : seam.y;
-    if (abs(delta) > 0.16) return;
-    vec2 axis = first ? x : z;
-    vec2 tangent = vec2(axis.x, -axis.y);
-    float width = max(0.003, 0.6 * (abs(dot(metresX, tangent)) + abs(dot(metresY, tangent))));
-    // A trowel dragged along the damp shoulder leaves raised flecks
-    // of cement. A different mix of grains breaks the exposed edge.
-    vec2 rail = vec2(-tangent.y, tangent.x);
-    mat2 pull = mat2(rail.x, tangent.x, rail.y, tangent.y);
-    vec2 stroke = vec2(2.8, 1.37);
-    vec4 mark = textureGrad(tWeather, vec3(pull * pos / stroke, 1.),
-      pull * metresX / stroke, pull * metresY / stroke) - 0.502;
-    float rake = min(1., 1.45 * brushwork) * clamp(2.45 * mark.r + 2.2 * mark.b + mark.a, -1., 1.);
-    float chips = smoothstep(0.51, 0.87, lime.b + 0.68 * sand - 0.21 * rake);
-    float reach = abs(delta + 0.006 * (lime.b - 0.5) + 0.002 * rake);
-    float lip = 0.005 + 0.010 * chips;
-    float trough = clamp((lip + width - reach) / (2. * width), 0., min(1., lip / width));
-    float rim = 1. - smoothstep(0.0, 0.028 + 0.04 * chips + width, reach);
-    float joint = 0.79 * local * (1. - smoothstep(0.024, 0.108, width));
-    float scuff = 1. - smoothstep(0.012, 0.141, reach);
-    float limeEdge = smoothstep(0.09, 0.54, rake + 0.41 * (lime.b - 0.5));
-    vec3 dry = vec3(0.27, 0.22, 0.17) * limeEdge;
-    s.pigment *= 1. + joint * scuff * (dry - vec3(0.092, 0.074, 0.055) * (1. + chips));
-    joint *= 1. - 0.42 * limeEdge - 0.19 * (lime.g - 0.5);
-    float bevel = joint * rim * (1. - trough);
-    s.slope -= (u * tangent.x + v * tangent.y) * (0.39 * bevel * delta / max(width, reach));
-    s.cavity *= 1. - 0.49 * joint * trough;
-    s.pigment *= 1. + (0.18 + 0.21 * chips) * bevel - 0.33 * joint * trough;
   }
 
   ConcreteSample sampleConcrete(vec3 p, vec3 n) {
@@ -261,7 +223,7 @@ const surface = /* glsl */ `
     float fine = 1. - smoothstep(4., 21., range);
     float age = 1. - smoothstep(470., 1850., range);
     float pit = smoothstep(0.22, 0.68, skin.a) * fine;
-    float fracture = max(lime.a, 0.61 * weather.a) * smoothstep(0.25, 0.63, weather.g);
+    float fracture = (roof ? 0. : 1.) * max(lime.a, 0.61 * weather.a) * smoothstep(0.25, 0.63, weather.g);
     float pools = 0.56 * (1. - weather.g) + 0.28 * (1. - lime.g) + 0.16 * pour.b;
     float stain = 0., damp;
     if (roof) {
