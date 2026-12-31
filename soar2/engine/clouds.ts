@@ -154,9 +154,7 @@ const march = /* glsl */ `
       float d = t + ds * 0.5;
       vec3 p = eye + ray * d;
       float base = field(p);
-      // At 0.255 even the largest rise in water() cannot reach the
-      // lowest wet threshold (0.255 + 0.317 * 0.542 < 0.429).
-      if (base <= 0.255) {
+      if (base <= emptyField) {
         // Ease into short steps before entering the cloud. An abrupt
         // stride change shifts all subsequent samples across the rim.
         float gap = (31. + 34. * far) * max(1., stepScale);

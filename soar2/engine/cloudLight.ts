@@ -33,7 +33,10 @@ export const DROPLETS_GLSL = /* glsl */ `
   uniform highp sampler3D tShape, tDetail, tPuffSoft;
   const float lowExtinction = 0.173;
   const float upperExtinction = 0.018;
-  const float emptyField = 0.16;
+  // Below this field value the largest possible rise still falls
+  // short of the shallowest water threshold, even on a soft rim.
+  // 0.255 + 0.317 * smoothstep(0.16, 0.34, 0.255) < 0.429
+  const float emptyField = 0.255;
 
   // Shape the boundary in world metres for both the view and the city
   // shadow. Brush pressure in the colour pass never changes the density.
@@ -49,7 +52,7 @@ export const DROPLETS_GLSL = /* glsl */ `
     q.x -= 0.23 * q.y;
     vec4 rise = textureLod(tShape, q / vec3(584., 461., 692.), 0.) - vec4(0.465, vec3(128. / 255.));
     vec4 tip = textureLod(tShape, q.zxy / vec3(171., 201., 159.) + 0.084 * drift.gba, 0.) - vec4(0.465, vec3(128. / 255.));
-    float growth = smoothstep(emptyField, 0.34, f) * (1. - 0.45 * soft) * (1. - smoothstep(0.58, 0.82, f));
+    float growth = smoothstep(0.16, 0.34, f) * (1. - 0.45 * soft) * (1. - smoothstep(0.58, 0.82, f));
     float split = smoothstep(-0.18, 0.16, 0.22 * rise.r + drift.r - 0.5);
     float bite = mix(0.52, 1.0, split);
     dab.r = (0.24 * rise.r + 0.128 * bite * tip.r + 0.24 * (drift.r - 0.50)) * growth;
