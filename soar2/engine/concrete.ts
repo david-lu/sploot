@@ -182,11 +182,17 @@ const surface = /* glsl */ `
     if (!deepRelief) {
       // One broad measure of weathering on fast presets. Pores, scuffs
       // and multiple layers of runoff cannot all read at this scale.
+      const vec3 dry = vec3(0.91, 0.93, 0.96);
+      if (range >= 420.) {
+        result.pigment *= dry;
+        result.roughness = 0.74;
+        return result;
+      }
       vec2 scale = span / (roof ? vec2(13.) : vec2(22., 38.));
       vec4 grain = textureGrad(tWeather, vec3(uv * scale, 0.), dx * scale, dy * scale);
       float age = 1. - smoothstep(110., 420., range);
       result.moisture = age * (0.33 + 0.32 * (grain.r - grain.g));
-      result.pigment *= vec3(0.91, 0.93, 0.96) + age * (0.21 * (grain.g - 0.5));
+      result.pigment *= dry + age * (0.21 * (grain.g - 0.5));
       result.roughness = 0.74 - 0.17 * result.moisture;
       result.slope = 0.046 * age * (u * (grain.g - 0.5) + v * (grain.b - 0.5));
       finishCast(result, pos, u, v, uv, dx, dy, span, layer, range, grain, vec4(0.));
@@ -355,13 +361,12 @@ const surface = /* glsl */ `
       uv = mossHit(uv, ray * relief * smoothstep(0., 0.54, cover), dx, dy);
     }
     vec4 bed = textureGrad(tCast, vec3(uv, 2.), dx, dy);
-    const mat2 turn = mat2(0.8, 0.6, -0.6, 0.8);
-    vec4 bud = textureGrad(tCast, vec3(turn * uv * 2.37, 2.), turn * dx * 2.37, turn * dy * 2.37);
-    vec2 slope = ((bed.rg * 255. - 128.) + 0.19 * ((bud.rg * 255. - 128.) * turn)) / 72.;
-    float crest = 0.73 * bed.a + 0.27 * bud.a;
-    float leaf = bed.b - 0.28 + 0.24 * (bud.b - 0.28);
+    // Each raised shoulder now carries its own stroke direction. A second
+    // rotated bed would cut across those marks and double the lookup cost.
+    vec2 slope = (bed.rg * 255. - 128.) / 72.;
+    float crest = bed.a;
     float wet = min(1., 1.45 * brushwork);
-    leaf = mix(leaf, 0.22 * leaf + 0.58 * s.paint.r, wet);
+    float leaf = (bed.b - 0.23) * (0.22 + 0.78 * wet) + 0.26 * wet * s.paint.r;
     float clump = crest - 0.41 + 0.27 * leaf + 0.18 * s.paint.g;
     // Let moisture and pockets in the concrete shape the perimeter.
     // Retain the garden footprint under the existing stems.
@@ -378,14 +383,16 @@ const surface = /* glsl */ `
         shade = max(shade, smoothstep(0.035, 0.18, blocker - bed.a - sun * d));
       }
     }
-    float crown = smoothstep(0.10, 0.85, crest + 0.29 * leaf);
+    float crown = smoothstep(0.19, 0.78, crest + 0.16 * leaf);
     float tone = 1.24 * drift.r + 0.62 * drift.g + 0.11 * (growth - 0.67) - 0.22 * s.moisture
       + 0.42 * s.paint.g;
-    vec3 base = mix(vec3(0.024, 0.077, 0.042), vec3(0.090, 0.158, 0.043), smoothstep(-0.24, 0.12, tone));
-    vec3 shoots = mix(vec3(0.066, 0.226, 0.054), vec3(0.266, 0.365, 0.062), smoothstep(-0.19, 0.21, tone));
-    float tip = smoothstep(0.23, 0.82, bed.b);
-    vec3 moss = mix(base, shoots, clamp(0.24 + 0.67 * crown + 0.38 * leaf, 0., 1.));
-    moss *= vec3(0.67, 0.84, 0.92) * (0.66 + 0.45 * crown + 0.65 * leaf);
+    // Cool, damp pockets, a warmer mat and yellow-green flicks of growth.
+    // The same relief, sunlight and cast shadow light all three pigments.
+    vec3 base = mix(vec3(0.018, 0.061, 0.048), vec3(0.052, 0.119, 0.048), smoothstep(-0.24, 0.12, tone));
+    vec3 shoots = mix(vec3(0.042, 0.175, 0.058), vec3(0.175, 0.301, 0.052), smoothstep(-0.19, 0.21, tone));
+    float tip = smoothstep(0.31, 0.91, bed.b) * wet;
+    vec3 moss = mix(base, shoots, clamp(0.21 + 0.78 * crown + 0.31 * leaf, 0., 1.));
+    moss += tip * (0.55 + 0.45 * crown) * vec3(0.090, 0.125, 0.014);
     // Damp margins and the contact beneath raised cushions.
     float contact = smoothstep(0., 0.37, edge) * fringe;
     s.cavity *= 1. - 0.38 * contact;
@@ -569,6 +576,16 @@ const lighting = /* glsl */ `
   if (wallMask) outgoingLight = wallGray ? vec3(luminance(wallAO)) : wallAO;
   #include <opaque_fragment>`;
 
+// The painted concrete shader in plaster.ts finishes fading the kit
+// texture at 36 m. Keep alpha-tested and unpainted materials intact.
+const wallMap = /* glsl */ `
+  #if defined(USE_MAP) && defined(OPAQUE) && !defined(USE_ALPHATEST) && !defined(USE_ALPHAMAP)
+    vec2 kitX = dFdx(vMapUv), kitY = dFdy(vMapUv);
+    if (!paintConcrete || wallRange < 36.) diffuseColor *= textureGrad(map, vMapUv, kitX, kitY);
+  #else
+    #include <map_fragment>
+  #endif`;
+
 // Only allocate the mip chains when the city first draws. The park
 // and gallery can use the same renderer without paying for these maps.
 export class Concrete {
@@ -601,7 +618,7 @@ export class Concrete {
     shader.vertexShader = 'attribute float servicePipe;\n' + pipe + shader.vertexShader
       .replace('#include <begin_vertex>', '#include <begin_vertex>\n    vServicePipe = servicePipe;');
     shader.fragmentShader = '#define CONCRETE_RELIEF\n' + pipe + shader.fragmentShader
-      .replace('#include <map_fragment>', skyline + '\n#include <map_fragment>')
+      .replace('#include <map_fragment>', skyline + wallMap)
       .replace('#include <opaque_fragment>', lighting)
       .replace('void main() {', surface + '\nvoid main() {');
   };

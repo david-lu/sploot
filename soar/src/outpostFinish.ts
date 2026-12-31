@@ -201,17 +201,28 @@ const climbingMoss = /* glsl */ `
         if (source > 0.) {
           // Keep contact continuous. Vary the reach along the base and
           // break up the climbing edge with the same wash as the stone.
-          vec3 drift = mossWash(climbUV, climbX, climbY, farPaint);
           float wet = smoothstep(-0.23, 0.3, root.b + 0.52 * root.g);
           float reach = 0.12 + source * bed.x * (0.45 + 1.89 * wet);
           float climb = rise / reach;
           float growth = bed.x * (1. - smoothstep(0.12, 1., climb));
-          float cover = min(source, mossCover(growth, drift, farPaint));
-          if (cover > 0.) {
-            ${MOSS_COLOUR}
-            vec3 green = max(mix(vec3(luminance(moss)), moss, saturation), 0.) * 0.93;
-            diffuseColor.rgb = mix(diffuseColor.rgb, green, cover);
-            bareMetal = 1. - smoothstep(0., 0.18, cover);
+          // Above the growing edge we can skip both 3D wash samples.
+          if (growth > 0.) {
+            vec3 drift = mossWash(climbUV, climbX, climbY, farPaint);
+            float cover = min(source, mossCover(growth, drift, farPaint));
+            if (cover > 0.) {
+              ${MOSS_COLOUR}
+              #ifdef SOAR_SKY_ACCESS
+                // Carry the cool bed up the foot of each prop. Let just
+                // the broken ends of the same dabs pick up a warmer green.
+                float tuft = smoothstep(0.31, 0.85, climb + 0.65 * dab);
+                float load = min(1., 1.45 * paint);
+                moss *= mix(vec3(1.), vec3(0.69, 0.88, 1.17), load * (1. - tuft));
+                moss += vec3(0.073, 0.092, 0.008) * tuft * smoothstep(0.02, 0.25, dab);
+              #endif
+              vec3 green = max(mix(vec3(luminance(moss)), moss, saturation), 0.) * 0.93;
+              diffuseColor.rgb = mix(diffuseColor.rgb, green, cover);
+              bareMetal = 1. - smoothstep(0., 0.18, cover);
+            }
           }
         }
       }

@@ -179,51 +179,63 @@ function fillMoss(data: Uint8ClampedArray, n: number) {
   const mounds = height.slice();
   for (let i = 0; i < height.length; i++) {
     const x = i % n, y = Math.floor(i / n), u = x / n, v = y / n;
-    const nap = noise(u, v, 64) + 0.55 * noise(u, v, 128);
-    const dx = 4 * noise(u, v, 16) + 2 * noise(u, v, 32) + nap;
-    const dy = 4 * noise(v, u, 16) + 2 * noise(v, u, 32) - nap;
-    height[i] = 0.012 + mounds[at(Math.round(x + dx), Math.round(y + dy))] + 0.005 * nap;
+    const nap = noise(u, v, 64);
+    const dx = 6 * noise(u, v, 16) + 2 * noise(u, v, 32) + nap;
+    const dy = 6 * noise(v, u, 16) + 2 * noise(v, u, 32) - nap;
+    height[i] = 0.012 + mounds[at(Math.round(x + dx), Math.round(y + dy))] + 0.003 * nap;
   }
-  // The center ridge is higher and lighter than the edges of a blade.
-  // Rasterise in the blade's frame so every leaf has a tapered outline.
-  function leaf(x: number, y: number, angle: number, length: number, width: number, value: number) {
+
+  // A loaded, slightly bent stroke with a split tip. Carry its pigment
+  // and raised edge together through the same mip chain as the cushion.
+  function dab(x: number, y: number, angle: number, length: number, width: number, value: number) {
     const c = Math.cos(angle), s = Math.sin(angle);
     const endX = x + c * length, endY = y + s * length;
-    const x0 = Math.floor(Math.min(x, endX) - width), x1 = Math.ceil(Math.max(x, endX) + width);
-    const y0 = Math.floor(Math.min(y, endY) - width), y1 = Math.ceil(Math.max(y, endY) + width);
+    const bend = rand() - 0.5, split = 0.55 * rand() - 0.25;
+    const pad = width * 1.5;
+    const x0 = Math.floor(Math.min(x, endX) - pad), x1 = Math.ceil(Math.max(x, endX) + pad);
+    const y0 = Math.floor(Math.min(y, endY) - pad), y1 = Math.ceil(Math.max(y, endY) + pad);
     for (let j = y0; j <= y1; j++) for (let i = x0; i <= x1; i++) {
       const t = ((i - x) * c + (j - y) * s) / length;
       if (t <= 0 || t >= 1) continue;
       const arc = 4 * t * (1 - t);
-      const side = Math.abs((i - x) * s - (j - y) * c) / width;
-      if (side > arc) continue;
+      const side = ((i - x) * s - (j - y) * c) / width - bend * arc;
+      const edge = Math.min(1, arc * 1.47) * (1 - 0.38 * t) - Math.abs(side);
+      if (edge <= 0) continue;
+      const lift = clamp((t - 0.52) * 3) * clamp(1 - 6 * Math.abs(side - split));
+      const ink = value * clamp(edge * width) * (0.52 + 0.55 * t - 0.7 * lift);
       const index = at(i, j);
-      const ridge = arc - side;
-      tips[index] = Math.max(tips[index], value * (0.49 * t + 0.73 * ridge));
+      tips[index] = Math.max(tips[index], ink);
     }
   }
-  // Rosettes of short leaves. Vary shoot size within the mat.
-  for (let i = 0; i < 11500; i++) {
-    const x = rand() * n, y = rand() * n;
-    const phase = rand() * Math.PI * 2, size = 3 + rand() ** 2 * 9;
-    const count = 5 + Math.floor(4 * rand()), colour = 0.49 + 0.61 * rand();
+
+  // Find the shoulder of each tuft from its height field. Fan a handful
+  // of marks across it, leaving the broad centres and valleys quiet.
+  for (let i = 0; i < 2450; i++) {
+    const x = Math.floor(rand() * n), y = Math.floor(rand() * n);
+    const dx = mounds[at(x + 10, y)] - mounds[at(x - 10, y)];
+    const dy = mounds[at(x, y + 10)] - mounds[at(x, y - 10)];
+    if (dx * dx + dy * dy < 0.0001) continue;
+    const angle = Math.atan2(dy, dx) + 0.78 + (rand() - 0.5) * 0.64;
+    const count = 3 + Math.floor(3 * rand()), size = 16 + 26 * rand();
+    const colour = 0.57 + 0.64 * rand();
     for (let j = 0; j < count; j++) {
-      const a = phase + (j + 0.45 * rand()) * 2 * Math.PI / count;
-      const length = size * (0.55 + 0.6 * rand());
-      leaf(x, y, a, length, 0.9 + 0.13 * length, colour);
+      const spread = j - (count - 1) * 0.5, offset = spread * size * 0.14;
+      const length = size * (0.63 + 0.6 * rand());
+      dab(x - offset * Math.sin(angle), y + offset * Math.cos(angle),
+        angle + 0.22 * spread, length, length * (0.085 + 0.09 * rand()), colour);
     }
   }
   for (let i = 0; i < height.length; i++) {
-    const u = (i % n) / n, v = Math.floor(i / n) / n;
-    const fibre = noise(u, v, 256) + 0.6 * noise(u, v, 512);
-    height[i] += 0.0012 * fibre + 0.0065 * tips[i];
-    data[4 * i + 2] = 34 + 216 * tips[i] + 16 * fibre;
+    height[i] += 0.0065 * tips[i];
+    data[4 * i + 2] = 30 + 220 * tips[i];
     data[4 * i + 3] = 255 * height[i] / BED_HEIGHT;
   }
-  const scale = 48 * n / (2 * BED_WIDTH);
+  // Fit a normal to the width of a mark. Individual bristles change
+  // colour without scattering the light in unrelated directions.
+  const reach = 3, scale = 48 * n / (2 * reach * BED_WIDTH);
   for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
     const i = 4 * at(x, y);
-    data[i] = 128 + scale * (height[at(x - 1, y)] - height[at(x + 1, y)]);
-    data[i + 1] = 128 + scale * (height[at(x, y - 1)] - height[at(x, y + 1)]);
+    data[i] = 128 + scale * (height[at(x - reach, y)] - height[at(x + reach, y)]);
+    data[i + 1] = 128 + scale * (height[at(x, y - reach)] - height[at(x, y + reach)]);
   }
 }

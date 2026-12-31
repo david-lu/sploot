@@ -51,19 +51,29 @@ describe('Soar2 concrete and moss', () => {
     map.dispose();
   });
 
-  it('raises leaf tips above the moss bed without clipping the height field', () => {
+  it('groups raised moss tips into strokes and leaves quiet ground between them', () => {
     const map = castMap();
     const { width, height, depth } = map.image;
     expect(depth).toBe(3);
     const data = map.image.data!.subarray(8 * width * height);
-    let tips = 0, base = 0, tipHeight = 0, baseHeight = 0, clipped = 0;
+    let tips = 0, neighbours = 0, base = 0, tipHeight = 0, baseHeight = 0, clipped = 0;
     for (let i = 0; i < data.length; i += 4) {
       const h = BED_HEIGHT * data[i + 3] / 255;
-      if (data[i + 2] > 168) { tips++; tipHeight += h; }
+      if (data[i + 2] > 168) {
+        tips++;
+        tipHeight += h;
+        const right = (i + 4) % (4 * width) === 0 ? i + 4 - 4 * width : i + 4;
+        if (data[right + 2] > 168) neighbours++;
+        if (data[(i + 4 * width + 2) % data.length] > 168) neighbours++;
+      }
       if (data[i + 2] < 60) { base++; baseHeight += h; }
       if (data[i + 3] === 255) clipped++;
     }
-    expect(tips).toBeGreaterThan(0.01 * data.length / 4);
+    // Isolated rosettes lose their tips at the first mip. Most bright
+    // texels should share the stroke with the next one on either axis.
+    expect(neighbours / (2 * tips)).toBeGreaterThan(0.7);
+    expect(tips).toBeGreaterThan(0.05 * width * height);
+    expect(base).toBeGreaterThan(0.45 * width * height);
     expect(tipHeight / tips).toBeGreaterThan(baseHeight / base + 0.003);
     expect(clipped).toBeLessThan(0.001 * data.length / 4);
     map.dispose();
