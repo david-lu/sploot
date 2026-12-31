@@ -154,6 +154,7 @@ export class ContactLight extends Effect {
         // them into black seams. Leave the roof under them on the full
         // path so a stem still blocks the light reaching the moss.
         if (mask.b > 0.5 && mask.g < 0.5) return;
+        bool onFigure = mask.g + mask.b > 1.;
         // White NPCs receive the same lighting as green charcoal.
         // Only the outline pass needs to separate them from props.
         if (mask.b > 0.5 && mask.r > 0.5) mask.rb = vec2(0.);
@@ -208,7 +209,18 @@ export class ContactLight extends Effect {
             float d = max(length(ray), 0.001);
             float elevation = max((dot(n, ray) - 0.25 * metres) / d - threshold, 0.0);
             float block = elevation * (1.0 - smoothstep(0.06 * reach, 1.08 * reach, d));
-            if (block > horizon) { horizon = block; source = tap; }
+            if (block > horizon) {
+              // A fixed horizon tap can stamp an offset copy of a leg
+              // onto the floor, including its reflected colour. Actors
+              // already have a sun map, contact rays and posed feet.
+              // Keep the horizon on scenery and retain self-shading.
+              if (!onFigure) {
+                vec2 tag = texelFetch(tActorMask, ivec2(gl_FragCoord.xy + offset), 0).gb;
+                if (tag.x + tag.y > 1.) continue;
+              }
+              horizon = block;
+              source = tap;
+            }
           }
           shade += horizon;
           if (horizon > 0.0) {

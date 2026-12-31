@@ -360,8 +360,7 @@ const surface = /* glsl */ `
       uv = mossHit(uv, ray * relief * smoothstep(0., 0.54, cover), dx, dy);
     }
     vec4 bed = textureGrad(tCast, vec3(uv, 2.), dx, dy);
-    // Each raised shoulder now carries its own stroke direction. A second
-    // rotated bed would cut across those marks and double the lookup cost.
+    // One filtered bed holds both the low relief and the nap following it.
     vec2 slope = (bed.rg * 255. - 128.) / 72.;
     float crest = bed.a;
     float wet = min(1., 1.45 * brushwork);
@@ -385,13 +384,13 @@ const surface = /* glsl */ `
     float crown = smoothstep(0.19, 0.78, crest + 0.16 * leaf);
     float tone = 1.24 * drift.r + 0.62 * drift.g + 0.11 * (growth - 0.67) - 0.22 * s.moisture
       + 0.42 * s.paint.g;
-    // Cool, damp pockets, a warmer mat and yellow-green flicks of growth.
-    // The same relief, sunlight and cast shadow light all three pigments.
-    vec3 base = mix(vec3(0.018, 0.061, 0.048), vec3(0.052, 0.119, 0.048), smoothstep(-0.24, 0.12, tone));
-    vec3 shoots = mix(vec3(0.042, 0.175, 0.058), vec3(0.175, 0.301, 0.052), smoothstep(-0.19, 0.21, tone));
-    float tip = smoothstep(0.31, 0.91, bed.b) * wet;
-    vec3 moss = mix(base, shoots, clamp(0.21 + 0.78 * crown + 0.31 * leaf, 0., 1.));
-    moss += tip * (0.55 + 0.45 * crown) * vec3(0.090, 0.125, 0.014);
+    // Let the broad changes in moisture and lighting carry the colour.
+    // Only the raised nap catches a little extra yellow-green light.
+    vec3 base = mix(vec3(0.020, 0.070, 0.052), vec3(0.047, 0.118, 0.056), smoothstep(-0.24, 0.12, tone));
+    vec3 shoots = mix(vec3(0.046, 0.168, 0.075), vec3(0.145, 0.278, 0.069), smoothstep(-0.19, 0.21, tone));
+    float tip = smoothstep(0.39, 0.94, bed.b) * wet;
+    vec3 moss = mix(base, shoots, clamp(0.30 + 0.65 * crown + 0.15 * leaf, 0., 1.));
+    moss += tip * (0.20 + 0.80 * crown) * vec3(0.038, 0.053, 0.012);
     // Damp margins and the contact beneath raised cushions.
     float contact = smoothstep(0., 0.37, edge) * fringe;
     s.cavity *= 1. - 0.38 * contact;

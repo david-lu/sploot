@@ -51,7 +51,7 @@ describe('Soar2 concrete and moss', () => {
     map.dispose();
   });
 
-  it('groups raised moss tips into strokes and leaves quiet ground between them', () => {
+  it('keeps moss highlights sparse, connected and on raised ground', () => {
     const map = castMap();
     const { width, height, depth } = map.image;
     expect(depth).toBe(3);
@@ -69,10 +69,10 @@ describe('Soar2 concrete and moss', () => {
       if (data[i + 2] < 60) { base++; baseHeight += h; }
       if (data[i + 3] === 255) clipped++;
     }
-    // Isolated rosettes lose their tips at the first mip. Most bright
-    // texels should share the stroke with the next one on either axis.
+    // The glints should survive filtering without filling the bed.
     expect(neighbours / (2 * tips)).toBeGreaterThan(0.7);
     expect(tips).toBeGreaterThan(0.05 * width * height);
+    expect(tips).toBeLessThan(0.12 * width * height);
     expect(base).toBeGreaterThan(0.45 * width * height);
     expect(tipHeight / tips).toBeGreaterThan(baseHeight / base + 0.003);
     expect(clipped).toBeLessThan(0.001 * data.length / 4);

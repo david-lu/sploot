@@ -132,6 +132,12 @@ const march = /* glsl */ `
     // Let the cooler, high-sun palettes retain their own local colour.
     float colourLoad = paint * keyShape * day * (1. - 0.75 * highSun);
     vec3 hemisphere = mix(bounceLight, skylight, 0.5 + 0.5 * ray.y);
+    // On warm afternoons, sunlit shoulders return some of their colour
+    // to the shadowed bank. Derive it once per ray from the palette.
+    float warmth = (halfTone.r - halfTone.b) / max(0.001, halfTone.r + halfTone.b);
+    float returnLight = smoothstep(0.16, 0.43, warmth) * smoothstep(0.08, 0.32, sunWorld.y);
+    vec3 reflected = mix(halfTone, crest, 0.34);
+    vec3 washLight = reflected * reflected * vec3(0.15, 0.39, 0.28) * returnLight;
     float through = 1., distanceSum = 0., shade = 0., first = -1.;
     vec2 close = vec2(0.);
     vec2 brush = vec2(0.);
@@ -234,6 +240,9 @@ const march = /* glsl */ `
         transmission *= mix(vec2(1.), canopyTransmission(p, 0.7), shadeWeight);
       }
       transmission = mix(vec2(1.), transmission, hazeShadowStrength);
+      // The tower still cuts the direct beam. Scattered light reaches
+      // into its shadow from a wider range of angles.
+      transmission.y += (1. - transmission.y) * (0.18 * returnLight);
       // Multiple scattering carries more light through the upper layer.
       vec3 throughBank = exp(-tau * mix(vec3(1., 0.213, 0.070), vec3(1., 0.18, 0.052), high));
       float direct = transmission.x * throughBank.x;
@@ -398,6 +407,7 @@ const march = /* glsl */ `
       float notch = hollow * (1. - roll);
       drop *= 1. - 0.22 * notch * vec3(1., 0.75, 0.20);
       drop += 0.10 * notch * (0.31 + 0.69 * sky) * (0.76 + 0.24 * lift) * (diffuse + shadeInk * shadeInk);
+      drop += 0.19 * washLight * (1. - smoothstep(0.03, 0.39, warm)) * (1. - high) * form;
       colour += weight * drop;
       distanceSum += weight * d;
       // A direct ray can vanish before the last reflected light on
