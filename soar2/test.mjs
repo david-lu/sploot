@@ -160,7 +160,7 @@ try {
   // would change the preset light or tint as a surface recedes.
   const paint = await page.evaluate(() => {
     const { picture, renderer } = window.soar;
-    const map = picture.air.uniforms.get('tSkyPaint').value;
+    const map = picture.air.uniforms.get('tShaftPaint').value;
     const amount = picture.clouds.uniforms.get('skyBrushwork');
     const bank = picture.volume.pass.fullscreenMaterial.uniforms;
     const wind = picture.scene.getObjectByName('Wind streaks').material.uniforms;
@@ -210,7 +210,7 @@ try {
         wind.tWindPaint.value !== map || wind.windBrush !== amount ||
         bank.skyBrushwork !== amount || picture.air.uniforms.get('skyBrushwork') !== amount ||
         contact.get('brushwork') !== amount) return false;
-    // Station pieces use the same pressure map as the sky and walls.
+    // Station pieces use the same pressure map as the shafts and walls.
     // Check the active batches rather than relying on a specific model.
     let bound = false, panels = 0;
     picture.scene.traverse(o => {
@@ -234,7 +234,7 @@ try {
     return bound && panels > 0 && sums.every(sum => Math.abs(sum * 4 / data.length - 128) < 1)
       && data.some(byte => byte < 70) && data.some(byte => byte > 185);
   });
-  assert.ok(paint, 'Stone, metal, Fey, wind and sky share pigment. Cloud colour is mixed separately from its outer strokes.');
+  assert.ok(paint, 'Stone, metal, Fey, wind and light shafts share pigment. Cloud colour is mixed separately from its outer strokes.');
   const ambient = page.getByLabel('Ambient source', { exact: true });
   for (const look of ['Clear day', 'Last embers', 'Blue hour', 'Apricot sky']) {
     await page.locator('[aria-label="Style preset"]').selectOption(look, { force: true });
@@ -848,14 +848,14 @@ try {
     const saved = [skyBrushwork.value, textureStrength.value, colourWidth.value];
     const rect = target.scissor.clone(), enabled = target.scissorTest;
     const rows = [];
-    const fill = (x, depth, value, coverage, pull) => {
+    const fill = (x, depth, value, coverage, pull, firmness = 0, y = 0, h = target.height) => {
       target.scissorTest = true;
-      target.scissor.set(x, 0, target.width - x, target.height);
+      target.scissor.set(x, y, target.width - x, h);
       renderer.setRenderTarget(target);
       const clear = (i, values) => gl.clearBufferfv(gl.COLOR, i, new Float32Array(values.map(v => v * coverage)));
       clear(0, [value, value, value, 1]);
       clear(1, [depth, 21, 1 - value, 1]);
-      clear(2, [depth, 1, pull, 0]);
+      clear(2, [depth, 1, pull, firmness]);
     };
     try {
       // Use exactly representable texel centres on both grids. Even
@@ -864,6 +864,58 @@ try {
       target.setSize(64, 32);
       change.setSize(target.width, target.height);
       skyBrushwork.value = textureStrength.value = colourWidth.value = 1;
+      // An unbroken plane with no colour boundary still carries a wet
+      // wash up close. At a distance it must return to the base colour.
+      for (const depth of [105, 850]) {
+        fill(0, depth, 0.5, 1, 0.6, 0.8);
+        body.render(renderer, null, change);
+        const pixels = new Uint16Array(change.width * change.height * 4);
+        renderer.readRenderTargetPixels(change, 0, 0, change.width, change.height, pixels);
+        let tinted = 0;
+        for (let i = 0; i < pixels.length; i += 4) {
+          if (pixels[i + 3] & 0x7fff) throw Error('The wash changed the shadow fraction');
+          if (pixels[i] !== pixels[i + 2] && ((pixels[i] | pixels[i + 2]) & 0x7fff)) tinted++;
+        }
+        if (depth === 105 && tinted < change.width * change.height / 2) throw Error('Missing near cloud wash');
+        if (depth === 850 && pixels.some(v => v & 0x7fff)) throw Error('Wet wash reached a distant cloud');
+      }
+      // With no directional pull, a solid fold should share colour in
+      // both directions. The same colour step between banks stays put.
+      for (const depth of [850, 1400]) {
+        fill(0, 850, 0.25, 1, 0, 0.8);
+        fill(32, depth, 0.81, 1, 0, 0.8);
+        body.render(renderer, null, change);
+        const strip = new Uint16Array(2 * change.height * 4);
+        renderer.readRenderTargetPixels(change, 31, 0, 2, change.height, strip);
+        const delta = new Float16Array(strip.buffer);
+        if (depth === 850) {
+          // Average along the join so no single bristle decides the
+          // result. Preserve the order of the two values on every row.
+          let lift = 0, drop = 0;
+          for (let i = 0; i < delta.length; i += 8) {
+            for (let c = 0; c < 3; c++) {
+              const left = delta[i + c], right = delta[i + 4 + c];
+              if (!(0.25 + left < 0.81 + right)) throw Error('Cloud wash reversed light and shade');
+              lift += left;
+              drop -= right;
+            }
+          }
+          if (Math.min(lift, drop) / (3 * change.height) < 0.015)
+            throw Error('Missing colour transfer inside a cloud');
+        } else if (delta.some(v => v !== 0)) throw Error('Colour bled between cloud layers');
+      }
+      // Above and below this row the paint is brighter than either
+      // tip, or darker than both. The row still has a horizontal
+      // gradient. Pulling away from the step must fetch no shadow.
+      for (const pull of [-1, 1]) {
+        fill(0, 100, pull > 0 ? 1 : 0.0625, 1, pull);
+        fill(0, 100, 0.25, 1, pull, 0, 10, 1);
+        fill(32, 100, 0.81, 1, pull, 0, 10, 1);
+        body.render(renderer, null, change);
+        const pixel = new Uint16Array(4);
+        renderer.readRenderTargetPixels(change, pull > 0 ? 32 : 31, 10, 1, 1, pixel);
+        if (pixel[3] & 0x7fff) throw Error('Picked up shadow across the cloud brush');
+      }
       for (const [depth, alpha, pull] of [[100, 1, 1], [100, 1, -1], [500, 1, 1], [0, 0, 1], [100, 1, 0], [100, 0.25, 1]]) {
         // Test a colour step in thin mist as well as a bank against sky.
         fill(0, 100, 0.25, alpha || 1, pull);
@@ -890,6 +942,90 @@ try {
     const s = row.expected;
     assert.deepEqual(row.signs, [s, s, s, s ? -s : 0], JSON.stringify(row));
   }
+  await page.evaluate(() => {
+    // Hold the silhouette vertical while changing only the light. Test
+    // both directions of travel along the same gradient.
+    const { renderer, picture: { dabs, targets } } = window.soar;
+    const pass = dabs.read, u = pass.fullscreenMaterial.uniforms;
+    const saved = Object.fromEntries(['inputBuffer', 'tCloudDist', 'tCloudNear', 'tOpaque', 'pixel'].map(k => [k, u[k].value]));
+    const before = renderer.getRenderTarget(), gl = renderer.getContext();
+    const depth = renderer.state.buffers.depth, reversed = depth.getReversed();
+    const source = targets.history.clone(), layer = targets.history.clone();
+    const sky = targets.history.clone(), guide = dabs.map.clone();
+    const fill = (target, x, y, rgba) => {
+      target.scissorTest = true;
+      target.scissor.set(x, y, 64 - x, 64 - y);
+      renderer.setRenderTarget(target);
+      gl.clearBufferfv(gl.COLOR, 0, new Float32Array(rgba));
+    };
+    try {
+      for (const t of [source, layer, sky, guide]) t.setSize(64, 64);
+      depth.setReversed(!!window.soar.picture.worldCamera);
+      fill(sky, 0, 0, [depth.getReversed() ? 0 : 1, 0, 0, 0]);
+      fill(layer, 0, 0, [0, 0, 0, 0]);
+      fill(layer, 32, 0, [500, 1, 0, 1]);
+      u.tCloudDist.value = u.tCloudNear.value = layer.texture;
+      u.tOpaque.value = sky.texture;
+      u.pixel.value = saved.pixel.clone().set(1 / 64, 1 / 64);
+      const data = new Uint16Array(4);
+      for (const [x, y] of [[32, 0], [0, 32], [32, 32]]) {
+        for (const [v, other] of [[0.25, 0.81], [0.81, 0.25]]) {
+          fill(source, 0, 0, [v, v, v, 1]);
+          fill(source, x, y, [other, other, other, 1]);
+          pass.render(renderer, source, guide);
+          renderer.readRenderTargetPixels(guide, 33, 33, 1, 1, data);
+          const [dx, dy, z, load] = new Float16Array(data.buffer);
+          const cosine = Math.abs(x * dx + y * dy) / (Math.hypot(x, y) * Math.hypot(dx, dy));
+          if (!(z < 0 && load > 0 && cosine > 0.99))
+            throw Error(`Cloud brush (${dx}, ${dy}) missed the (${x}, ${y}) gradient at ${v}`);
+        }
+      }
+    } finally {
+      for (const [key, value] of Object.entries(saved)) u[key].value = value;
+      depth.setReversed(reversed);
+      renderer.setRenderTarget(before);
+      for (const t of [source, layer, sky, guide]) t.dispose();
+    }
+  });
+  // Swap the shaft pigment under the same light. With far depth and
+  // zero cloud coverage, both inputs should leave the same clear sky.
+  assert.ok(await page.evaluate(() => {
+    const { renderer, picture: { targets, shafts, air, worldCamera } } = window.soar;
+    const paint = air.uniforms.get('tShaftPaint'), cloud = air.uniforms.get('tCloudDist');
+    const depth = renderer.state.buffers.depth, reversed = depth.getReversed();
+    const pigment = paint.value, layers = cloud.value;
+    const priorDepth = shafts.getDepthTexture(), target = renderer.getRenderTarget();
+    const input = targets.a.clone(), empty = targets.a.clone(), output = targets.a.clone();
+    const gl = renderer.getContext();
+    const fill = (target, rgba) => {
+      renderer.setRenderTarget(target);
+      gl.clearBufferfv(gl.COLOR, 0, new Float32Array(rgba));
+    };
+    const read = texture => {
+      paint.value = texture;
+      shafts.render(renderer, input, output, 0);
+      const data = new Uint16Array(4 * output.width * output.height);
+      renderer.readRenderTargetPixels(output, 0, 0, output.width, output.height, data);
+      return data;
+    };
+    try {
+      for (const t of [input, empty, output]) t.setSize(32, 32);
+      depth.setReversed(!!worldCamera);
+      fill(input, [0.45, 0.52, 0.68, 1]);
+      fill(empty, [worldCamera ? 0 : 1, 0, 0, 0]);
+      shafts.setDepthTexture(empty.texture);
+      cloud.value = empty.texture;
+      const a = read(input.texture), b = read(empty.texture);
+      return a.some(v => v !== 0) && a.every((v, i) => v === b[i]);
+    } finally {
+      paint.value = pigment;
+      cloud.value = layers;
+      shafts.setDepthTexture(priorDepth);
+      depth.setReversed(reversed);
+      renderer.setRenderTarget(target);
+      for (const t of [input, empty, output]) t.dispose();
+    }
+  }), 'Pigment changed open sky');
   // Read all three half-float attachments in the actual city. For positive
   // half floats the stored bits sort in the same order as the values.
   const volume = await page.evaluate(() => {

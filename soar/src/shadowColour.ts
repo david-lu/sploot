@@ -73,8 +73,6 @@ export const SHADOW_UNIFORMS = {
   shadowByHeight: new THREE.Uniform(true),
   naturalLight: new THREE.Uniform(false),
   shadowSun: new THREE.Uniform(new THREE.Vector3(0, 1, 0)),
-  // Standalone materials still need a texture unit when there is no painted sky.
-  skyBrush: new THREE.Uniform<THREE.Texture | null>(null),
 };
 
 // A forward renderer may supply cloud transmission in the material, while

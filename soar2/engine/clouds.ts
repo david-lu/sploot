@@ -57,10 +57,10 @@ const march = /* glsl */ `
     return vec3(beam, tip, (1. - high) * (1. - 0.27 * open));
   }
 
-  float field(vec3 p) {
+  float field(vec3 p, float lod) {
     vec3 coord = (p - puffMin) / (puffMax - puffMin);
     if (any(greaterThan(abs(coord - 0.5), vec3(0.5)))) return 0.;
-    return textureLod(tPuff, coord.yxz, 0.).r;
+    return textureLod(tPuff, coord.yxz, lod).r;
   }
 
   // Integrate the beam through the broad mass. The first two probes
@@ -70,15 +70,18 @@ const march = /* glsl */ `
     // Each interval doubles. Its midpoint is (1.5 * 2^i - 1)
     // initial strides from p. Issue independent probes together so a
     // texture read need not wait for the preceding loop iteration.
-    float stepM = mix(detailed ? 5. : 8., 19., high);
+    float stepM = mix(detailed ? 5. : 8., 14., high);
     vec3 stride = sunWorld * stepM;
-    vec4 nearMass = vec4(field(p + 0.5 * stride), field(p + 2. * stride),
-                         field(p + 5. * stride), field(p + 11. * stride));
-    vec3 farMass = vec3(field(p + 23. * stride), field(p + 47. * stride), 0.);
-    if (detailed) farMass.z = field(p + 95. * stride);
+    // Keep the first contacts sharp. Farther into the cone, one tiny
+    // curl shouldn't put an entire interval in darkness. Let the bank
+    // share its shadow across the adjoining heads.
+    vec4 nearMass = vec4(field(p + 0.5 * stride, 0.), field(p + 2. * stride, 0.),
+                         field(p + 5. * stride, 0.), field(p + 11. * stride, 1.));
+    vec3 farMass = vec3(field(p + 23. * stride, 1.), field(p + 47. * stride, 2.), 0.);
+    if (detailed) farMass.z = field(p + 95. * stride, 3.);
     // Continue the local brush slope over just the first two probes.
     // Otherwise the newly raised lip would float in front of its shadow.
-    nearMass.xy += (lip.x - lip.y * vec2(0.16, 0.55)) * vec2(0.97, 0.72) * (1. - 0.75 * high);
+    nearMass.xy += (lip.x - lip.y * vec2(0.16, 0.55)) * vec2(0.97, 0.72) * (1. - 0.34 * high);
     vec2 slope = detailed ? vec2(nearMass.w, farMass.x) : nearMass.zw;
     float shoulder = dot(slope, vec2(0.62, 0.38));
     float sigma = mix(lowExtinction, upperExtinction, high);
@@ -148,6 +151,8 @@ const march = /* glsl */ `
     float through = 1., distanceSum = 0., shade = 0., first = -1.;
     vec2 close = vec2(0.);
     vec2 brush = vec2(0.);
+    // Keep the near surface legible through the light scattered behind it.
+    vec4 face = vec4(0.);
     float castSum = 0.;
     vec3 colour = vec3(0.);
     for (int i = 0; i < 280; ++i) {
@@ -166,7 +171,7 @@ const march = /* glsl */ `
       // Pixel-indexed jitter also perturbed every following empty step.
       float d = t + ds * 0.5;
       vec3 p = eye + ray * d;
-      float base = field(p);
+      float base = field(p, 0.);
       // Travel farther through empty air. Ease back to the exact
       // optical interval as we approach the first damp layer.
       float gap = (41. + 43. * far) * max(1., stepScale);
@@ -215,7 +220,8 @@ const march = /* glsl */ `
       // A shoulder normal taken over tens of metres keeps the turn
       // continuous across small undulations of the density boundary.
       float relief = (1. - 0.7 * soft) * (0.42 + 0.58 * detail);
-      float tooth = relief * clamp(0.4 * lip.x + 0.75 * lip.y, -0.21, 0.21);
+      // Broad planes in the body, short accents on a thinning edge.
+      float tooth = relief * (1. - 0.72 * rho) * clamp(0.4 * lip.x + 0.75 * lip.y, -0.21, 0.21);
       float facing = smoothstep(-0.21, 0.39, base - depth.y + tooth);
       float turn = 1. - facing;
       float pressure = overhead * (1. - altitude) * (1. - interior) * (1. - 0.38 * soft);
@@ -274,8 +280,8 @@ const march = /* glsl */ `
       // Suppress broad warm fill where the sun is behind a shoulder.
       float openness = smoothstep(0.26, 0.81, facing) * throughBank.y;
       bounce *= mix(1., 0.53 + 0.60 * openness, 0.94 * form);
-      float ceiling = field(p + vec3(0., 55., 0.));
-      float sky = exp(-4.4 * ceiling - 1.25 * field(p + vec3(0., 139., 0.)));
+      float ceiling = field(p + vec3(0., 55., 0.), 1.);
+      float sky = exp(-4.4 * ceiling - 1.25 * field(p + vec3(0., 139., 0.), 2.));
       // Let the upper part of the forward scattering cone reach
       // exposed crests. The city still occludes this wide path.
       if (lowSky > 0. && form > 0.) {
@@ -293,7 +299,7 @@ const march = /* glsl */ `
       if (detailed && keyShape > 0.) {
         vec3 side = 66. * lightFrame[0];
         vec3 top = p + vec3(0., 67., 0.);
-        float sideSky = exp(-3.4 * (field(top + side) + field(top - side)));
+        float sideSky = exp(-3.4 * (field(top + side, 1.) + field(top - side, 1.)));
         sky = mix(sky, sky * (0.79 + 0.21 * sideSky), keyShape);
         light *= mix(1., 0.85 + 0.15 * throughBank.y, keyShape);
       }
@@ -333,6 +339,17 @@ const march = /* glsl */ `
       vec3 tint = mix(shadow, halfTone, shoulder);
       float white = smoothstep(0.78 - feather, 0.78 + feather, warm - 0.028 * glaze) * (0.36 + 0.64 * sky);
       tint = mix(tint, crest, white * (1. - 0.14 * pressure - 0.62 * valley));
+      // Integrate a second view of the same droplets, weighted toward
+      // the eye. The midpoint transmittance gives an exact integral
+      // of T dT, so this stays independent of the march step length.
+      float front = weight * (through + 0.5 * weight);
+      float local = clamp(0.52 * dab.b + dot(dab.gba, sunWorld), -0.36, 0.36);
+      float turnUp = shoulderLight + relief * (0.48 * local + 0.085 * pull);
+      // Keep the light through a fold in the same gradient as its
+      // diffuse fill. Reserve white for surfaces open to both.
+      float opening = mix(throughBank.y, throughBank.x, high * 0.63);
+      face += front * vec4(turnUp, opening * transmission.y,
+        (1. - interior) * (1. - 0.54 * soft), high);
       float rim = (1. - rho) * smoothstep(0.025, 0.67, direct);
       // The lower banks retain their palette. In the upper layer the
       // thin wisps receive more of the unfiltered sun and open sky.
@@ -357,7 +374,13 @@ const march = /* glsl */ `
       // catches the key. Avoid extra deposits within the volume.
       bank *= mix(vec3(1.), mix(vec3(0.48,0.61,0.86), vec3(1.24,1.15,1.03),
         0.48 * facing + 0.34 * lift + 0.18 * openness), form);
-      bank *= 1. + (0.33 * lift - 0.16) * (0.43 + 0.57 * high) * (1. - interior);
+      // High banks catch a lot of diffuse light. Hold the underside
+      // together and let the white break over just the sunward shoulder.
+      // Keep the wispy rim and the distant haze open.
+      float plane = smoothstep(0.32, 0.73, 0.64 * shoulderLight + 0.36 * lift);
+      float mass = high * paint * keyShape * body * detail * day;
+      float turnLight = mix(lift, 2.1 * plane - 0.62, mass);
+      bank *= 1. + (0.33 * turnLight - 0.16) * (0.43 + 0.57 * high) * (1. - interior);
       // Deep in a cloud the direct beam fades away. The remaining broad
       // glow follows the sky above, the deck below and the nearer openings.
       if (interior > 0.) {
@@ -456,6 +479,31 @@ const march = /* glsl */ `
     }
     float alpha = 1. - through;
     if (alpha < 0.001) return;
+    face /= alpha * (1. - 0.5 * alpha);
+    // Let whole groups share the cool pigment. Two overlapping fields
+    // of light follow the broken front plane and the longer sun path.
+    float near = 1. - smoothstep(820., 3660., distanceSum / alpha);
+    float strength = paint * keyShape * day * smoothstep(0.37, 0.93, alpha) * face.z * near;
+    float lightAt = 0.52 * face.x + 0.48 * face.y;
+    // Carry a cooler half-tone into the light. Overlap the two
+    // transitions inside a bank, leaving thin curls alone.
+    float wet = smoothstep(0.74, 0.98, alpha) * (0.24 + 0.76 * face.w);
+    float shoulder = smoothstep(0.36 - 0.072 * wet, 0.71 + 0.14 * wet, lightAt);
+    float cap = smoothstep(0.63 - 0.04 * wet, 0.83 + 0.17 * wet, lightAt);
+    // Sunlight that passes through several layers has less contrast
+    // than the unbroken beam along a thin edge.
+    float incident = 1. - shade / alpha;
+    float throughLight = smoothstep(0.14, 0.68, incident);
+    vec3 lit = colour / alpha;
+    vec3 shadeBase = mix(deep, shadeInk, 0.28 + 0.52 * shoulder);
+    vec3 pearl = mix(halfTone, crest, 0.52 * cap);
+    vec3 pigment = mix(shadeBase, pearl, 0.62 * shoulder + 0.38 * cap);
+    // Keep the sky's return through the shade and the local hue in
+    // sunset light. Avoid pushing a silver lining past the crest.
+    vec3 onFace = clamp(pigment * pigment, 0.22 * lit, 1.65 * lit);
+    colour = mix(colour, alpha * onFace, strength * (0.72 + 0.09 * face.w));
+    vec3 excess = max(vec3(0.), colour - alpha * shadeInk * shadeInk);
+    colour -= strength * face.w * (0.56 - 0.63 * throughLight) * excess;
     gl_FragColor = vec4(colour, alpha);
     depths = vec4(distanceSum, 21. * alpha, shade, alpha);
     // Only the city shadow drives this mark. Hold the two sides

@@ -786,6 +786,7 @@ export class CloudsEffect extends Effect {
         ccProjInv: new THREE.Uniform(new THREE.Matrix4()), ccViewInv: new THREE.Uniform(new THREE.Matrix4()),
         tSea: new THREE.Uniform(field.sea), seaOn: new THREE.Uniform(!!field.sea), cloudSpecular: new THREE.Uniform(0),
         seaSteps: new THREE.Uniform(12), hazeSamples: new THREE.Uniform(6),
+        skyBrushwork: BRUSHWORK,
         textureStrength: new THREE.Uniform(1), textureScale: new THREE.Uniform(1), puffBlend: new THREE.Uniform(0.85),
         edgeWash: new THREE.Uniform(new THREE.Vector3()), tFringe: new THREE.Uniform(null),
         edgeBrush: new THREE.Uniform(new THREE.Vector4(1, 0, 0, 0)), washVariation: new THREE.Uniform(1),
@@ -2223,7 +2224,10 @@ const BALL_FRAG = /* glsl */ `
         vec4 curl = textureLod(tDetail, sweep / vec3(430.0, 140.0, 215.0), 0.0);
         sampleAt += (base + 0.48 * sea) * (curl.gra - 0.5) * vec3(120.0, 66.0, 135.0);
       }
-      vec4 u = unionFacing(sampleAt, max(underside, 0.72 * (1.0 - deck) + 0.97 * sea - 0.33 * deck * merge) * (1.0 - 0.38 * base));
+      // Carry one slope through soft, adjoining rolls. Let the firmer
+      // folds keep a short, distinct turn into the sun.
+      float detail = max(underside, 0.72 * (1.0 - deck) + 0.97 * sea - 0.33 * deck * merge);
+      vec4 u = unionFacing(sampleAt, detail * (1.0 - 0.38 * base) * (1.0 - 0.26 * vSoft));
       Nb = normalize(mix(Ns, u.xyz, mix(puffBlend, 1.0, max(base, joint)) * smoothstep(0.03, 0.12, u.w)));
       Nb = normalize(Nb - vec3(0.0, 0.18 * base, 0.0));
     }
@@ -2237,7 +2241,10 @@ const BALL_FRAG = /* glsl */ `
     // toward the form of the whole cloud. Light travels farther in a soft puff.
     float shaded = 1.0 - smoothstep(-0.1, 0.35, dot(own, sunDir));
     float through = exp(-vR / (${SCATTER_LENGTH}.0 * (1.0 + 2.0 * vSoft)));
-    vec3 N = normalize(mix(own, normalize(form), shaded * through));
+    // Hold the shared slope through a thin rim. On a solid face let
+    // the local fold turn away from the light, even in partial shade.
+    float relief = close * smoothstep(0.08, 0.54, vFacing) * (1.0 - 0.6 * vSoft);
+    vec3 N = normalize(mix(own, normalize(form), shaded * through * (1.0 - 0.45 * relief)));
     float diffuse = dot(N, sunDir);
     float ndv = clamp(dot(N, V), 0.0, 1.0);
     // Seen from a high bank the horizon dips by about sqrt(2h / R).
@@ -2300,8 +2307,8 @@ const BALL_FRAG = /* glsl */ `
     light += vSoft * direct * daylight * (1.5 * back * exp(-2.0 * density * back)
                                          + 0.35 * against * exp(-density * clamp(vFacing, 0.0, 1.0)));
     float feather = 0.008 + 0.015 * brushSoft + 0.04 * lightSoftness + min(0.075, 0.006 * foot);
-    // Ease nearby colour steps without moving their centres or softening the silhouette.
-    feather += close * mix(0.055, 0.014, deck);
+    // Keep a shorter turn from shadow into the sun on a nearby fold.
+    feather = (feather + close * mix(0.055, 0.014, deck)) * (1.0 - 0.69 * relief);
     float away = cloudAway(-V, sunDir);
     float width = away * cloudHalfToneWidth;
     #ifdef CUSTOM_BANDS
@@ -2329,6 +2336,7 @@ const BALL_FRAG = /* glsl */ `
     // bank is out of the sun. Keep the reflected light in shade ink.
     float folds = smoothstep(0.03, 1.04, 0.12 + 0.44 * exposed + 0.18 * diffuse + 0.31 * N.y + 0.11 * openSky - 0.28 * cover);
     shade = mix(mix(shade, sideShade, flank), folds, 0.32 * sea);
+    shade = mix(shade, smoothstep(0.30, 0.70, shade), 0.76 * relief * (1.0 - custom));
     // Deep folds use the selected pigment. Soften all three channels equally
     // so a neutral or warm shadow swatch stays that way.
     vec3 deepInk = cloudStop(0, away), shadeInk = cloudStop(1, away);
@@ -2910,6 +2918,7 @@ const COMPOSITE_GLSL = /* glsl */ `
   ${WATERCOLOUR_GLSL}
   uniform vec4 cloudHazeTint, awayHazeTint;
   uniform vec2 awayHazeLight;
+  uniform float skyBrushwork;
   ${PAINTED_SKY_GLSL}
   ${CLOUD_LIGHTING_GLSL}
   ${CLOUD_GRADIENT_GLSL}
@@ -3805,7 +3814,7 @@ const COMPOSITE_GLSL = /* glsl */ `
     vec4 vp = ccProjInv * vec4(uv * 2.0 - 1.0, 1.0, 1.0);
     vec3 ray = normalize((ccViewInv * vec4(vp.xyz / vp.w, 0.0)).xyz);
     vec3 skyCol = hazeColour;
-    if (paintOn > 0.5) skyCol = mix(hazeColour, paintedGradient(ray, vec3(0.0, 1.0, 0.0), sunWorld, false), paintDay);
+    if (paintOn > 0.5) skyCol = mix(hazeColour, paintedGradient(ray, vec3(0.0, 1.0, 0.0), sunWorld), paintDay);
 
     #ifdef CLOUD_VOLUME
       if (paintOn < 0.5) {

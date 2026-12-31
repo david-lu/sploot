@@ -70,8 +70,9 @@ export const FORM_GLSL = /* glsl */ `
     if (coverage <= 0.) { pressure = 0.; return; }
     float far = smoothstep(1450., 5100., dist);
     vec2 spanPx = px * (3.6 + 2.6 * far);
-    vec2 dx = bankCut(uv, vec2(spanPx.x, 0.), dist);
-    vec2 dy = bankCut(uv, vec2(0., spanPx.y), dist);
+    vec2 x = vec2(spanPx.x, 0.), y = vec2(0., spanPx.y);
+    vec2 dx = bankCut(uv, x, dist);
+    vec2 dy = bankCut(uv, y, dist);
     vec2 silhouette = vec2(dx.x, dy.x);
     vec2 overlap = vec2(dx.y, dy.y);
     float outline = smoothstep(0.11, 0.65, length(silhouette));
@@ -92,14 +93,13 @@ export const FORM_GLSL = /* glsl */ `
     float radius = (10. + 13.*soft + 9.*far) * (1. + 1.85*high);
     vec3 grad = puffSlope(q, vec3(radius) / (puffMax - puffMin));
     vec3 normal = grad * inversesqrt(max(0.00001, dot(grad,grad)));
-    // A tangent shared by the isodensity surface and the image plane
-    // describes the arc around a billow. On a frontal cap fall back to
-    // the local horizon and the tangent of the visible rim.
-    vec3 arc = cross(normal, eyeRay);
-    float bend = smoothstep(0.025, 0.23, length(grad)) * smoothstep(0.08, 0.61, length(arc));
-    vec2 t = projectTangent(arc, ray);
-    axis = turnTo(axis, t, 0.94 * bend * coverage * formFollow);
-    axis = turnTo(axis, vec2(-border.y, border.x), 0.81 * formFollow);
+    // Run the long axis through the change in light. A white rim
+    // against a white sky has little value contrast, so fall back to
+    // the change in coverage or the projected slope of the puff.
+    vec2 gradient = vec2(valueAt(uv + x) - valueAt(uv - x), valueAt(uv + y) - valueAt(uv - y));
+    vec2 slope = projectTangent(normal, ray);
+    axis = turnTo(axis, turnTo(slope, border, accent), formFollow);
+    axis = turnTo(axis, unit(gradient), smoothstep(0.004, 0.032, length(gradient)));
     pressure *= 1. - 0.24 * close;
     float load = min(1.26, textureStrength) * coverage * (1. - 0.49 * far);
     float rim = 1. - smoothstep(0.24, 0.97, bank.a);
@@ -129,19 +129,22 @@ export const FORM_GLSL = /* glsl */ `
     // edge or the nearer puff at an overlap. Sampling across both sides
     // can drag blue sky back over a bright crest.
     vec2 inside = unit(mix(-overlap, silhouette, smoothstep(0., 0.5, outline)));
-    vec2 tangent = vec2(inside.y, -inside.x);
     vec2 span = px * width * (3.75 + 3.3 * soft + 2. * far) * mix(0.55, 1., smoothstep(70., 760., dist));
     float depth = dist / length(ray);
-    vec2 start = uv + span * tangent * (0.98 * pool + 0.63 * stain);
-    vec3 inner = wetTap(start + span * inside * 0.79, paint.rgb, depth);
+    // A brush has two ends. Keep the pickup in place even if the
+    // projected direction changes sign as the camera turns.
+    float inward = dot(inside, axis);
+    vec2 reach = span * axis;
+    vec2 start = uv + reach * inward * (0.55 * pool + 0.35 * stain);
+    vec3 inner = wetTap(start + reach * inward * 0.79, paint.rgb, depth);
     vec3 wash = mix(paint.rgb, inner, 0.12 + 0.53 * crest);
     if (firm < 0.97) {
-      // Smudge along the curve. Reversing the stroke axis also swaps
+      // Smudge in both directions through the light. Reversing the axis swaps
       // the weights so the smudge keeps its direction through a turn.
-      vec2 trail = span * axis;
+      vec2 trail = reach * 0.76;
       vec3 a = wetTap(start - trail, paint.rgb, depth);
       vec3 b = wetTap(start + trail, paint.rgb, depth);
-      vec3 carry = mix(a, b, 0.5 + dot(tangent, axis) * stain);
+      vec3 carry = mix(a, b, 0.5 + inward * (0.21 + 0.42 * stain));
       wash = mix(mix(carry, inner, 0.51), wash, smoothstep(0.03, 0.97, firm));
     }
     vec3 tone = vec3(0.38,0.22,0.04)*pool + vec3(0.06,0.16,0.32)*stain;

@@ -1545,7 +1545,7 @@ ${SURFACE_DEPTH_GLSL}
 vec3 soarSky(vec3 dir, float shadowLength, float fragmentAngle, bool disc) {
   vec3 up = normalize(vCameraPosition);
   float h = dot(dir, up);
-  // Both the background and the clouds' haze sample the sky brush in world space.
+  // Both the background and the clouds' haze use the same world-space sky gradient.
   mat3 toWorld = transpose(mat3(worldToECEFMatrix));
   if (singlePalette) {
     // Below the horizon the cloud sea intercepts the view. Continue the

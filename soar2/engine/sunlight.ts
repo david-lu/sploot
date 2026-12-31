@@ -102,7 +102,7 @@ const resolve = /* glsl */ `
   uniform vec2 paintSunShape;
   uniform float hazeExposure, inCloud;
   uniform sampler2D tCloudDist, tSunlight, tExtinction, tScattered;
-  uniform sampler2D tSkyPaint;
+  uniform sampler2D tShaftPaint;
   uniform float skyBrushwork;
   uniform mat3 lightFrame;
   uniform bool luminous, paintSingle;
@@ -118,22 +118,6 @@ const resolve = /* glsl */ `
 
   ${PHASE_GLSL}
 
-  // Scumble the transparent glaze, not the walls underneath it. Turn
-  // the bearing through an integer number of tiles. Explicit footprints
-  // keep the wrap invisible when a pixel straddles the azimuth seam.
-  vec3 skyMarks(vec3 ray, float cover) {
-    float amount = min(1.2, skyBrushwork * 1.5) * (1. - smoothstep(0.02, 0.68, cover));
-    if (amount <= 0. || paintSingle) return vec3(0.);
-    float r = max(0.001, length(ray.xz));
-    float bearing = r > 0.001 ? atan(ray.z, ray.x) / 6.2831853 : 0.;
-    float wave = 0.046 * ray.z - 0.071 * ray.x * ray.z;
-    float h = ray.y + wave;
-    float lod = max(0., log2(1920. * texelSize.y * ccProjInv[1][1] / r));
-    vec3 groundWash = textureLod(tSkyPaint, vec2(5. * bearing, 1.43 * h), lod).rgb - 0.502;
-    vec3 tip = textureLod(tSkyPaint, vec2(12. * bearing, 3.46 * h - 0.024 * groundWash.b), lod + 0.8).rgb - 0.502;
-    return (groundWash + 0.7 * tip) * amount * smoothstep(0.12, 0.54, r);
-  }
-
   // Fan the long side of the brush away from the sun. Its angle is
   // fixed in the light frame, so the marks stay on a shaft during a pan.
   // The integer wrap and explicit mip keep the seam and solar pole quiet.
@@ -147,7 +131,7 @@ const resolve = /* glsl */ `
     float bearing = atan(pole.y, pole.x) / 6.2831853;
     vec2 fan = vec2(0.92 * length(ray - sunWorld), 3. * bearing);
     float lod = log2(max(2.4, 1024. * texelSize.y * abs(ccProjInv[1][1]) / radius));
-    vec4 daub = textureLod(tSkyPaint, fan, lod) - 0.502;
+    vec4 daub = textureLod(tShaftPaint, fan, lod) - 0.502;
     float ink = clamp(dot(daub.rba, vec3(1.95, 0.84, 0.73)), -1., 1.);
     return load * smoothstep(0.04, 0.18, radius) * smoothstep(0., 0.57, pole.z) * ink;
   }
@@ -168,8 +152,6 @@ const resolve = /* glsl */ `
     // The cloud integral already includes forward scattering. Only the
     // unscattered light from the solar disc reaches the clear fraction.
     float aperture = depth >= 1. ? 1. - cover : 0.;
-    vec3 marks = skyMarks(ray, cover);
-    c *= 1. + aperture * (0.34 * marks.r + vec3(0.32, 0.025, -0.34) * marks.g);
     float halo = aperture * smoothstep(0., 0.01, paintSunShape.x) * paintAmount.w * paintSunShape.y;
     float scatter = 0.59 * phase(mu, 0.68) + 0.16 * phase(mu, 0.87)
       + 0.065 * phase(mu, 0.946) * halo;
@@ -193,7 +175,9 @@ const resolve = /* glsl */ `
     // A beam grazing the horizon has a much longer path through
     // the mist. Ease the gain on open rays to keep the red half-tones.
     float gain = mix(0.51, 0.78, smoothstep(0.05, 0.155, sunWorld.y));
-    float stroke = shaftPaint(ray, visibility, light, paint) * 0.48 * (1. - 0.18 * cover);
+    // Keep the open sky smooth. A shaft can carry brush marks only
+    // over the fraction of the pixel covered by a cloud or surface.
+    float stroke = shaftPaint(ray, visibility, light, paint * (1. - aperture)) * 0.48 * (1. - 0.18 * cover);
     float opening = visibility + 0.22 * stroke;
     shafts *= 1. + paint * (gain * smoothstep(0.22, 0.86, opening) - 0.37)
       + 0.42 * stroke;
@@ -286,7 +270,7 @@ export class Sunlight extends Effect {
       attributes: EffectAttribute.DEPTH, blendFunction: BlendFunction.SRC,
       uniforms: new Map<string, THREE.Uniform>(Object.entries({
         ...view,
-        skyBrushwork: clouds.uniforms.get('skyBrushwork')!, tSkyPaint: new THREE.Uniform(pigment()),
+        skyBrushwork: clouds.uniforms.get('skyBrushwork')!, tShaftPaint: new THREE.Uniform(pigment()),
         ...use('paintAmount', 'paintSunShape', 'paintSingle', 'hazeBeam', 'hazeFill', 'hazeBelow', 'hazeExposure',
           'inCloud', 'tCloudDist'),
         lowSky: new THREE.Uniform(new THREE.Color()), highSky: new THREE.Uniform(new THREE.Color()),

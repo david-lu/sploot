@@ -235,7 +235,7 @@ fn distantView(pixel: vec2f, ray: vec3f, v: HazeView, horizon: vec4f) -> Distant
 }
 
 fn background(d: vec3f) -> vec3f {
-  var c = paintedSky(d);
+  var c = skyLight(d);
   let r = length(d-f.sun.xyz)/max(f.sky.y,.0001);
   let edge = max(r-1.,0.);
   let halo = .30*exp2(-2.8*edge)+.07*exp2(-.7*edge);
@@ -607,7 +607,9 @@ fn cloudPaint(v: PuffVertex, ray: vec3f, dist: f32, foot: f32) -> CloudPigment {
       let curl = textureSampleLevel(detail,repeatLinear,sweep/vec3f(430,140,215),0);
       q += (base+.48*sea)*(curl.gra-.5)*vec3f(120,66,135);
     }
-    let u = unionFacing(q,max(underside,.72*(1.-deck)+.97*sea-.33*deck*merge)*(1.-.38*base));
+    // Carry a broader slope through soft, adjoining rolls.
+    let level = max(underside,.72*(1.-deck)+.97*sea-.33*deck*merge);
+    let u = unionFacing(q,level*(1.-.38*base)*(1.-.26*v.centre.w));
     nb = normalize(mix(ns,u.xyz,mix(f.transition.w,1.,max(base,joint))*smoothstep(.03,.12,u.w)));
     nb = normalize(nb-vec3f(0,.18*base,0));
   }
@@ -619,7 +621,9 @@ fn cloudPaint(v: PuffVertex, ray: vec3f, dist: f32, foot: f32) -> CloudPigment {
   // toward the form of the whole cloud. Light travels farther in a soft puff.
   let shaded = 1.-smoothstep(-.1,.35,dot(own,f.sun.xyz));
   let through = exp(-v.bank.z/(SCATTER_LENGTH*(1.+2.*v.centre.w)));
-  let n = normalize(mix(own,normalize(v.form),shaded*through));
+  // Preserve the local slope on the solid face, fading out at the rim.
+  let relief = close*smoothstep(.08,.54,v.facing)*(1.-.6*v.centre.w);
+  let n = normalize(mix(own,normalize(v.form),shaded*through*(1.-.45*relief)));
   let diffuse = dot(n,f.sun.xyz);
   let ndv = saturate(dot(n,-ray));
   let horizon = sqrt(2.*max(p.y-f.sea.x,0.)/6371000.);
@@ -660,8 +664,7 @@ fn cloudPaint(v: PuffVertex, ray: vec3f, dist: f32, foot: f32) -> CloudPigment {
   let back = max(-diffuse,0.);
   let against = pow(saturate(dot(ray,f.sun.xyz)),3.);
   light += v.centre.w*direct*day*(1.5*back*exp(-2.*density*back)+.35*against*exp(-density*saturate(v.facing)));
-  // Ease nearby colour steps without moving their centres or softening the silhouette.
-  let feather = .008+.015*f.bounce.w+.04*f.pigment.w+min(.075,.006*foot)+close*mix(.055,.014,deck);
+  let feather = (.008+.015*f.bounce.w+.04*f.pigment.w+min(.075,.006*foot)+close*mix(.055,.014,deck))*(1.-.69*relief);
   let away = cloudAway(ray);
   let share = away*f.cloud.w;
   let width = away*f.softness.x;
@@ -682,7 +685,8 @@ fn cloudPaint(v: PuffVertex, ray: vec3f, dist: f32, foot: f32) -> CloudPigment {
   // Separate open shoulders from the sheltered creases even when the
   // whole bank is out of the sun. Keep the reflected light in shade ink.
   let folds = smoothstep(.03,1.04,.12+.44*exposed+.18*diffuse+.31*n.y+.11*open-.28*cover);
-  let level = mix(mix(shade,sideShade,flank),folds,.32*sea);
+  let broad = mix(mix(shade,sideShade,flank),folds,.32*sea);
+  let level = mix(broad,smoothstep(.30,.70,broad),.76*relief*(1.-custom));
   var banded = level;
   if f.pigment.z>=.5 {
     let bands = max(1.,f.pigment.z-1.);
@@ -784,16 +788,6 @@ fn cloudPaint(v: PuffVertex, ray: vec3f, dist: f32, foot: f32) -> CloudPigment {
 @group(1) @binding(7) var dabs: texture_3d<f32>;
 @group(1) @binding(8) var water: texture_3d<f32>;
 
-fn paintedSky(ray: vec3f) -> vec3f {
-  if f.sky.w>0. { return f.mid.rgb; }
-  let h = abs(ray.y);
-  let a = select(atan2(ray.z,ray.x),0.,h>=.99);
-  let uv = vec2f(a*(5./6.28318531),1.33*ray.y+.13*ray.x*ray.z);
-  let wash = textureSampleLevel(brushField,repeatLinear,uv,.8).rg-.5;
-  let weight = (.38+.62*smoothstep(0.,.24,h))*(1.-smoothstep(.68,.97,h));
-  let tint = (.24*wash.x+vec3f(.13,.02,-.10)*wash.y)*weight*f.layers.w;
-  return skyGradient(ray)*(1.+tint)+skyHalo(ray);
-}
 fn wetness(world: vec3f, variation: f32) -> f32 {
   let bend = sin(world.zxy*.011+vec3f(2.1,.5,4.2));
   let patches = sin(world*.017+world.yzx*.009+bend);
