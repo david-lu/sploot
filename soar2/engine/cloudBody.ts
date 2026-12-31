@@ -69,8 +69,9 @@ export const cloudBody = /* glsl */ `
     // fully shaded side of a building shadow.
     float beam = max(0., 1. - bank.z / max(0.01, bank.a));
     float sunward = smoothstep(0.001, 0.036, beam);
-    float pressure = min(1., skyBrushwork * 1.5) * min(1., textureStrength) * sunward;
-    if (bank.a < 0.5 || pressure <= 0.) return;
+    float loadBrush = min(1., skyBrushwork * 1.5) * min(1., textureStrength);
+    float pressure = loadBrush * sunward;
+    if (bank.a < 0.5 || loadBrush <= 0. || (pressure <= 0. && bank.x >= 770. * bank.a)) return;
     vec3 raw = textureLod(tCur, vUv, 0.).rgb;
     vec4 centre = vec4(sqrt(raw / bank.a), bank.z / bank.a);
     vec2 size = vec2(textureSize(tCur, 0));
@@ -90,6 +91,30 @@ export const cloudBody = /* glsl */ `
     float distanceFade = smoothstep(260., 1750., d);
     vec2 stepUV = (1.48 - 0.37 * distanceFade + 0.41 * warp) * reach / size;
     vec4 slope;
+    // A short wet stroke between two folds, even if both are in
+    // shade. The integrated bend places the mark. Stretch and depth
+    // separation lift it off gaps between banks.
+    vec3 bloom = vec3(0.);
+    if (d < 770. && abs(warp + 0.34) < 0.39) {
+      float nearWet = smoothstep(18., 93., d) * (1. - smoothstep(330., 770., d));
+      float footM = 2. * d * abs(ccProjInv[1][1]) / size.y;
+      float plain = smoothstep(0.82, 0.98, foreground.y)
+        * (1. - smoothstep(0.45, 3.6, widthM / max(0.1, footM)));
+      float edge = 1. - smoothstep(0.06, 0.39, abs(warp + 0.34));
+      vec2 pitch = vec2(173., 111.) * max(0.25, textureScale);
+      vec2 fieldAt = vec2(dot(p.xz, vec2(0.72, -0.69)), p.y + dot(p.xz, vec2(0.21, 0.52)));
+      fieldAt += vec2(-4., 8.) * warp;
+      float mip = log2(max(1.22, 0.76 * (footM + 0.34 * widthM) * float(textureSize(tStreaks, 0).x) / pitch.y));
+      vec4 daub = textureLod(tStreaks, fieldAt / pitch + brushOrigin.yx, mip) - 128. / 255.;
+      float loaded = clamp(2.6 * daub.b + 1.36 * daub.r + 1.6 * daub.a, -1., 1.);
+      float toneAt = 0.64 + 0.41 * warp;
+      float drag = smoothstep(0.28, 0.72, toneAt + 0.23 * loaded) - toneAt;
+      float tip = clamp(1.55 * daub.a + 0.96 * daub.g, -0.26, 0.26);
+      float deposit = 1.21 * loadBrush * nearWet * plain * edge;
+      bloom = deposit * (0.51 * drag + tip) * vec3(0.77, 0.69, 0.34);
+      gl_FragColor = vec4(raw * bloom, 0.);
+    }
+    if (pressure <= 0.) return;
     vec4 l = difference(uv - vec2(stepUV.x, 0.), layer, centre, slope.x);
     vec4 r = difference(uv + vec2(stepUV.x, 0.), layer, centre, slope.y);
     vec4 b = difference(uv - vec2(0., stepUV.y), layer, centre, slope.z);
@@ -214,6 +239,9 @@ export const cloudBody = /* glsl */ `
     float width = 0.12 + (0.205 - 0.12) * smoothstep(0.47, 0.72, sunWorld.y);
     float budget = mix(smoothstep(0.002, width, beam), min(1., beam * 0.82), low);
     vec3 bound = (raw / bank.a) * budget;
-    gl_FragColor = bank.a * vec4(max(-bound, dyeLight), clamp(load * dye.a, dark.a, light.a));
+    // Apply that same tint to the full painted light, including the
+    // pickup. Its multiplier stays positive and independent of the sun.
+    vec3 pickedUp = max(-bound, dyeLight);
+    gl_FragColor = bank.a * vec4(pickedUp + (pickedUp + raw / bank.a) * bloom, clamp(load * dye.a, dark.a, light.a));
   }
 `;
