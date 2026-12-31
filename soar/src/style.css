@@ -113,21 +113,52 @@ html:is(:not(.debug), .fullscreen) body > :not(#app, #hud, #fps, #threat, #execu
 #loot:empty { display: none; }
 
 #paused {
-  position: fixed; z-index: 3; inset: 0 var(--panel-w, 0px) 0 0; display: none; place-items: center;
-  font: 500 15px/1.4 system-ui, sans-serif; text-align: center;
+  position: fixed; z-index: 3; inset: 0 var(--panel-w, 0px) 0 0; display: none; place-items: safe center;
+  color: #fff5da; background: #24182957; overflow: auto;
 }
 #paused.show { display: grid; }
-body:has(#paused.show, #inventory[open], #settings[open]) :is(#banner, #execute, #game-controls, #walrus-marker) { visibility: hidden; }
-.pause-menu { display: grid; gap: 8px; min-width: 172px; }
-.pause-menu h2 { margin: 0 0 6px; font-size: 34px; line-height: 1.1; font-weight: 600; text-shadow: 0 1px 3px #111827, 0 0 10px #11182788; }
-.pause-menu button {
-  display: flex; align-items: center; justify-content: space-between; gap: 20px;
-  min-height: 44px; padding: 0 18px; border: 0; border-radius: 6px; background: #141a26cc;
-  font: inherit; color: inherit; cursor: pointer;
+body:has(#paused.show, #inventory[open], #settings[open]) :is(#banner, #execute, #game-controls, #walrus-marker, .enemy-health) { visibility: hidden; }
+.pause-menu {
+  display: grid; gap: clamp(2px, 1.1vh, 9px); width: min(340px, 94vw);
+  filter: drop-shadow(0 2px 2px #241a2073);
 }
-.pause-menu button:hover { background: #141a26; }
-.pause-menu button:focus-visible { outline: 2px solid white; outline-offset: 2px; }
-.pause-menu kbd, #inventory kbd { font: 12px/1.4 system-ui, sans-serif; opacity: .8; }
+.pause-menu h2 {
+  display: flex; align-items: center; justify-content: center; gap: 14px; margin: 0 0 .2em;
+  font: small-caps bold clamp(32px, 7vh, 50px)/1.12 Georgia, serif; letter-spacing: .06em;
+  text-shadow: 0 1px 3px #241a20;
+}
+.pause-menu h2::before, .pause-menu h2::after {
+  content: ''; width: 23%; height: 24px; background: url(./pause-wind.svg) center / contain no-repeat;
+}
+.pause-menu h2::after { scale: -1 1; }
+.pause-menu button {
+  position: relative; isolation: isolate; display: flex; align-items: center; gap: 12px;
+  min-height: clamp(46px, 9vh, 60px); padding: 0 12%; border: 0; color: inherit; background: none;
+  font: bold 21px/1.2 Georgia, serif; text-shadow: 0 1px 2px #241a2099; cursor: pointer;
+}
+.pause-menu button::before {
+  content: ''; position: absolute; z-index: -1; inset: 0; background: #2d1e28f5;
+  mask: url(./pause-stroke.png) center / 100% 100% no-repeat;
+}
+.pause-menu button:nth-of-type(even)::before { scale: -1 1; }
+.pause-menu button:nth-of-type(3)::before { scale: 1 -1; }
+.pause-menu svg { flex: none; width: 24px; height: 24px; fill: #ffcd75; }
+.pause-menu kbd { margin-left: auto; color: #ffda8d; white-space: nowrap; font: 600 14px/1.2 system-ui, sans-serif; }
+@media (hover: hover) {
+  .pause-menu button:hover::before { background: #65302b; }
+}
+.pause-menu button:focus { outline: 2px solid transparent; }
+.pause-menu button:is(:focus, :active)::before { background: #b43520; inset-inline: -3%; }
+.pause-menu button:is(:focus, :active)::after {
+  content: ''; position: absolute; left: 4%; bottom: 7%; width: 52%; height: 3px;
+  rotate: -1deg; background: #ffd589; mask: url(./hud-paint.png) center / 100% 100% no-repeat;
+}
+.pause-menu button:is(:focus, :active) :is(svg, kbd) { color: inherit; fill: currentColor; }
+@media (max-width: 340px) {
+  .pause-menu button { gap: 8px; font-size: 18px; }
+  .pause-menu kbd { font-size: 12px; }
+}
+#inventory kbd { font: 12px/1.4 system-ui, sans-serif; opacity: .8; }
 
 #settings, #inventory {
   /* Centre on the game, overlapping the sidebar only on narrow screens. */
@@ -244,21 +275,29 @@ body:has(#paused.show, #inventory[open], #settings[open]) :is(#banner, #execute,
 #where { position: fixed; top: calc(104px + 2.8vmin); left: 12px; margin: 0; padding: 6px 10px; background: rgba(0, 0, 0, 0.45); border-radius: 6px; font: 12px/1.4 ui-monospace, Menlo, monospace; pointer-events: none; white-space: pre; }
 #where.hidden { display: none; }
 
-#soldier-health, #mech-health, #spider-health { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
-:is(#soldier-health, #mech-health, #spider-health) [role=meter]:not([hidden]) {
-  position: absolute; display: flex; gap: 2px; translate: -50% calc(-100% - 6px);
-  width: 64px; height: 6px; padding: 2px; border-radius: 4px;
-  background: #181c29eb; box-shadow: 0 1px 4px #10142280;
+.enemy-health { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.enemy-health [role=meter] {
+  position: absolute; translate: -50% calc(-100% - 6px); width: 59px; height: 11px;
+  background: url(./hud-bar.png) center / 100% 100% no-repeat; color: #de3b22;
+  filter: drop-shadow(0 1px 1px #241a20c9);
 }
-:is(#soldier-health, #mech-health, #spider-health) i { flex: 1; border-radius: 1px; background: #48434c; }
-:is(#soldier-health, #mech-health, #spider-health) .filled { background: linear-gradient(#ff8971, #f64437); }
-:is(#soldier-health, #mech-health, #spider-health) .filled + i:not(.filled) { box-shadow: inset 0 0 0 4px rgb(255 237 187 / var(--hit)); }
-/* A mech's parts each have their own. The head's is greyed while its armour is on, gold once it's open. */
-#mech-health [data-part=head] .filled { background: linear-gradient(#ffe08a, #f2a81d); }
-#mech-health .locked { filter: grayscale(1) brightness(0.75); }
-/* A spider tank's turret has its own, over the hull's. */
-#spider-health [data-part=turret] { margin-top: -12px; }
-#spider-health [data-part=turret] .filled { background: linear-gradient(#ffe08a, #f2a81d); }
+/* The two strokes share a silhouette. The pale one trails the cut on a hit. */
+.enemy-health [role=meter]::before, .enemy-health [role=meter]::after {
+  content: ''; position: absolute; inset: 2px;
+  mask: url(./hud-paint.png) center / 100% 100% no-repeat;
+  clip-path: inset(0 calc(100% - var(--fill)) 0 0);
+  background: currentColor;
+}
+.enemy-health [role=meter]::before { background: #ffedbb; }
+@media (prefers-reduced-motion: no-preference) {
+  .enemy-health .damaged::after { transition: clip-path .12s ease-out; }
+  .enemy-health .damaged::before { transition: clip-path .24s ease-in-out .08s; }
+}
+#soldier-health [role=meter] { width: 68px; }
+#mech-health [data-part=head], #spider-health [data-part=hull] { width: 92px; }
+#mech-health [data-part=head], #spider-health [data-part=turret] { color: #f5b93f; }
+#mech-health .locked { color: #a19b9e; }
+#spider-health [data-part=turret] { margin-top: -13px; }
 
 /* Keep the paint loaded before the first swoop. The ring stays centred on
    the chest while the ink under the key stretches to fit the prompt. */

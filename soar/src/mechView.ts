@@ -25,6 +25,7 @@ import { SOLDIER_LAYER } from './actorShadows';
 import { charcoalMaterial } from './charcoal';
 import { ARMS, BOXES, PARTS, PART_HP, RISE, SLUMP, STAGGER, STOMP, armoured, partCentre, type Mech, type Mechs, type PartName } from './mech';
 import { blocked } from './npcs';
+import { EnemyHealthBars } from './enemyHealth';
 import type { World } from './world';
 
 const { smoothstep, lerp, clamp } = THREE.MathUtils;
@@ -430,28 +431,15 @@ export const partLabel = (part: PartName) => LABEL[part];
 
 /** A bar over each part still working, of what it has left. The head's is locked until both arms are gone. */
 export class MechHealth {
-  private layer = document.createElement('div');
-  private bars: HTMLDivElement[] = [];
-  private visible = 0;
+  private bars: EnemyHealthBars;
   private point = new THREE.Vector3();
 
   constructor(into: HTMLElement, private world: World) {
-    this.layer.id = 'mech-health';
-    into.append(this.layer);
-  }
-
-  private create() {
-    const bar = document.createElement('div');
-    bar.setAttribute('role', 'meter');
-    bar.setAttribute('aria-valuemin', '0');
-    this.layer.append(bar);
-    this.bars.push(bar);
-    return bar;
+    this.bars = new EnemyHealthBars(into, 'mech-health');
   }
 
   update(mechs: Mechs, camera: THREE.Camera) {
     const eye = camera.position.toArray();
-    let count = 0;
     for (const m of mechs.mechs) {
       if (!mechs.active(m) || Math.hypot(m.pos[0] - eye[0], m.pos[1] - eye[1], m.pos[2] - eye[2]) > 110) continue;
       if (blocked(this.world, eye, [m.pos[0], m.pos[1] + 4.2, m.pos[2]])) continue;
@@ -463,29 +451,10 @@ export class MechHealth {
         const distance = p.distanceTo(camera.position);
         p.project(camera);
         if (Math.abs(p.z) > 1 || Math.abs(p.x) > 1 || Math.abs(p.y) > 1) continue;
-        const bar = this.bars[count] ?? this.create();
-        if (count >= this.visible) bar.hidden = false;
-        count++;
-        if (bar.dataset.part !== part) {
-          bar.dataset.part = part;
-          bar.setAttribute('aria-label', `Mech ${LABEL[part].toLowerCase()}`);
-          bar.setAttribute('aria-valuemax', String(max));
-          bar.replaceChildren(...Array.from({ length: max }, () => document.createElement('i')));
-          bar.style.width = `${max * 11}px`;
-        }
+        const bar = this.bars.show(p, distance, m.parts[part], max, `Mech ${LABEL[part].toLowerCase()}`, part);
         bar.classList.toggle('locked', part === 'head' && locked);
-        bar.style.left = `${50 * (1 + p.x)}%`;
-        bar.style.top = `${50 * (1 - p.y)}%`;
-        bar.style.scale = String(1 - 0.4 * smoothstep(distance, 10, 60));
-        bar.style.opacity = String(1 - smoothstep(distance, 80, 110));
-        if (bar.getAttribute('aria-valuenow') !== String(hp)) {
-          bar.setAttribute('aria-valuenow', String(hp));
-          for (let i = 0; i < max; i++) bar.children[i].classList.toggle('filled', i < hp);
-        }
-        bar.style.setProperty('--hit', String(1 - smoothstep(m.parts[part].struck, 0.06, 0.34)));
       }
     }
-    for (let i = count; i < this.visible; i++) this.bars[i].hidden = true;
-    this.visible = count;
+    this.bars.finish();
   }
 }
