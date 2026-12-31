@@ -2,7 +2,7 @@ import type { CollisionGrid } from './collision';
 import { normalize, cross, type OrbitControls, type Vec3 } from 'sploot';
 
 import {
-  CROUCH_DROP, DEFAULT_PACE, Endurance, GRAVITY, JUMP_LIFT, JUMP_SPEED, PHYSICS_STEP, STEP_DOWN, STEP_UP,
+  CROUCH_DROP, DEFAULT_PACE, Endurance, GRAVITY, JUMP_LIFT, JUMP_SPEED, PHYSICS_STEP, SNEAK_SPEED, STEP_DOWN, STEP_UP,
   GroundStance, airVelocity, cameraMove, groundVelocity, pace, runningLanding, stepRise, takeOff, type Motion,
 } from './locomotion';
 
@@ -40,6 +40,7 @@ export class Physics {
   walking = false;
   private stance = new GroundStance();
   get crouch() { return this.stance.amount; }
+  get stealthSprint() { return this.stance.stealthSprint; }
   get sliding() { return this.stance.sliding; }
   get crouchDrop() { return this.crouch * CROUCH_DROP * this.metre; }
   toggleCrouch() {
@@ -328,7 +329,7 @@ export class Physics {
     const jump = this.pendingJump && this.jumpHeight > 0;
     const slideJump = this.sliding && jump;
     const stance = this.stance.step(sprint, jump || !wasGrounded, body.braking, dt, () => this.roomToStand(eye, up));
-    const speed = pace(body, this.walking, sprint, stance.sneaking);
+    const speed = pace(body, this.walking, sprint && !stance.blocked, stance.sneaking);
     const amount = Math.hypot(x, z), factor = speed / Math.max(1, amount);
     const coasting = this.sliding;
     if (!wasGrounded) airVelocity(body, forward, dt, undefined, gravity);
@@ -423,7 +424,8 @@ export class Physics {
       this.stance.reset();
     } else if (coasting) this.stance.afterMove(body);
     this.clearance = Math.max(0, gap + dz / m);
-    const sprinting = wasGrounded && !this.airborne && !coasting && sprint && !stance.sneaking && !body.braking && amount * speed > body.runSpeed;
+    const sprinting = wasGrounded && !this.airborne && !coasting && sprint && !body.braking &&
+      Math.min(1, amount) * speed > (stance.sneaking ? SNEAK_SPEED : body.runSpeed);
     this.endurance.step(body, dt, !this.airborne, sprinting);
     return along(at, dz);
   }

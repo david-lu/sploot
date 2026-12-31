@@ -312,10 +312,10 @@ describe('foot placement around obstacles and on slopes', () => {
     expect(falling).toBeGreaterThan(8);
   });
 
-  it.each(['walk', 'run', 'sprint', 'sneak'])('clears a step before the body reaches it during a %s', gait => {
+  it.each(['walk', 'run', 'sprint', 'sneak', 'stealth sprint'])('clears a step before the body reaches it during a %s', gait => {
     const f = start(roof([0, 0, 2], [6, 0.23, 4]), [0, 0, -2.15]);
-    if (gait === 'sneak') f.toggleCrouch();
-    const input = keys({ forward: true, walk: gait === 'walk', shift: gait === 'sprint' });
+    if (gait === 'sneak' || gait === 'stealth sprint') f.toggleCrouch();
+    const input = keys({ forward: true, walk: gait === 'walk', shift: gait === 'sprint' || gait === 'stealth sprint' });
     let gap = Infinity, plant = Infinity;
     for (let i = 0; i < 150 && f.pos[2] < 0.37; i++) {
       f.step(input, DT); f.step(input, DT);

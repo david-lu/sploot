@@ -231,14 +231,14 @@ describe('footsteps in the drawn pose', () => {
     expect(cues().at(-1)).toBe('jump');
   });
 
-  it.each([['walk', 30], ['run', 60], ['sprint', 30], ['sneak', 60]] as const)(
+  it.each([['walk', 30], ['run', 60], ['sprint', 30], ['sneak', 60], ['stealth sprint', 60]] as const)(
     'plays once per boot plant at a %s, %i fps', (gait, fps) => {
       const { f, step, actions, events } = listen();
       f.hip = pose.hipHeight;
       f.walkSpeed = pose.pace.walk; f.runSpeed = pose.pace.run; f.sprintSpeed = pose.pace.sprint;
       f.respawn();
-      if (gait === 'sneak') f.toggleCrouch();
-      const c = keys({ forward: true, shift: gait === 'sprint', walk: gait === 'walk' });
+      if (gait === 'sneak' || gait === 'stealth sprint') f.toggleCrouch();
+      const c = keys({ forward: true, shift: gait === 'sprint' || gait === 'stealth sprint', walk: gait === 'walk' });
       let cycles = 0;
       const plants: string[] = [];
       for (let i = 0; i < fps * 5 && cycles < 4; i++) {

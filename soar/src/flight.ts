@@ -517,6 +517,7 @@ export class Flyer {
   /** 0 standing to 1 crouched. Keep pos at standing hip height for the foot probes. */
   private stance = new GroundStance();
   get crouch() { return this.stance.amount; }
+  get stealthSprint() { return this.stance.stealthSprint; }
   get sliding() { return this.stance.sliding; }
   private get freeToSlide() { return !this.busy && !this.flightLanding && !this.attack && !this.jumpKick && !this.execution; }
   get canSlide() {
@@ -1335,7 +1336,7 @@ export class Flyer {
     // A held sprint can resume on the level without a second press.
     const uphill = rise > MIN_GRADE * wl;
     if (uphill && c.shift) c = { ...c, shift: false };
-    // Sprint, jump and strikes bring her up. Under a low beam she has to
+    // Jumps and strikes bring her up. Under a low beam she has to
     // finish crossing before she can stand, even if she toggles crouch off.
     if (c.melee && !this.canAttack) c = { ...c, melee: false };
     const sneakTarget = c.melee ? this.sneakTarget(c) : null;
@@ -1477,7 +1478,8 @@ export class Flyer {
     const gain = riseOn(n, dx, dz);
     const distance = Math.hypot(dx, dz);
     const ascent = gain > MIN_GRADE * distance && distance > 0.1 * dt ? gain : 0;
-    return { sprinting: sprint && !this.braking && wl * pace > this.runSpeed, ascent };
+    const sprinting = sprint && !this.braking && Math.min(1, wl) * pace > (stance.sneaking ? SNEAK_SPEED : this.runSpeed);
+    return { sprinting, ascent };
   }
 
   private tryWall(aim: number, c: Controls) {

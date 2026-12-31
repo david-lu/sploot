@@ -5,7 +5,7 @@ export const HERO_HEIGHT = 1.7, CROUCH_DROP = 0.42;
 export const PHYSICS_STEP = 1 / 120;
 export const GRAVITY = 9.81;
 export const STEP_UP = 0.4, STEP_DOWN = 0.6;
-export const BRAKE = 6.5, SNEAK_WALK_SPEED = 1.2, SNEAK_SPEED = 2;
+export const BRAKE = 6.5, SNEAK_SPEED = 2, STEALTH_SPRINT_SPEED = 3;
 export const JUMP_SPEED = 5.2, JUMP_LIFT = 0.05;
 export const DEFAULT_PACE = { walk: 1.8, run: 3.6, sprint: 6 };
 
@@ -19,7 +19,7 @@ export interface Motion {
 }
 
 export function pace(m: Motion, walk: boolean, sprint: boolean, sneaking = false) {
-  if (sneaking) return walk ? SNEAK_WALK_SPEED : SNEAK_SPEED;
+  if (sneaking) return sprint ? STEALTH_SPRINT_SPEED : SNEAK_SPEED;
   return sprint ? m.sprintSpeed : walk ? m.walkSpeed : m.runSpeed;
 }
 
@@ -40,12 +40,14 @@ export function riseOn(n: Vector | undefined, x: number, z: number) {
 export class GroundStance {
   requested = false;
   amount = 0;
+  stealthSprint = false;
   private grade: number | null = null;
   get sliding() { return this.grade !== null; }
 
   reset() {
     this.requested = false;
     this.amount = 0;
+    this.stealthSprint = false;
     this.grade = null;
   }
 
@@ -65,7 +67,9 @@ export class GroundStance {
   }
 
   step(sprint: boolean, action: boolean, recovering: boolean, dt: number, roomToStand: () => boolean) {
-    const sneak = this.requested && !sprint && !action && !recovering;
+    const sneak = this.requested && !action && !recovering;
+    // A low ceiling alone shouldn't turn an upright sprint into a stealth sprint.
+    this.stealthSprint = sneak && sprint;
     const blocked = this.amount > 0 && !sneak && (!this.sliding || action) && !roomToStand();
     if (action && !blocked) this.grade = null;
     this.amount = this.sliding || sneak || blocked ? Math.min(1, this.amount + dt / (this.sliding ? 0.15 : 0.24))

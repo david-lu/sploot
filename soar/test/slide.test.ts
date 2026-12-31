@@ -24,6 +24,10 @@ describe('sprint slide', () => {
     expect(f.sliding).toBe(false);
     expect(len(f.vel)).toBeCloseTo(SNEAK_SPEED);
     run(f, 0.7, sprint);
+    expect(f.canSlide).toBe(false);
+    expect(f.stealthSprint).toBe(true);
+    f.toggleCrouch();
+    run(f, 0.7, sprint);
     expect(f.canSlide).toBe(true);
     expect(f.sliding).toBe(false);
     f.toggleCrouch();

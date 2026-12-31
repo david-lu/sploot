@@ -346,6 +346,7 @@ export class MonetViewer extends SplootViewer {
       runSpeed: motion.runSpeed * metre,
       sprintSpeed: motion.sprintSpeed * metre,
       motion: c.driven ? motion : undefined, crouch: this.physics.crouch, sliding: this.physics.sliding,
+      stealthSprint: this.physics.stealthSprint,
       clearance, groundedTime, landingSpeed, runningLanding,
       inAir: this.physics.inAir,
     }, forward);

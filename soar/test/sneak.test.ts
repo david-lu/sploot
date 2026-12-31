@@ -1,6 +1,7 @@
 import { Box3, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
 import { Flyer, REACH, SNEAK_SPEED, STAMINA } from '../src/flight';
+import { movementState } from '../src/hud';
 import { GUNNER_HP, Gunners, SIGHT } from '../src/npcs';
 import { useCharacter } from './character';
 import { DT, empty, keys, len, run } from './helpers';
@@ -8,7 +9,7 @@ import { DT, empty, keys, len, run } from './helpers';
 const ground = () => new Flyer({ ...empty, spawn: { pos: [0, 0, 0], yaw: 0 } });
 
 describe('sneaking', () => {
-  it('stays low after one tap, preserves walk and lets sprint take priority', () => {
+  it('sprints low on Shift and returns to the normal sneak on release', () => {
     const f = ground(), walk = keys({ forward: true, walk: true });
     f.toggleCrouch();
     run(f, 0.1);
@@ -18,16 +19,41 @@ describe('sneaking', () => {
     expect(f.crouch).toBe(1);
     expect(len(f.vel)).toBeCloseTo(SNEAK_SPEED);
     expect(len(f.vel)).toBeLessThan(f.runSpeed);
+    expect(f.stealthSprint).toBe(false);
+    expect(movementState(f, 'keys', false)).toBe('Sneaking');
     run(f, 1, keys({ forward: true, shift: true }));
-    expect(f.crouch).toBe(0);
-    expect(len(f.vel)).toBeCloseTo(f.sprintSpeed);
+    expect(f.stealthSprint).toBe(true);
+    expect(movementState(f, 'keys', false)).toBe('Stealth sprint');
+    expect(f.crouch).toBe(1);
+    expect(f.gunnerTarget.crouch).toBe(1);
+    expect(len(f.vel)).toBeCloseTo(3);
+    expect(f.stamina).toBeCloseTo(1 - STAMINA.sprint);
+    run(f, 1, keys({ forward: true }));
+    expect(f.stealthSprint).toBe(false);
+    expect(f.crouch).toBe(1);
+    expect(len(f.vel)).toBeCloseTo(SNEAK_SPEED);
     run(f, 1, walk);
     expect(f.crouch).toBe(1);
-    expect(len(f.vel)).toBeCloseTo(1.2);
+    expect(len(f.vel)).toBeCloseTo(SNEAK_SPEED);
     f.toggleCrouch();
     run(f, 1, walk);
     expect(f.crouch).toBe(0);
     expect(len(f.vel)).toBeCloseTo(f.walkSpeed);
+  });
+
+  it('stays crouched when sprint stamina runs out and resumes on recovery', () => {
+    const f = ground(), sprint = keys({ forward: true, shift: true });
+    f.toggleCrouch();
+    run(f, 0.5, sprint);
+    f.stamina = 0.02;
+    run(f, 0.6, sprint);
+    expect(f.stealthSprint).toBe(false);
+    expect(f.crouch).toBe(1);
+    expect(len(f.vel)).toBeCloseTo(SNEAK_SPEED, 1);
+    run(f, 1, sprint);
+    expect(f.stealthSprint).toBe(true);
+    expect(f.crouch).toBe(1);
+    expect(len(f.vel)).toBeGreaterThan(SNEAK_SPEED);
   });
 
   it('clears the low stance for a jump, noclip and respawn', () => {
@@ -178,18 +204,19 @@ describe('sneak attacks', () => {
 describe('crouch animation', () => {
   const fey = useCharacter();
   const joint = (name: string) => fey.root.getObjectByName(name)!.getWorldPosition(new Vector3());
-  it.each([0.4, 0.8, 1])('transfers weight over a fixed toe at %s stick input', moveForward => {
+  const inputs = [[0.4, false], [1, false], [0.8, true], [1, true], [1, 'toggle']] as const;
+  it.each(inputs)('transfers weight over a fixed toe at %s stick input with sprint %s', (moveForward, sprint) => {
     const f = ground();
     f.hip = fey.hipHeight;
     f.respawn();
     f.toggleCrouch();
-    const frame = () => { f.step(keys({ moveForward }), DT); fey.update(f, DT); };
+    const frame = (shift = sprint === true) => { f.step(keys({ moveForward, shift }), DT); fey.update(f, DT); };
     for (let i = 0; i < 120; i++) frame();
     let low = Infinity, high = -Infinity;
     const plants = new Map<string, Vector3>();
     const support = new Set<string>();
     for (let i = 0; i < 2 / DT; i++) {
-      frame();
+      frame(sprint === 'toggle' ? i % 96 < 48 : sprint);
       const head = joint('head').y;
       low = Math.min(low, head);
       high = Math.max(high, head);
@@ -210,14 +237,14 @@ describe('crouch animation', () => {
     expect(high - low).toBeLessThan(0.035);
   });
 
-  it.each(['walk', 'run'])('stays low and alternates planted feet through a stealth %s', gait => {
+  it.each(['walk', 'sprint'])('stays low and alternates planted feet through a stealth %s', gait => {
     const f = ground();
     f.hip = fey.hipHeight;
     f.respawn();
-    const walk = gait === 'walk';
+    const sprint = gait === 'sprint';
     const frames = (count: number, forward = false) => {
       for (let i = 0; i < count; i++) {
-        run(f, 1 / 60, keys({ forward, walk }));
+        run(f, 1 / 60, keys({ forward, shift: sprint }));
         fey.update(f, 1 / 60);
       }
     };
@@ -235,7 +262,7 @@ describe('crouch animation', () => {
     const lifted = new Set<string>();
     const hands = ['handL', 'handR'].map(joint);
     const swing: number[][] = [[], []];
-    for (let i = 0; i < (walk ? 72 : 40); i++) {
+    for (let i = 0; i < 48; i++) {
       frames(1, true);
       const hips = joint('hips');
       expect(hips.y).toBeGreaterThan(idleHips.y + 0.1);
@@ -247,25 +274,25 @@ describe('crouch animation', () => {
       for (const [j, name] of ['handL', 'handR'].entries()) {
         const hand = joint(name);
         expect((hand.x - hips.x) * (j === 0 ? 1 : -1)).toBeGreaterThan(0.2);
-        expect(hands[j].distanceTo(hand)).toBeLessThan(walk ? 0.05 : 0.095);
+        expect(hands[j].distanceTo(hand)).toBeLessThan(sprint ? 0.075 : 0.045);
         swing[j].push(hand.z - f.pos[2]);
         hands[j] = hand;
       }
-      const lift = walk ? 0.14 : 0.21;
+      const lift = sprint ? 0.21 : 0.14;
       if (left > lift) lifted.add('L');
       if (right > lift) lifted.add('R');
-      if (!walk && Math.abs(left - right) > 0.15) {
+      if (sprint && Math.abs(left - right) > 0.15) {
         // The arm opposite the planted leg drives forward as the heel folds up.
         const lead = left > right ? 0 : 1;
         expect(hands[lead].z).toBeGreaterThan(hands[1 - lead].z);
       }
     }
     expect(lifted.size).toBe(2);
-    // The quiet walk barely swings the arms. The run pumps them past the ribs.
+    // Keep the counter-swing small in both gaits, measured relative to travel.
     for (const samples of swing) {
       const travel = Math.max(...samples) - Math.min(...samples);
-      expect(travel).toBeGreaterThan(walk ? 0.06 : 0.4);
-      expect(travel).toBeLessThan(walk ? 0.09 : 0.5);
+      expect(travel).toBeGreaterThan(sprint ? 0.12 : 0.02);
+      expect(travel).toBeLessThan(sprint ? 0.18 : 0.04);
     }
     frames(35);
     expect(joint('hips').y).toBeCloseTo(idleHips.y, 1);

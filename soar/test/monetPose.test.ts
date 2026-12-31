@@ -66,11 +66,11 @@ it('poses Fey consistently through crouching, sprinting, jumping and sliding in 
   };
   f.toggleCrouch();
   for (let frame = 0; frame < 460; frame++) {
-    if (frame === 360) f.toggleCrouch();
+    if (frame === 54 || frame === 360) f.toggleCrouch();
     for (let tick = 0; tick < 2; tick++) {
       f.step(keys({
         forward: (frame >= 20 && frame < 150) || frame >= 310,
-        shift: (frame >= 50 && frame < 150) || frame >= 310,
+        shift: (frame >= 35 && frame < 150) || frame >= 310,
         jump: (frame === 80 || frame === 225) && tick === 0,
       }), DT);
     }
@@ -78,11 +78,12 @@ it('poses Fey consistently through crouching, sprinting, jumping and sliding in 
     monet.update(2 * DT, {
       feet: [f.pos[0], f.pos[1] - f.hip, f.pos[2]], up: [0, 1, 0], height: HERO_HEIGHT,
       walkSpeed: f.walkSpeed, runSpeed: f.runSpeed, sprintSpeed: f.sprintSpeed, motion: f,
-      crouch: f.crouch, sliding: f.sliding, inAir: f.mode === 'air', clearance: f.altitude - f.hip,
+      crouch: f.crouch, stealthSprint: f.stealthSprint, sliding: f.sliding, inAir: f.mode === 'air', clearance: f.altitude - f.hip,
       groundedTime: f.modeTime, landingSpeed: f.landDrop, runningLanding: f.landing === 'run',
     }, [0, 0, 1]);
-    if (frame === 18 || frame === 45) {
+    if (frame === 18 || frame === 34 || frame === 52) {
       expect(monet.state.crouch).toBe(1);
+      expect(f.stealthSprint).toBe(frame === 52);
       compare();
     }
     if (frame === 79) expect(monet.state.sprint).toBeGreaterThan(0.9);

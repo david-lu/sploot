@@ -551,7 +551,7 @@ export class Character {
     const rate = (opener ? target : st.speed) / stride;
     const low = this.sneak.lower(f.crouch, dt, f.sliding, hs, inAir || !!f.attack || !!f.jumpKick);
     const length = gait && !inAir && !f.attack ? this.hill.strideScale : 1;
-    st.phase = this.sneak.advance(st.phase, rate, target, dt, length);
+    st.phase = this.sneak.advance(st.phase, rate, target, dt, f.stealthSprint, length);
     // Only line up the recovery step once the lunge has taken both legs.
     if (opener && aiming && aiming.elapsed >= aiming.plantAt) st.phase = aiming.lead === 'L' ? 0.96 : 0.46;
     // Match the planted foot before sampling the first grounded frame.

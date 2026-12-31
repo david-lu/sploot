@@ -1,4 +1,4 @@
-import { type Flyer, LAND_FROM, LAND_LOOK } from './flight';
+import { type Flyer, LAND_FROM, LAND_LOOK, SNEAK_SPEED } from './flight';
 import { UPDRAFT_NAMES } from './world';
 
 export const movementHints = {
@@ -41,7 +41,9 @@ export function movementState(flyer: Flyer, input: 'keys' | 'pad' | 'touch', wal
   if (flyer.mode === 'ground') {
     if (flyer.sliding) return 'Sliding';
     if (!flyer.canSprint) return 'Catching breath';
-    if (flyer.crouch > 0.5) return 'Sneaking';
+    if (flyer.crouch > 0.5) {
+      return flyer.stealthSprint && Math.hypot(flyer.vel[0], flyer.vel[2]) > SNEAK_SPEED ? 'Stealth sprint' : 'Sneaking';
+    }
     if (flyer.riding) return 'On the sky whale';
     return walking && input === 'keys' ? 'Walking' : 'On foot';
   }

@@ -45,6 +45,7 @@ export interface CharacterInput {
   /** Shared movement state when the controller drives the camera. Speeds in metres per second. */
   motion?: { vel: Vec3; yaw: number };
   crouch: number;
+  stealthSprint?: boolean;
   sliding?: boolean;
   clearance: number;
   groundedTime: number;
@@ -328,9 +329,11 @@ export class Character {
       // A jump of the camera (set, reset), not a stride.
       if (Math.hypot(...vel) > k.runSpeed * 4) vel = [0, 0, 0];
     }
-    this.last = [...k.feet];
     const m = H / HERO_HEIGHT;
     const speed = k.motion ? Math.hypot(k.motion.vel[0], k.motion.vel[2]) * m : Math.hypot(...vel);
+    // Match Soar's planted steps to the distance covered during acceleration and against walls.
+    const groundSpeed = k.crouch && this.last && dt > 0 ? Math.min(speed, Math.hypot(...vel)) : speed;
+    this.last = [...k.feet];
     const pace = { walk: k.walkSpeed, run: k.runSpeed, sprint: k.sprintSpeed };
     const st = this.state;
     if (k.inAir && this.jump.airTime === 0) {
@@ -339,7 +342,7 @@ export class Character {
       this.jump.launch(speed, pace, leftHigher, !!(k.motion && this.clips.leapL && this.clips.leapR));
     }
     const landingStride = k.inAir ? 0 : this.jump.leap;
-    const target = Math.min(speed, pace.sprint * 1.7) * (k.inAir ? this.jump.leapAmount : 1);
+    const target = Math.min(groundSpeed, pace.sprint * 1.7) * (k.inAir ? this.jump.leapAmount : 1);
     st.speed += (target - st.speed) * (1 - Math.exp(-dt * 10));
     if (st.speed < 1e-4 * H) st.speed = 0;
 
@@ -356,7 +359,7 @@ export class Character {
 
     const stride = blendGaits(st, pace, this.stride, H);
     st.crouch = this.sneak.lower(k.crouch, dt, !!k.sliding, speed / m, k.inAir);
-    this.phase = this.sneak.advance(this.phase, st.speed / stride, target / m, dt);
+    this.phase = this.sneak.advance(this.phase, st.speed / stride, target / m, dt, !!k.stealthSprint);
     if (this.jump.airTime > 0 && landingStride > 0.3) {
       this.phase = this.jump.landingPhase(st.speed, k.groundedTime, stride);
     }

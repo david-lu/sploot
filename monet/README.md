@@ -34,7 +34,7 @@ With **Walk** and **Physics** enabled, Fey uses the same on-foot controls as Soa
 
 Tap **C** during a sprint to slide feet first. Steer with **WASD**, pull back to brake, tap **C** again to stand or press **Space** to jump with the remaining speed. Hold **Shift** to resume sprinting as the slide ends.
 
-While crouched, Fey runs low at 2 m/s. Toggle **Caps Lock** to sneak at a walk (1.2 m/s). Sprinting temporarily raises Fey. Releasing Shift returns her to a crouch. Jumping clears the crouch. Under a low ceiling she stays low until there’s room to stand.
+While crouched, Fey sneaks at 2 m/s. Hold **Shift** for a 3 m/s stealth sprint that uses stamina. Release **Shift** to slow down while staying crouched. Jumping clears the crouch. Under a low ceiling she stays low until there’s room to stand.
 
 Drag to look around in a window. Press **Tab** or **F**, or click the fullscreen button, for FPS-style controls. Move the mouse to look around without holding a button. Press **Tab** or **F** again to exit. **Esc** releases the mouse. If the browser denies pointer lock, mouse look still works until the cursor reaches the edge of the screen. In Fly mode, use **E** and **Q** to rise and descend, **Shift** for faster movement or **C** for slower movement.
 
@@ -110,7 +110,7 @@ The animation (`src/character.ts`, `src/rig.ts`):
 - **Feet that keep pace with the ground.** Walk, run and sprint share one phase, advanced by the distance covered over the stride length. Each clip's stride is measured from the clip itself, from how fast a foot slides back while it's on the floor, so a loaded model's feet don't skate either.
 - **On the floor.** Whatever the blend makes of the legs, the lowest foot is brought to the floor (running, only up out of it: a run leaves the floor between strides).
 - **Easing.** The speed eases, so a key press never snaps the pose, and the facing eases toward where it's going.
-- **Crouching.** Fey lowers her body and the camera by 0.42 m. Her stride shortens from 1.4 m at a sneak to 1.2 m for the quick steps of a stealth run. The supporting toes stay planted as the heel lifts, and when she stops she keeps the forward foot in place.
+- **Crouching.** Fey lowers her body and the camera by 0.42 m. Her stride lengthens from 1.4 m at a sneak to 1.8 m in a stealth sprint. Her arms stay close to her sides in both gaits. The supporting toes stay planted as the heel lifts, and when she stops she keeps the forward foot in place.
 - **Jumps and landings.** Vertical speed selects the standing jump pose. A running jump uses the free knee at takeoff, reaches for the ground on descent and resumes the run on the landing foot. A long drop blends into the fall loop. Soar and Monet share `public/animations/leap.glb` from [CMU motion capture](http://mocap.cs.cmu.edu) and `public/animations/air.glb` from the Quaternius Universal Animation Library (CC0). Both files contain only animation data and skeletons.
 - **Tilting into it.** The whole figure leans toward its acceleration across the ground: forward as it sets off, back as it stops, in toward a turn.
 - **Idling.** Standing, it breathes, shifts its weight and looks about (`character.idleMotion`; it redraws the picture every frame, so it can be turned off).

@@ -99,6 +99,8 @@ it('matches Soar when crouching, sprinting, jumping and toggling again', () => {
     physics.step(DT);
     f.step(keys({ moveForward, walk, shift, jump }), DT);
     expect(physics.crouch, `tick ${i}, ${f.mode}, braking ${f.braking}, busy ${f.busy}`).toBeCloseTo(f.crouch, 7);
+    expect(physics.stealthSprint).toBe(shift);
+    expect(physics.stealthSprint).toBe(f.stealthSprint);
     expect(physics.inAir).toBe(f.mode === 'air');
     expect(physics.stamina).toBeCloseTo(f.stamina, 7);
     expect(position()[2]).toBeCloseTo(f.pos[2], 6);
