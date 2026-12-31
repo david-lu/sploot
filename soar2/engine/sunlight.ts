@@ -176,13 +176,24 @@ const resolve = /* glsl */ `
     float gain = mix(0.51, 0.78, smoothstep(0.05, 0.155, sunWorld.y));
     shafts *= 1. + paint * (gain * smoothstep(0.22, 0.86, visibility) - 0.37)
       + 0.31 * marks.b;
+    // A long path through twilight haze scatters light more than
+    // once. Away from the disc, a narrow tower should still shadow
+    // the direct beam without cutting a stripe through the whole sky.
+    float afterglow = 0.;
+    if (sunWorld.y < 0.29) {
+      float grazing = 1. - smoothstep(0.05, 0.29, sunWorld.y);
+      float scatterWeight = 0.97 * grazing * smoothstep(-0.50, 0.22, ray.y);
+      float beamCore = 0.004 / (1. + 0.004 - mu);
+      shafts *= 1. - scatterWeight * (1. - 0.60 * beamCore);
+      afterglow = 0.45 * scatterWeight * (0.82 * loss + 0.18 * broad) * phase(mu, 0.56);
+    }
     // Bound the angular peak before bloom. Keep the disc on the sky.
     shafts /= 1. + 0.05 * shafts;
     float aureole = (0.11 + 0.13 * low) * phase(mu, 0.31) * broad;
     // Molecular scattering has a broad, symmetric phase. Light returned
     // by the surrounding sky still fills the shadowed part of the column.
     float rayleigh = 0.75 * (1. + mu * mu);
-    float wide = aureole + 0.14 * rayleigh * broad + 0.10 * low * loss;
+    float wide = aureole + 0.14 * rayleigh * broad + 0.10 * low * loss + afterglow;
     float ambient = (0.22 + 0.09 * low + 0.05 * (1. - visibility)) * loss;
     // Looking away from the sun, the hazed stone already carries
     // much of the sky return. Count less of that broad light a second
