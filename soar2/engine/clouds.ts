@@ -145,17 +145,22 @@ const march = /* glsl */ `
       float far = smoothstep(550., 4300., t);
       float thin = smoothstep(700., 1580., eye.y + t * ray.y) * smoothstep(125., 790., t);
       float ds = stepScale * (4.1 + 15. * far) * (1. + 1.14 * thin);
+      // Keep the original spacing through the visible rim. Integrate
+      // wider intervals behind it as the foreground becomes opaque.
+      ds *= 1. + 1.42 * (1. - smoothstep(0., 0.57, through));
       ds = min(ds, end - t);
       // The same world ray must hit the same probes during a pan.
       // Pixel-indexed jitter also perturbed every following empty step.
       float d = t + ds * 0.5;
       vec3 p = eye + ray * d;
       float base = field(p);
-      if (base <= emptyField) {
+      // At 0.255 even the largest rise in water() cannot reach the
+      // lowest wet threshold (0.255 + 0.317 * 0.542 < 0.429).
+      if (base <= 0.255) {
         // Ease into short steps before entering the cloud. An abrupt
         // stride change shifts all subsequent samples across the rim.
-        float gap = (27. + 34. * far) * max(1., stepScale);
-        t += mix(gap, ds, smoothstep(0.065, emptyField, base));
+        float gap = (31. + 34. * far) * max(1., stepScale);
+        t += mix(gap, ds, smoothstep(0.036, 0.247, base));
         continue;
       }
       t += ds;
