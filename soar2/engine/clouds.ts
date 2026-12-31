@@ -278,6 +278,12 @@ const march = /* glsl */ `
         light *= mix(1., 0.85 + 0.15 * throughBank.y, keyShape);
       }
       sky *= 1. - 0.48 * deck * (1. - ridge.x);
+      // The broad ridge sets a shared light level. The local sunward
+      // slope and sky opening pull the warm half-tone across its folds.
+      float hollow = deck * paint * (1. - 0.81 * lowSky) * (1. - 0.54 * highSun);
+      float neck = 0.47 * facing + 0.20 * throughBank.x + 0.33 * sky;
+      float roll = smoothstep(0.26, 0.92, neck + 0.56 * (ridge.x - 0.5) + 0.15 * pull);
+      light *= mix(1., mix(0.52, 1.25, roll), hollow);
       float energy = max(0., light * (0.22 * (1. - day) + illum));
       float warm = 1. - exp(-2.42 * energy);
       // Group the shaded planes, half-tone and sunlit cap. Preserve
@@ -381,6 +387,10 @@ const march = /* glsl */ `
       float transmitted = min(1., 1. - moisture + 0.58 * smoothstep(0.25, 0.71, throughBank.y));
       vec3 underwash = mix(vec3(0.33, 0.44, 0.63), vec3(1.64, 1.38, 1.10), transmitted);
       drop *= mix(vec3(1.), underwash, baseVeil * 0.70);
+      // The same recess still sees diffuse light from overhead.
+      float notch = hollow * (1. - roll);
+      drop *= 1. - 0.22 * notch * vec3(1., 0.75, 0.20);
+      drop += 0.10 * notch * (0.31 + 0.69 * sky) * (0.76 + 0.24 * lift) * (diffuse + shadeInk * shadeInk);
       colour += weight * drop;
       distanceSum += weight * d;
       // A direct ray can vanish before the last reflected light on

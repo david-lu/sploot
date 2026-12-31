@@ -102,15 +102,15 @@ export const cloudBody = /* glsl */ `
         * (1. - smoothstep(0.45, 3.6, widthM / max(0.1, footM)));
       float edge = 1. - smoothstep(0.06, 0.39, abs(warp + 0.34));
       vec2 pitch = vec2(173., 111.) * max(0.25, textureScale);
-      vec2 fieldAt = vec2(dot(p.xz, vec2(0.72, -0.69)), p.y + dot(p.xz, vec2(0.21, 0.52)));
-      fieldAt += vec2(-4., 8.) * warp;
+      vec2 fieldAt = vec2(dot(p.xz, vec2(0.72, -0.69)), p.y + dot(p.xz, vec2(0.31, 0.35)));
+      fieldAt += vec2(-6., 9.) * warp;
       float mip = log2(max(1.22, 0.76 * (footM + 0.34 * widthM) * float(textureSize(tStreaks, 0).x) / pitch.y));
       vec4 daub = textureLod(tStreaks, fieldAt / pitch + brushOrigin.yx, mip) - 128. / 255.;
       float loaded = clamp(2.6 * daub.b + 1.36 * daub.r + 1.6 * daub.a, -1., 1.);
       float toneAt = 0.64 + 0.41 * warp;
       float drag = smoothstep(0.28, 0.72, toneAt + 0.23 * loaded) - toneAt;
       float tip = clamp(1.55 * daub.a + 0.96 * daub.g, -0.26, 0.26);
-      float deposit = 1.21 * loadBrush * nearWet * plain * edge;
+      float deposit = 1.04 * loadBrush * nearWet * plain * edge;
       bloom = deposit * (0.51 * drag + tip) * vec3(0.77, 0.69, 0.34);
       gl_FragColor = vec4(raw * bloom, 0.);
     }
@@ -176,10 +176,12 @@ export const cloudBody = /* glsl */ `
     load *= 1. - 0.54 * smoothstep(0.84, 1., centre.a);
     vec4 picked = drag > 0. ? vec4(light.rgb, dark.a) : vec4(dark.rgb, light.a);
     vec4 dye = picked * (abs(drag) * min(0.94, 0.133 / max(0.001, contrast)));
-    float dry = 0.79 * firmness * (1. - 0.45 * abs(drag));
+    // A strong division already has a firm edge. Pull less paint
+    // across it as it crosses a sample during a turn.
+    float split = smoothstep(0.13, 0.38, contrast);
+    float dry = (0.61 - 0.26 * split) * firmness * (1. - 0.45 * abs(drag));
     dye -= dry * (l + r + b + t) * 0.25;
     // Ease the warm pigment out at deep violet shadow boundaries.
-    float split = smoothstep(0.13, 0.38, contrast);
     dye.rgb += range * (1. - 0.79 * split) * (firmness * ink.g) * 1.22 * vec3(1., 0.07, -1.);
     dye.rgb += centre.rgb * (1. - 0.65 * split) * (firmness * (0.17 + 0.34 * glaze) * (ink.b + ink.a));
     // At the lit turn, the broken end of the brush catches
@@ -218,10 +220,10 @@ export const cloudBody = /* glsl */ `
     }
     // Pull the two sides of a colour break together in the half-tone.
     // Limit the stroke to the shadow and light already on this fold.
-    float corner = turnAt * (1. - turnAt);
+    float corner = turnAt * (1. - turnAt) * (1. - 0.66 * split);
     float nib = clamp(0.45 * warp + firmness * (5.32 * ink.b + 3.5 * ink.a), -1., 1.);
     float stepAt = turnAt + corner * nib * 0.83;
-    float cutAt = smoothstep(0.239, 0.761, stepAt);
+    float cutAt = smoothstep(0.176, 0.824, stepAt);
     float pressureAt = pressure * turn * smoothstep(0.57, 0.94, bank.a)
       * (1. - cityCover) * (0.65 + 0.25 * coherence);
     vec3 relief = range * (cutAt - turnAt) * pressureAt;
@@ -236,7 +238,7 @@ export const cloudBody = /* glsl */ `
     // shade. The darker tip can take only its share of the direct
     // beam. At noon the white crown needs a longer transition.
     float low = 1. - smoothstep(0.07, 0.34, sunWorld.y);
-    float width = 0.12 + (0.205 - 0.12) * smoothstep(0.47, 0.72, sunWorld.y);
+    float width = 0.175 + (0.23 - 0.175) * smoothstep(0.47, 0.72, sunWorld.y);
     float budget = mix(smoothstep(0.002, width, beam), min(1., beam * 0.82), low);
     vec3 bound = (raw / bank.a) * budget;
     // Apply that same tint to the full painted light, including the

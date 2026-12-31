@@ -38,6 +38,30 @@ export const DROPLETS_GLSL = /* glsl */ `
   // 0.255 + 0.317 * smoothstep(0.16, 0.34, 0.255) < 0.429
   const float emptyField = 0.255;
 
+  // The dense lower deck has taller, more strongly wind-sheared
+  // heads. The smaller tips drift with their parent on both levels.
+  vec4 eddy(vec3 p, float growth, float lowDeck, out float pull) {
+    vec4 drift = textureLod(tDetail, p.zxy / mix(vec3(610.), vec3(594., 644., 794.), lowDeck), 0.);
+    vec3 q = p + 58. * (drift.bag - 0.5);
+    float lean = mix(0.23, 0.45, lowDeck);
+    q.x -= lean * q.y;
+    vec4 rise = textureLod(tShape,
+      q / mix(vec3(584., 461., 692.), vec3(437., 921., 476.), lowDeck), 0.) - vec4(0.465, vec3(128. / 255.));
+    vec4 tip = textureLod(tShape,
+      q.zxy / mix(vec3(171., 201., 159.), vec3(201., 209., 174.), lowDeck)
+      + 0.084 * drift.gba, 0.) - vec4(0.465, vec3(128. / 255.));
+    float split = smoothstep(-0.18, 0.16, 0.22 * rise.r + drift.r - 0.5);
+    float bite = mix(0.52, 1.0, split);
+    vec4 dab;
+    dab.r = (0.24 * rise.r + 0.128 * bite * tip.r + 0.24 * (drift.r - 0.50)) * growth;
+    // The dab slopes point outwards and the drift gradient points in.
+    // Undo the zxy permutation and the shear before lighting the lip.
+    dab.gba = (rise.gba + 0.64 * bite * tip.bag - 0.52 * (drift.bag - 0.5)) * growth;
+    dab.b -= lean * dab.g;
+    pull = 3.4 * (drift.r - 0.5) - 1.1 * rise.r;
+    return dab;
+  }
+
   // Shape the boundary in world metres for both the view and the city
   // shadow. Brush pressure in the colour pass never changes the density.
   float water(vec3 p, float f, float detail, float soft, out float pull, out vec4 dab) {
@@ -45,22 +69,20 @@ export const DROPLETS_GLSL = /* glsl */ `
     pull = 0.;
     if (f <= emptyField) return 0.;
     if (f >= 0.82) return 1.;
-    // Two scales of rising lobes with smaller breaks in the saddles.
-    // The common distortion turns the fine tips with their parent.
-    vec4 drift = textureLod(tDetail, p.zxy / 610., 0.);
-    vec3 q = p + 58. * (drift.bag - 0.5);
-    q.x -= 0.23 * q.y;
-    vec4 rise = textureLod(tShape, q / vec3(584., 461., 692.), 0.) - vec4(0.465, vec3(128. / 255.));
-    vec4 tip = textureLod(tShape, q.zxy / vec3(171., 201., 159.) + 0.084 * drift.gba, 0.) - vec4(0.465, vec3(128. / 255.));
+    // Fade the two displacements, never their sampling coordinates.
+    // Changing pitch with height would stretch the field far from the
+    // origin. Only a head that crosses this band needs both profiles.
     float growth = smoothstep(0.16, 0.34, f) * (1. - 0.45 * soft) * (1. - smoothstep(0.58, 0.82, f));
-    float split = smoothstep(-0.18, 0.16, 0.22 * rise.r + drift.r - 0.5);
-    float bite = mix(0.52, 1.0, split);
-    dab.r = (0.24 * rise.r + 0.128 * bite * tip.r + 0.24 * (drift.r - 0.50)) * growth;
-    // The dab slopes point outwards and the drift gradient points in.
-    // Undo the zxy permutation and the shear before lighting the lip.
-    dab.gba = (rise.gba + 0.64 * bite * tip.bag - 0.52 * (drift.bag - 0.5)) * growth;
-    dab.b -= 0.23 * dab.g;
-    pull = 3.4 * (drift.r - 0.5) - 1.1 * rise.r;
+    if (p.y <= 286.) dab = eddy(p, growth, 1., pull);
+    else if (p.y >= 493.) dab = eddy(p, growth, 0., pull);
+    else {
+      float a, b;
+      float w = smoothstep(286., 493., p.y);
+      vec4 lowDab = eddy(p, growth, 1., a);
+      vec4 highDab = eddy(p, growth, 0., b);
+      dab = mix(lowDab, highDab, w);
+      pull = mix(a, b, w);
+    }
     float v = f + dab.r;
     float width = 0.055 + 0.045 * soft + 0.032 * (1. - detail);
     float centre = 0.539 + 0.022 * soft;
