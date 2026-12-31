@@ -7,7 +7,7 @@ export const settle = /* glsl */ `
   uniform mat4 clipToView, toLastClip, viewToWorld;
   uniform bool reset;
   uniform vec3 edgePlayer;
-  uniform float pressure;
+  uniform float pressure, oilPower, textureStrength;
   uniform vec2 invSize, pixel;
 
   float solidDepth(vec2 at) {
@@ -34,19 +34,25 @@ export const settle = /* glsl */ `
   // A thick stroke holds its colour to the lip of the cloud. Sample
   // across the bristles at display resolution. Move along the measured
   // colour change, leaving the two endpoints and flat washes alone.
-  void cloudLip(inout vec3 colour, vec2 axis, float depth) {
+  void cloudLip(inout vec3 colour, vec2 axis, float depth, vec2 contrast) {
     float oil = textureLod(tRef, vUv, 0.).a;
+    // A lit crest can sit just inside the silhouette. Follow the break
+    // in light there, keeping the strongest pressure on the oil marks.
+    float edge = smoothstep(0.044, 0.193, length(contrast));
+    float ridge = 0.68 * edge * min(1., oilPower * textureStrength);
     // Stop concentrating the rim when it recedes into the horizon wash.
-    float load = smoothstep(0.015, 0.4, oil) * min(1., pressure) * (1. - smoothstep(3150., 4350., depth));
+    float load = max(smoothstep(0.015, 0.4, oil), ridge) * min(1., pressure) * (1. - smoothstep(3150., 4350., depth));
     if (load <= 0.) return;
-    vec2 tap = 4.2 * pixel * vec2(-axis.y, axis.x) / max(0.36, length(axis));
+    vec2 n = vec2(-axis.y, axis.x) / max(0.36, length(axis));
+    if (dot(n, contrast) < 0.) n = -n;
+    vec2 tap = 3.85 * pixel * mix(n, contrast / max(0.04, length(contrast)), edge);
     vec3 flank = textureLod(inputBuffer, vUv - tap, 0.).rgb;
     vec3 gap = textureLod(inputBuffer, vUv + tap, 0.).rgb - flank;
     float power = dot(gap, gap);
     float t = clamp(dot(colour - flank, gap) / max(0.0001, power), 0., 1.);
     load *= smoothstep(0.0004, 0.005, power);
     // Widen the transition when a bristle spans only a few texels.
-    float tip = mix(0.11, 0.34, smoothstep(0.75, 1.46, pixel.y / invSize.y));
+    float tip = mix(0.21, 0.386, smoothstep(0.75, 1.46, pixel.y / invSize.y));
     colour += load * (smoothstep(tip, 1. - tip, t) - t) * gap;
   }
 
@@ -138,7 +144,8 @@ export const settle = /* glsl */ `
                        solidDepth(vUv - vec2(0.,reach.y)), solidDepth(vUv + vec2(0.,reach.y)));
     float front = min(z > 0. ? z : 65504., min(min(depths.x,depths.y),min(depths.z,depths.w)));
     if (front > 3600.) {
-      if (z < 0. && guide.w > 0.01 && player < 0.5) cloudLip(colour, guide.xy, -z);
+      if (z < 0. && z > -4350. && player < 0.5 && (guide.w > 0.01 || dot(contrast, contrast) > 0.044 * 0.044))
+        cloudLip(colour, guide.xy, -z, contrast);
       return 0.;
     }
     vec4 back = smoothstep(0.04, 0.16, depths / front - 1.);

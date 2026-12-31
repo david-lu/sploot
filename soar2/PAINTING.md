@@ -14,6 +14,14 @@ The shadow maps were leaving 9% of the beam in full shade at the default setting
 
 Two sources supply nearby indirect light. [ContactLight](engine/contact.ts) takes colour from the nearest visible horizon in each of six directions. It compresses bright samples by luminance, retaining the hue of the reflecting surface. A blocked beam leaves the full sky contribution available for contact shading. The effect uses the same depth samples as the previous contact pass. [Fixed equipment](../soar/src/outpostFinish.ts) also has a known height above the slab. For nearby metal the shader projects three points on the deck into the close shadow map, including when the deck is out of view. The fraction in sunlight controls a warm diffuse return. This approximation uses the existing filtered sun map and assumes a continuous roof with average concrete reflectance. Narrow gaps, other reflectors and multiple bounces remain approximations. It needs no additional scene render or ray tracing hardware.
 
+### Where a cast shadow meets a surface
+
+The close shadow maps measure how much direct light reaches a point. [The cast shader](../soar/src/shadowColour.ts) combines the actor and city maps first. It tracks partial coverage separately from distance fades. Only partial coverage receives pigment, before shadow strength and cloud transmission are applied.
+
+[On concrete](engine/concrete.ts), the brush turns with the slab and runs vertically down a wall. [On rounded surfaces](engine/surfaceLight.ts), the sun sets the direction of an elongated wash. A narrower change of value defines the edge while a little of the original filtered ramp remains visible through it. The local pixel footprint limits the sharpness at a distance.
+
+In the debug panel, open **Light and shade** and toggle **Watercolour shadows** while looking across the cabinet’s shadow. Turning it off leaves the original filtered coverage. **Dab softness** sets the width of the transition and **Dab variation** changes how far the brush pulls its edge along the surface.
+
 ## Poured concrete at player height
 
 Look down from the southwest corner of the station roof. The same patch of stone runs through the cabinet’s shadow into sunlight. [The concrete shader](engine/concrete.ts) works in metres and treats the rooftop as a continuous pour. The [cast and weather maps](engine/concreteMaps.ts) give the paste its shallow relief, mineral colour and pockets of exposed aggregate. The depth of each pocket changes the light it receives. Dry patches scatter the light over a broad area, while the darker, damp areas pick up a smaller reflection. Direct reflections depend on sunlight reaching the slab.
@@ -153,6 +161,8 @@ The [atmospheric lighting](../soar/src/hazeLighting.ts) keeps more of the stone'
 
 ### Blending inside a cloud
 
+Look down from the corner beyond the pipes in **Apricot sky**. Overlapping light ramps join the peach and cream inside dense cloud. The brush returns some of the neighbouring colour on the same fold while reducing dry pigment there. A gap between layers, an exposed lip or a strong turn of light brings the drier strokes back. Cast shadows have their own narrower transition.
+
 The [interior shader](engine/cloudBody.ts) compares the original colour with four neighbours in square-root radiance at equal coverage. A depth test rejects separate banks. The more diffuse upper sheets get a wider depth tolerance. Uniform fills return before the brush lookup. The tangent runs perpendicular to the light gradient, following the idea of curved marks in [Aaron Hertzmann’s 1998 paper](https://mrl.cs.nyu.edu/publications/painterly98/).
 
 Look across a sunlit shoulder from cloud level. A stroke following the light also needs to climb the slope. The same four depth samples give the rise along the tangent. The shader uses this 3D direction to choose between two projections of the brush, favouring the one whose bristles run along the fold. Squared alignment keeps the mark when the gradient reverses. Where neither direction fits, the brush lifts. A slow bend in the stroke follows the light, and the cloud density varies how far it draws colour from the neighbouring plane. Pressure drops at local peaks and troughs to keep the brush from drawing rings.
@@ -168,6 +178,10 @@ The wider impressions carry one colour farther around the shoulder of a cloud. T
 [Research on coherent stylization](https://graphics.cs.kuleuven.be/publications/BLVLDT10DNPCS/) and [filtering solid noise](https://graphics.cs.kuleuven.be/publications/LD11FSGN/) informed the motion treatment. This implementation uses filtered atlas samples. It widens the filter with the footprint and reduces bristle contrast wherever mean depth changes rapidly. A translucent overlap can otherwise shift a projected stroke by hundreds of metres. Seed replay checks the isolated paint buffer before the separate temporal pass. Reprojected camera sweeps check the finished frame, where filtering and partial coverage can still change pixels.
 
 ### Where a cloud edge comes into focus
+
+The [composite](../soar/src/cloudvol.ts) shapes partial coverage at the final display resolution. The curl and firmness integrated along the ray steer the edge. Premultiplied light follows the new coverage. The depth of each bank and the foreground share used to place buildings remain unchanged.
+
+A sunlit crest sometimes turns into shadow just inside the visible rim. The [final brush](engine/settle.ts) follows the local direction of that change in light and keeps the strongest accents on the existing oil strokes. It draws from the colours on either side of the turn. The broader interior stays wet.
 
 In the Ghibli-inspired [Summer Cycle sunset](https://github.com/StarKnightt/summer-cycle/blob/master/media/03-sunset-paddies.jpg), follow the warm crescents on the upper clouds until the light tapers into the cooler mass. The [Three.js sky study](https://github.com/nicksonthc/ghibli-threejs/blob/main/skills/threejs-ghibli-sky-clouds/SKILL.md) places light just inside a broken silhouette. Both are independent studies. The mix of oil and watercolour here is an interpretation for Soar2.
 

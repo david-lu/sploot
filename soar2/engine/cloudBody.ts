@@ -110,7 +110,7 @@ export const cloudBody = /* glsl */ `
       float toneAt = 0.64 + 0.41 * warp;
       float drag = smoothstep(0.28, 0.72, toneAt + 0.23 * loaded) - toneAt;
       float tip = clamp(1.55 * daub.a + 0.96 * daub.g, -0.26, 0.26);
-      float deposit = 1.04 * loadBrush * nearWet * plain * edge;
+      float deposit = 0.58 * loadBrush * nearWet * plain * edge;
       bloom = deposit * (0.51 * drag + tip) * vec3(0.77, 0.69, 0.34);
       gl_FragColor = vec4(raw * bloom, 0.);
     }
@@ -179,8 +179,14 @@ export const cloudBody = /* glsl */ `
     // A strong division already has a firm edge. Pull less paint
     // across it as it crosses a sample during a turn.
     float split = smoothstep(0.13, 0.38, contrast);
+    // Let the pigments meet wet-on-wet within a fold. Pressure comes
+    // back on an exposed rim, a change of layer or a strong light break.
+    float seam = max(1. - smoothstep(0.70, 0.99, bank.a), 1. - coherence);
+    float contour = max(seam, smoothstep(0.11, 0.30, contrast));
+    float middle = (1. - contour) * pressure;
+    load *= 1. - 0.68 * middle;
     float dry = (0.61 - 0.26 * split) * firmness * (1. - 0.45 * abs(drag));
-    dye -= dry * (l + r + b + t) * 0.25;
+    dye -= dry * contour * (l + r + b + t) * 0.25;
     // Ease the warm pigment out at deep violet shadow boundaries.
     dye.rgb += range * (1. - 0.79 * split) * (firmness * ink.g) * 1.22 * vec3(1., 0.07, -1.);
     dye.rgb += centre.rgb * (1. - 0.65 * split) * (firmness * (0.17 + 0.34 * glaze) * (ink.b + ink.a));
@@ -212,7 +218,7 @@ export const cloudBody = /* glsl */ `
       vec4 mark = textureLod(tStreaks, uvCast / pitch + brushOrigin.xy, mip) - 128. / 255.;
       float nib = clamp(6.40 * (mark.b + 0.58 * mark.r + 0.7 * mark.a) + 0.29 * warp, -1., 1.);
       float dragged = turnAt + turnAt * (1. - turnAt) * nib * 1.36;
-      float cut = smoothstep(0.24, 0.76, dragged);
+      float cut = smoothstep(0.34, 0.66, dragged);
       float strength = cityCover * coherence * (1. - high) * smoothstep(0.008, 0.15, balance);
       dye.rgb = mix(dye.rgb, (cut - turnAt) * range, strength);
       dye.a *= 1. - strength;
@@ -223,10 +229,13 @@ export const cloudBody = /* glsl */ `
     float corner = turnAt * (1. - turnAt) * (1. - 0.66 * split);
     float nib = clamp(0.45 * warp + firmness * (5.32 * ink.b + 3.5 * ink.a), -1., 1.);
     float stepAt = turnAt + corner * nib * 0.83;
-    float cutAt = smoothstep(0.176, 0.824, stepAt);
+    float cutAt = smoothstep(0.27, 0.73, stepAt);
     float pressureAt = pressure * turn * smoothstep(0.57, 0.94, bank.a)
-      * (1. - cityCover) * (0.65 + 0.25 * coherence);
-    vec3 relief = range * (cutAt - turnAt) * pressureAt;
+      * (1. - cityCover) * (0.77 + 0.23 * coherence);
+    // Each difference already rejects a different layer. Draw a little
+    // of the four adjacent colours into the body, never across a cast.
+    vec3 wetMix = 0.25 * (l + r + b + t).rgb * middle * (1. - cityCover);
+    vec3 relief = range * (cutAt - turnAt) * pressureAt * contour + 0.31 * wetMix;
     vec3 lo = max(-0.28 * centre.rgb, dark.rgb - 0.072 * range);
     vec3 hi = min(0.36 * centre.rgb, light.rgb + 0.072 * range);
     vec3 shift = clamp((0.76 * load) * dye.rgb + relief, lo, hi);

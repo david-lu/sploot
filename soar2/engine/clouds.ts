@@ -309,9 +309,12 @@ const march = /* glsl */ `
       // fixed so the brush cannot paint a highlight in full shade.
       float paintTurn = clamp(0.86 * dab.b + lip.y - 0.2 * lip.x, -0.27, 0.27);
       warm += 4. * warm * (1. - warm) * glaze * relief * 0.23 * paintTurn;
-      float feather = 0.060 + 0.081 * soft + 0.062 * (1. - detail) - 0.012 * glaze;
-      float shoulder = mix(smoothstep(0.12, 0.62, warm),
-        smoothstep(0.414 - feather, 0.414 + feather, warm), 0.76);
+      // Let adjoining pigments overlap through dense cloud. Hold a
+      // shorter colour turn only where the beam grazes a thin curl.
+      float curl = (1. - rho) * glaze * relief;
+      float feather = 0.226 + 0.052 * soft - 0.113 * curl;
+      float shoulder = mix(smoothstep(0.046, 0.74, warm),
+        smoothstep(0.414 - feather, 0.414 + feather, warm), 0.31 + 0.44 * curl);
       vec3 tint = mix(shadow, halfTone, shoulder);
       float white = smoothstep(0.78 - feather, 0.78 + feather, warm - 0.028 * glaze) * (0.36 + 0.64 * sky);
       tint = mix(tint, crest, white * (1. - 0.14 * pressure - 0.62 * valley));
@@ -362,7 +365,7 @@ const march = /* glsl */ `
         vec3 wash = mix(shadeInk, halfTone, 0.10 + 0.17 * ridge.x + 0.54 * sunPath);
         float pool = 0.72 * deck * ridge.z;
         drop = mix(drop, wash * wash * (0.35 + 0.96 * transmission.y), pool);
-        float sunlit = smoothstep(0.14, 0.46, light);
+        float sunlit = smoothstep(0.064, 0.57, light);
         vec3 shadeGain = mix(vec3(0.52, 0.62, 0.88), vec3(0.78, 0.81, 1.04), sky);
         drop *= mix(vec3(1.), mix(shadeGain, vec3(1.19, 1.08, 1.), sunlit), deck);
         drop += sun * (2.5 * deck * ridge.y * light * sky * transmission.x);

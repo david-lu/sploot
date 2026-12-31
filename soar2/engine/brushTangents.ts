@@ -104,7 +104,7 @@ export const FORM_GLSL = /* glsl */ `
     float load = min(1.26, textureStrength) * coverage * (1. - 0.49 * far);
     float rim = 1. - smoothstep(0.24, 0.97, bank.a);
     float wet = washPower * load * mix(0.48, 1., accent) * mix(foldWash, edgeWash.x, rim);
-    float oil = oilPower * load * mix(0.37, 1.25, accent) * (1. - 0.57 * soft) * (1. - 0.32 * close);
+    float oil = oilPower * load * mix(0.24, 1.49, accent) * (1. - 0.43 * soft) * (1. - 0.32 * close);
     float width = clamp(sqrt(textureScale), 0.68, 1.64);
     size *= mix(1., width * (0.98 + 0.13*soft - 0.04*far), min(1., wet + oil));
     if (wet <= 0. && oil <= 0.) return;
@@ -122,7 +122,7 @@ export const FORM_GLSL = /* glsl */ `
     // At the open sky, carry colour from just inside a loaded lip.
     // Overlaps keep the lighter pickup so the two banks stay separate.
     float crest = outline * (1. - 0.52 * far) * (1. - 0.7 * close);
-    paint.a = min(1., oil * (mix(0.25, 1.43, firm) + crest * firm));
+    paint.a = min(1., oil * (mix(0.24, 1.68, firm) + crest * firm));
     pressure = min(1., pressure * mix(0.94, 1.27 + 0.39 * crest, firm));
     if (wet <= 0.) return;
     // Pick up colour inside the arc, towards higher coverage at a sky
@@ -130,7 +130,7 @@ export const FORM_GLSL = /* glsl */ `
     // can drag blue sky back over a bright crest.
     vec2 inside = unit(mix(-overlap, silhouette, smoothstep(0., 0.5, outline)));
     vec2 tangent = vec2(inside.y, -inside.x);
-    vec2 span = px * width * (5. + 3. * soft + 2. * far) * mix(0.55, 1., smoothstep(70., 760., dist));
+    vec2 span = px * width * (3.75 + 3.3 * soft + 2. * far) * mix(0.55, 1., smoothstep(70., 760., dist));
     float depth = dist / length(ray);
     vec2 start = uv + span * tangent * (0.98 * pool + 0.63 * stain);
     vec3 inner = wetTap(start + span * inside * 0.79, paint.rgb, depth);

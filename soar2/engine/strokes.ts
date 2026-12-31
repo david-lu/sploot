@@ -551,6 +551,7 @@ export class StrokeField {
       tGuide: u.tGuide, tRef: u.tRef, reset: u.reset, invSize: u.invSize, toLastClip: this.toLastClip,
       clipToView: new THREE.Uniform(view.projectionMatrixInverse), viewToWorld: new THREE.Uniform(view.matrixWorld),
       tEdgePaint: new THREE.Uniform(pigment()), edgePlayer: clouds.uniforms.get('cloudHazePlayer')!,
+      oilPower: this.oilPower, textureStrength: clouds.uniforms.get('textureStrength')!,
       pixel: u.pixel, pressure: u.pressure,
     });
     this.brush = clouds.uniforms.get('skyBrushwork')!;

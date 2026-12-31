@@ -3831,7 +3831,20 @@ const COMPOSITE_GLSL = /* glsl */ `
     vec4 change = textureLod(tBasePigment, uv, 0.) * smoothstep(0.5, 0.72, data.a);
     cl.rgb = max(vec3(0.), cl.rgb + change.rgb);
     data.z = clamp(data.z + change.a, 0., data.a);
-    vec4 layers = cloudLayers(uv, data);
+    vec4 front = textureLod(tCloudNear, uv, 0.);
+    vec4 layers = splitCloud(data, front.rg);
+    // Finish a billow on the display grid, after filtering. The same
+    // integrated brush bend and firmness travel with its optical depth.
+    // Only change visible pigment. Keep both depths and the fraction of
+    // the near layer intact for silhouettes crossing the cloud.
+    if (cl.a > 0.01 && cl.a < 0.995) {
+      vec2 mark = front.ba / max(data.a, 0.01);
+      float press = min(1., skyBrushwork * 1.5) * min(1., textureStrength);
+      press *= smoothstep(0.24, 0.94, mark.y) * smoothstep(45., 160., layers.y);
+      float curl = cl.a + cl.a * (1. - cl.a) * clamp(0.66 * mark.x, -0.53, 0.53);
+      float cut = smoothstep(0.20, 0.80, curl);
+      cl *= mix(1., cut / cl.a, 0.83 * press);
+    }
     #else
     // The outer taps decide whether a filter can contribute. Wider
     // brushes always take the full path. Reserve one texel for filtering.
