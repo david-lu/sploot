@@ -385,7 +385,10 @@ const march = /* glsl */ `
       drop *= mix(vec3(1.), underwash, baseVeil * 0.70);
       colour += weight * drop;
       distanceSum += weight * d;
-      shade += weight * (1. - min(1., direct));
+      // A direct ray can vanish before the last reflected light on
+      // the shoulder. Carry that light to the brush only where the
+      // city leaves the broad path open.
+      shade += weight * (1. - min(1., max(direct, (0.19 * shoulder) * transmission.y)));
       // Keep the broad warp and the individual puff's firmness at
       // the same optical depth as the colour. No per-step atlas taps.
       brush += weight * vec2(pull, 1. - 0.72 * soft);

@@ -65,7 +65,11 @@ export const cloudBody = /* glsl */ `
     // depth, coverage and foreground textures go straight to composite.
     gl_FragColor = vec4(0.);
     float widthM = fwidth(bank.x / max(0.01, bank.a));
-    float pressure = min(1., skyBrushwork * 1.5) * min(1., textureStrength);
+    // Do not drag the colour of a bright neighbour across the
+    // fully shaded side of a building shadow.
+    float beam = max(0., 1. - bank.z / max(0.01, bank.a));
+    float sunward = smoothstep(0.001, 0.036, beam);
+    float pressure = min(1., skyBrushwork * 1.5) * min(1., textureStrength) * sunward;
     if (bank.a < 0.5 || pressure <= 0.) return;
     vec3 raw = textureLod(tCur, vUv, 0.).rgb;
     vec4 centre = vec4(sqrt(raw / bank.a), bank.z / bank.a);
@@ -131,7 +135,6 @@ export const cloudBody = /* glsl */ `
     // deposit on the trailing side can return some of the underpaint.
     // A longer wash in shadow. Save the loaded end of the brush for
     // turns that still receive some direct light through the bank.
-    float beam = max(0., 1. - centre.a);
     float glaze = smoothstep(0.006, 0.115, beam);
     float wet = ink.r * 4.91;
     float oil = (ink.b - ink.r + 0.86 * ink.a) * (2.62 + 1.03 * glaze);
@@ -201,6 +204,10 @@ export const cloudBody = /* glsl */ `
     vec3 hi = min(0.36 * centre.rgb, light.rgb + 0.072 * range);
     vec3 shift = clamp((0.76 * load) * dye.rgb + relief, lo, hi);
     // (c + shift)^2 - c^2, exactly zero in unpainted areas.
-    gl_FragColor = bank.a * vec4(shift * (2. * centre.rgb + shift), clamp(load * dye.a, dark.a, light.a));
+    vec3 dyeLight = shift * (2. * centre.rgb + shift);
+    // The brush can take away some of the received light at a
+    // half-tone, but it must leave the ambient wash underneath.
+    vec3 bound = (raw / bank.a) * smoothstep(0.002, 0.12, beam);
+    gl_FragColor = bank.a * vec4(max(-bound, dyeLight), clamp(load * dye.a, dark.a, light.a));
   }
 `;

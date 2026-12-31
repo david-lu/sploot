@@ -107,7 +107,11 @@ The [cloud march](engine/clouds.ts) samples the midpoint of each interval. [The 
 
 When looking up from the city, follow a high cloud from its shadowed belly to its golden rim. [The cloud grid](engine/cloudSoftness.ts) records the height above the parent cloud’s base beside the softness of the nearest puff. Children of one cloud share a floor even where their individual radii differ. A gentle displacement lets the bottom thin into streaks. The view and the sun projection both use this density cutoff. The view still estimates short-range self-shadow with a few samples of the broad mass. The extra height channel takes about 6.2 MiB at the largest grid size.
 
+The volume takes short steps at an exposed crest. When the light getting back to the camera falls below 57% of the original beam, the intervals gradually widen inside the cloud. A second shortcut skips the fine shape and softness samples where even the tallest tuft would fall short of the water threshold. Both grids keep their original resolution.
+
 ### Lighting a whole bank
+
+In **Last embers**, look into the low sun across a dark bank. A warm crescent should survive above the cool side. The open curve of the crest catches scattered light from just above the sun. The amount depends on the direction of view, the slope of the bank, the sky visible above it and the shadows from the city. Inside a tower’s shadow the [colour brush](engine/cloudBody.ts) loses pressure as that light disappears. At the turn, it limits how much light the darker end of a stroke can take away.
 
 From the rooftop, follow the light across the cloud deck, then look at where the towers disappear into it. The [volume shader](engine/clouds.ts) uses the game's existing height map of the low clouds. At mip level four, one texel spans roughly 270 metres. Two samples, one at the current point and one toward the sun, estimate how much of the next ridge blocks the light. This gives several folds a shared area of warm bounce or quiet shade. The crests that rise clear of their neighbours pick up extra sunlight. The lower parts mix the current preset’s shadow and half-tone, with a contribution from the local cast shadow.
 
