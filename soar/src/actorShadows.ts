@@ -159,14 +159,6 @@ export class ActorShadows {
 }
 
 export const ACTOR_SHADOW_GLSL = /* glsl */ `
-  // The distant haze deliberately softens the shadow maps. Close to
-  // the eye let opaque casters stop the whole key, even at low sun.
-  // Keep the shadow control and the partial coverage of penumbrae.
-  float nearShadowStrength(float strength, float distanceM) {
-    float local = 1. - smoothstep(24., 96., distanceM);
-    return mix(strength, 1., local * smoothstep(0.40, 0.90, strength));
-  }
-
   uniform highp sampler2DShadow tPlayer;
   uniform mat4 playerViewProj, soldierViewProj;
   uniform float playerOn, playerBias, soldiersOn, sunShare;

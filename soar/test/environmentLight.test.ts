@@ -38,6 +38,45 @@ describe('forward environment lighting', () => {
     expect(light.intensity).toBe(1);
   });
 
+  it('returns daylight to shade without changing the light on an open roof or an underside', () => {
+    const rig = new EnvironmentLighting();
+    const sun = new DirectionalLight(new Color(1.7, 1.4, 1.1), 1.3);
+    const sh = new SphericalHarmonics3();
+    sh.coefficients[0].set(0.14, 0.24, 0.53);
+    const sky = (y: number) => sh.getIrradianceAt(new Vector3(1 - Math.abs(y), y, 0), new Vector3());
+    const beam = () => new Vector3().setFromColor(sun.color).multiplyScalar(sun.intensity * 0.75);
+    const lit = sky(1).add(beam()), shade = sky(1), wall = sky(0), below = sky(-1);
+    rig.scatterDaylight(sun, sh, 0.75);
+    expect(sky(1).add(beam()).distanceTo(lit)).toBeLessThan(1e-6);
+    expect(sky(-1).distanceTo(below)).toBeLessThan(1e-6);
+    const fill = sky(1).sub(shade);
+    expect(sky(0).sub(wall).distanceTo(fill.clone().multiplyScalar(0.5))).toBeLessThan(1e-6);
+    // The shadow used to be predominantly blue. Check every channel
+    // against the sunlit side as well as the colour of the returned light.
+    expect(sky(1).x / sky(1).z).toBeGreaterThan(0.8);
+    expect(fill.normalize().distanceTo(beam().normalize())).toBeLessThan(1e-6);
+    for (const channel of ['x', 'y', 'z'] as const) {
+      expect(sky(1)[channel]).toBeGreaterThan(shade[channel]);
+      expect(sky(1)[channel]).toBeLessThan(lit[channel]);
+    }
+  });
+
+  it('leaves manual ambient colours, disabled fill and twilight alone', () => {
+    const rig = new EnvironmentLighting();
+    const cases: [Partial<EnvironmentLight>, number][] = [
+      [{ ambientSource: 'Colour' }, 0.8], [{ ambientSource: 'Gradient' }, 0.8],
+      [{ ambientIntensity: 0 }, 0.8], [{ skyTint: '#0000ff' }, 0.8], [{}, 0.05],
+    ];
+    for (const [settings, elevation] of cases) {
+      rig.set({ ...ENVIRONMENT_LIGHT, ...settings });
+      const sun = new DirectionalLight();
+      const sh = new SphericalHarmonics3();
+      rig.scatterDaylight(sun, sh, elevation);
+      expect(sun.intensity).toBe(1);
+      expect(sh.equals(new SphericalHarmonics3())).toBe(true);
+    }
+  });
+
   it('turns the entire sky with the sun, preserving roof energy and the original sample', () => {
     const sky = new SphericalHarmonics3();
     sky.coefficients.forEach((v, i) => v.set(Math.cos(i), Math.sin(i), (i - 3) / 7));

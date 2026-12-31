@@ -503,10 +503,9 @@ const lighting = /* glsl */ `
     float diffuseLobe = 1. - 0.5 * variance / (variance + 0.33)
       + 0.45 * variance / (variance + 0.09) * grazing / max(0.18, max(nl, dot(n, eye)));
     vec3 direct = diffuseColor.rgb * beam * (RECIPROCAL_PI * nl * diffuseLobe);
-    // Sunlit stone holds a little warmth. Cool the sky return under
-    // overhangs, leaving the moss and its transmitted light distinct.
+    // Keep the warmth of sunlit stone. The probe already carries
+    // the colour of the shade across both stone and moss.
     float mineral = 1. - 0.72 * stone.moss;
-    indirect *= 1. - vec3(0.23, 0.15, 0.065) * (roofShade * smoothstep(0., 0.24, sun.y) * mineral);
     direct *= 1. + vec3(0.11, 0.075, 0.018) * (roofLoad * mineral);
     float nv = clamp(dot(n, eye), 0., 1.);
     float edge = pow(1. - nv, 5.);

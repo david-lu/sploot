@@ -136,6 +136,24 @@ export class EnvironmentLighting {
     c[3].addScaledVector(back, axis.x / 1.023328);
   }
 
+  // Return part of the high sun as diffuse daylight of the same colour.
+  // E(n) = E(up) * (1 + n.y) / 2 keeps the total on a sunlit roof
+  // constant, gives walls half the return and leaves undersides alone.
+  // Manual ambient colours and the twilight palette supply their own fill.
+  scatterDaylight(sun: THREE.DirectionalLight, probe: THREE.SphericalHarmonics3, elevation: number) {
+    if (this.source !== 'Atmosphere') return;
+    // Only the neutral part of the sky filter admits the whole sun colour.
+    // A saturated filter must still be able to switch a channel off.
+    const share = 0.38 * THREE.MathUtils.smoothstep(elevation, 0.12, 0.55)
+      * Math.min(1, this.intensity, this.tint.x, this.tint.y, this.tint.z);
+    if (!share) return;
+    const scattered = sun.intensity * share;
+    const light = this.returnLight.setFromColor(sun.color).multiplyScalar(0.5 * elevation * scattered);
+    sun.intensity -= scattered;
+    probe.coefficients[0].addScaledVector(light, 1 / 0.886227);
+    probe.coefficients[1].addScaledVector(light, 1 / 1.023328);
+  }
+
   filterBeam(sun: THREE.Color) {
     return sun.multiply(this.beam);
   }

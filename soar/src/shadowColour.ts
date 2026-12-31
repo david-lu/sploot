@@ -441,9 +441,6 @@ export function castShadows(shader: THREE.WebGLProgramParametersWithUniforms) {
       #else
         float opacityCast = castStrength;
       #endif
-      #if defined(CONCRETE_RELIEF) || defined(SOAR_PANEL) || defined(SOAR_FIGURE)
-        opacityCast = nearShadowStrength(opacityCast, length(vViewPosition));
-      #endif
       #ifdef CHARCOAL_FISH
         vec2 schoolShade = vSchool.z < 1.0 ? texelFetch(tSchool, ivec2(vSchool.xy), 0).rg : vec2(0.0);
         if (vSchool.z > 0.0) {
@@ -467,7 +464,6 @@ export function castShadows(shader: THREE.WebGLProgramParametersWithUniforms) {
         float roofLoad = min(1., 1.45 * brushwork) * smoothstep(0.82, 0.99, planeNormal.y)
           * (1. - smoothstep(9., 32., length(vViewPosition)));
         soarCast = stoneCast(clamp(soarCast, 0., 1.), soarBoundary, planeNormal, length(vViewPosition)) * opacityCast;
-        float roofShade = roofLoad * soarCast;
       #elif defined(SOAR_SKY_ACCESS)
         #ifdef CHARCOAL_FISH
           soarCast = clamp(soarCast, 0., 1.) * opacityCast;

@@ -100,6 +100,12 @@ export class ForwardRenderer extends RasterScene {
     // A little more diffuse return after metering, including at dusk.
     // Preserve the preset's sky colour, beam and actual caster coverage.
     sky.sh.scale(1.13);
+  }
+
+  protected override surfaceLight(sun: THREE.DirectionalLight, sky: THREE.LightProbe, elevation: number) {
+    // Air and clouds have already sampled the incident light. Only the
+    // surfaces and their contact shadows receive the local diffuse return.
+    this.lighting.scatterDaylight(sun, sky.sh, elevation);
     this.contact.setLight(sun, sky);
   }
 
