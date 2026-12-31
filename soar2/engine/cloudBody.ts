@@ -207,7 +207,13 @@ export const cloudBody = /* glsl */ `
     vec3 dyeLight = shift * (2. * centre.rgb + shift);
     // The brush can take away some of the received light at a
     // half-tone, but it must leave the ambient wash underneath.
-    vec3 bound = (raw / bank.a) * smoothstep(0.002, 0.12, beam);
+    // Under a grazing sun we mostly see light scattered into the
+    // shade. The darker tip can take only its share of the direct
+    // beam. At noon the white crown needs a longer transition.
+    float low = 1. - smoothstep(0.07, 0.34, sunWorld.y);
+    float width = 0.12 + (0.205 - 0.12) * smoothstep(0.47, 0.72, sunWorld.y);
+    float budget = mix(smoothstep(0.002, width, beam), min(1., beam * 0.82), low);
+    vec3 bound = (raw / bank.a) * budget;
     gl_FragColor = bank.a * vec4(max(-bound, dyeLight), clamp(load * dye.a, dark.a, light.a));
   }
 `;
