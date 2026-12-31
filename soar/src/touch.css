@@ -13,8 +13,8 @@ html[data-touch] #panel { width: var(--panel-open-w, 300px); }
 html[data-touch].panel-collapsed #panel,
 html[data-touch].debug:not(.panel-collapsed, .fullscreen) #touch-controls,
 html[data-touch] :is(#game-controls, .pause-menu kbd, #inventory kbd) { display: none; }
-html[data-touch] .pause-menu { min-width: 136px; }
-html[data-touch] .pause-menu button { justify-content: center; }
+html[data-touch] .pause-menu { width: min(254px, 96vw); }
+html[data-touch] .pause-menu button { padding-left: 26%; }
 body:has(#inventory[open], #settings[open]) #touch-controls { visibility: hidden; }
 html[data-touch] #collapse, html[data-touch] #about { min-height: 40px; min-width: 44px; }
 html[data-touch] #close-inventory { min-height: 40px; padding-inline: 12px; }

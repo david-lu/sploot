@@ -17,7 +17,8 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { SOLDIER_LAYER } from './actorShadows';
 import { charcoalMaterial } from './charcoal';
 import { blocked } from './npcs';
-import { BOXES, LEGS, LEG_SWING_MAX, PARTS, PART_HP, RIDE, STAB, STAGGER, TRIPODS, leftOf, partCentre, type PartName, type Spider, type Spiders } from './spider';
+import { BOXES, LEGS, LEG_SWING_MAX, MUZZLE_AHEAD, PARTS, PART_HP, RIDE, STAB, STAGGER, TRIPODS, leftOf, partCentre, type PartName, type Spider, type Spiders } from './spider';
+import { EnemyHealthBars } from './enemyHealth';
 import type { World } from './world';
 
 const { smoothstep, lerp, clamp } = THREE.MathUtils;
@@ -296,62 +297,34 @@ export const spiderPartLabel = (part: PartName) => LABEL[part];
 
 /** A bar for each part still working, of what it has left, over the tank: the turret's over the hull's. */
 export class SpiderHealth {
-  private layer = document.createElement('div');
-  private bars: HTMLDivElement[] = [];
-  private visible = 0;
+  private bars: EnemyHealthBars;
   private point = new THREE.Vector3();
 
   constructor(into: HTMLElement, private world: World) {
-    this.layer.id = 'spider-health';
-    into.append(this.layer);
-  }
-
-  private create() {
-    const bar = document.createElement('div');
-    bar.setAttribute('role', 'meter');
-    bar.setAttribute('aria-valuemin', '0');
-    this.layer.append(bar);
-    this.bars.push(bar);
-    return bar;
+    this.bars = new EnemyHealthBars(into, 'spider-health');
   }
 
   update(spiders: Spiders, camera: THREE.Camera) {
     const eye = camera.position.toArray();
-    let count = 0;
     for (const s of spiders.spiders) {
-      if (!spiders.active(s) || Math.hypot(s.centre[0] - eye[0], s.centre[1] - eye[1], s.centre[2] - eye[2]) > 110) continue;
-      // Over its turret, whichever way up it is.
+      if (!spiders.active(s)) continue;
+      const p = this.point.fromArray(s.centre), distance = p.distanceTo(camera.position);
+      if (distance > 110) continue;
+      // Test sight at the turret, even when the tank is crawling up a wall.
       const c = partCentre(s, 'turret'), over = BOXES.turret.half[1] + 0.45;
       const top: [number, number, number] = [c[0] + s.up[0] * over, c[1] + s.up[1] * over, c[2] + s.up[2] * over];
       if (blocked(this.world, eye, top)) continue;
-      const p = this.point.set(top[0], top[1], top[2]), distance = p.distanceTo(camera.position);
-      p.project(camera);
+      // Lift the bars in camera space so they stay above the tank as it turns over an edge.
+      p.applyMatrix4(camera.matrixWorldInverse);
+      p.y += MUZZLE_AHEAD;
+      p.applyMatrix4(camera.projectionMatrix);
       if (Math.abs(p.z) > 1 || Math.abs(p.x) > 1 || Math.abs(p.y) > 1) continue;
       for (const part of PARTS) {
         const hp = s.parts[part].hp, max = PART_HP[part];
         if (!hp) continue;
-        const bar = this.bars[count] ?? this.create();
-        if (count >= this.visible) bar.hidden = false;
-        count++;
-        if (bar.dataset.part !== part) {
-          bar.dataset.part = part;
-          bar.setAttribute('aria-label', `Spider tank ${LABEL[part].toLowerCase()}`);
-          bar.setAttribute('aria-valuemax', String(max));
-          bar.replaceChildren(...Array.from({ length: max }, () => document.createElement('i')));
-          bar.style.width = `${max * 11}px`;
-        }
-        bar.style.left = `${50 * (1 + p.x)}%`;
-        bar.style.top = `${50 * (1 - p.y)}%`;
-        bar.style.scale = String(1 - 0.4 * smoothstep(distance, 10, 60));
-        bar.style.opacity = String(1 - smoothstep(distance, 80, 110));
-        if (bar.getAttribute('aria-valuenow') !== String(hp)) {
-          bar.setAttribute('aria-valuenow', String(hp));
-          for (let i = 0; i < max; i++) bar.children[i].classList.toggle('filled', i < hp);
-        }
-        bar.style.setProperty('--hit', String(1 - smoothstep(s.parts[part].struck, 0.06, 0.34)));
+        this.bars.show(p, distance, s.parts[part], max, `Spider tank ${LABEL[part].toLowerCase()}`, part);
       }
     }
-    for (let i = count; i < this.visible; i++) this.bars[i].hidden = true;
-    this.visible = count;
+    this.bars.finish();
   }
 }
