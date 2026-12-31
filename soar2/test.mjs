@@ -360,7 +360,8 @@ try {
       const changes = test => {
         let n = 0;
         for (let i = 0; i < test.length; i += 4) {
-          if (!mask[i + 2]) continue;
+          // Blue alone marks foliage. Only the cyan samples belong to Fey.
+          if (mask[i + 1] !== 255 || mask[i + 2] !== 255) continue;
           for (let c = i; c < i + 3; c++) {
             if (Math.abs(test[c] - original[c]) > 5) { n++; break; }
           }
@@ -416,12 +417,17 @@ try {
       const mask = new Uint8Array(width * height * 4);
       renderer.readRenderTargetPixels(tActors.value.renderTarget, 0, 0, width, height, mask);
       const painted = read(targets.history, 0);
+      // The rooftop must include both kinds of blue sample. A folded leaf
+      // can overlap the cape, so crossing only the blue channel would miss
+      // their shared edge and count the edge of a plant as the player.
+      const figure = i => mask[i + 1] === 255 && mask[i + 2] === 255;
+      if (!mask.some((b, i) => i % 4 === 2 && b === 255 && mask[i - 1] === 0))
+        throw Error('No garden samples in the rooftop mask');
       let inside = false, outside = false;
       for (let i = 4; i < mask.length; i += 4) {
-        if ((i / 4) % width === 0 || mask[i + 2] === mask[i - 2]) continue;
-        const fey = mask[i + 2] ? i : i - 4;
-        const other = mask[i + 2] ? i - 4 : i;
-        if (mask[fey + 1] !== 255) return false;
+        if ((i / 4) % width === 0 || figure(i) === figure(i - 4)) continue;
+        const fey = figure(i) ? i : i - 4;
+        const other = figure(i) ? i - 4 : i;
         inside ||= Math.abs(half(plain[fey]) - half(painted[fey])) > 0.01;
         outside ||= Math.abs(half(plain[other]) - half(painted[other])) > 0.01;
         if (inside && outside) break;
