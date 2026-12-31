@@ -16,8 +16,36 @@ describe('adaptive sharpness', () => {
     let ratio = 2;
     for (let i = 0; i < 5; i++) expect(pace.sample(0.0598, ratio, 2)).toBe(2);
     ratio = pace.sample(0.0598, ratio, 2);
-    expect(ratio).toBe(1.25);
+    expect(ratio).toBe(1);
     for (let i = 0; i < 180; i++) expect(pace.sample(1 / 60, ratio, 2)).toBe(ratio);
+  });
+
+  it('targets a 60 Hz frame on Soar2 with mixed fixed and per-pixel work', () => {
+    const pace = new FramePace(true);
+    let ratio = 2;
+    const changes = [];
+    // 30.9 ms at 2x. The fixed portion means the initial area estimate
+    // will need one small correction once the new frame time settles.
+    const cost = () => 0.006 + 0.0249 * (ratio / 2) ** 2;
+    for (let frame = 0; frame < 360; frame++) {
+      const next = pace.sample(Math.max(1 / 60, cost()), ratio, 2);
+      if (next !== ratio) changes.push([frame, next]);
+      ratio = next;
+    }
+    expect(changes[0]).toEqual([5, 1.375]);
+    expect(changes).toHaveLength(2);
+    expect(ratio).toBe(1.25);
+    expect(cost()).toBeLessThan(1 / 60);
+  });
+
+  it('keeps native detail across isolated slow frames and a capped 50 Hz display', () => {
+    const pace = new FramePace(true);
+    for (let i = 0; i < 240; i++) expect(pace.sample(i % 30 === 0 ? 0.08 : 1 / 60, 1, 1)).toBe(1);
+    let ratio = 1;
+    for (let i = 0; i < 80; i++) ratio = pace.sample(1 / 50, ratio, 1);
+    expect(ratio).toBe(0.875);
+    for (let i = 0; i < 360; i++) ratio = pace.sample(1 / 50, ratio, 1);
+    expect(ratio).toBe(1);
   });
 
   it('keeps supersampling across a hitch and never cuts below native in the fast response', () => {

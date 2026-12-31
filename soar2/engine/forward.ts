@@ -156,6 +156,7 @@ export class ForwardRenderer extends RasterScene {
   private readonly effects = [this.illumination, this.sky, ...this.postEffects];
 
   private multisampleEffects = false;
+  private adaptiveShafts = false;
   private radius = 0;
   private from = 40;
 
@@ -217,7 +218,7 @@ export class ForwardRenderer extends RasterScene {
     });
   }
 
-  setFrameSettings({ quality, nativeClouds, nearCloudRange, multisampleEffects }: FrameSettings) {
+  setFrameSettings({ quality, nativeClouds, nearCloudRange, multisampleEffects, adaptive }: FrameSettings) {
     this.concrete.setQuality(quality);
     this.dabs.detailed = quality.richPaint;
     this.dabs.invalidate();
@@ -227,6 +228,12 @@ export class ForwardRenderer extends RasterScene {
     this.paint.setPerformanceMode(!quality.richPaint);
     this.multisampleEffects = multisampleEffects;
     this.smooth.enabled = quality.smaa;
+    const adaptiveShafts = adaptive && !quality.perPixelAir && !quality.richPaint;
+    if (adaptiveShafts !== this.adaptiveShafts) {
+      this.adaptiveShafts = adaptiveShafts;
+      const { x, y } = this.renderer.getDrawingBufferSize(this.size);
+      this.air.resizeShafts(x, y, this.renderer.getPixelRatio(), adaptiveShafts);
+    }
   }
 
   setBloom(on: boolean) {
@@ -257,7 +264,7 @@ export class ForwardRenderer extends RasterScene {
   protected resize() {
     const { x, y } = this.renderer.getDrawingBufferSize(this.size);
     this.targets.resize(x, y);
-    this.air.resizeShafts(x, y, this.renderer.getPixelRatio());
+    this.air.resizeShafts(x, y, this.renderer.getPixelRatio(), this.adaptiveShafts);
     for (const pass of this.effects) pass.setSize(x, y);
     this.smaa.blendMode.opacity.value = 0.25 * Math.min(1, this.renderer.getPixelRatio());
     this.setPaint(this.radius, this.from);
