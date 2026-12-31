@@ -26,6 +26,34 @@ function setup(t = 8) {
 describe('sky whale', () => {
   beforeAll(() => CitySolid.ready);
 
+  it('keeps the spine, fluke and elbow pivots at their baked positions', () => {
+    const { boneInverses } = skyWhale().skeleton;
+    const pivot = (i: number) => new THREE.Vector3().setFromMatrixPosition(boneInverses[i].clone().invert());
+    // Adding the model-space positions as offsets puts the last spine
+    // joint at -72, well past the end of the animal.
+    expect([1, 2, 3, 4, 9, 10].map(i => pivot(i).z)).toEqual([0, -12, -24, -36, -44, -44]);
+    expect(pivot(6).x).toBe(-21.5);
+    expect(pivot(8).x).toBe(21.5);
+  });
+
+  it('carries the stroke from the back to the flukes and eases into a glide', () => {
+    const whale = skyWhale();
+    function sweep(joint: number, start: number) {
+      const heights: number[] = [];
+      for (let t = start; t <= start + 12; t += 0.25) {
+        whale.update(t);
+        whale.updateMatrixWorld();
+        heights.push(whale.skeleton.bones[joint].matrixWorld.elements[13] - whale.position.y);
+      }
+      const high = Math.max(...heights);
+      return { peak: heights.indexOf(high) * 0.25, travel: high - Math.min(...heights) };
+    }
+    const back = sweep(2, 0), tail = sweep(9, 0), glide = sweep(9, 30);
+    expect(tail.peak).toBeGreaterThan(back.peak);
+    expect(tail.travel).toBeGreaterThan(3 * back.travel);
+    expect(glide.travel).toBeLessThan(tail.travel / 2);
+  });
+
   it('closes each seam with two oppositely wound faces and no stretched or collapsed edges', () => {
     const { geometry } = setup().whale;
     const index = geometry.index!.array, p = geometry.attributes.position;

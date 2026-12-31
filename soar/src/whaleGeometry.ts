@@ -1,12 +1,12 @@
 import * as THREE from 'three';
 
-/** A joint's parent, then where it rests from that parent. */
+/** A joint's parent, then its rest position in model space. */
 export type WhaleJoint = [parent: number, x: number, y: number, z: number];
 
 /** Read `public/characters/whale.bin`, which scripts/bake-whale.py writes.
  * Little-endian throughout:
  *   three Uint32: the counts of vertices, indices and joints;
- *   four Float32 for each joint: its parent, then its rest offset;
+ *   four Float32 for each joint: its parent, then its rest position;
  *   six Float32: the two corners of the box that positions span;
  *   Uint16 × 3 positions, Uint16 × 2 UVs, then Uint16 indices;
  *   Int8 × 3 normals, then Uint8 × 3 skin: two joints and the second's
