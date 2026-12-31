@@ -66,7 +66,7 @@ const march = /* glsl */ `
   // Integrate the beam through the broad mass. The first two probes
   // resolve the light at the surface, then the cone widens rapidly.
   // Reuse two of its samples for the slope of the whole shoulder.
-  vec2 sunDepth(vec3 p, float high, vec2 lip) {
+  vec3 sunDepth(vec3 p, float high, vec2 lip) {
     // Each interval doubles. Its midpoint is (1.5 * 2^i - 1)
     // initial strides from p. Issue independent probes together so a
     // texture read need not wait for the preceding loop iteration.
@@ -88,7 +88,10 @@ const march = /* glsl */ `
     vec4 inner = stepM * vec4(1., 2., 4., 8.) * smoothstep(0.389, 0.625, nearMass) * sigma;
     vec3 outer = stepM * vec3(16., 32., 64.) * smoothstep(0.30, 0.75, farMass) * sigma;
     float optical = inner.x + inner.y + inner.z + inner.w + outer.x + outer.y + outer.z;
-    return vec2(densityScale * optical, shoulder);
+    // Occlusion just outside this lobe. Keep the broad depth for the
+    // transmitted light and a shorter baseline for the sunward slope.
+    float contact = dot(nearMass.xyz, vec3(0.14, 0.58, 0.28));
+    return vec3(densityScale * optical, shoulder, contact);
   }
 
   void main() {
@@ -153,6 +156,7 @@ const march = /* glsl */ `
     vec2 brush = vec2(0.);
     // Keep the near surface legible through the light scattered behind it.
     vec4 face = vec4(0.);
+    vec3 planes = vec3(0.);
     float castSum = 0.;
     vec3 colour = vec3(0.);
     for (int i = 0; i < 280; ++i) {
@@ -213,7 +217,7 @@ const march = /* glsl */ `
       float weight = through * loss;
       through *= 1. - loss;
       vec2 lip = vec2(dab.r, dot(dab.gba, sunWorld));
-      vec2 depth = sunDepth(p, high, lip);
+      vec3 depth = sunDepth(p, high, lip);
       // The first part of the beam crosses the same thin layer.
       float tau = depth.x * (1. - 0.72 * baseVeil * (1. - moisture));
       // The sunward slope modulates even the bright area of a crown.
@@ -350,6 +354,15 @@ const march = /* glsl */ `
       float opening = mix(throughBank.y, throughBank.x, high * 0.63);
       face += front * vec4(turnUp, opening * transmission.y,
         (1. - interior) * (1. - 0.54 * soft), high);
+      // Integrate the visible skin with more weight than the interior.
+      // A fold catching skylight may still be underneath another head.
+      float localSun = smoothstep(-0.18, 0.32, base - depth.z + 0.62 * tooth);
+      float over = field(p + vec3(0., 39., 0.), 0.);
+      float skyward = smoothstep(-0.21, 0.34, base - over + 0.21 * dab.b);
+      float side = field(p + sunWorld * 83. + vec3(0., 36., 0.), 0.);
+      float hollowAt = smoothstep(0.32, 0.82, 0.48 * over + 0.32 * side + 0.20 * depth.y);
+      float recess = hollowAt * (1. - 0.65 * throughBank.x);
+      planes += front * vec3(localSun, skyward, recess);
       float rim = (1. - rho) * smoothstep(0.025, 0.67, direct);
       // The lower banks retain their palette. In the upper layer the
       // thin wisps receive more of the unfiltered sun and open sky.
@@ -504,6 +517,22 @@ const march = /* glsl */ `
     colour = mix(colour, alpha * onFace, strength * (0.72 + 0.09 * face.w));
     vec3 excess = max(vec3(0.), colour - alpha * shadeInk * shadeInk);
     colour -= strength * face.w * (0.56 - 0.63 * throughLight) * excess;
+    // A cool shared underside, a separate half-tone, and a much
+    // smaller sunlit cap. Keep the long path glow at the wispy rim.
+    planes /= alpha * (1. - 0.5 * alpha);
+    float openFace = 0.46 * planes.x + 0.26 * planes.y + 0.28 * face.y;
+    float level = 0.66 * openFace + 0.34 * lightAt;
+    float breakLight = smoothstep(0.42, 0.66, level);
+    float bright = smoothstep(0.72, 0.94, openFace) * smoothstep(0.16, 0.65, incident);
+    float trough = planes.z * (1. - breakLight);
+    vec3 shadowWash = mix(shadeInk, deep, 0.19 + 0.36 * trough);
+    vec3 grey = mix(shadeInk, halfTone, 0.44 + 0.28 * breakLight);
+    vec3 sunlit = mix(halfTone, crest, 0.10 + 0.77 * bright);
+    vec3 layer = mix(shadowWash, grey, smoothstep(0.22, 0.53, level));
+    layer = mix(layer, sunlit, 0.89 * breakLight);
+    float model = strength * mix(0.37, 1.06, face.w);
+    colour = mix(colour, alpha * layer * layer, 0.72 * model);
+    colour *= 1. + model * (0.08 * bright - 0.19 * trough - 0.14 * (1. - planes.x));
     gl_FragColor = vec4(colour, alpha);
     depths = vec4(distanceSum, 21. * alpha, shade, alpha);
     // Only the city shadow drives this mark. Hold the two sides
