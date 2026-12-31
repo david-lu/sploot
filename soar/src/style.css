@@ -260,13 +260,26 @@ body:has(#paused.show, #inventory[open], #settings[open]) :is(#banner, #execute,
 #spider-health [data-part=turret] { margin-top: -12px; }
 #spider-health [data-part=turret] .filled { background: linear-gradient(#ffe08a, #f2a81d); }
 
-/* The execution marker sits over the soldier, with the action key below it. */
-#execute { position: fixed; left: 0; top: 0; width: 0; height: 0; pointer-events: none; display: none; }
-#execute.show { display: block; }
-#execute i { position: absolute; left: -17px; top: -17px; width: 30px; height: 30px; border: 2px solid #ff4630; box-shadow: 0 0 8px rgba(255, 70, 48, 0.8), inset 0 0 6px rgba(255, 70, 48, 0.6); animation: execute-turn 1.6s linear infinite, execute-pulse 0.8s ease-in-out infinite alternate; }
-#execute b { position: absolute; left: 0; transform: translateX(-50%); top: 26px; min-width: 12px; padding: 0 5px; height: 20px; line-height: 20px; white-space: nowrap; text-align: center; font-size: 13px; color: #fff; background: rgba(200, 30, 20, 0.85); border-radius: 4px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5); }
-@keyframes execute-turn { from { transform: rotate(45deg); } to { transform: rotate(405deg); } }
-@keyframes execute-pulse { from { scale: 1; } to { scale: 1.18; } }
+/* Keep the paint loaded before the first swoop. The ring stays centred on
+   the chest while the ink under the key stretches to fit the prompt. */
+#execute {
+  position: fixed; translate: -50% 0; pointer-events: none; display: grid; justify-items: center; visibility: hidden;
+  width: max-content; padding-top: 13px; color: #fff5da; font: bold 14px/1.2 Georgia, serif;
+  -webkit-text-stroke: 2.5px #241a20; paint-order: stroke fill; filter: drop-shadow(0 1px 1px #241a20a6);
+}
+#execute.show { visibility: visible; }
+#execute::before {
+  content: ''; position: absolute; top: -29px; width: 58px; height: 58px;
+  background: url(./strike-ring.png) center / contain no-repeat;
+}
+#execute kbd {
+  position: relative; padding: 0 14px; font: bold 20px/32px Georgia, serif;
+  background: url(./strike-ink.png) center / 100% 100% no-repeat;
+}
+@media (prefers-reduced-motion: no-preference) {
+  #execute.show::before { animation: strike-close .15s ease-out; }
+  @keyframes strike-close { from { scale: 1.28; } }
+}
 
 /* The detection ring (threat.ts): drawn over the picture, under the HUD. */
 #threat { position: fixed; pointer-events: none; }
