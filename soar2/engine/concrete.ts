@@ -36,19 +36,22 @@ const surface = /* glsl */ `
     }
   #endif
 
-  // Anchor the narrow edge to the receiving plane. Drag the roof
-  // stroke across the slab, and turn the brush upright on walls.
+  // Take the shadow ray down the receiving plane. The long axis of
+  // the pigment tile points away from the caster on both roof and wall.
   float stoneCast(float cover, float boundary, vec3 n, float range) {
     float load = 2.02 * brushwork * shadowBrushAmount * smoothstep(0., 0.105, boundary)
       * (1. - smoothstep(13., 54., range));
-    vec2 sheet = vec2(dot(vWallX, vConcrete.xz), dot(vec2(-vWallX.y, vWallX.x), vConcrete.xz));
-    vec2 wall = vec2(vConcrete.y, abs(n.x) > abs(n.z) ? vConcrete.z : vConcrete.x);
-    vec2 uv = abs(n.y) > 0.72 ? mat2(0.91, 0.415, -0.415, 0.91) * sheet : wall;
-    uv /= vec2(1.74, 1.06) * max(0.25, shadowBrushSize);
-    vec2 dx = dFdx(uv), dy = dFdy(uv);
+    vec3 dx = dFdx(vConcrete.xyz), dy = dFdy(vConcrete.xyz);
     float edgeWidth = fwidth(cover);
     if (load <= 0.) return cover;
-    vec4 daub = textureGrad(tWeather, vec3(uv, 1.), dx, dy) - 0.502;
+    vec3 along = n * dot(n, beamDirection) - beamDirection;
+    float span = dot(along, along);
+    // When the sun is perpendicular there is no preferred direction.
+    load *= smoothstep(0.001, 0.025, span);
+    along *= inversesqrt(max(0.001, span));
+    mat2x3 axes = mat2x3(along / 1.94, cross(n, along) / 0.92) / max(0.25, shadowBrushSize);
+    vec2 uv = vConcrete.xyz * axes;
+    vec4 daub = textureGrad(tWeather, vec3(uv, 1.), dx * axes, dy * axes) - 0.502;
     float paint = dot(daub.rba, vec3(1.19, 0.83, 0.53));
     return pressCast(cover, paint, edgeWidth, load);
   }
@@ -503,7 +506,7 @@ const lighting = /* glsl */ `
     // Sunlit stone holds a little warmth. Cool the sky return under
     // overhangs, leaving the moss and its transmitted light distinct.
     float mineral = 1. - 0.72 * stone.moss;
-    indirect *= 1. - vec3(0.31, 0.21, 0.09) * (roofShade * smoothstep(0., 0.24, sun.y) * mineral);
+    indirect *= 1. - vec3(0.23, 0.15, 0.065) * (roofShade * smoothstep(0., 0.24, sun.y) * mineral);
     direct *= 1. + vec3(0.11, 0.075, 0.018) * (roofLoad * mineral);
     float nv = clamp(dot(n, eye), 0., 1.);
     float edge = pow(1. - nv, 5.);

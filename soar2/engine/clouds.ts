@@ -18,6 +18,8 @@ const march = /* glsl */ `
   uniform mat4 ccProjInv, ccViewInv;
   uniform vec3 sunWorld, hazeBeam, hazeFill, hazeBelow;
   uniform vec3 toonRamp[4];
+  uniform float cloudBounce, bounceTexture;
+  uniform vec3 bounceColour;
   uniform float skyBrushwork;
   uniform float hazeExposure, hazeShadowStrength, cloudShade, hazeFar;
   ${DROPLETS_GLSL}
@@ -132,12 +134,17 @@ const march = /* glsl */ `
     // Let the cooler, high-sun palettes retain their own local colour.
     float colourLoad = paint * keyShape * day * (1. - 0.75 * highSun);
     vec3 hemisphere = mix(bounceLight, skylight, 0.5 + 0.5 * ray.y);
-    // On warm afternoons, sunlit shoulders return some of their colour
-    // to the shadowed bank. Derive it once per ray from the palette.
+    // Use the same exposure-corrected bounce pigment as the mesh clouds.
+    // Keep some of the local half-tone in the light returned by the deck.
     float warmth = (halfTone.r - halfTone.b) / max(0.001, halfTone.r + halfTone.b);
     float returnLight = smoothstep(0.16, 0.43, warmth) * smoothstep(0.08, 0.32, sunWorld.y);
-    vec3 reflected = mix(halfTone, crest, 0.34);
-    vec3 washLight = reflected * reflected * vec3(0.15, 0.39, 0.28) * returnLight;
+    float returnGain = min(2., cloudBounce) * illum * day * (0.51 + 0.49 * returnLight);
+    vec3 deckInk = mix(halfTone * halfTone, min(bounceColour, crest * crest), 0.6);
+    vec3 reflected = mix(halfTone * halfTone, crest * crest, 0.24 * returnLight);
+    vec3 skyInk = mix(skylight, reflected, 0.32);
+    vec3 coolInk = mix(vec3(0.71, 0.82, 1.13), vec3(1.), 0.18 + 0.32 * returnLight);
+    vec3 glowInk = mix(deckInk, crest * crest, 0.31) * (0.40 + 0.60 * returnLight);
+    glowInk *= mix(vec3(1.), vec3(1.22, 0.84, 0.61), returnLight);
     float through = 1., distanceSum = 0., shade = 0., first = -1.;
     vec2 close = vec2(0.);
     vec2 brush = vec2(0.);
@@ -303,15 +310,14 @@ const march = /* glsl */ `
       // some continuous lighting inside each colour as in Soar's ramps.
       float open = mix(sky, smoothstep(0.18, 0.76, sky), 0.43);
       float washSky = open * (1. - 0.46 * valley);
+      float shoulderLight = 0.58 * facing + 0.42 * smoothstep(-0.18, 0.38, base - ceiling);
       vec3 shadow = cloudShadowRoot(deep, shadeInk, halfTone, washSky, illum);
-      // Carry a little more of the deep swatch up the shaded face.
-      // The open crown still receives the full skylight and direct beam.
-      shadow = mix(shadow, deep, 0.50 * paint * (1. - washSky) * illum);
+      // Keep the deepest pigment in the creases, even under a tower.
+      shadow = mix(shadow, deep, 0.50 * paint * (1. - washSky) * illum * (1. - 0.72 * shoulderLight));
       // Place the colour break on the sunward shoulder of the whole bank.
       // The same wind that shapes the silhouette carries the turn through
       // the half-tone. Keep its ends fixed at full shade and full light.
       float glaze = paint * form * (1. - 0.56 * soft);
-      float shoulderLight = 0.58 * facing + 0.42 * smoothstep(-0.18, 0.38, base - ceiling);
       float lean = 0.09 * (shoulderLight - 0.65) + 0.053 * clamp(pull, -1., 1.);
       warm += 4. * warm * (1. - warm) * glaze * lean;
       // The high side of a tuft takes warm light. Keep both ends
@@ -383,7 +389,7 @@ const march = /* glsl */ `
       // glaze with a narrower light on exposed folds of the same ridge.
       float windowLight = mix(shoulderLight, ridge.x, 0.56 * deck);
       float litEdge = smoothstep(0.38, 0.95, warm) * (0.11 + 0.89 * windowLight);
-      vec3 shadeWash = mix(vec3(0.71, 0.82, 1.13), vec3(1.18, 0.85, 0.88), shoulder);
+      vec3 shadeWash = mix(coolInk, vec3(1.18, 0.85, 0.88), shoulder);
       vec3 stain = mix(shadeWash, vec3(1.33, 1.08, 0.75), litEdge);
       drop *= mix(vec3(1.), stain, colourLoad * (1. - interior) * (1. - 0.58 * high));
       // Hold enough blue in the broad sun-facing planes for the
@@ -407,7 +413,33 @@ const march = /* glsl */ `
       float notch = hollow * (1. - roll);
       drop *= 1. - 0.22 * notch * vec3(1., 0.75, 0.20);
       drop += 0.10 * notch * (0.31 + 0.69 * sky) * (0.76 + 0.24 * lift) * (diffuse + shadeInk * shadeInk);
-      drop += 0.19 * washLight * (1. - smoothstep(0.03, 0.39, warm)) * (1. - high) * form;
+      // The tower can hide the sun while the roll still sees sky and
+      // nearby clouds. Use the broad field slopes, without the lip's
+      // bristle normals. Only the artist's bounce texture bends the wash.
+      if (returnGain * form > 0.) {
+        float slope = smoothstep(-0.10, 0.44, base - ceiling);
+        float face = smoothstep(-0.21, 0.39, base - depth.y);
+        float bend = 0.08 * bounceTexture * paint * relief * clamp(pull, -1., 1.);
+        float exposed = smoothstep(0.21, 0.84, 0.50 * sky + 0.26 * slope + 0.24 * face + bend);
+        // Reuse the long scattering paths to spread the light inside
+        // the fold. Their difference from the direct path peaks in a
+        // translucent shoulder and vanishes in clear air and dense core.
+        float reach = mix(throughBank.y, throughBank.z, 0.48);
+        float diffuseTurn = mix(exposed, reach, 0.20);
+        float wrap = (throughBank.z - throughBank.x) * (0.32 + 0.68 * exposed);
+        float below = (1. - slope) * (0.36 + 0.64 * face) * throughBank.z;
+        vec3 fill = skyInk * (0.078 + 0.30 * diffuseTurn) + deckInk * (0.017 * wrap + 0.046 * below);
+        // Roll off by luminance so all three channels fade together.
+        // At gain <= 2 even the steepest part preserves light ordering.
+        const vec3 y = vec3(0.2126, 0.7152, 0.0722);
+        float room = max(0., 1. - 0.25 * dot(y, drop) / max(0.0001, dot(y, fill)));
+        // Where the beam has died but the shorter scattered path still
+        // reaches the shoulder, carry a warm glow just under the skin.
+        float inside = throughBank.y - throughBank.x;
+        float glow = inside * (0.34 + 0.66 * throughBank.y) * (0.32 + 0.68 * transmission.y);
+        glow *= 0.54 * (0.24 + 0.76 * exposed);
+        drop += (fill * (room * room) + glowInk * glow) * (returnGain * form);
+      }
       colour += weight * drop;
       distanceSum += weight * d;
       // A direct ray can vanish before the last reflected light on

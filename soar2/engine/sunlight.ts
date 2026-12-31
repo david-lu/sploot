@@ -104,6 +104,7 @@ const resolve = /* glsl */ `
   uniform sampler2D tCloudDist, tSunlight, tExtinction, tScattered;
   uniform sampler2D tSkyPaint;
   uniform float skyBrushwork;
+  uniform mat3 lightFrame;
   uniform bool luminous, paintSingle;
   uniform float keyShape;
   uniform vec3 lowSky, skyTint, sunTint, highSky;
@@ -131,6 +132,24 @@ const resolve = /* glsl */ `
     vec3 groundWash = textureLod(tSkyPaint, vec2(5. * bearing, 1.43 * h), lod).rgb - 0.502;
     vec3 tip = textureLod(tSkyPaint, vec2(12. * bearing, 3.46 * h - 0.024 * groundWash.b), lod + 0.8).rgb - 0.502;
     return (groundWash + 0.7 * tip) * amount * smoothstep(0.12, 0.54, r);
+  }
+
+  // Fan the long side of the brush away from the sun. Its angle is
+  // fixed in the light frame, so the marks stay on a shaft during a pan.
+  // The integer wrap and explicit mip keep the seam and solar pole quiet.
+  float shaftPaint(vec3 ray, float visibility, float light, float paint) {
+    float edge = 4. * visibility * (1. - visibility);
+    float load = paint * edge * smoothstep(0.0003, 0.006, light);
+    if (load <= 0.) return 0.;
+    vec3 pole = ray * lightFrame;
+    float radius = length(pole.xy);
+    if (radius < 0.04 || pole.z <= 0.) return 0.;
+    float bearing = atan(pole.y, pole.x) / 6.2831853;
+    vec2 fan = vec2(0.92 * length(ray - sunWorld), 3. * bearing);
+    float lod = log2(max(2.4, 1024. * texelSize.y * abs(ccProjInv[1][1]) / radius));
+    vec4 daub = textureLod(tSkyPaint, fan, lod) - 0.502;
+    float ink = clamp(dot(daub.rba, vec3(1.95, 0.84, 0.73)), -1., 1.);
+    return load * smoothstep(0.04, 0.18, radius) * smoothstep(0., 0.57, pole.z) * ink;
   }
 
   void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth, out vec4 result) {
@@ -174,8 +193,10 @@ const resolve = /* glsl */ `
     // A beam grazing the horizon has a much longer path through
     // the mist. Ease the gain on open rays to keep the red half-tones.
     float gain = mix(0.51, 0.78, smoothstep(0.05, 0.155, sunWorld.y));
-    shafts *= 1. + paint * (gain * smoothstep(0.22, 0.86, visibility) - 0.37)
-      + 0.31 * marks.b;
+    float stroke = shaftPaint(ray, visibility, light, paint) * 0.48 * (1. - 0.18 * cover);
+    float opening = visibility + 0.22 * stroke;
+    shafts *= 1. + paint * (gain * smoothstep(0.22, 0.86, opening) - 0.37)
+      + 0.42 * stroke;
     // A long path through twilight haze scatters light more than
     // once. Away from the disc, a narrow tower should still shadow
     // the direct beam without cutting a stripe through the whole sky.
@@ -270,7 +291,8 @@ export class Sunlight extends Effect {
           'inCloud', 'tCloudDist'),
         lowSky: new THREE.Uniform(new THREE.Color()), highSky: new THREE.Uniform(new THREE.Color()),
         skyTint: new THREE.Uniform(new THREE.Color()), sunTint: new THREE.Uniform(new THREE.Color()),
-        keyShape: canopy.uniforms.keyShape, luminous, tSunlight: new THREE.Uniform(shafts.textures[0]), tExtinction: new THREE.Uniform(shafts.textures[1]),
+        keyShape: canopy.uniforms.keyShape, lightFrame: canopy.uniforms.lightFrame,
+        luminous, tSunlight: new THREE.Uniform(shafts.textures[0]), tExtinction: new THREE.Uniform(shafts.textures[1]),
         tScattered: new THREE.Uniform(shafts.textures[2]),
       })),
     });

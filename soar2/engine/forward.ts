@@ -97,6 +97,9 @@ export class ForwardRenderer extends RasterScene {
     const afterglow = this.twilight(sky, elevation);
     this.lighting.apply(sun.color, sky.sh, this.groundIrradiance + afterglow, this.environment.distribution);
     this.lighting.shape(sun, sky.sh, this.sunDir, elevation);
+    // A little more diffuse return after metering, including at dusk.
+    // Preserve the preset's sky colour, beam and actual caster coverage.
+    sky.sh.scale(1.13);
     this.contact.setLight(sun, sky);
   }
 

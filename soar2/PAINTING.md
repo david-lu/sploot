@@ -18,7 +18,9 @@ Two sources supply nearby indirect light. [ContactLight](engine/contact.ts) take
 
 The close shadow maps measure how much direct light reaches a point. [The cast shader](../soar/src/shadowColour.ts) combines the actor and city maps first. It tracks partial coverage separately from distance fades. Only partial coverage receives pigment, before shadow strength and cloud transmission are applied.
 
-[On concrete](engine/concrete.ts), the brush turns with the slab and runs vertically down a wall. [On rounded surfaces](engine/surfaceLight.ts), the sun sets the direction of an elongated wash. A narrower change of value defines the edge while a little of the original filtered ramp remains visible through it. The local pixel footprint limits the sharpness at a distance.
+[On concrete](engine/concrete.ts), the long side of the brush follows the sunlight projected onto the slab or wall. [On rounded surfaces](engine/surfaceLight.ts), the wash stretches along the light in three dimensions, so its footprint turns with the receiving surface. Where the beam strikes head on, the directional mark fades on concrete and rounds out on curved surfaces. A narrower change of value defines the edge while a little of the original filtered ramp remains visible through it. The local pixel footprint limits the sharpness at a distance.
+
+The [light probe](engine/forward.ts) supplies 13% more indirect light after exposure metering. Turn away from the sun in each preset to see how the sky colours the shaded planes. A shadowed panel still loses the direct beam and its bright reflection.
 
 In the debug panel, open **Light and shade** and toggle **Watercolour shadows** while looking across the cabinet’s shadow. Turning it off leaves the original filtered coverage. **Dab softness** sets the width of the transition and **Dab variation** changes how far the brush pulls its edge along the surface.
 
@@ -155,7 +157,11 @@ The marks on the stone still come from the original world coordinates and the sh
 
 The wash in the valley used to flatten the shadows of the towers. The [march](engine/clouds.ts) now uses the same filtered sunlight as the rest of the bank to choose between the shadow and half-tone pigments. A tower blocking that light leaves a cooler shadow running across the folds. No extra shadow rays are needed.
 
-In **Apricot sky**, the peach half-tone and cream crest also supply a small diffuse return in shadow. Warmth in the active palette and the sun's elevation govern this light. It falls away on sunlit folds. A tower still blocks the direct beam, while scattered light can reach the shaded side from a wider area. The change leaves the tower's brush edge and the light on the buildings alone.
+Look across the low deck, then up at the thinner clouds. A [watercolour wash](engine/cloudLight.ts) travels across groups of tips in the direction of the wind. The pressure comes from the same seeded drift that shapes the bank. A finer tapered mark changes the reach of each wisp. Both the view and the sunlight use that density, and dry intervals along the same rim keep the oil-painted edge.
+
+In **Apricot sky**, follow the shadow of a tower across the bank. The [volume](engine/clouds.ts) reads the original Soar controls for bounce colour, strength and texture. The open shoulder receives more light from the sky, while the underside picks up colour from the deck. The difference between direct transmission and the two broader scattering paths gives the outer fold a warm glow. The effect dies away in the dense core. This approximates scattering using the optical depths already measured along the sun ray.
+
+Look up at a gap in the clouds. The [shafts](engine/sunlight.ts) pick up pigment in the frame of the sun. A mark runs outwards along a partly lit column and disappears as the column moves into full shadow or full light. The opening itself still comes from the cloud and city shadows.
 
 The [volume composite](../soar/src/cloudvol.ts) carries the lit cloud colour a little way up the wall. It checks height over the local cloud deck and the distance to each of the two cloud layers behind the wall. Both tests matter. A low tower well in front of a cloud should still have a clear silhouette. The extra colour fades away at 240 metres above the bank or 620 metres in front of it. Geometry within 65 metres of the camera keeps the ordinary foreground coverage. The effect uses one filtered height sample on eligible surfaces. It leaves cloud depth, collision, shadows on the wall and the original Soar renderer alone.
 

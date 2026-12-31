@@ -33,7 +33,8 @@ export const DROPLETS_GLSL = /* glsl */ `
   uniform highp sampler3D tShape, tDetail, tPuffSoft;
   const float lowExtinction = 0.173;
   const float upperExtinction = 0.018;
-  // At f <= 0.26 even the largest displacement cannot make water.
+  // At f <= 0.26 the wash is zero and even the largest displacement
+  // cannot make the dense edge visible.
   // At that endpoint, 0.317 * smoothstep(0.16, 0.34, f) < 0.185.
   // With softness s, the maximum field is then 0.445 - 0.083 * s
   // or less, below the minimum threshold 0.452 - 0.023 * s.
@@ -87,7 +88,22 @@ export const DROPLETS_GLSL = /* glsl */ `
     float v = f + dab.r;
     float width = 0.055 + 0.045 * soft + 0.032 * (1. - detail);
     float centre = 0.539 + 0.022 * soft;
-    return smoothstep(centre - width, centre + width, v);
+    float core = smoothstep(centre - width, centre + width, v);
+    // Gather a wash in the lee of a curl and drag it sideways
+    // through several tips. Vary the length along a rim while leaving
+    // dry gaps. The same seeded field drives the light projection.
+    float wet = smoothstep(-0.32, 0.43, pull + 0.42 * soft);
+    if (wet > 0. && v < centre + width && v > centre - width - 0.24) {
+      // Twist a long, thin brush in the prevailing wind, then taper
+      // the transparent ends back to zero at the empty-field bound.
+      vec3 q = vec3(p.x, p.y - 0.11 * p.x + 8. * pull, p.z + 0.23 * p.x);
+      vec4 fibre = textureLod(tDetail, q / vec3(646., 128., 309.), 0.);
+      float fringe = smoothstep(0.31, 0.70, fibre.r + 0.12 * (fibre.g - 0.5));
+      float film = smoothstep(centre - width - 0.24 * fringe, centre + width, v);
+      float wash = film * film * (0.82 + 0.18 * film);
+      core = mix(core, wash, 0.94 * wet * smoothstep(emptyField, 0.39, f));
+    }
+    return core;
   }
 
   // Let the undersides of high clouds turn into thin travelling

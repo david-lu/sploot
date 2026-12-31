@@ -279,6 +279,12 @@ try {
       measure(prior);
     }
     const light = lighting.directionality;
+    for (const name of ['cloudBounce', 'bounceColour', 'bounceTexture']) {
+      const control = clouds.uniforms.get(name);
+      if (!control || clouds.ballMat.uniforms[name] !== control ||
+          volume.pass.fullscreenMaterial.uniforms[name] !== control) return false;
+    }
+    if (air.uniforms.get('lightFrame') !== canopy.uniforms.lightFrame) return false;
     if (camera.reversedDepth || canopy.visibility.keyShape !== light || contact.uniforms.get('keyShape') !== light ||
         volume.pass.fullscreenMaterial.uniforms.keyShape !== light || air.uniforms.get('keyShape') !== light) return false;
     const read = (target, attachment = 0) => {

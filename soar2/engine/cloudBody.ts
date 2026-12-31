@@ -210,10 +210,10 @@ export const cloudBody = /* glsl */ `
     if (cityCover > 0.) {
       // Pull the loaded edge along the projected tower. Use the
       // long axis of the sun trace, turning across it with the billow.
-      vec2 along = sunWorld.xz / max(0.08, length(sunWorld.xz));
+      vec2 along = -sunWorld.xz / max(0.08, length(sunWorld.xz));
       vec2 across = vec2(-along.y, along.x);
-      vec2 uvCast = vec2(dot(p.xz, along) + 0.21 * p.y, dot(p.xz, across) + 2.2 * warp);
-      vec2 pitch = vec2(236., 153.) * max(0.25, textureScale);
+      vec2 uvCast = vec2(dot(p, -sunWorld), dot(p.xz, across) + 1.4 * warp);
+      vec2 pitch = vec2(282., 133.) * max(0.25, textureScale);
       float mip = log2(max(1.14, 0.57 * foot * float(textureSize(tStreaks, 0).x) / pitch.y));
       vec4 mark = textureLod(tStreaks, uvCast / pitch + brushOrigin.xy, mip) - 128. / 255.;
       float nib = clamp(6.40 * (mark.b + 0.58 * mark.r + 0.7 * mark.a) + 0.29 * warp, -1., 1.);

@@ -814,6 +814,10 @@ export class CloudsEffect extends Effect {
     for (const key of ['distantSunlight', 'directionalBuildings', 'buildingAwaySunlight', 'buildingAwayLit'] as const)
       this.uniforms.set(key, SHADOW_UNIFORMS[key]);
     this.uniforms.set('toonRamp', new THREE.Uniform(this.toon.ramp));
+    // The mesh and volume share the artist's reflected-light controls.
+    this.uniforms.set('cloudBounce', new THREE.Uniform(0));
+    this.uniforms.set('bounceTexture', new THREE.Uniform(0));
+    this.uniforms.set('bounceColour', new THREE.Uniform(new THREE.Color(1, 0.9, 0.8)));
     for (const [name, uniform] of Object.entries(this.bandPalette.uniforms)) this.uniforms.set(name, uniform);
     this.uniforms.set('awayRamp', new THREE.Uniform(this.awayRamp));
     this.uniforms.set('directionalClouds', new THREE.Uniform(CLOUD_LIGHT_DEFAULTS.directionalClouds));
@@ -873,7 +877,7 @@ export class CloudsEffect extends Effect {
         cloudSkylight: this.u('cloudSkylight'), oppositeSky: { value: this.oppositeSky },
         cloudShadowSoftness: { value: CLOUD_LIGHT_DEFAULTS.cloudShadowSoftness },
         tBrush: { value: null }, brushShadow: { value: 0 }, cloudAO: { value: 0 }, brushSoft: { value: 1 }, edgeSoft: { value: 0.5 }, litNoise: { value: 0.15 }, puffBlend: this.u('puffBlend'), billows: { value: 1 }, bands: { value: 0 },
-        cloudBounce: { value: 0 }, bounceTexture: { value: 0 }, bounceColour: { value: new THREE.Color(1, 0.9, 0.8) },
+        cloudBounce: this.u('cloudBounce'), bounceTexture: this.u('bounceTexture'), bounceColour: this.u('bounceColour'),
       },
     });
     this.brushes = this.loadBrushes();
@@ -991,8 +995,8 @@ export class CloudsEffect extends Effect {
    * `bounceTexture` controls how much of the brush pattern reaches that reflected light.
    */
   paint(shadow: number, occlusion = 0, soft = 1, bounce = 0, bounceTexture = 0) {
-    this.ballMat.uniforms.cloudBounce.value = Math.max(bounce, 0);
-    this.ballMat.uniforms.bounceTexture.value = THREE.MathUtils.clamp(bounceTexture, 0, 1);
+    this.u('cloudBounce').value = Math.max(bounce, 0);
+    this.u('bounceTexture').value = THREE.MathUtils.clamp(bounceTexture, 0, 1);
     this.ballMat.uniforms.brushSoft.value = Math.min(Math.max(soft, 0), 2);
     this.ballMat.uniforms.brushShadow.value = Math.max(shadow, 0);
     this.ballMat.uniforms.cloudAO.value = Math.max(occlusion, 0);
@@ -1103,7 +1107,7 @@ export class CloudsEffect extends Effect {
   }
 
   /** The bounce light's colour (a scene value: main.ts solves the picked screen colour through the tone curve). */
-  setBounceColour(c: THREE.Color) { (this.ballMat.uniforms.bounceColour.value as THREE.Color).copy(c); }
+  setBounceColour(c: THREE.Color) { (this.u('bounceColour').value as THREE.Color).copy(c); }
 
   /** The clouds as last drawn: their colour (premultiplied, its alpha how much cloud) and their distances. */
   get drawn() { return { colour: this.u('tClouds').value as THREE.Texture | null, dist: this.u('tCloudDist').value as THREE.Texture | null }; }

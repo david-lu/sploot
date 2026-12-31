@@ -19,17 +19,16 @@ export const SURFACE_LIGHT_GLSL = /* glsl */ `
       return mix(cover, mix(dragged, cut, 0.89), min(1., load));
     }
 
-    // On curved receivers stretch a single wash across the sun's path.
-    // Use world metres, so orbiting the camera never rotates the brush.
+    // Compress the lookup along the shadow ray. On a curved receiver
+    // this stretches the wash along the ray's tangent projection, with
+    // round marks at normal incidence and no seams at changes of plane.
     float objectCast(float cover, float boundary, vec3 p, float range) {
       float load = 1.86 * brushwork * shadowBrushAmount * smoothstep(0., 0.12, boundary)
         * (1. - smoothstep(11., 42., range));
       float edgeWidth = fwidth(cover);
       vec3 dx = dFdx(p), dy = dFdy(p);
       if (load <= 0.) return cover;
-      vec3 axis = vec3(-beamDirection.z, 0.24, beamDirection.x);
-      axis *= inversesqrt(dot(axis, axis));
-      mat3 frame = (mat3(1.) - 0.76 * outerProduct(axis, axis)) * (2.1 / max(0.25, shadowBrushSize));
+      mat3 frame = (mat3(1.) - 0.82 * outerProduct(beamDirection, beamDirection)) * (2.1 / max(0.25, shadowBrushSize));
       float ink = textureGrad(tDabs, frame * p, frame * dx, frame * dy).r - 0.502;
       return pressCast(cover, ink * 0.74, edgeWidth, load);
     }
