@@ -4,7 +4,7 @@ import { BUILDING_DEFAULTS } from '../src/buildingLod';
 import { applyQuality, currentQuality, QUALITY_KEYS, QUALITY_NAMES, QUALITY_PRESETS, QUALITY_RANGES } from '../src/quality';
 import { AWAY_KEYS, CLOUD_LIGHT_DEFAULTS, awayColoursAt } from '../src/lookColours';
 import { CLOUD_HAZE } from '../src/cloudHaze';
-import { ENVIRONMENT_LIGHT } from '../src/environmentLight';
+import { ENVIRONMENT_LIGHT, SURFACE_SHADOW_FIELDS, SURFACE_SHADOWS } from '../src/environmentLight';
 import { newCloudGradient } from '../src/cloudGradient';
 import { GROUND_HAZE, HAZE_HEIGHT, hazeFromDensity, presetHaze, validHazeProfile } from '../src/haze';
 import * as v3 from '../src/looksV3';
@@ -81,6 +81,21 @@ describe('quality presets', () => {
 });
 
 describe('painted presets', () => {
+  it('gives every preset lighter surface shadows and a stronger sky tint at distance', () => {
+    for (const [name, preset] of Object.entries(SKIES)) {
+      expect(preset.shadowLift).toBeGreaterThan(0);
+      expect(preset.shadowSkyNear).toBeLessThan(preset.shadowSkyFar);
+      expect(preset.shadowFadeStart).toBeLessThan(preset.shadowFadeEnd);
+      const saved: Record<string, unknown> = { ...preset, cloudRev: PALETTE_REV, cloudPalette: name };
+      for (const key of SURFACE_SHADOW_FIELDS) delete saved[key];
+      upgradeLighting(saved);
+      expect(saved).toMatchObject(SURFACE_SHADOWS);
+      Object.assign(saved, { shadowLift: 0, shadowSkyNear: 0.57, shadowSkyFar: 1, shadowFadeStart: 240, shadowFadeEnd: 180 });
+      upgradeLighting(saved);
+      expect(saved).toMatchObject({ shadowLift: 0, shadowSkyNear: 0.57, shadowSkyFar: 1, shadowFadeStart: 160, shadowFadeEnd: 180 });
+    }
+  });
+
   const textureDefaults = {
     edgeOpacity: 0.36, plantShadows: false,
     wallAO: 'Painted', wallStrength: 0.9, wallReach: 1.32, wallBrush: 1.36, wallBrushSize: 1.85, wallPigment: 'Neutral',
@@ -725,7 +740,7 @@ describe('painted presets', () => {
     const original = structuredClone(options);
     upgradeLighting(options);
     expect(options).toEqual({ ...original, cloudPalette: 'v3:Morning mist', rain: 0, wetness: 0,
-      ...GROUND_HAZE, ...ENVIRONMENT_LIGHT,
+      ...GROUND_HAZE, ...ENVIRONMENT_LIGHT, ...SURFACE_SHADOWS,
       specularity: 1, upperAtmosphere: 0, upperAltitude: 650, ...textureDefaults, edgeOpacity: 0.5, ...HAZE_HEIGHT,
       ...BUILDING_LIGHT_DEFAULTS, ...CLOUD_LIGHT_DEFAULTS, ...awayColoursAt(original.sunHeight),
       directionalSky: 0, directionalHaze: 0, sunSpread: 60, horizonScale: 1, hazeHighlightFade: 0, buildingBounce: 0, distantWisps: 1 });
@@ -802,7 +817,7 @@ describe('painted presets', () => {
       const custom = { ...previous, ...edit };
       upgradeLighting(custom);
       expect(custom).toEqual({ ...previous, ...edit, cloudPalette: 'v3:Clear day', rain: 0, wetness: 0,
-        ...GROUND_HAZE, ...ENVIRONMENT_LIGHT,
+        ...GROUND_HAZE, ...ENVIRONMENT_LIGHT, ...SURFACE_SHADOWS,
         specularity: 1, upperAtmosphere: 0, upperAltitude: 650, ...textureDefaults, edgeOpacity: 0.5, ...HAZE_HEIGHT,
         ...BUILDING_LIGHT_DEFAULTS, ...CLOUD_LIGHT_DEFAULTS, ...awayColoursAt(previous.sunHeight),
         directionalSky: 0, directionalHaze: 0, sunSpread: 60, horizonScale: 1, hazeHighlightFade: 0, buildingBounce: 0, distantWisps: 1 });

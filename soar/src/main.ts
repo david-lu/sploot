@@ -56,7 +56,9 @@ import { SKY_SIDES, validSkyStops, type SkyStop } from './skyGradient';
 import { skyGradientPanel } from './skyGradientPanel';
 import { cloudGeneratorPanel } from './cloudGeneratorPanel';
 import { CLOUD_LIGHT_KNOBS, cloudLightPanel } from './cloudLightPanel';
-import { BUILDING_LIGHT_KNOBS, buildingLightPanel, ENVIRONMENT_KNOBS, environmentPanel, LIGHT_KNOBS, lightPanel } from './lightPanel';
+import {
+  BUILDING_LIGHT_KNOBS, buildingLightPanel, ENVIRONMENT_KNOBS, environmentPanel, LIGHT_KNOBS, lightPanel, SHADOW_KNOBS,
+} from './lightPanel';
 import { WALL_KNOBS, wallPanel } from './wallPanel';
 import { buildingLevels, validLodDistance, validReduction, type BuildingLevels } from './buildingLod';
 import { City, NEAR_SHADOW_FILTER, SATURATION as BUILDING_SATURATION } from './city';
@@ -1221,6 +1223,7 @@ const flightLook = new FlightLook(options.steerWithCamera);
 const SKY_KNOBS: Record<Exclude<keyof Look, 'hazeProfile' | CloudColourKey>, string> = {
   ...LIGHT_KNOBS,
   ...ENVIRONMENT_KNOBS,
+  ...SHADOW_KNOBS,
   ...BUILDING_LIGHT_KNOBS,
   ...CLOUD_LIGHT_KNOBS,
   ...WALL_KNOBS,

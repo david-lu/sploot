@@ -102,7 +102,24 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
 
   #ifdef CLOUD_VOLUME
     ${CLOUD_SHADOW_GLSL}
-    vec3 surfaceInBankLight(vec3 colour, float low, float spread, float sun) {
+    uniform vec4 shadowSkyRange;
+    uniform float surfaceShadowLift;
+
+    // Use a rising value curve even when the sun is below the horizon.
+    // A lit and a shaded sample on the same material cannot cross.
+    vec3 liftSurfaceShade(vec3 colour) {
+      float value = max(0., dot(colour, hazeLuma));
+      float dark = 1. - smoothstep(0., max(1e-6, 0.36 * hazeDaylight), value);
+      return colour * (1. + surfaceShadowLift * dark);
+    }
+
+    float surfaceShadowMix(float metres) {
+      float t = clamp((metres - shadowSkyRange.z) / max(1., shadowSkyRange.w - shadowSkyRange.z), 0., 1.);
+      float distanceMix = 1. - (1. - t) * (1. - t) * (1. - t);
+      return mix(shadowSkyRange.x, shadowSkyRange.y, distanceMix);
+    }
+
+    vec3 surfaceInBankLight(vec3 colour, float low, float spread, float sun, float amount) {
       // Estimate the diffuse light of a shaded fold at this height.
       // The shaded upper shoulders see more open sky than the low deck.
       float sky = mix(0.54, 0.32, low);
@@ -118,14 +135,22 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
       // branches increase with surface luminance for the same path.
       float value = max(0., dot(colour, hazeLuma));
       float relative = value / max(1e-6, dot(bank, hazeLuma));
-      float weight = 0.49 * spread * (1.5 / max(1.5, relative));
-      vec3 shaded = mix(colour, bank * sqrt(relative), weight);
+      // Borrow the same blue-grey or violet as a shaded cloud before
+      // the air path adds directional sky light to both. Keep the usual
+      // bank reflection on sunlit faces and feather across penumbrae.
+      float shadow = 1. - smoothstep(0.03, 0.36, sun);
+      float weight = mix(0.49 * spread, amount, shadow) * (1.5 / max(1.5, relative));
+      // Limit the return in dark contact shadows near the camera.
+      float level = min(sqrt(relative), relative * (1. + spread));
+      vec3 shaded = mix(colour, bank * level, weight);
 
       // The direct component sees the same sun and bright shoulders as
       // the cloud. Preserve some material colour and keep its luminance
       // above the corresponding shadow before the remaining air path.
       float beamY = dot(hazeBeam, hazeLuma);
-      if (sun <= 0. || beamY <= 1e-6) return shaded;
+      // Alpha stores 0.5 + 0.5 * sun in half precision. A direct share
+      // below half a step is sampling bleed from a sunlit neighbour.
+      if (sun < 1. / 2048. || beamY <= 1e-6) return shaded;
       vec3 beam = hazeBeam / beamY;
       vec3 mid = toonRamp[2] / max(1e-6, dot(toonRamp[2], hazeLuma));
       vec3 crest = toonRamp[3] / max(1e-6, dot(toonRamp[3], hazeLuma));
@@ -166,6 +191,18 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
     vec2 mist = cloudHazePath(ccViewInv[3].xyz, ray, end, v.away);
     vec2 upper = upperHazePath(ccViewInv[3].y, ray.y, end);
     float depth = air + mist.x + upper.x;
+    #ifdef CLOUD_VOLUME
+      float spread = 0., low = 0.;
+      if (world) {
+        low = 1. - smoothstep(280., 880., top);
+        float path = (1. - exp(-max(0., metres - 45.) / 340.)) * (1. - exp(-160. * depth));
+        spread = path * smoothstep(0., 0.65, densityScale) * (1. - fade);
+        // The surface still receives diffuse light on short, clear paths.
+        // The sky itself and every cloud take the unmodified air path.
+        colour = surfaceInBankLight(liftSurfaceShade(colour), low, spread, clamp(1. - shade, 0., 1.),
+          surfaceShadowMix(metres) * (1. - fade));
+      }
+    #endif
     if (depth < 1e-6) return colour;
     float centre = (0.5 * metres * air + mist.y + upper.y) / depth;
     vec3 light = hazeLight(ray, max(metres, end), centre, mist.x / depth, v);
@@ -192,13 +229,7 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
     if (upper.x > 0.0) airColour = mix(airColour, v.upper * light, upper.x / (air + upper.x));
     vec3 source = mix(airColour, v.bank * light, mist.x / depth);
     #ifdef CLOUD_VOLUME
-      if (world && metres > 45. && densityScale > 0.) {
-        // A short path or optically clear air leaves the material alone.
-        // Fade the coupling out with the volume and at the draw limit.
-        float path = (1. - exp(-(metres - 45.) / 340.)) * (1. - exp(-160. * depth));
-        float spread = path * smoothstep(0., 0.65, densityScale) * (1. - fade);
-        float low = 1. - smoothstep(280., 880., top);
-        colour = surfaceInBankLight(colour, low, spread, clamp(1. - shade, 0., 1.));
+      if (spread > 0.) {
         // Leave mist pooled at the base. A clearer middle distance
         // separates the lit and shaded faces before the skyline fades.
         float clear = spread * smoothstep(110., 530., metres) * (1. - smoothstep(1800., 3350., metres));

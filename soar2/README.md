@@ -72,6 +72,10 @@ Open [Soar2 with the editor](http://localhost:5182/?debug=1) and go to **Style �
 
 Use **Ambient intensity** to adjust the fill independently of the sun. For an easy comparison, set **Sun intensity** to zero and switch between the three sources. **Reset environment lighting** restores white filters, the sampled atmosphere and the preset’s sun strength. Select the preset again to restore its colours. The game saves these controls with the look and includes them in settings links and files. Original Soar ignores the extra controls.
 
+In **Style → General → Light and shade → Surface shadows**, **Shadow lift** lightens dark surfaces. **Sky colour near** and **Sky colour far** blend the material in full shade toward the colour of the shaded cloud bank. Both use the same cloud gradient, skylight and reflected light. At 0% shadows retain the local colour. At 100% they take the cloud shade while retaining relief. The atmosphere then adds the directional sky colour to buildings and clouds together. Sunlit faces keep their usual lighting.
+
+The presets start at 9% sky colour and rise to 96% between 40 and 1,800 metres from the camera. The effect grows fastest just beyond **Shadow colour fade start** and levels off at **Shadow colour fade end**. These distances are independent of cloud height. Use **Lighting → Shadow strength** to change how much direct sunlight the casters block.
+
 **Apricot sky** uses golden sunlight, lavender skylight and a rose ground bounce. **Last embers** uses a deeper violet sky tint at sunset. Both use Gradient for ambient light. Existing saves pick up these settings only when the previous preset was unedited.
 
 ![Original Soar, previous Soar2 and current lighting from the same cameras in Apricot sky and Last embers](atmosphere.jpg)

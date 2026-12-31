@@ -1,6 +1,8 @@
 import { SKIES, type Look } from './looks';
 import { el, type Panel } from './panel';
-import { AMBIENT_SOURCES, ENVIRONMENT_FIELDS, ENVIRONMENT_LIGHT, type EnvironmentLight } from './environmentLight';
+import {
+  AMBIENT_SOURCES, ENVIRONMENT_FIELDS, ENVIRONMENT_LIGHT, SURFACE_SHADOW_FIELDS, SURFACE_SHADOWS, type EnvironmentLight,
+} from './environmentLight';
 import { BUILDING_LIGHT_DEFAULTS, LIGHT_AND_SHADE, SHADOW_FROM } from './shadowColour';
 
 type BuildingLight = typeof BUILDING_LIGHT_DEFAULTS;
@@ -128,6 +130,58 @@ export function buildingLightPanel(panel: Panel, options: Look & { cloudPalette:
   });
 }
 
+export const SHADOW_KNOBS: Record<keyof typeof SURFACE_SHADOWS, string> = {
+  shadowLift: 'Shadow lift',
+  shadowSkyNear: 'Sky colour near',
+  shadowSkyFar: 'Sky colour far',
+  shadowFadeStart: 'Shadow colour fade start',
+  shadowFadeEnd: 'Shadow colour fade end',
+};
+
+function surfaceShadowPanel(panel: Panel, section: HTMLElement, options: Look & { cloudPalette: string }, apply: () => void) {
+  section.append(el('h3', { className: 'sky-subhead' }, 'Surface shadows'));
+  panel.percentSlider(section, {
+    label: SHADOW_KNOBS.shadowLift, value: options.shadowLift,
+    tip: 'Lift the dark tones of objects and buildings while holding bright surfaces and the sky steady.',
+    set: value => { options.shadowLift = value; apply(); },
+  });
+  panel.tip(section, 'In shade, 0% keeps the local colour. 100% uses the shaded cloud colour. Sky haze then covers both the object and the clouds.');
+  for (const key of ['shadowSkyNear', 'shadowSkyFar'] as const) {
+    panel.percentSlider(section, {
+      label: SHADOW_KNOBS[key], value: options[key],
+      tip: key === 'shadowSkyNear' ? 'Cloud shade in nearby shadows before the fade starts.' : 'Cloud shade in distant shadows beyond the end of the fade.',
+      set: value => { options[key] = value; apply(); },
+    });
+  }
+  const start = panel.number(section, {
+    label: SHADOW_KNOBS.shadowFadeStart, value: options.shadowFadeStart, min: 0, max: 19980, step: 20,
+    tip: 'Distance from the camera where the shadow colour starts to change.',
+    format: value => Math.round(value) + ' m',
+    set: value => { options.shadowFadeStart = value; apply(); },
+  });
+  panel.slider(section, {
+    label: SHADOW_KNOBS.shadowFadeEnd, value: options.shadowFadeEnd, min: 20, max: 20000, step: 20, suffix: ' m',
+    tip: 'Distance from the camera where the far shadow colour takes full effect.',
+    set: value => { options.shadowFadeEnd = value; apply(); },
+  });
+  panel.button(section, {
+    label: 'Reset surface shadows', tip: 'Restore the preset’s lift, sky colour mix and fade distances.',
+    click: () => {
+      const preset = Object.hasOwn(SKIES, options.cloudPalette) ? SKIES[options.cloudPalette] : SURFACE_SHADOWS;
+      for (const key of SURFACE_SHADOW_FIELDS) {
+        options[key] = preset[key];
+        panel.show(SHADOW_KNOBS[key], options[key]);
+      }
+      apply();
+    },
+  });
+  return () => {
+    const limit = options.shadowFadeEnd - 20;
+    options.shadowFadeStart = Math.min(options.shadowFadeStart, limit);
+    start.set(options.shadowFadeStart, 0, limit);
+  };
+}
+
 type Control = keyof typeof LIGHT_AND_SHADE;
 export const LIGHT_KNOBS: Record<Control, string> = {
   sunIntensity: 'Sun intensity',
@@ -203,7 +257,10 @@ export function lightPanel(panel: Panel, options: Look & { cloudPalette: string 
     amount.disabled = brush.disabled || !options.shadowBrush;
     size.disabled = soft.disabled = variation.disabled = amount.disabled || options.shadowBrushAmount === 0;
   }
-  if (panel.singlePalette) return syncBrush;
+  if (panel.singlePalette) {
+    const syncSurface = surfaceShadowPanel(panel, section, options, apply);
+    return () => { syncBrush(); syncSurface(); };
+  }
   panel.button(section, {
     label: 'Reset light and shade', tip: 'Restore the controls in this section to the values in the selected preset.',
     click: () => {

@@ -5,7 +5,7 @@ import { currentQuality, QUALITY_KEYS, QUALITY_PRESETS } from '../src/quality';
 import { presetViews, SKIES } from '../src/looks';
 import { openSettingsCode, openSettingsFile, PERSONAL, settingsCode, settingsFile, type InRange, type Options } from '../src/share';
 import { initialSkyStops } from '../src/skyGradient';
-import { ENVIRONMENT_FIELDS, ENVIRONMENT_LIGHT } from '../src/environmentLight';
+import { ENVIRONMENT_FIELDS, ENVIRONMENT_LIGHT, SURFACE_SHADOW_FIELDS, SURFACE_SHADOWS } from '../src/environmentLight';
 
 const range: InRange = (k, n) => k === 'edgeOpacity' || k === 'cloudRoundness' || k === 'cloudColourOpacity'
   ? n >= 0 && n <= 1 : k !== 'draw' || (n >= 1500 && n <= 16000);
@@ -19,6 +19,21 @@ function settings(cloudPalette = 'Apricot sky'): Options {
 }
 
 describe('sharing Soar settings', () => {
+  it('round-trips surface shadow controls and supplies them for older files', async () => {
+    const source = { ...settings(), shadowLift: 0, shadowSkyNear: 0.15, shadowSkyFar: 1, shadowFadeStart: 120, shadowFadeEnd: 780 };
+    expect(await openSettingsCode(await settingsCode(source, true), range)).toEqual(source);
+    expect(openSettingsFile(settingsFile(source, true), range)).toEqual(source);
+    const file = JSON.parse(settingsFile(source, true));
+    for (const key of SURFACE_SHADOW_FIELDS) delete file.soar.look[key];
+    expect(openSettingsFile(JSON.stringify(file), range)).toEqual({ ...source, ...SURFACE_SHADOWS });
+    file.soar.look.shadowLift = 0.5;
+    expect(openSettingsFile(JSON.stringify(file), range)).toBeNull();
+    for (const edit of [{ shadowLift: -0.1 }, { shadowSkyFar: 1.1 }, { shadowSkyNear: 2 },
+      { shadowFadeEnd: 20001 }, { shadowFadeStart: 770 }, { shadowFadeEnd: 40 }]) {
+      expect(openSettingsFile(settingsFile({ ...source, ...edit }, true), range)).toBeNull();
+    }
+  });
+
   it('shares the forward lighting controls and opens older files with the natural sky', async () => {
     const source = settings();
     const file = JSON.parse(settingsFile(source, true));

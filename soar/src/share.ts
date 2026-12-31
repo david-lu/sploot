@@ -1,7 +1,10 @@
 import { keepQuality, NEAR_CLOUD_DEFAULTS, QUALITY_KEYS, QUALITY_PRESETS, readQuality, validNearCloudRange, type Quality } from './quality';
 import { decodeLook, diff, encodeLook, readSettings, settingsJson } from '../../demo/share';
 import { validCloudGradient, type CloudGradient, type GradientSettings } from './cloudGradient';
-import { ENVIRONMENT_FIELDS, ENVIRONMENT_LIGHT, validEnvironmentField, type EnvironmentLight } from './environmentLight';
+import {
+  ENVIRONMENT_FIELDS, ENVIRONMENT_LIGHT, SURFACE_SHADOW_FIELDS, SURFACE_SHADOWS, validEnvironmentField, validShadowField,
+  type EnvironmentLight,
+} from './environmentLight';
 import type { ViewHaze } from './haze';
 import { CLEAR, copyViewHaze, validViewHaze, type Look } from './looks';
 import { PIGMENTS, WALL_MODES } from './wallAO';
@@ -84,6 +87,7 @@ const STROKE_FIELDS = [...ROUNDNESS_FIELDS, ...COLOUR_STROKE_FIELDS] as const;
 const GROUND_HAZE_FIELDS = ['groundHaze', 'groundHazeStart', 'groundHazeCeiling'] as const;
 const LINK_FIELDS = [...STROKE_FIELDS, ...GROUND_HAZE_FIELDS] as const;
 const ENVIRONMENT_LINK_FIELDS = [...LINK_FIELDS, ...ENVIRONMENT_FIELDS] as const;
+const SHADOW_LINK_FIELDS = [...ENVIRONMENT_LINK_FIELDS, ...SURFACE_SHADOW_FIELDS] as const;
 
 // Only the settings themselves travel. The editor's restore history, storage
 // metadata and unrelated debug fields all stay on the sender's device.
@@ -110,7 +114,8 @@ export function settingsFile(o: Options, personal: boolean) {
 }
 export async function settingsCode(o: Options, personal: boolean) {
   const state = snapshot(o, personal);
-  const keys = ENVIRONMENT_FIELDS.some(k => o[k] !== CLEAR[k]) ? ENVIRONMENT_LINK_FIELDS
+  const keys = SURFACE_SHADOW_FIELDS.some(k => o[k] !== CLEAR[k]) ? SHADOW_LINK_FIELDS
+    : ENVIRONMENT_FIELDS.some(k => o[k] !== CLEAR[k]) ? ENVIRONMENT_LINK_FIELDS
     : GROUND_HAZE_FIELDS.some(k => o[k] !== CLEAR[k]) ? LINK_FIELDS
     : COLOUR_STROKE_FIELDS.some(k => o[k] !== CLEAR[k]) ? STROKE_FIELDS
     : o.cloudRoundness !== CLEAR.cloudRoundness ? ROUNDNESS_FIELDS
@@ -149,6 +154,8 @@ function readSnapshot(data: Record<string, unknown> | null, inRange: InRange) {
       const k = key as keyof Look;
       if (Object.hasOwn(ENVIRONMENT_LIGHT, k)) {
         if (!validEnvironmentField(k as keyof EnvironmentLight, value)) return false;
+      } else if (Object.hasOwn(SURFACE_SHADOWS, k)) {
+        if (!validShadowField(k as keyof typeof SURFACE_SHADOWS, value)) return false;
       } else if (k !== 'hazeProfile') {
         const example = CLEAR[k];
         if (typeof value !== typeof example ||
@@ -169,12 +176,12 @@ function readSnapshot(data: Record<string, unknown> | null, inRange: InRange) {
   if (!('edgeOpacity' in fields)) fields.edgeOpacity = 0.5;
   if (!('plantShadows' in fields)) fields.plantShadows = CLEAR.plantShadows;
   if (!('cloudRoundness' in fields)) fields.cloudRoundness = CLEAR.cloudRoundness;
-  for (const group of [ENVIRONMENT_FIELDS, GROUND_HAZE_FIELDS, COLOUR_STROKE_FIELDS, LIGHTING_FIELDS]) {
+  for (const group of [SURFACE_SHADOW_FIELDS, ENVIRONMENT_FIELDS, GROUND_HAZE_FIELDS, COLOUR_STROKE_FIELDS, LIGHTING_FIELDS]) {
     if (group.every(k => !(k in fields))) {
       for (const k of group) fields[k] = CLEAR[k];
     }
   }
-  if (!readFields(look, s.look)) return null;
+  if (!readFields(look, s.look) || look.shadowFadeEnd - look.shadowFadeStart < 20) return null;
   const awayHaze = copyViewHaze(look);
   if (!validViewHaze(awayHaze) || !readFields(awayHaze, s.awayHaze) || !validViewHaze(awayHaze)) return null;
   const { skyToward, skyAway, skyFlat } = s;
@@ -243,7 +250,7 @@ export async function openSettingsCode(code: string, inRange: InRange) {
   const values = data.soar.look;
   if (!Array.isArray(values)) return null;
   const keys = [LINK_FIELDS_V1, WEATHER_FIELDS, LIT_FIELDS, FACADE_FIELDS, EDGE_FIELDS, PLANT_FIELDS,
-    ROUNDNESS_FIELDS, STROKE_FIELDS, LINK_FIELDS, ENVIRONMENT_LINK_FIELDS].find(fields => fields.length === values.length);
+    ROUNDNESS_FIELDS, STROKE_FIELDS, LINK_FIELDS, ENVIRONMENT_LINK_FIELDS, SHADOW_LINK_FIELDS].find(fields => fields.length === values.length);
   if (!keys) return null;
   data.soar.look = Object.fromEntries(keys.map((key, i) => [key, values[i]]));
   return restore(data, inRange);

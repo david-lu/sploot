@@ -1,5 +1,7 @@
 import { layout } from './mobile';
-import { ENVIRONMENT_FIELDS, ENVIRONMENT_LIGHT, validEnvironmentField } from './environmentLight';
+import {
+  ENVIRONMENT_FIELDS, ENVIRONMENT_LIGHT, SURFACE_SHADOW_FIELDS, SURFACE_SHADOWS, validEnvironmentField, validShadowField,
+} from './environmentLight';
 import { keepQuality, QUALITY_LABELS, QUALITY_RANGES } from './quality';
 import { GROUND_HAZE, HAZE_HEIGHT, presetHaze as haze, validHazeProfile, type HazeProfile, type ViewHaze } from './haze';
 import { usesGradient, type DirectionalGradients } from './cloudGradient';
@@ -27,7 +29,7 @@ const WATERCOLOUR = {
 // and the bank layer for the air around its lower storeys. Cloud brushwork
 // breaks up the colour transitions. Keep grain and the all-over stroke pass off.
 const BASE = {
-  ...ENVIRONMENT_LIGHT,
+  ...ENVIRONMENT_LIGHT, ...SURFACE_SHADOWS,
   ...QUALITY_RANGES, sharp: Math.min(globalThis.devicePixelRatio ?? 1, layout ? 1 : 2), cloudSharp: false,
   paintedWalls: true, gardens: true, plantShadows: false, paintFilter: 1, paintFrom: 45, washWidth: 1, washStrength: 0.8,
   edges: true, edgeDebug: false, edgeWidth: 5, edgeOpacity: 0.5, edgeWobble: 0, edgeSketch: 1, edgeReach: 300,
@@ -982,6 +984,8 @@ export function upgradeLighting(saved: Record<string, unknown>) {
   // Older lighting revisions compare whole presets. Fill in the neutral
   // filters before that comparison so untouched skies still migrate.
   for (const k of ENVIRONMENT_FIELDS) if (!validEnvironmentField(k, saved[k])) saved[k] = ENVIRONMENT_LIGHT[k];
+  for (const k of SURFACE_SHADOW_FIELDS) if (!validShadowField(k, saved[k])) saved[k] = SURFACE_SHADOWS[k];
+  saved.shadowFadeStart = Math.min(saved.shadowFadeStart as number, (saved.shadowFadeEnd as number) - 20);
   // Revision 16 changed only the cloud shadow strength. An unedited preset
   // takes the new strength. Otherwise a revision 15 save is current as is.
   if (saved.cloudRev === 15) {

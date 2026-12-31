@@ -12,6 +12,22 @@ export const ENVIRONMENT_LIGHT = {
   ambientGround: '#88705f',
   ambientColour: '#a5adc0',
 };
+// These control the Soar2 surface composite. The original renderer has
+// separate fade distances for its painted sky, shared in older links.
+export const SURFACE_SHADOWS = {
+  shadowLift: 0.48, shadowSkyNear: 0.09, shadowSkyFar: 0.96,
+  shadowFadeStart: 40, shadowFadeEnd: 1800,
+};
+export const SURFACE_SHADOW_FIELDS = [
+  'shadowLift', 'shadowSkyNear', 'shadowSkyFar', 'shadowFadeStart', 'shadowFadeEnd',
+] as const satisfies readonly (keyof typeof SURFACE_SHADOWS)[];
+export function validShadowField(key: keyof typeof SURFACE_SHADOWS, value: unknown) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return false;
+  if (key === 'shadowFadeStart') return value >= 0 && value <= 19980;
+  if (key === 'shadowFadeEnd') return value >= 20 && value <= 20000;
+  return value >= 0 && value <= 1;
+}
+
 export type EnvironmentLight = typeof ENVIRONMENT_LIGHT;
 // The compact settings link stores these by index. Keep its order stable.
 export const ENVIRONMENT_FIELDS = [
