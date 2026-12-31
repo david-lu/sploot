@@ -2314,10 +2314,8 @@ function markWalrus() {
   setReadout(metres, d < 4.3 ? '' : d < 1000 ? Math.round(d) + ' m' : (d / 1000).toFixed(1) + ' km');
 }
 
-const markerEl = document.createElement('div');
-markerEl.id = 'execute';
-markerEl.innerHTML = '<i></i><b>F</b>';
-const markerKey = markerEl.querySelector('b')!;
+const markerKey = el('kbd'), markerAction = el('span');
+const markerEl = el('div', { id: 'execute' }, markerKey, ' ', markerAction);
 document.body.appendChild(markerEl);
 const markAt = new THREE.Vector3();
 function markExecutable(held: ReturnType<typeof heldControls>) {
@@ -2331,8 +2329,8 @@ function markExecutable(held: ReturnType<typeof heldControls>) {
     // (Over its chest, where it is on the screen; not when it's behind the camera.)
     markAt.set(g.pos[0], g.pos[1] + EXECUTE_CHEST, g.pos[2]).project(camera);
     if (markAt.z < 1) {
-      const key = padHints ? 'X/□' : touch ? 'Strike' : 'F';
-      setReadout(markerKey, execTarget ? key : `${key} · Sneak attack`);
+      setReadout(markerKey, padHints ? 'X/□' : touch ? 'Strike' : 'F');
+      setReadout(markerAction, execTarget ? '' : 'Sneak attack');
       const r = viewport;
       markerEl.style.left = `${r.left + ((markAt.x + 1) / 2) * r.width}px`;
       markerEl.style.top = `${r.top + ((1 - markAt.y) / 2) * r.height}px`;
