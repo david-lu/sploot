@@ -123,6 +123,10 @@ const march = /* glsl */ `
     vec3 bounceLight = max(hazeBelow, vec3(0.)) / hazeExposure;
     float illum = cloudIllumination(hazeBeam);
     float paint = min(1., 1.45 * skyBrushwork);
+    // At sunset the path straight toward the sun can be opaque
+    // while the sky above the same shoulder is still luminous.
+    float sunset = day * (1. - smoothstep(0.044, 0.30, sunWorld.y));
+    float lowSky = sunset * (0.095 + 0.905 * smoothstep(0.14, 0.95, mu));
     float highSun = smoothstep(0.39, 0.74, sunWorld.y);
     float overhead = highSun * illum * paint;
     // Let the cooler, high-sun palettes retain their own local colour.
@@ -247,9 +251,16 @@ const march = /* glsl */ `
       // Suppress broad warm fill where the sun is behind a shoulder.
       float openness = smoothstep(0.26, 0.81, facing) * throughBank.y;
       bounce *= mix(1., 0.53 + 0.60 * openness, 0.94 * form);
-      float light = direct * mix(lowPhase, highPhase, high) + bounce;
       float ceiling = field(p + vec3(0., 55., 0.));
       float sky = exp(-4.4 * ceiling - 1.25 * field(p + vec3(0., 139., 0.)));
+      // Let the upper part of the forward scattering cone reach
+      // exposed crests. The city still occludes this wide path.
+      if (lowSky > 0. && form > 0.) {
+        float arc = smoothstep(0.15, 0.87, 0.43 * (1. - ceiling) + 0.31 * sky + 0.26 * facing);
+        float opening = mix(throughBank.z, sky, 0.91 * arc);
+        bounce += lowSky * form * transmission.y * opening * arc * (0.45 + 2.91 * secondPhase);
+      }
+      float light = direct * mix(lowPhase, highPhase, high) + bounce;
       // Optical depth, overhead clearance and multiple scattering pick
       // a point in that one palette. Forward scattering can still lift the
       // thin, sunlit rim above the crest, independently of its opacity.
@@ -327,6 +338,8 @@ const march = /* glsl */ `
       float lining = rim * (0.14 + 0.33 * silver / (1. + 0.08 * silver));
       lining *= 1. + min(1., skyBrushwork * 1.5) * 0.44 * (1. - soft);
       vec3 scatter = sun * (lining + (0.10 + 0.48 * rim) * max(0., energy - 0.65));
+      // Carry the sun's colour into the thin half-tone of an open rim.
+      scatter += sun * (0.67 * lowSky * sky * form * transmission.y * throughBank.z * secondPhase);
       vec3 drop = bank * (0.91 + 0.22 * sky) + scatter;
       if (deck > 0.) {
         // A flat wash hid the shadows cast across the valley. Keep the
