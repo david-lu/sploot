@@ -4,16 +4,20 @@ import { SEA_RELIEF } from '../../soar/src/puffs';
 import { SEA_BASE } from '../../soar/src/world';
 
 // The distance field drops the identity of each overlapping puff. Keep
-// the softness of the closest puff on a half-resolution grid. Trilinear
-// sampling blends the brush pressure where two billows meet.
+// the softness and height above the base of the closest puff together.
+// Trilinear sampling blends both across a join in a single lookup.
 export function puffSoftness(field: Pick<CloudField, 'puffs' | 'balls' | 'puffMin' | 'puffMax'>) {
   const { balls, puffMin, puffMax } = field;
   const size = field.puffs.image;
   // Match the distance field's y, x, z memory order.
   const width = Math.ceil(size.width / 2), height = Math.ceil(size.height / 2), depth = Math.ceil(size.depth / 2);
   const dy = (puffMax.y - puffMin.y) / width, dx = (puffMax.x - puffMin.x) / height, dz = (puffMax.z - puffMin.z) / depth;
-  const data = new Uint8Array(width * height * depth);
-  const nearest = new Int16Array(data.length).fill(-32768);
+  // RG8. Red is brush softness, green is clearance above the parent
+  // bank’s floor. Leave the deck firm and clear of the upper cutoff.
+  const count = width * height * depth;
+  const data = new Uint8Array(2 * count);
+  for (let i = 1; i < data.length; i += 2) data[i] = 255;
+  const nearest = new Int16Array(count).fill(-32768);
   // Include the neighbouring cells that can filter into the silhouette.
   const reach = Math.hypot(dx, dy, dz) * 0.6;
   const b = balls.data;
@@ -22,6 +26,10 @@ export function puffSoftness(field: Pick<CloudField, 'puffs' | 'balls' | 'puffMi
     // ballData assigns zero softness to the entire low deck. Above
     // it, even a fully firm puff must be able to displace a wisp.
     if (b[at + 9] <= SEA_BASE + SEA_RELIEF) continue;
+    // puffsOf stores the centre at floor + 0.33 h and half-height
+    // 0.67 h. All the children of a rising head share this base.
+    const floor = b[at + 9] - b[at + 13] * (0.33 / 0.67);
+    const zero = 128 + (puffMin.y + 0.5 * dy - floor) * 0.72;
     const soft = Math.round(255 * b[at + 11]);
     const x = (b[at] - puffMin.x) / dx - 0.5, y = (b[at + 1] - puffMin.y) / dy - 0.5;
     const z = (b[at + 2] - puffMin.z) / dz - 0.5;
@@ -39,7 +47,8 @@ export function puffSoftness(field: Pick<CloudField, 'puffs' | 'balls' | 'puffMi
           const index = column + l;
           if (d > nearest[index]) {
             nearest[index] = d;
-            data[index] = soft;
+            data[2 * index] = soft;
+            data[2 * index + 1] = Math.max(0, Math.min(255, Math.round(zero + l * dy * 0.72)));
           }
         }
       }

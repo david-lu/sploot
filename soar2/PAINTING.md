@@ -103,7 +103,9 @@ Clouds have no single solid surface. The shader uses the mean distance through t
 
 The wet layer samples five places in the lit image, in a cross that turns with the cloud. Two scales of the game’s three-dimensional [watercolor dabs](../soar/src/brushstroke.ts) displace the centre. The shader draws some of the neighbouring colour into the stroke and lets pigment collect on the darker side of the transition. The cloud’s own softness, **Edge wash** and **Fold wash** set the spread and load. This approximates pigment settling without simulating fluid flow or drying over time.
 
-The [cloud march](engine/clouds.ts) samples the midpoint of each interval. It accumulates radiance and a signed weight from the two existing shape samples. Painting cannot change the density or move the point where a ray first reaches the bank. The stroke guide compares opacity and depth across a small neighbourhood, accounting for partial coverage. A change in lighting alone cannot place an oil stroke. Open sky and continuous interiors skip the normal probes and wet colour pickup.
+The [cloud march](engine/clouds.ts) samples the midpoint of each interval. [The density field](engine/cloudLight.ts) shears a broad arch sideways as it rises. A second, smaller impression follows the same distortion and breaks the outline. The two shapes contribute to the sunward slope. This changes the first contact with the bank and how much light escapes each fold. The stroke guide later compares neighbouring light, opacity and depth. Within a continuous layer, a short oil stroke shifts the join between two colours toward the brighter or darker one. It leaves local peaks, the measured opacity and the distances to the buildings in place.
+
+When looking up from the city, follow a high cloud from its shadowed belly to its golden rim. [The cloud grid](engine/cloudSoftness.ts) records the height above the parent cloud’s base beside the softness of the nearest puff. Children of one cloud share a floor even where their individual radii differ. A gentle displacement lets the bottom thin into streaks. The view and the sun projection both use this density cutoff. The view still estimates short-range self-shadow with a few samples of the broad mass. The extra height channel takes about 6.2 MiB at the largest grid size.
 
 ### Lighting a whole bank
 
@@ -111,7 +113,7 @@ From the rooftop, follow the light across the cloud deck, then look at where the
 
 On a tall cloud even the shaded face can sit well above the neighbouring ridges. Height alone gave that whole face almost the same highlight weight as the crest. The shader now measures how much light gets through the cloud toward the sun. The shorter of the two paths for scattered light limits the highlight. The longer path carries warm reflected light around the turn. A slope facing the sun catches more of it, while a hollow picks up a cooler tint according to its view of the sky. These use the existing sun and overhead samples.
 
-This changes the light accumulated along the ray. The positions, density and opacity of the clouds stay the same. The effect fades out above the low deck and inside thick fog.
+The return from the deck changes the light accumulated along the ray. It fades out above the low deck and inside thick fog.
 
 ### One passage of light across several folds
 

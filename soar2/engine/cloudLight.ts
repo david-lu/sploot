@@ -32,30 +32,49 @@ export const PHASE_GLSL = /* glsl */ `
 export const DROPLETS_GLSL = /* glsl */ `
   uniform highp sampler3D tShape, tDetail, tPuffSoft;
   const float lowExtinction = 0.173;
-  const float upperExtinction = 0.019;
+  const float upperExtinction = 0.018;
   const float emptyField = 0.16;
 
-  // The two broad scales describe the silhouette. Keep the optical
-  // field independent of paint, including in shadows cast on the city.
+  // Shape the boundary in world metres for both the view and the city
+  // shadow. Brush pressure in the colour pass never changes the density.
   float water(vec3 p, float f, float detail, float soft, out float pull, out vec4 dab) {
     dab = vec4(0.);
     pull = 0.;
     if (f <= emptyField) return 0.;
     if (f >= 0.82) return 1.;
-    vec4 drift = textureLod(tDetail, p.zxy / 540., 0.);
-    vec3 q = p + 37. * (drift.bag - 0.5);
-    // R is the signed rise of a cloud dab relative to the tile mean.
-    // GBA point outwards. Reuse them to catch light on the same fold.
-    dab = textureLod(tShape, q / 366., 0.) - vec4(0.465, vec3(128. / 255.));
-    // A broad signed field for the colour join. This does not change
-    // density or shadowing and reuses the two existing shape samples.
-    pull = 3.4 * (drift.r - 0.5) - 1.1 * dab.x;
-    dab.x *= 0.265;
-    float v = f + (0.20 * (drift.r - 0.5) + dab.x)
-      * (1. - smoothstep(0.53, 0.82, f));
-    float width = 0.074 + 0.065 * soft + 0.054 * (1. - detail);
-    float centre = 0.506 + 0.034 * soft;
+    // Two scales of rising lobes with smaller breaks in the saddles.
+    // The common distortion turns the fine tips with their parent.
+    vec4 drift = textureLod(tDetail, p.zxy / 610., 0.);
+    vec3 q = p + 58. * (drift.bag - 0.5);
+    q.x -= 0.23 * q.y;
+    vec4 rise = textureLod(tShape, q / vec3(584., 461., 692.), 0.) - vec4(0.465, vec3(128. / 255.));
+    vec4 tip = textureLod(tShape, q.zxy / vec3(171., 201., 159.) + 0.084 * drift.gba, 0.) - vec4(0.465, vec3(128. / 255.));
+    float growth = smoothstep(emptyField, 0.34, f) * (1. - 0.45 * soft) * (1. - smoothstep(0.58, 0.82, f));
+    float split = smoothstep(-0.18, 0.16, 0.22 * rise.r + drift.r - 0.5);
+    float bite = mix(0.52, 1.0, split);
+    dab.r = (0.24 * rise.r + 0.128 * bite * tip.r + 0.24 * (drift.r - 0.50)) * growth;
+    // The dab slopes point outwards and the drift gradient points in.
+    // Undo the zxy permutation and the shear before lighting the lip.
+    dab.gba = (rise.gba + 0.64 * bite * tip.bag - 0.52 * (drift.bag - 0.5)) * growth;
+    dab.b -= 0.23 * dab.g;
+    pull = 3.4 * (drift.r - 0.5) - 1.1 * rise.r;
+    float v = f + dab.r;
+    float width = 0.055 + 0.045 * soft + 0.032 * (1. - detail);
+    float centre = 0.539 + 0.022 * soft;
     return smoothstep(centre - width, centre + width, v);
+  }
+
+  // Let the undersides of high clouds turn into thin travelling
+  // veils. Height is relative to the parent bank, in units of 354 m.
+  // Reuse the same cutoff in the view ray and the sun projection.
+  float veil(vec3 p, float height, float rise, out float base) {
+    float above = height - 0.475;
+    float upper = smoothstep(900., 1400., p.y);
+    base = upper * (1. - smoothstep(0.04, 0.37, above));
+    if (upper <= 0.) return 1.;
+    float drift = textureLod(tDetail, p / vec3(1210., 2040., 1340.), 0.).r;
+    float shelf = above + 0.86 * (drift - 0.5) + 0.33 * rise;
+    return mix(1., smoothstep(-0.14, 0.14, shelf), upper);
   }
 
   // Use the same extinction in the sun projection and the view march,
@@ -174,10 +193,13 @@ const project = /* glsl */ `
       vec3 q = (p - puffMin) / (puffMax - puffMin);
       float puff = textureLod(tPuff, q.yxz, 0.).r;
       if (puff <= emptyField) continue;
-      float soft = textureLod(tPuffSoft, q.yxz, 0.).r;
+      vec2 region = textureLod(tPuffSoft, q.yxz, 0.).rg;
+      float soft = region.r;
       float unused;
       vec4 dab;
       float amount = water(p, puff, 0., soft, unused, dab) * highExtinction(p) * smoothstep(1000., 1450., p.y) * stride;
+      float baseVeil;
+      amount *= veil(p, region.g, dab.r, baseVeil);
       tau += amount;
       moment += amount * p.y;
     }
@@ -211,7 +233,7 @@ export class CloudLight {
 
   constructor(private readonly clouds: CloudsEffect, directionality: THREE.Uniform<number>) {
     this.uniforms.keyShape = directionality;
-    this.softness.format = THREE.RedFormat;
+    this.softness.format = THREE.RGFormat;
     this.softness.minFilter = this.softness.magFilter = THREE.LinearFilter;
     this.softness.unpackAlignment = 1;
     const u = clouds.uniforms;

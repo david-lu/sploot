@@ -47,8 +47,8 @@ const march = /* glsl */ `
   vec3 deckLight(vec3 p) {
     float h = bankHeight(p.xz);
     float relief = p.y - h;
-    float high = smoothstep(-60., 175., h + 0.30 * relief);
-    float clearance = h + 0.26 * relief + 186. * sunWorld.y - bankHeight(p.xz + 186. * sunWorld.xz);
+    float high = smoothstep(-60., 175., h + 0.58 * relief);
+    float clearance = h + 0.55 * relief + 186. * sunWorld.y - bankHeight(p.xz + 186. * sunWorld.xz);
     float open = smoothstep(-36., 139., clearance);
     float beam = (0.22 + 0.78 * high) * (0.12 + 0.88 * open);
     float tip = smoothstep(8., 133., relief) * high;
@@ -76,11 +76,11 @@ const march = /* glsl */ `
     if (detailed) farMass.z = field(p + 95. * stride);
     // Continue the local brush slope over just the first two probes.
     // Otherwise the newly raised lip would float in front of its shadow.
-    nearMass.xy += (lip.x - lip.y * vec2(0.10, 0.34)) * vec2(1.12, 0.679) * (1. - 0.75 * high);
+    nearMass.xy += (lip.x - lip.y * vec2(0.16, 0.55)) * vec2(0.97, 0.72) * (1. - 0.75 * high);
     vec2 slope = detailed ? vec2(nearMass.w, farMass.x) : nearMass.zw;
     float shoulder = dot(slope, vec2(0.62, 0.38));
     float sigma = mix(lowExtinction, upperExtinction, high);
-    vec4 inner = stepM * vec4(1., 2., 4., 8.) * smoothstep(0.30, 0.75, nearMass) * sigma;
+    vec4 inner = stepM * vec4(1., 2., 4., 8.) * smoothstep(0.389, 0.625, nearMass) * sigma;
     vec3 outer = stepM * vec3(16., 32., 64.) * smoothstep(0.30, 0.75, farMass) * sigma;
     float optical = inner.x + inner.y + inner.z + inner.w + outer.x + outer.y + outer.z;
     return vec2(densityScale * optical, shoulder);
@@ -155,12 +155,17 @@ const march = /* glsl */ `
         continue;
       }
       t += ds;
-      float soft = textureLod(tPuffSoft, ((p - puffMin) / (puffMax - puffMin)).yxz, 0.).r;
+      vec2 region = textureLod(tPuffSoft, ((p - puffMin) / (puffMax - puffMin)).yxz, 0.).rg;
+      float soft = region.r;
       float detail = 1. - smoothstep(700., 2350., d);
       vec4 dab;
       float pull;
       float rho = water(p, base, detail, soft, pull, dab);
       rho *= smoothstep(2., 16., d);
+      if (rho < 0.001) continue;
+      float baseVeil;
+      float moisture = veil(p, region.g, dab.r, baseVeil);
+      rho *= moisture;
       if (rho < 0.001) continue;
       float high = smoothstep(850., 1520., p.y);
       float altitude = smoothstep(385., 1060., p.y);
@@ -180,7 +185,8 @@ const march = /* glsl */ `
       through *= 1. - loss;
       vec2 lip = vec2(dab.r, dot(dab.gba, sunWorld));
       vec2 depth = sunDepth(p, high, lip);
-      float tau = depth.x;
+      // The first part of the beam crosses the same thin layer.
+      float tau = depth.x * (1. - 0.72 * baseVeil * (1. - moisture));
       // The sunward slope modulates even the bright area of a crown.
       // A shoulder normal taken over tens of metres keeps the turn
       // continuous across small undulations of the density boundary.
@@ -233,11 +239,14 @@ const march = /* glsl */ `
         // scattering path picks out its exposed lip. The longer path can
         // still carry warm light around the turn into the half-tone.
         ridge.y *= smoothstep(0.19, 0.81, throughBank.y);
-        float sharedLight = (0.078 + ridge.x * (0.26 + 0.31 * facing))
+        float sharedLight = (0.062 + ridge.x * (0.14 + 0.38 * facing))
           * (0.38 + 0.62 * throughBank.z) * (0.16 + 0.84 * transmission.y);
-        bounce = mix(bounce, sharedLight, deck * (0.76 - 0.28 * ridge.y));
-        direct *= mix(1., 0.20 + 0.81 * ridge.x + 0.52 * ridge.y, deck);
+        bounce = mix(bounce, sharedLight, deck * (0.67 - 0.42 * ridge.y));
+        direct *= mix(1., 0.12 + 0.79 * ridge.x + 0.81 * ridge.y, deck);
       }
+      // Suppress broad warm fill where the sun is behind a shoulder.
+      float openness = smoothstep(0.26, 0.81, facing) * throughBank.y;
+      bounce *= mix(1., 0.53 + 0.60 * openness, 0.94 * form);
       float light = direct * mix(lowPhase, highPhase, high) + bounce;
       float ceiling = field(p + vec3(0., 55., 0.));
       float sky = exp(-4.4 * ceiling - 1.25 * field(p + vec3(0., 139., 0.)));
@@ -264,7 +273,7 @@ const march = /* glsl */ `
       vec3 shadow = cloudShadowRoot(deep, shadeInk, halfTone, washSky, illum);
       // Carry a little more of the deep swatch up the shaded face.
       // The open crown still receives the full skylight and direct beam.
-      shadow = mix(shadow, deep, 0.34 * paint * (1. - washSky) * illum);
+      shadow = mix(shadow, deep, 0.50 * paint * (1. - washSky) * illum);
       // Place the colour break on the sunward shoulder of the whole bank.
       // The same wind that shapes the silhouette carries the turn through
       // the half-tone. Keep its ends fixed at full shade and full light.
@@ -276,8 +285,8 @@ const march = /* glsl */ `
       // fixed so the brush cannot paint a highlight in full shade.
       float paintTurn = clamp(0.86 * dab.b + lip.y - 0.2 * lip.x, -0.27, 0.27);
       warm += 4. * warm * (1. - warm) * glaze * relief * 0.23 * paintTurn;
-      float feather = 0.073 + 0.092 * soft + 0.082 * (1. - detail) - 0.012 * glaze;
-      float shoulder = mix(smoothstep(0.14, 0.69, warm),
+      float feather = 0.060 + 0.081 * soft + 0.062 * (1. - detail) - 0.012 * glaze;
+      float shoulder = mix(smoothstep(0.12, 0.62, warm),
         smoothstep(0.414 - feather, 0.414 + feather, warm), 0.76);
       vec3 tint = mix(shadow, halfTone, shoulder);
       float white = smoothstep(0.78 - feather, 0.78 + feather, warm - 0.028 * glaze) * (0.36 + 0.64 * sky);
@@ -291,21 +300,21 @@ const march = /* glsl */ `
       // The vertical slope of the whole bank separates a broad crown
       // from its underside, even where several small puffs overlap.
       float body = smoothstep(0.18, 0.76, base) * (1. - 0.6 * soft);
-      float up = base - ceiling + relief * (0.52 * lip.x + 0.62 * dab.b);
+      float up = base - ceiling + relief * (0.73 * lip.x + 0.66 * dab.b);
       float lift = smoothstep(-0.25, 0.42, up);
       lift = mix(lift, smoothstep(0.10, 0.59, up), deck);
       vec3 bank = cloudRadiance(tint, lit, day, altitude * (1. - 0.64 * body));
       // The ramp encodes a painted colour at reference exposure. Return
       // that colour to the local light field before integrating radiance.
       // Occluded valleys see only the sky cone and diffuse interreflection.
-      float crown = smoothstep(0.03, 0.64, light) * (0.67 + 0.33 * sky);
+      float crown = smoothstep(0.075, 0.61, light) * (0.67 + 0.33 * sky);
       vec3 diffuseGain = vec3(0.22, 0.28, 0.42) + vec3(0.31, 0.34, 0.38) * sky;
       vec3 response = mix(diffuseGain, vec3(1.38, 1.27, 1.12), crown);
       bank *= mix(vec3(1.), response, 0.23 * keyShape * (1. - 0.64 * altitude));
       // Retain a cool sky return in the recesses while the open cap
       // catches the key. Avoid extra deposits within the volume.
-      bank *= mix(vec3(1.), mix(vec3(0.55,0.65,0.89), vec3(1.24,1.15,1.03),
-        0.56 * facing + 0.44 * lift), form);
+      bank *= mix(vec3(1.), mix(vec3(0.48,0.61,0.86), vec3(1.24,1.15,1.03),
+        0.48 * facing + 0.34 * lift + 0.18 * openness), form);
       bank *= 1. + (0.33 * lift - 0.16) * (0.43 + 0.57 * high) * (1. - interior);
       // Deep in a cloud the direct beam fades away. The remaining broad
       // glow follows the sky above, the deck below and the nearer openings.
@@ -324,10 +333,10 @@ const march = /* glsl */ `
         // broad shape, but carry the city's filtered shadow into the
         // wet pigment. Exposed folds receive more of the warm half-tone.
         float sunPath = throughBank.y * transmission.y;
-        vec3 wash = mix(shadeInk, halfTone, 0.10 + 0.17 * ridge.x + 0.66 * sunPath);
-        float pool = 0.73 * deck * ridge.z;
+        vec3 wash = mix(shadeInk, halfTone, 0.10 + 0.17 * ridge.x + 0.54 * sunPath);
+        float pool = 0.72 * deck * ridge.z;
         drop = mix(drop, wash * wash * (0.35 + 0.96 * transmission.y), pool);
-        float sunlit = smoothstep(0.07, 0.45, light);
+        float sunlit = smoothstep(0.14, 0.46, light);
         vec3 shadeGain = mix(vec3(0.52, 0.62, 0.88), vec3(0.78, 0.81, 1.04), sky);
         drop *= mix(vec3(1.), mix(shadeGain, vec3(1.19, 1.08, 1.), sunlit), deck);
         drop += sun * (2.5 * deck * ridge.y * light * sky * transmission.x);
@@ -335,7 +344,7 @@ const march = /* glsl */ `
       // Keep the large shadow plane cool. Overlap a warmer middle
       // glaze with a narrower light on exposed folds of the same ridge.
       float windowLight = mix(shoulderLight, ridge.x, 0.56 * deck);
-      float litEdge = smoothstep(0.38, 0.95, warm) * (0.18 + 0.82 * windowLight);
+      float litEdge = smoothstep(0.38, 0.95, warm) * (0.11 + 0.89 * windowLight);
       vec3 shadeWash = mix(vec3(0.71, 0.82, 1.13), vec3(1.18, 0.85, 0.88), shoulder);
       vec3 stain = mix(shadeWash, vec3(1.33, 1.08, 0.75), litEdge);
       drop *= mix(vec3(1.), stain, colourLoad * (1. - interior) * (1. - 0.58 * high));
@@ -352,6 +361,10 @@ const march = /* glsl */ `
       }
       float rimSlope = clamp(0.55 * dab.b + 1.4 * lip.y, -0.31, 0.31);
       drop *= 1. + glaze * relief * 0.46 * rimSlope * (0.33 + 0.67 * warm);
+      // The thinner veil transmits more light along the lower rim.
+      float transmitted = min(1., 1. - moisture + 0.58 * smoothstep(0.25, 0.71, throughBank.y));
+      vec3 underwash = mix(vec3(0.33, 0.44, 0.63), vec3(1.64, 1.38, 1.10), transmitted);
+      drop *= mix(vec3(1.), underwash, baseVeil * 0.70);
       colour += weight * drop;
       distanceSum += weight * d;
       shade += weight * (1. - min(1., direct));

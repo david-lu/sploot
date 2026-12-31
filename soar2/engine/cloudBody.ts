@@ -28,7 +28,7 @@ export const cloudBody = /* glsl */ `
   // a tangent equivalent, including at the top of a curl.
   vec4 swath(vec2 a, vec2 b, vec2 span, float foot, float weight, float fold) {
     // The paint grid spans up to two samples per optical texel.
-    float lod = log2(max(1.37, 0.46 * foot * float(textureSize(tStreaks, 0).x) / span.y));
+    float lod = log2(max(1.14, 0.44 * foot * float(textureSize(tStreaks, 0).x) / span.y));
     vec4 left = textureLod(tStreaks, a / span + brushOrigin.xy + vec2(0., fold), lod);
     vec4 right = textureLod(tStreaks, b / span + brushOrigin.zy - vec2(0., fold), lod);
     return mix(left, right, weight) - 128. / 255.;
@@ -71,7 +71,7 @@ export const cloudBody = /* glsl */ `
     vec4 centre = vec4(sqrt(raw / bank.a), bank.z / bank.a);
     vec2 size = vec2(textureSize(tCur, 0));
     vec2 uv = vUv;
-    float reach = clamp(size.y / 57., 2.4, 8.) * mix(1., colourWidth, smoothstep(0., 0.12, centre.a));
+    float reach = clamp(size.y / 92., 1.75, 4.6) * mix(1., colourWidth, smoothstep(0., 0.12, centre.a));
     vec4 foreground = textureLod(tFront, vUv, 0.);
     float warp = clamp(foreground.z / bank.a, -1., 1.);
     float d = bank.x / bank.a;
@@ -84,7 +84,7 @@ export const cloudBody = /* glsl */ `
     // Give adjacent samples in a single sheet room to share pigment.
     vec2 layer = vec2(d, (bank.y / bank.a) * (1. + 3.5 * high));
     float distanceFade = smoothstep(260., 1750., d);
-    vec2 stepUV = (1.59 - 0.38 * distanceFade + 0.52 * warp) * reach / size;
+    vec2 stepUV = (1.48 - 0.37 * distanceFade + 0.41 * warp) * reach / size;
     vec4 slope;
     vec4 l = difference(uv - vec2(stepUV.x, 0.), layer, centre, slope.x);
     vec4 r = difference(uv + vec2(stepUV.x, 0.), layer, centre, slope.y);
@@ -95,7 +95,7 @@ export const cloudBody = /* glsl */ `
     vec3 range = light.rgb - dark.rgb;
     float extent = length(range);
     float contrast = extent / max(0.001, length(2. * centre.rgb + light.rgb + dark.rgb));
-    float turn = smoothstep(0.013, 0.078, contrast);
+    float turn = smoothstep(0.010, 0.061, contrast);
     if (turn <= 0.) return;
 
     vec3 tone = vec3(0.24, 0.64, 0.12);
@@ -169,9 +169,9 @@ export const cloudBody = /* glsl */ `
     // middle value and pull the broken edge along the change in light.
     // Project only onto colours present on this bank. Keep both ends
     // fixed, even along a pale strip between two towers.
+    float turnAt = clamp(-dot(dark.rgb, tone) / max(1.e-5, dot(range, tone)), 0., 1.);
     float cityCover = smoothstep(0.02, 0.76, foreground.w / bank.a - 1.);
     if (cityCover > 0.) {
-      float value = clamp(-dot(dark.rgb, tone) / max(1.e-5, dot(range, tone)), 0., 1.);
       // Pull the loaded edge along the projected tower. Use the
       // long axis of the sun trace, turning across it with the billow.
       vec2 along = sunWorld.xz / max(0.08, length(sunWorld.xz));
@@ -181,16 +181,25 @@ export const cloudBody = /* glsl */ `
       float mip = log2(max(1.14, 0.57 * foot * float(textureSize(tStreaks, 0).x) / pitch.y));
       vec4 mark = textureLod(tStreaks, uvCast / pitch + brushOrigin.xy, mip) - 128. / 255.;
       float nib = clamp(6.40 * (mark.b + 0.58 * mark.r + 0.7 * mark.a) + 0.29 * warp, -1., 1.);
-      float dragged = value + value * (1. - value) * nib * 1.36;
+      float dragged = turnAt + turnAt * (1. - turnAt) * nib * 1.36;
       float cut = smoothstep(0.24, 0.76, dragged);
       float strength = cityCover * coherence * (1. - high) * smoothstep(0.008, 0.15, balance);
-      dye.rgb = mix(dye.rgb, (cut - value) * range, strength);
+      dye.rgb = mix(dye.rgb, (cut - turnAt) * range, strength);
       dye.a *= 1. - strength;
       load = mix(load, pressure * turn * 0.93, strength);
     }
+    // Pull the two sides of a colour break together in the half-tone.
+    // Limit the stroke to the shadow and light already on this fold.
+    float corner = turnAt * (1. - turnAt);
+    float nib = clamp(0.45 * warp + firmness * (5.32 * ink.b + 3.5 * ink.a), -1., 1.);
+    float stepAt = turnAt + corner * nib * 0.83;
+    float cutAt = smoothstep(0.239, 0.761, stepAt);
+    float pressureAt = pressure * turn * smoothstep(0.57, 0.94, bank.a)
+      * (1. - cityCover) * (0.65 + 0.25 * coherence);
+    vec3 relief = range * (cutAt - turnAt) * pressureAt;
     vec3 lo = max(-0.28 * centre.rgb, dark.rgb - 0.072 * range);
     vec3 hi = min(0.36 * centre.rgb, light.rgb + 0.072 * range);
-    vec3 shift = clamp(load * dye.rgb, lo, hi);
+    vec3 shift = clamp((0.76 * load) * dye.rgb + relief, lo, hi);
     // (c + shift)^2 - c^2, exactly zero in unpainted areas.
     gl_FragColor = bank.a * vec4(shift * (2. * centre.rgb + shift), clamp(load * dye.a, dark.a, light.a));
   }
