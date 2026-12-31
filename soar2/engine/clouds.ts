@@ -64,7 +64,7 @@ const march = /* glsl */ `
   // Integrate the beam through the broad mass. The first two probes
   // resolve the light at the surface, then the cone widens rapidly.
   // Reuse two of its samples for the slope of the whole shoulder.
-  vec2 sunDepth(vec3 p, float high) {
+  vec2 sunDepth(vec3 p, float high, vec2 lip) {
     // Each interval doubles. Its midpoint is (1.5 * 2^i - 1)
     // initial strides from p. Issue independent probes together so a
     // texture read need not wait for the preceding loop iteration.
@@ -74,6 +74,9 @@ const march = /* glsl */ `
                          field(p + 5. * stride), field(p + 11. * stride));
     vec3 farMass = vec3(field(p + 23. * stride), field(p + 47. * stride), 0.);
     if (detailed) farMass.z = field(p + 95. * stride);
+    // Continue the local brush slope over just the first two probes.
+    // Otherwise the newly raised lip would float in front of its shadow.
+    nearMass.xy += (lip.x - lip.y * vec2(0.10, 0.34)) * vec2(1.12, 0.679) * (1. - 0.75 * high);
     vec2 slope = detailed ? vec2(nearMass.w, farMass.x) : nearMass.zw;
     float shoulder = dot(slope, vec2(0.62, 0.38));
     float sigma = mix(lowExtinction, upperExtinction, high);
@@ -128,6 +131,7 @@ const march = /* glsl */ `
     float through = 1., distanceSum = 0., shade = 0., first = -1.;
     vec2 close = vec2(0.);
     vec2 brush = vec2(0.);
+    float castSum = 0.;
     vec3 colour = vec3(0.);
     for (int i = 0; i < 280; ++i) {
       if (t >= end || through < 0.004) break;
@@ -153,8 +157,9 @@ const march = /* glsl */ `
       t += ds;
       float soft = textureLod(tPuffSoft, ((p - puffMin) / (puffMax - puffMin)).yxz, 0.).r;
       float detail = 1. - smoothstep(700., 2350., d);
+      vec4 dab;
       float pull;
-      float rho = water(p, base, detail, soft, pull);
+      float rho = water(p, base, detail, soft, pull, dab);
       rho *= smoothstep(2., 16., d);
       if (rho < 0.001) continue;
       float high = smoothstep(850., 1520., p.y);
@@ -173,26 +178,39 @@ const march = /* glsl */ `
       float loss = 1. - exp(-sigma * rho * ds);
       float weight = through * loss;
       through *= 1. - loss;
-      vec2 depth = sunDepth(p, high);
+      vec2 lip = vec2(dab.r, dot(dab.gba, sunWorld));
+      vec2 depth = sunDepth(p, high, lip);
       float tau = depth.x;
       // The sunward slope modulates even the bright area of a crown.
       // A shoulder normal taken over tens of metres keeps the turn
       // continuous across small undulations of the density boundary.
-      float facing = smoothstep(-0.21, 0.39, base - depth.y);
+      float relief = (1. - 0.7 * soft) * (0.42 + 0.58 * detail);
+      float tooth = relief * clamp(0.4 * lip.x + 0.75 * lip.y, -0.21, 0.21);
+      float facing = smoothstep(-0.21, 0.39, base - depth.y + tooth);
       float turn = 1. - facing;
       float pressure = overhead * (1. - altitude) * (1. - interior) * (1. - 0.38 * soft);
       float valley = pressure * turn;
+      float cityEdge = 0.;
       float visible = hazeShadowStrength > 0. ? citySun(p, d) : 1.;
       // A single comparison makes a tower shadow a staircase in
       // the downsampled volume. Integrate along the segment close up.
       // Across the deck, open the footprint across the projected shadow.
       if (hazeShadowStrength > 0. && d < 2050. && p.y < 850.) {
         float cone = smoothstep(160., 560., d);
-        vec3 offset = 0.33 * ds * ray + lightFrame[0] * (cone * min(7., d * 0.006));
-        float ends = citySun(p - offset, d) + citySun(p + offset, d);
+        vec3 offset = 0.30 * ds * ray + lightFrame[0] * (cone * min(5.15, d * 0.00464));
+        float startLit = citySun(p - offset, d), endLit = citySun(p + offset, d);
+        float ends = startLit + endLit;
         float fade = (1. - smoothstep(1200., 2050., d)) * (1. - smoothstep(640., 850., p.y));
-        visible += fade * (ends - 2. * visible) / 3.;
+        visible += fade * (ends - 2. * visible) * 0.25;
+        // Move the partial footprint along the tuft in world space.
+        // Preserve clear sky and full cover at both ends of the ramp.
+        float edge = visible * (1. - visible);
+        cityEdge = max(fade * abs(startLit - endLit), 4. * edge);
+        float tuft = clamp(0.74 * pull + 1.8 * lip.y + 0.53 * dab.b, -1., 1.);
+        float loaded = visible + edge * 0.69 * tuft;
+        visible = mix(visible, smoothstep(0.14, 0.86, loaded), fade * paint * relief * 0.58);
       }
+      castSum += weight * cityEdge;
       vec2 transmission = vec2(visible);
       if (p.y < 1100.) {
         float shadeWeight = cloudShade * (1. - smoothstep(850., 1100., p.y));
@@ -254,7 +272,11 @@ const march = /* glsl */ `
       float shoulderLight = 0.58 * facing + 0.42 * smoothstep(-0.18, 0.38, base - ceiling);
       float lean = 0.09 * (shoulderLight - 0.65) + 0.053 * clamp(pull, -1., 1.);
       warm += 4. * warm * (1. - warm) * glaze * lean;
-      float feather = 0.084 + 0.092 * soft + 0.082 * (1. - detail) - 0.012 * glaze;
+      // The high side of a tuft takes warm light. Keep both ends
+      // fixed so the brush cannot paint a highlight in full shade.
+      float paintTurn = clamp(0.86 * dab.b + lip.y - 0.2 * lip.x, -0.27, 0.27);
+      warm += 4. * warm * (1. - warm) * glaze * relief * 0.23 * paintTurn;
+      float feather = 0.073 + 0.092 * soft + 0.082 * (1. - detail) - 0.012 * glaze;
       float shoulder = mix(smoothstep(0.14, 0.69, warm),
         smoothstep(0.414 - feather, 0.414 + feather, warm), 0.76);
       vec3 tint = mix(shadow, halfTone, shoulder);
@@ -269,8 +291,9 @@ const march = /* glsl */ `
       // The vertical slope of the whole bank separates a broad crown
       // from its underside, even where several small puffs overlap.
       float body = smoothstep(0.18, 0.76, base) * (1. - 0.6 * soft);
-      float lift = smoothstep(-0.25, 0.42, base - ceiling);
-      lift = mix(lift, smoothstep(0.10, 0.59, base - ceiling), deck);
+      float up = base - ceiling + relief * (0.52 * lip.x + 0.62 * dab.b);
+      float lift = smoothstep(-0.25, 0.42, up);
+      lift = mix(lift, smoothstep(0.10, 0.59, up), deck);
       vec3 bank = cloudRadiance(tint, lit, day, altitude * (1. - 0.64 * body));
       // The ramp encodes a painted colour at reference exposure. Return
       // that colour to the local light field before integrating radiance.
@@ -327,6 +350,8 @@ const march = /* glsl */ `
         // buildings. Keep their profiles against the distant sky.
         drop *= mix(vec3(1.), summer, pressure * keyShape * detail);
       }
+      float rimSlope = clamp(0.55 * dab.b + 1.4 * lip.y, -0.31, 0.31);
+      drop *= 1. + glaze * relief * 0.46 * rimSlope * (0.33 + 0.67 * warm);
       colour += weight * drop;
       distanceSum += weight * d;
       shade += weight * (1. - min(1., direct));
@@ -342,6 +367,13 @@ const march = /* glsl */ `
     if (alpha < 0.001) return;
     gl_FragColor = vec4(colour, alpha);
     depths = vec4(distanceSum, 21. * alpha, shade, alpha);
+    // Only the city shadow drives this mark. Hold the two sides
+    // of a cast edge apart after integration through several folds.
+    // The ordinary firmness fits below one. A loaded edge continues
+    // the same ramp above one without spending a new texture channel.
+    float cityCover = clamp(castSum / alpha, 0., 1.);
+    float edge = smoothstep(0.01, 0.46, cityCover) * hazeShadowStrength * paint;
+    brush.y = mix(brush.y, 2. * alpha, edge);
     foreground = vec4(close, brush);
   }
 `;
@@ -377,6 +409,7 @@ export class CloudVolume implements VolumeRenderer {
         tCur: { value: this.target.textures[0] }, tCurDist: { value: this.target.textures[1] },
         tFront: { value: this.target.textures[2] }, colourWidth: clouds.uniforms.get('colourWidth')!,
         tStreaks: { value: strokes }, brushOrigin: { value: this.brushOrigin },
+        sunWorld: clouds.uniforms.get('sunWorld')!,
         ccProjInv: clouds.uniforms.get('ccProjInv')!, ccViewInv: clouds.uniforms.get('ccViewInv')!,
         textureScale: clouds.uniforms.get('textureScale')!,
         skyBrushwork: clouds.uniforms.get('skyBrushwork')!, textureStrength: clouds.uniforms.get('textureStrength')!,

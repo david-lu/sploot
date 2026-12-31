@@ -71,9 +71,67 @@ export const settle = /* glsl */ `
     return max(vec3(0.), colour + load * ((mark - t) * delta + line * mark * broken));
   }
 
+  float figureAt(vec2 uv) {
+    vec2 gb = textureLod(tActors, uv, 0.).gb;
+    // Bilinear filtering between a green prop and a blue leaf is
+    // never cyan. Count only the part that belongs to both passes.
+    return max(0., gb.x + gb.y - 1.);
+  }
+
+  // A long, narrow oil stroke. Use the mask at full resolution to
+  // turn it along the contour. Depth alone can put the tangent on a
+  // fold or neighbouring wall and leave speckles outside the coat.
+  void figureStroke(inout vec3 colour, vec3 direction, float front, float inside, float npc) {
+    float metres = 2. * front * pixel.y * clipToView[1][1];
+    if (metres >= 0.055) return;
+    float close = 1. - smoothstep(0.004, 0.019, metres);
+    vec2 span = (1.54 + 1.36 * close) * pixel;
+    vec2 x = vec2(span.x, 0.), y = vec2(0., span.y);
+    vec2 norm = vec2(figureAt(vUv - x) - figureAt(vUv + x),
+                     figureAt(vUv - y) - figureAt(vUv + y));
+    float coherence = length(norm);
+    if (coherence < 0.03) return;
+    vec2 n = norm / coherence;
+    vec2 across = n * pixel;
+    vec2 along = vec2(-n.y, n.x) * pixel;
+    float load;
+    if (npc < 0.5) {
+      // Sample just the large pressure shapes in the paint. Project
+      // onto a plane at Fey so the mark follows her through the city.
+      vec3 offset = edgePlayer - viewToWorld[3].xyz;
+      vec3 point = length(offset) * normalize(direction) - offset;
+      vec2 paper = vec2(dot(point, viewToWorld[0].xyz), point.y);
+      vec2 tip = textureLod(tEdgePaint, paper * vec2(0.52, 0.39), 4.1).rb;
+      load = smoothstep(0.432, 0.568, 0.67 * tip.x + 0.33 * tip.y);
+    } else {
+      // Let the stroke roll around moving armour without sampling a
+      // texture that slides past a walking soldier.
+      load = 0.35 + 0.57 * abs(dot(n, vec2(0.87, 0.493)));
+    }
+    // Like Tanda's oil 06, lay the ink down fast, hold it together
+    // through the belly and let the picked-up colour run out slowly.
+    vec2 drag = along * (1.75 + 1.45 * close);
+    vec2 heel = vUv - across * (1.05 + 0.85 * close);
+    float first = figureAt(heel - drag);
+    float last = figureAt(heel + drag);
+    float arc = first * (0.28 + 0.72 * last) * smoothstep(0.08, 0.88, coherence);
+    if (arc <= 0.) return;
+    float width = (0.67 + 1.68 * load) * (0.58 + 0.42 * close);
+    float lip = inside > 0.5 ? 1. - figureAt(vUv + across * width)
+                            : figureAt(vUv - across * (0.24 + 0.83 * load));
+    if (lip <= 0.) return;
+    float fade = 1. - smoothstep(0.014, 0.055, metres);
+    float pigment = min(1., 1.26 * pressure) * fade * lip * arc;
+    vec3 picked = textureLod(inputBuffer, heel - drag, 0.).rgb;
+    vec3 ink = mix(colour, picked, 0.37) * vec3(0.49, 0.43, 0.69);
+    vec3 paint = mix(picked * vec3(0.82, 0.78, 0.97), ink, inside);
+    colour = mix(colour, paint, pigment * (0.35 + 0.47 * load));
+  }
+
   // Pull a loaded brush across the actual boundary. The fore and back
   // samples come from this frame, including when the camera cuts.
-  float overpaint(inout vec3 colour, vec3 ray, vec4 guide, vec2 contrast, float player, vec3 feather) {
+  float overpaint(inout vec3 colour, vec3 ray, vec4 guide, vec2 contrast, vec3 actors, vec3 feather) {
+    float player = min(actors.g, actors.b);
     float z = guide.z;
     vec2 reach = 4.6 * pixel;
     vec4 depths = vec4(solidDepth(vUv - vec2(reach.x,0.)), solidDepth(vUv + vec2(reach.x,0.)),
@@ -97,28 +155,22 @@ export const settle = /* glsl */ `
     vec2 slope = contrast * (dot(contrast, n) < 0. ? -1. : 1.);
     n = normalize(n + 0.72 * slope / max(0.10, length(slope)));
     vec3 surface = textureLod(tActors, vUv - 0.87 * reach * n, 0.).rgb;
-    // Blue alone is foliage. Only the cyan silhouette moves with Fey.
-    float fey = max(player, step(0.5, min(surface.g, surface.b)));
-    // Green alone identifies the charcoal metal and props. Turn the
-    // flat brush on edge along those fine panel lines. Two different
-    // solids meeting in depth get a shorter stroke than an open rim.
-    float metal = step(0.5, surface.g) * (1. - step(0.5, max(surface.r, fey)));
-    float overlap = silhouette * (1. - step(65000., max(max(depths.x, depths.y), max(depths.z, depths.w))));
-    // Anchor the moving silhouette at the radius of the player. An
-    // offset depth tap may hop from a strand of hair to her shoulder.
     vec3 direction = mat3(viewToWorld) * (ray / -ray.z);
-    vec3 eye = viewToWorld[3].xyz;
-    vec3 point = eye + front * direction;
-    if (fey > 0.5) {
-      vec3 offset = edgePlayer - eye;
-      front = length(offset) / length(direction);
-      point = front * direction - offset;
+    if (player > 0.5 || surface.g + surface.b > 1.5) {
+      if (silhouette > 0.01) {
+        float npc = player > 0.5 ? actors.r : step(0.5, surface.r);
+        figureStroke(colour, direction, front, player, npc);
+      }
+      return 1.;
     }
+    float metal = step(0.5, surface.g) * (1. - step(0.5, surface.r));
+    float overlap = silhouette * (1. - step(65000., max(max(depths.x, depths.y), max(depths.z, depths.w))));
+    vec3 point = viewToWorld[3].xyz + front * direction;
     float metres = 2. * front * pixel.y * clipToView[1][1];
     vec3 dab = edgeDab(point, metres, n.x * n.x);
     // Crossfade in metres. On the skyline skip the wide three-tap
     // pickup and feather, which can swallow a pier or a whole spire.
-    float tower = (1. - fey) * smoothstep(65., 235., front);
+    float tower = smoothstep(65., 235., front);
     vec3 stone = colour;
     if (tower > 0.) {
       stone = stoneEdge(colour, n, dab, silhouette);
@@ -132,14 +184,9 @@ export const settle = /* glsl */ `
     // as well, with less paint reaching the far ends of the stroke.
     float load = clamp(4.1 * dab.b + 3.4 * dab.r + 0.36, -1., 1.);
     float width = mix(1.8, 4.05, silhouette) * (1. + 0.13 * smoothstep(20., 210., front));
-    // At chase distance a full stroke can carry sky across an entire
-    // hand. Cut back farther inside her outline than outside it, so the
-    // tips still break the silhouette. Use page size, independent of DPR.
-    float footprint = fey * smoothstep(0.004, 0.014, metres);
-    width *= 1. - (0.29 + 0.26 * player) * footprint;
-    float close = (1. - fey) * (1. - smoothstep(5., 75., front));
-    width *= (1. - 0.31 * close - 0.20 * metal) * (1. - 0.27 * overlap * (1. - fey));
-    vec2 tangent = pixel * vec2(-n.y,n.x) * (1. - 0.34 * footprint - 0.27 * close + 0.28 * metal);
+    float close = 1. - smoothstep(5., 75., front);
+    width *= (1. - 0.31 * close - 0.20 * metal) * (1. - 0.27 * overlap);
+    vec2 tangent = pixel * vec2(-n.y,n.x) * (1. - 0.27 * close + 0.28 * metal);
     vec2 offset = width * load * n * pixel;
     vec2 start = vUv - offset;
     vec3 mid = textureLod(inputBuffer, start, 0.).rgb;
@@ -147,19 +194,19 @@ export const settle = /* glsl */ `
     vec3 tip = textureLod(inputBuffer, start - 2.65 * tangent + 0.25 * offset, 0.).rgb;
     // Keep a defined centre on short strokes. A long three-tap average
     // tends to turn a row of petals or strands of hair into a soft band.
-    float focus = max(fey, 1. - smoothstep(8., 150., front));
+    float focus = 1. - smoothstep(8., 150., front);
     vec3 paint = mid + (0.28 - 0.115 * focus) * (tip + tail - 2. * mid);
     paint *= 1. + 0.21 * dab.r + vec3(0.23,0.03,-0.16) * dab.g;
     float coverage = max(silhouette, 0.78 * seam) * smoothstep(0., 0.74, abs(load));
     // Split a little colour into the neighbouring bristles. Cut back
     // on carry across narrow gaps and at the ends of wisps.
     float agreement = 1. - 0.61 * smoothstep(0.10, 0.58, length(tip - tail));
-    float carry = 0.83 * pressure * coverage * agreement * (1. - 0.24 * footprint * player);
+    float carry = 0.83 * pressure * coverage * agreement;
     carry *= 1. - focus * (0.16 * silhouette + 0.36 * (1. - silhouette));
     colour = mix(colour, paint, clamp(carry, 0., 0.76));
     colour = mix(colour, feather, min(0.34, 0.372 * pressure) * (1. - 0.84 * focus) * smoothstep(0.035, 0.18, length(contrast)));
     colour = mix(colour, stone, tower);
-    return fey;
+    return 0.;
   }
 
   void main() {
@@ -193,13 +240,13 @@ export const settle = /* glsl */ `
     float soften = mix(0.32 - 0.25 * focus, 0.51, isolated);
     now.rgb += soften * smoothstep(0.012, 0.136, detail) * residual;
     vec3 ray = (clipToView * vec4(vUv * 2. - 1., 0., 1.)).xyz;
-    vec2 actors = texelFetch(tActors, ivec2(gl_FragCoord.xy), 0).gb;
+    vec3 actors = texelFetch(tActors, ivec2(gl_FragCoord.xy), 0).rgb;
     vec2 contrast = vec2(dot(b - a, vec3(0.25,0.6,0.15)), dot(d - c, vec3(0.25,0.6,0.15)));
-    float moving = overpaint(now.rgb, ray, guide, contrast, min(actors.x, actors.y), 0.25 * (a + b + c + d));
+    float moving = overpaint(now.rgb, ray, guide, contrast, actors, 0.25 * (a + b + c + d));
     gl_FragColor = now;
     // Quiet cloud faces need stable colour even where no brush was
     // loaded. An accent entering or leaving a pixel is not a camera cut.
-    if (reset || actors.x > 0.5 || moving > 0.5) return;
+    if (reset || actors.g > 0.5 || moving > 0.5) return;
     vec4 p = toLastClip * vec4(ray * (abs(guide.z) / -ray.z), 1.);
     if (p.w <= 0.) return;
     vec2 uv = 0.5 + 0.5 * p.xy / p.w;

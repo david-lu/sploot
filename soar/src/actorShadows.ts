@@ -14,6 +14,9 @@ const SCENERY_STENCIL = 4;
 // Fey belongs to both passes and retains the cyan mask.
 export const GARDEN_STENCIL = 8;
 export const FIGURE_STENCIL = CHARCOAL_STENCIL | GARDEN_STENCIL;
+// Reuse the same three mask draws. Yellow plus blue is the white
+// silhouette of a moving NPC, distinct from the cyan player.
+export const NPC_STENCIL = PLAYER_STENCIL | GARDEN_STENCIL;
 
 /** Draw after concrete so only visible samples retain their depth for the pencil. A separate
  * value keeps this scenery out of the actor masks in CloudShadowEffect. */
@@ -156,6 +159,14 @@ export class ActorShadows {
 }
 
 export const ACTOR_SHADOW_GLSL = /* glsl */ `
+  // The distant haze deliberately softens the shadow maps. Close to
+  // the eye let opaque casters stop the whole key, even at low sun.
+  // Keep the shadow control and the partial coverage of penumbrae.
+  float nearShadowStrength(float strength, float distanceM) {
+    float local = 1. - smoothstep(24., 96., distanceM);
+    return mix(strength, 1., local * smoothstep(0.40, 0.90, strength));
+  }
+
   uniform highp sampler2DShadow tPlayer;
   uniform mat4 playerViewProj, soldierViewProj;
   uniform float playerOn, playerBias, soldiersOn, sunShare;

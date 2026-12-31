@@ -443,6 +443,9 @@ export function castShadows(shader: THREE.WebGLProgramParametersWithUniforms) {
       #else
         float opacityCast = castStrength;
       #endif
+      #if defined(CONCRETE_RELIEF) || defined(SOAR_PANEL) || defined(SOAR_FIGURE)
+        opacityCast = nearShadowStrength(opacityCast, length(vViewPosition));
+      #endif
       #ifdef CHARCOAL_FISH
         vec2 schoolShade = vSchool.z < 1.0 ? texelFetch(tSchool, ivec2(vSchool.xy), 0).rg : vec2(0.0);
         if (vSchool.z > 0.0) {

@@ -15,6 +15,34 @@ export const OUTPOST_FINISHES = {
 // turning reflector keep their strokes through the detail transition.
 // The charcoal shader supplies vPaper, the dab volume and brush strength.
 const pigment = /* glsl */ `
+  #if defined(SOAR_PANEL) && defined(OUTPOST_MOSS) && defined(SOAR_SKY_ACCESS) && defined(USE_SHADOWMAP) && defined(SHADOWMAP_TYPE_PCF) && NUM_DIR_LIGHT_SHADOWS > 1
+    #define SOAR_DECK_BOUNCE
+    // Reuse the vertex shader's light transform. The receiver and the
+    // piece of roof reflecting onto it can be on opposite sides of a
+    // shadow edge, even when the roof is outside the camera frustum.
+    uniform mat4 directionalShadowMatrix[NUM_DIR_LIGHT_SHADOWS];
+    float deckBounce(vec3 p, vec3 n, float rise, float distanceM) {
+      float local = 1. - smoothstep(8., 20., distanceM);
+      vec2 border = abs(vBed.xz - 0.5);
+      local *= 1. - smoothstep(0.38, 0.49, max(border.x, border.y));
+      if (local <= 0. || beamDirection.y <= 0. || !receiveShadow) return 0.;
+      // A short fan centred on the diffuse reflection, only on fixed
+      // props with a known foot height. Lift off the deck to avoid
+      // re-intersecting it at a low sun angle.
+      vec2 travel = (0.29 + 0.63 * rise) * n.xz;
+      p.xz += travel;
+      p.y += 0.045 - rise;
+      mat4 lightMap = directionalShadowMatrix[1];
+      vec3 q = (lightMap * vec4(p, 1.)).xyz;
+      vec3 d = (lightMap * vec4(-travel.y, 0., travel.x, 0.)).xyz * 0.57;
+      float visible = 0.5 * texture(directionalShadowMap[1], q)
+                    + 0.25 * texture(directionalShadowMap[1], q - d)
+                    + 0.25 * texture(directionalShadowMap[1], q + d);
+      if (visible <= 0.) return 0.;
+      // The canopy changes much more slowly than the roof shadow.
+      return local * visible * beamDirection.y * mix(1., canopyTransmission(p, 1.).y, cloudShade);
+    }
+  #endif
   uniform vec3 panelTint;
   uniform float panelGrey, panelBrush;
   vec2 outpostBrush(vec3 p, vec3 w, mat2 turn) {

@@ -201,7 +201,11 @@ const finish = /* glsl */ `
       zenith *= skyAccess;
     #endif
     #if NUM_DIR_LIGHTS > 0
-      zenith *= sqrt(1. + luminance(directionalLights[0].color) / max(luminance(zenith), 1.e-6));
+      // Keep the cool sky wash on a shadowed face independent of
+      // the direct lamp. Only lift the part that actually sees it.
+      float skyFloor = 1. + 0.63 * smoothstep(0., 0.29, wetSun.y);
+      float sunFill = sqrt(1. + luminance(directionalLights[0].color) / max(luminance(zenith), 1.e-6));
+      zenith *= mix(skyFloor, max(skyFloor, sunFill), smoothstep(0., 0.48, key));
     #endif
     fill = base * zenith * RECIPROCAL_PI;
   #endif

@@ -152,7 +152,12 @@ const shade = /* glsl */ `
     vec3 beam = directionalLights[0].color * diffuseColor.rgb * RECIPROCAL_PI;
     float sun = dot(beam, vec3(1.0));
     float received = dot(reflectedLight.directDiffuse, vec3(1.0));
-    if (sun > 0.0001) light = min(light, received / sun);
+    #ifdef SOAR_SKY_ACCESS
+      // With the key off a sun-facing normal alone cannot light a plate.
+      light = min(light, received / max(0.0001, sun));
+    #else
+      if (sun > 0.0001) light = min(light, received / sun);
+    #endif
   #endif
   float viewDot = dot(normal, geometryViewDir);
   float facing = abs(viewDot);
@@ -219,6 +224,16 @@ const shade = /* glsl */ `
       sky *= skyAccess;
     #endif
     vec3 fill = sky * sqrt(1.0 + luminance(directionalLights[0].color) / max(luminance(sky), 1e-6));
+    #ifdef SOAR_PANEL
+      // A blocked or back-facing panel sees skylight. The key must
+      // not re-enter the shadow through the painted reflection.
+      float enamelKey = smoothstep(0.0, 0.48, light);
+      fill = mix(sky, fill, enamelKey);
+    #elif defined(SOAR_SKY_ACCESS) && defined(CHARCOAL_METAL) && !defined(CHARCOAL_FISH)
+      // Preserve the cool value of the armour in the absence of a key.
+      vec3 skyFloor = sky * (1. + 0.52 * smoothstep(0., 0.29, wetSun.y));
+      fill = mix(skyFloor, max(skyFloor, fill), smoothstep(0., 0.48, light));
+    #endif
     // Lift only the missing light, keeping the two shadow tones distinct.
     vec3 shadedPaint = diffuseColor.rgb * shadow * fill * (1.5 * RECIPROCAL_PI);
     outgoingLight += 0.46 * max(shadedPaint - outgoingLight, 0.0);
@@ -259,10 +274,15 @@ const shade = /* glsl */ `
         float cut = panelUpright * (1. - smoothstep(0.018, 0.065, abs(height - 0.60)));
         float foot = panelUpright * (1. - smoothstep(0.048, 0.17, height));
         float shine = smoothstep(0.21, 0.40, light + 0.45 * panelDrag);
+        // The hard cut and bristle flashes belong to the key. Let a
+        // wider, cooler plane turn towards the sky on the shaded side.
+        float skyTurn = mix(smoothstep(-0.34, 0.92, up + 0.12 * panelDrag),
+                            smoothstep(0.06, 1., height), panelUpright);
+        glaze = mix(0.73 + 0.39 * skyTurn - 0.12 * underside, glaze, enamelKey);
         vec3 pigment = RECIPROCAL_PI * sqrt(max(diffuseColor.rgb, 0.));
         vec3 enamel = outgoingLight * (glaze * vec3(0.80, 0.85, 1.03))
                     + reflectedLight.directDiffuse * vec3(0.51, 0.33, 0.18) * (0.39 + 0.61 * shine) * (1. - 0.48 * foot)
-                    + fill * pigment * (0.069 * exposure + 0.081 * cut + 0.068 * crown);
+                    + fill * pigment * (0.048 * skyTurn + enamelKey * (0.024 * exposure + 0.081 * cut + 0.068 * crown));
         // Cool reflected sky against a warm half-tone. Catch one
         // broken light on the bevel and carry it around the pipe.
         float keyFace = smoothstep(0.02, 0.55, light);
@@ -274,7 +294,8 @@ const shade = /* glsl */ `
         float touch = smoothstep(-0.03, 0.11, grain + 0.61 * stroke + 0.42 * panelDrag);
         float accent = mix(curve * shoulder, 0.48 * cut, panelUpright) * touch;
         float skim = smoothstep(0.74, 0.97, height) * (1. - ledge);
-        float reflection = mix(upper, skim + 0.24 * upper, panelUpright);
+        float reflection = mix(0.46 * skyTurn, mix(upper, skim + 0.24 * upper, panelUpright), enamelKey);
+        accent *= enamelKey;
         enamel += pigment * fill * (reflection * vec3(0.043, 0.071, 0.098)
           + 0.23 * accent * vec3(1., 0.93, 0.74));
         enamel += reflectedLight.directDiffuse * (1.04 * accent);
@@ -303,7 +324,14 @@ const shade = /* glsl */ `
             float keyFacing = max(0., dot(normal, directionalLights[0].direction));
             float load = mix(0.081, 0.245, panelUpright) * side * (1. - 0.8 * up)
                        * lift * (1. - 0.55 * keyFacing);
-            enamel += pigment * (0.56 * fill + 0.55 * deck) * vec3(1.15, 0.89, 0.72) * load;
+            vec3 returned = 0.38 * sky + 0.64 * deck;
+            #ifdef SOAR_DECK_BOUNCE
+              // Approximate the diffuse reflectance of the warm slab.
+              // A covered patch returns only the sky and the low probe.
+              float patchLight = deckBounce(castPoint, normal * mat3(viewMatrix), rise, length(vViewPosition));
+              returned += directionalLights[0].color * (0.23 * patchLight);
+            #endif
+            enamel += pigment * returned * vec3(1.15, 0.89, 0.72) * load;
             enamel *= 1. - side * (0.18 * shade + 0.39 * seam) * vec3(1., 0.95, 0.79);
           }
         #endif

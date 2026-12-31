@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import { expect, it } from 'vitest';
-import { CHARCOAL_STENCIL, FIGURE_STENCIL, FISH_STENCIL, maskBuildingLines, PLAYER_STENCIL } from '../src/actorShadows';
+import { CHARCOAL_STENCIL, FIGURE_STENCIL, FISH_STENCIL, maskBuildingLines, NPC_STENCIL, PLAYER_STENCIL } from '../src/actorShadows';
 import { type CloudField, CloudShadowEffect } from '../src/cloudvol';
+import { charcoalMaterial } from '../src/charcoal';
+import { paintCharcoalSurfaces } from '../../soar2/engine/fibres';
 import { RoofGarden } from '../src/garden';
 
 // Replay the actual stencil comparisons and blend on a single resolved
@@ -35,8 +37,20 @@ it('separates leaves from Fey in three mask draws without changing the pencil or
   expect(mask(effect, rebar.material.stencilRef)).toBe(0);
   expect(mask(effect, FISH_STENCIL)).toBe(0);
   expect(mask(effect, leaves.stencilRef)).toBe(0x0000ff);
+  expect(mask(effect, NPC_STENCIL)).toBe(0xffffff);
   expect(mask(effect, FIGURE_STENCIL)).toBe(0x00ffff);
   expect(mask(effect, PLAYER_STENCIL)).toBe(0xffff00);
   expect(mask(effect, CHARCOAL_STENCIL)).toBe(0x00ff00);
   effect.dispose();
+});
+
+it('selects moving charcoal actors without retagging the station or school', () => {
+  const guard = charcoalMaterial(new THREE.MeshLambertMaterial(), 'metal');
+  const equipment = charcoalMaterial(new THREE.MeshLambertMaterial(), 'prop');
+  const station = charcoalMaterial(new THREE.MeshLambertMaterial(), { kind: 'outpost', edges: true, paint: 'panel' });
+  const fish = charcoalMaterial(new THREE.MeshLambertMaterial(), { kind: 'fish', time: new THREE.Uniform(0), lighting: {} });
+  const actor = new THREE.Mesh(new THREE.BufferGeometry(), [guard, equipment, station, fish]);
+  paintCharcoalSurfaces(actor);
+  paintCharcoalSurfaces(actor);
+  expect(actor.material.map(m => m.stencilRef)).toEqual([NPC_STENCIL, NPC_STENCIL, CHARCOAL_STENCIL, FISH_STENCIL]);
 });

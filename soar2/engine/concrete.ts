@@ -81,6 +81,79 @@ const surface = /* glsl */ `
     return uv + ray;
   }
 
+  // The deck is a series of pours in the frame of the building. Keep
+  // the relief of the cement paste even on presets without parallax.
+  void finishCast(inout ConcreteSample s, vec2 pos, vec3 u, vec3 v, vec2 uv,
+                  vec2 dx, vec2 dy, vec2 span, float layer, float range, vec4 pour, vec4 skin) {
+    float local = 1. - smoothstep(9., 36., range);
+    if (local <= 0. || !paintConcrete) return;
+    bool roof = layer > 0.5;
+    vec2 metresX = dx * span, metresY = dy * span;
+    float foot = max(length(metresX), length(metresY));
+    // Follow the shallow ripples left by the float. Break up damp
+    // patches with finer mineral deposits and sparse shrinkage cracks.
+    vec2 size = roof ? vec2(5.8, 4.6) : vec2(4.4, 8.3);
+    vec4 lime = textureGrad(tWeather, vec3(pos / size + 0.033 * pour.gb, 0.), metresX / size, metresY / size);
+    float detail = (1. - smoothstep(0.013, 0.072, foot)) * (1. - smoothstep(12., 21., range));
+    if (!deepRelief && detail > 0.) {
+      skin = textureGrad(tCast, vec3(uv + 0.055 * (pour.gb - 0.5), layer), dx, dy);
+    }
+    float mixTone = 0.54 * (pour.g - 0.5) + 0.31 * (lime.g - 0.5) + 0.15 * (lime.b - 0.5);
+    float loss = smoothstep(0.02, 0.22, -mixTone + 0.22 * (lime.b - 0.5));
+    float mineral = smoothstep(-0.02, 0.17, mixTone);
+    float sand = detail * (skin.b - 0.53);
+    float voids = detail * smoothstep(0.215, 0.58, skin.a);
+    float crack = lime.a * (0.26 + 0.74 * detail);
+    float wet = roof ? loss : smoothstep(0.37, 0.76, 0.64 * lime.r + 0.36 * pour.r);
+    float load = 1.27 * local * (deepRelief ? 0.66 : 1.);
+    vec3 tone = vec3(0.14, 0.105, 0.054) * mineral - vec3(0.182, 0.143, 0.106) * wet;
+    tone += 0.13 * (lime.g - 0.5) + 0.13 * (lime.b - 0.5) + (0.83 + 1.07 * loss) * sand;
+    s.pigment *= 1. + load * clamp(tone, vec3(-0.47), vec3(0.39));
+    s.cavity *= 1. - load * min(0.53, 0.44 * voids + 0.69 * crack + 0.05 * loss);
+    s.roughness = clamp(s.roughness + load * (0.092 * mineral - 0.082 * wet + 0.25 * voids), 0.32, 0.94);
+    vec2 grit = detail * ((skin.rg * 255. - 128.) / 48.);
+    vec2 swell = 0.061 * (lime.bg - 0.5) + 0.029 * (pour.gb - 0.5);
+    vec2 incline = swell + clamp(grit, -0.24, 0.24) * (0.41 + 0.29 * loss);
+    s.slope += load * (u * incline.x + v * incline.y);
+
+    // A shallow control cut with two worn shoulders. Integrate over
+    // the projected footprint so a thin joint recedes without flashing.
+    if (!roof || vWallExtent.y < 3. || min(vWallExtent.x, vWallExtent.z) < 5.) return;
+    vec2 x = vWallX, z = vec2(-x.y, x.x);
+    vec2 slab = (vShelter.xz - 0.5) * vWallExtent.xz;
+    vec2 spacing = vec2(4.85, 3.74);
+    vec2 seam = (fract(slab / spacing + vec2(0.28, 0.55)) - 0.5) * spacing;
+    bool first = abs(seam.x) < abs(seam.y);
+    float delta = first ? seam.x : seam.y;
+    if (abs(delta) > 0.16) return;
+    vec2 axis = first ? x : z;
+    vec2 tangent = vec2(axis.x, -axis.y);
+    float width = max(0.003, 0.6 * (abs(dot(metresX, tangent)) + abs(dot(metresY, tangent))));
+    // A trowel dragged along the damp shoulder leaves raised flecks
+    // of cement. A different mix of grains breaks the exposed edge.
+    vec2 rail = vec2(-tangent.y, tangent.x);
+    mat2 pull = mat2(rail.x, tangent.x, rail.y, tangent.y);
+    vec2 stroke = vec2(2.8, 1.37);
+    vec4 mark = textureGrad(tWeather, vec3(pull * pos / stroke, 1.),
+      pull * metresX / stroke, pull * metresY / stroke) - 0.502;
+    float rake = min(1., 1.45 * brushwork) * clamp(2.45 * mark.r + 2.2 * mark.b + mark.a, -1., 1.);
+    float chips = smoothstep(0.51, 0.87, lime.b + 0.68 * sand - 0.21 * rake);
+    float reach = abs(delta + 0.006 * (lime.b - 0.5) + 0.002 * rake);
+    float lip = 0.005 + 0.010 * chips;
+    float trough = clamp((lip + width - reach) / (2. * width), 0., min(1., lip / width));
+    float rim = 1. - smoothstep(0.0, 0.028 + 0.04 * chips + width, reach);
+    float joint = 0.79 * local * (1. - smoothstep(0.024, 0.108, width));
+    float scuff = 1. - smoothstep(0.012, 0.141, reach);
+    float limeEdge = smoothstep(0.09, 0.54, rake + 0.41 * (lime.b - 0.5));
+    vec3 dry = vec3(0.27, 0.22, 0.17) * limeEdge;
+    s.pigment *= 1. + joint * scuff * (dry - vec3(0.092, 0.074, 0.055) * (1. + chips));
+    joint *= 1. - 0.42 * limeEdge - 0.19 * (lime.g - 0.5);
+    float bevel = joint * rim * (1. - trough);
+    s.slope -= (u * tangent.x + v * tangent.y) * (0.39 * bevel * delta / max(width, reach));
+    s.cavity *= 1. - 0.49 * joint * trough;
+    s.pigment *= 1. + (0.18 + 0.21 * chips) * bevel - 0.33 * joint * trough;
+  }
+
   ConcreteSample sampleConcrete(vec3 p, vec3 n) {
     vec3 eye = cameraPosition - p;
     float range = length(eye);
@@ -138,6 +211,7 @@ const surface = /* glsl */ `
       result.pigment *= vec3(0.91, 0.93, 0.96) + age * (0.21 * (grain.g - 0.5));
       result.roughness = 0.74 - 0.17 * result.moisture;
       result.slope = 0.046 * age * (u * (grain.g - 0.5) + v * (grain.b - 0.5));
+      finishCast(result, pos, u, v, uv, dx, dy, span, layer, range, grain, vec4(0.));
       return result;
     }
     eye /= max(range, 1.e-4);
@@ -234,6 +308,7 @@ const surface = /* glsl */ `
     result.cavity = 1. - age * (0.35 * pit + 0.30 * fracture + 0.13 * moisture);
     float roughness = (roof ? 0.66 : 0.69) + 0.32 * (lime.b - 0.5) + 0.16 * pit + 0.12 * exposed - 0.33 * moisture;
     result.roughness = mix(0.76, clamp(roughness, 0.32, 0.94), age);
+    finishCast(result, pos, u, v, uv, dx, dy, span, layer, range, pour, skin);
     return result;
   }
 
@@ -477,9 +552,11 @@ const lighting = /* glsl */ `
         // As the reflection swings into view, spread its peak across
         // the stroke so that the bristles do not flash one by one.
         float peak = smoothstep(0.86, 1., dot(reflect(-eye, planeNormal), sun));
-        float width = mix(rough, 0.66 - (0.16 - 0.07 * peak) * ridge, coat);
+        float width = mix(rough, 0.79 - (0.13 - 0.07 * peak) * ridge, coat);
         spec = concreteReflection(facet, eye, beam, sun, width);
-        spec *= 1. + coat * ((2.8 - 1.25 * peak) * ridge - 0.31);
+        // Dry concrete scatters the beam. Keep its grazing lobe broad
+        // and reserve the mirror-bright streaks for the wet film.
+        spec *= 1. + coat * ((1.04 - 0.55 * peak) * ridge - 0.59);
       } else {
         spec = concreteReflection(n, eye, beam, sun, rough);
       }

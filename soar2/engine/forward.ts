@@ -8,6 +8,7 @@ import { conventionalDepth, PaintEffect, RasterScene } from '../../soar/src/takr
 import { ContactLight } from './contact';
 import { CloudLight } from './cloudLight';
 import { CloudVolume } from './clouds';
+import { cloudDabs } from './cloudDabs';
 import { Concrete } from './concrete';
 import { SkyEnvironment } from './sky';
 import { EnvironmentLighting } from './lighting';
@@ -26,6 +27,16 @@ import { FeyDetail } from './feyDetail';
  * There is no second copy of the world for a ray tracer or probe grid. */
 export class ForwardRenderer extends RasterScene {
   override get naturalLight() { return true; }
+  protected override cloudShape() {
+    const { data, size } = cloudDabs();
+    const texture = new THREE.Data3DTexture(data, size, size, size);
+    texture.name = 'Soar2 · cloud dabs';
+    texture.minFilter = texture.magFilter = THREE.LinearFilter;
+    texture.wrapS = texture.wrapT = texture.wrapR = THREE.RepeatWrapping;
+    texture.needsUpdate = true;
+    return texture;
+  }
+
   private readonly environment = new SkyEnvironment(this.lowExtinction, this.highExtinction);
   private readonly lighting = new EnvironmentLighting();
   private figure?: FeyDetail;
@@ -185,7 +196,10 @@ export class ForwardRenderer extends RasterScene {
   }
 
   override prepareActors(...roots: THREE.Object3D[]) {
-    for (const root of roots) paintWind(root, this.clouds);
+    for (const root of roots) {
+      paintCharcoalSurfaces(root);
+      paintWind(root, this.clouds);
+    }
     super.prepareActors(...roots);
   }
 

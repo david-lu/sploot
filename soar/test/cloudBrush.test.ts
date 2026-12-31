@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { cloudDabs } from '../../soar2/engine/cloudDabs';
 import { cloudImpressions } from '../../soar2/engine/cloudBrush';
 
 describe('Soar2 cloud brushes', () => {
@@ -30,4 +31,26 @@ describe('Soar2 cloud brushes', () => {
     expect(coverage[3]).toBeGreaterThan(0);
     expect(coverage[3]).toBeLessThan(0.1 * coverage[0]);
   });
+});
+
+it('repeats the cloud relief with outward slopes across all three tile seams', () => {
+  const { data, size } = cloudDabs();
+  const other = cloudDabs();
+  expect(data.length).toBe(4 * size ** 3);
+  expect(data.every((v, i) => v === other.data[i])).toBe(true);
+
+  let total = 0, error = 0;
+  for (let i = 0; i < size ** 3; i++) {
+    total += data[4 * i];
+    for (let axis = 0, stride = 1; axis < 3; axis++, stride *= size) {
+      const coord = Math.floor(i / stride) % size;
+      const at = (offset: number) => data[4 * (i + stride * ((coord + offset + size) % size - coord))];
+      const slope = 128 + (at(-1) - at(1)) * (191 / 255);
+      const expected = Math.max(0, Math.min(255, slope));
+      error = Math.max(error, Math.abs(data[4 * i + axis + 1] - expected));
+    }
+  }
+  expect(total / (255 * size ** 3)).toBeCloseTo(0.465, 2);
+  // Half a unit for slope quantization plus two half-unit inputs.
+  expect(error).toBeLessThan(1.26);
 });

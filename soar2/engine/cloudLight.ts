@@ -37,19 +37,23 @@ export const DROPLETS_GLSL = /* glsl */ `
 
   // The two broad scales describe the silhouette. Keep the optical
   // field independent of paint, including in shadows cast on the city.
-  float water(vec3 p, float f, float detail, float soft, out float pull) {
+  float water(vec3 p, float f, float detail, float soft, out float pull, out vec4 dab) {
+    dab = vec4(0.);
     pull = 0.;
     if (f <= emptyField) return 0.;
     if (f >= 0.82) return 1.;
     vec4 drift = textureLod(tDetail, p.zxy / 540., 0.);
     vec3 q = p + 37. * (drift.bag - 0.5);
-    float roll = textureLod(tShape, q / 460., 0.).r;
+    // R is the signed rise of a cloud dab relative to the tile mean.
+    // GBA point outwards. Reuse them to catch light on the same fold.
+    dab = textureLod(tShape, q / 366., 0.) - vec4(0.465, vec3(128. / 255.));
     // A broad signed field for the colour join. This does not change
     // density or shadowing and reuses the two existing shape samples.
-    pull = 3.4 * (drift.r - 0.5) - 2.1 * (roll - 0.5);
-    float v = f + (0.14 * (drift.r - 0.5) + 0.24 * (roll - 0.5))
+    pull = 3.4 * (drift.r - 0.5) - 1.1 * dab.x;
+    dab.x *= 0.265;
+    float v = f + (0.20 * (drift.r - 0.5) + dab.x)
       * (1. - smoothstep(0.53, 0.82, f));
-    float width = 0.072 + 0.065 * soft + 0.054 * (1. - detail);
+    float width = 0.074 + 0.065 * soft + 0.054 * (1. - detail);
     float centre = 0.506 + 0.034 * soft;
     return smoothstep(centre - width, centre + width, v);
   }
@@ -172,7 +176,8 @@ const project = /* glsl */ `
       if (puff <= emptyField) continue;
       float soft = textureLod(tPuffSoft, q.yxz, 0.).r;
       float unused;
-      float amount = water(p, puff, 0., soft, unused) * highExtinction(p) * smoothstep(1000., 1450., p.y) * stride;
+      vec4 dab;
+      float amount = water(p, puff, 0., soft, unused, dab) * highExtinction(p) * smoothstep(1000., 1450., p.y) * stride;
       tau += amount;
       moment += amount * p.y;
     }

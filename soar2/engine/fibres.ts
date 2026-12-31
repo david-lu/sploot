@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { charcoalSurfaces } from '../../soar/src/charcoal';
+import { CHARCOAL_STENCIL, NPC_STENCIL } from '../../soar/src/actorShadows';
 import { pigment } from './pigment';
 import { paintFey } from './feyPaint';
 
@@ -19,6 +20,8 @@ function paint(material: THREE.Material) {
   }
   if (typeof kind === 'string' && material.defines?.CHARCOAL_PLAYER !== undefined) {
     paintFey(material, kind);
+  } else if (material.stencilRef === CHARCOAL_STENCIL && (kind === 'metal' || kind === 'prop')) {
+    material.stencilRef = NPC_STENCIL;
   }
 }
 

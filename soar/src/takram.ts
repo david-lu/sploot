@@ -359,6 +359,8 @@ class FinalPass extends EffectPass {
 export class Lighting {
   /** Renderers using the atmosphere's incident light skip the painted shadow model. */
   get naturalLight(): boolean { return false; }
+  /** Called during construction, before any renderer-specific state exists. */
+  protected cloudShape(): THREE.Data3DTexture | undefined { return undefined; }
   /** soar's clouds (cloudvol.ts), and their shadows on the world. */
   readonly clouds: CloudsEffect;
   readonly cloudShadows: CloudShadowEffect;
@@ -455,7 +457,7 @@ export class Lighting {
     });
     for (const e of [this.aerial, this.sunCalc, this.skyCalc]) e.worldToECEFMatrix.copy(this.worldToECEF);
 
-    const field = new CloudField(clouds);
+    const field = new CloudField(clouds, this.cloudShape());
     this.clouds = new CloudsEffect(camera, field, sunDir, city?.uniforms);
     this.painted = new PaintedSky(this.clouds.haze.uniforms.singlePalette);
     bindShadowSky(this.painted, sunDir, this.naturalLight);

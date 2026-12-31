@@ -41,7 +41,6 @@ export interface CloudLight { sun: THREE.Color; top: THREE.Color; bottom: THREE.
 /** The coverage map and the noise, shared by both effects. */
 export class CloudField {
   readonly cover = new THREE.Data3DTexture();
-  readonly shape = worleyTexture(64, [4, 8, 16], [0.6, 0.28, 0.12], 11);
   readonly detail = worleyTexture(32, [3, 6, 12], [0.55, 0.3, 0.15], 17, true);
   readonly min = new THREE.Vector3();
   readonly max = new THREE.Vector3();
@@ -90,7 +89,8 @@ export class CloudField {
   }
   /** The field's uniforms, one set shared by the clouds and their shadows (so they're the same clouds). */
   readonly uniforms: Record<string, THREE.Uniform>;
-  constructor(boxes: readonly Cloud[] | CloudBake) {
+  constructor(boxes: readonly Cloud[] | CloudBake,
+              readonly shape = worleyTexture(64, [4, 8, 16], [0.6, 0.28, 0.12], 11)) {
     this.baked = 'field' in boxes ? boxes : bakeClouds(boxes, !!layout);
     if (this.baked.sea) {
       const t = new THREE.DataTexture(this.baked.sea, SEA_RESOLUTION, SEA_RESOLUTION, THREE.RedFormat);
@@ -225,7 +225,8 @@ export class CloudShadowEffect extends Effect {
    * and Fey, even with cast shadows off. Add blue after the green pass so
    * that the figure keeps her original green silhouette for the brushes. */
   useSurfaceMask() {
-    const [, green, blue] = this.masks;
+    const [yellow, green, blue] = this.masks;
+    yellow.material.stencilFuncMask = 0xff & ~GARDEN_STENCIL;
     green.material.stencilFuncMask = 0xff & ~GARDEN_STENCIL;
     blue.material.stencilFuncMask = GARDEN_STENCIL;
     blue.material.stencilRef = GARDEN_STENCIL;

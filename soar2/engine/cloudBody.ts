@@ -5,7 +5,7 @@ export const cloudBody = /* glsl */ `
   varying vec2 vUv;
   uniform highp sampler2D tCur, tCurDist, tFront, tStreaks;
   uniform mat4 ccProjInv, ccViewInv;
-  uniform vec3 brushOrigin;
+  uniform vec3 brushOrigin, sunWorld;
   uniform float skyBrushwork, textureStrength, textureScale, colourWidth;
 
   // Compare a neighbour only to the same bank. An unrelated colour
@@ -54,8 +54,8 @@ export const cloudBody = /* glsl */ `
     // Give each size its own fixed bend. Distance changes the mix,
     // never the brush coordinates during an approach.
     vec4 fine = vec4(0.);
-    if (far < 1.) fine = swath(a, b, vec2(155., 64.), foot, weight, 0.074 * fold);
-    vec4 broad = swath(a, b, vec2(467., 198.), foot, weight, 0.105 * fold);
+    if (far < 1.) fine = swath(a, b, vec2(117.9, 78.), foot, weight, 0.037 * fold);
+    vec4 broad = swath(a, b, vec2(372.2, 241.), foot, weight, 0.050 * fold);
     return follow * mix(fine, broad, 0.12 + 0.88 * far);
   }
 
@@ -133,8 +133,8 @@ export const cloudBody = /* glsl */ `
     // turns that still receive some direct light through the bank.
     float beam = max(0., 1. - centre.a);
     float glaze = smoothstep(0.006, 0.115, beam);
-    float wet = ink.r * 5.10;
-    float oil = (ink.b - ink.r + 0.86 * ink.a) * (2.78 + 1.21 * glaze);
+    float wet = ink.r * 4.91;
+    float oil = (ink.b - ink.r + 0.86 * ink.a) * (2.62 + 1.03 * glaze);
     float drag = clamp(warp * (1. - 0.84 * firmness) + firmness * (wet + oil), -1., 1.);
     drag = mix(drag, sign(drag) * smoothstep(0.11, 0.84, abs(drag)), (0.29 + 0.35 * glaze) * firmness);
     float load = pressure * smoothstep(0.5, 0.94, bank.a) * turn
@@ -145,10 +145,10 @@ export const cloudBody = /* glsl */ `
     load *= mix(0.44 + 0.20 * distanceFade, 1., smoothstep(0., 0.25, balance));
     // Deep folds can pick up more light from a neighbouring crest
     // than reaches the same fold in sunlight. Keep the underpaint.
-    load *= 1. - 0.36 * smoothstep(0.84, 1., centre.a);
+    load *= 1. - 0.54 * smoothstep(0.84, 1., centre.a);
     vec4 picked = drag > 0. ? vec4(light.rgb, dark.a) : vec4(dark.rgb, light.a);
     vec4 dye = picked * (abs(drag) * min(0.94, 0.133 / max(0.001, contrast)));
-    float dry = 0.83 * firmness * (1. - 0.45 * abs(drag));
+    float dry = 0.79 * firmness * (1. - 0.45 * abs(drag));
     dye -= dry * (l + r + b + t) * 0.25;
     // Ease the warm pigment out at deep violet shadow boundaries.
     float split = smoothstep(0.13, 0.38, contrast);
@@ -163,8 +163,31 @@ export const cloudBody = /* glsl */ `
     float under = smoothstep(0.03, 0.164, -bristle);
     float body = firmness * (1. - 0.58 * split)
       * (0.21 + 0.79 * glaze) * smoothstep(0.018, 0.21, balance);
-    dye.rgb += body * range * (vec3(0.68, 0.62, 0.44) * crest
-      - vec3(0.57, 0.48, 0.31) * under);
+    dye.rgb += body * range * (vec3(0.65, 0.60, 0.44) * crest
+      - vec3(0.46, 0.40, 0.26) * under);
+    // A tower cuts across several depths. Give its shadow a narrower
+    // middle value and pull the broken edge along the change in light.
+    // Project only onto colours present on this bank. Keep both ends
+    // fixed, even along a pale strip between two towers.
+    float cityCover = smoothstep(0.02, 0.76, foreground.w / bank.a - 1.);
+    if (cityCover > 0.) {
+      float value = clamp(-dot(dark.rgb, tone) / max(1.e-5, dot(range, tone)), 0., 1.);
+      // Pull the loaded edge along the projected tower. Use the
+      // long axis of the sun trace, turning across it with the billow.
+      vec2 along = sunWorld.xz / max(0.08, length(sunWorld.xz));
+      vec2 across = vec2(-along.y, along.x);
+      vec2 uvCast = vec2(dot(p.xz, along) + 0.21 * p.y, dot(p.xz, across) + 2.2 * warp);
+      vec2 pitch = vec2(236., 153.) * max(0.25, textureScale);
+      float mip = log2(max(1.14, 0.57 * foot * float(textureSize(tStreaks, 0).x) / pitch.y));
+      vec4 mark = textureLod(tStreaks, uvCast / pitch + brushOrigin.xy, mip) - 128. / 255.;
+      float nib = clamp(6.40 * (mark.b + 0.58 * mark.r + 0.7 * mark.a) + 0.29 * warp, -1., 1.);
+      float dragged = value + value * (1. - value) * nib * 1.36;
+      float cut = smoothstep(0.24, 0.76, dragged);
+      float strength = cityCover * coherence * (1. - high) * smoothstep(0.008, 0.15, balance);
+      dye.rgb = mix(dye.rgb, (cut - value) * range, strength);
+      dye.a *= 1. - strength;
+      load = mix(load, pressure * turn * 0.93, strength);
+    }
     vec3 lo = max(-0.28 * centre.rgb, dark.rgb - 0.072 * range);
     vec3 hi = min(0.36 * centre.rgb, light.rgb + 0.072 * range);
     vec3 shift = clamp(load * dye.rgb, lo, hi);

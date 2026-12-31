@@ -6,6 +6,43 @@
 
 [Compare three directions against Soar1](http://localhost:5182/compare/?pair=classic-painted#toward) or [check the previous lighting](http://localhost:5182/compare/?pair=cast-painted#toward). In Apricot sky the rooftop orbits are 44°, 134° and 224° with 5° of downward tilt and unit zoom.
 
+## Reading the backlit roof
+
+At the southwest edge of the starting roof in Apricot sky, look past Fey toward the sun. Trace the edge of the cabinet’s shadow across the dry concrete. The brightest marks should stop there. The upper curves of the pipes can still reflect blue skylight. The cabinet should have a quiet plane of colour and a little reflected warmth near the base.
+
+The shadow maps were leaving 9% of the beam in full shade at the default setting. That was enough to draw a specular highlight. [Near shadow strength](../soar/src/actorShadows.ts) closes the last gap for the normal shadow setting inside 24 metres, then returns to the original strength by 96 metres. Turning the shadow control down still works. [Dry concrete](engine/concrete.ts) spreads the reflection across a wider lobe. The wet film keeps its own reflection. The [enamel](../soar/src/charcoal.ts) uses the fraction of direct light reaching a panel to control the bright broken strokes. The broad plane facing the sky remains visible in shade.
+
+Two sources supply nearby indirect light. [ContactLight](engine/contact.ts) takes colour from the nearest visible horizon in each of six directions. It compresses bright samples by luminance, retaining the hue of the reflecting surface. A blocked beam leaves the full sky contribution available for contact shading. The effect uses the same depth samples as the previous contact pass. [Fixed equipment](../soar/src/outpostFinish.ts) also has a known height above the slab. For nearby metal the shader projects three points on the deck into the close shadow map, including when the deck is out of view. The fraction in sunlight controls a warm diffuse return. This approximation uses the existing filtered sun map and assumes a continuous roof with average concrete reflectance. Narrow gaps, other reflectors and multiple bounces remain approximations. It needs no additional scene render or ray tracing hardware.
+
+## Poured concrete at player height
+
+Look down from the station’s southwest corner and follow a cut from the lit side of the slab into the shade. [The concrete shader](engine/concrete.ts) works in metres. Aggregate, pores, curing colour and the direction of runoff come from the same [cast and weather maps](engine/concreteMaps.ts) as the high quality material. On the faster settings a single filtered lookup supplies the depth, colour and two slopes of the paste when the grain is visible. High and Ultra reuse the sample from the relief pass. The stone changes its diffuse colour, roughness, normal and cavity shading together. The broad dry reflection still depends on the sun reaching the slab.
+
+The joint follows the building axes. A short stroke of lime runs along the lip, with deeper wear where it meets a pocket in the cement. The apparent bevel comes from surface normals, so it does not move the floor or change collision. The shader averages the width of the joint over the pixel footprint. The fine aggregate falls away between 12 and 21 metres and the remaining close treatment fades by 36 metres. There is no extra material sampler or render pass. Low and Medium spend up to three additional filtered reads on the near edge of a joint.
+
+## A tower casting onto cloud
+
+In the Apricot view down from the roof, look to the right of Fey. The violet shadow of the building narrows as it reaches the far bank. [The volume shader](engine/clouds.ts) samples the city shadow at the centre and the ends of a short segment with weights of ½, ¼ and ¼. Where the segment crosses from light to shade, the tuft’s slope and density shift the transition. Full exposure and full shadow keep their values. The existing brush channel carries an extra signal above its ordinary range for the partially covered area.
+
+[The colour pass](engine/cloudBody.ts) reads that signal only inside the bank. A short oil impression follows the projected direction of sunlight and bends across the cloud. It uses the light and dark colours on the same fold, spares the extremes and falls away on high sheets. This keeps a narrow, broken penumbra without tracing every cloud in ink. The brush uses positions in world metres and a filtered footprint. Moving the camera never reseeds it.
+
+## Brush sources and reproduction
+
+The source presets are from [MyPaint Brushes](https://github.com/mypaint/mypaint-brushes/tree/08da4a48a4b63f2e0f3303942d7c21da8479ea9f), under the repository’s [CC0 brush policy](https://github.com/mypaint/mypaint-brushes/blob/08da4a48a4b63f2e0f3303942d7c21da8479ea9f/README.md#licensing-policy). The impressions were made with libmypaint 1.6. The game bundles the resulting data and generates the tiles locally. It does not need MyPaint or any network access for the brushes.
+
+* [Ramon’s Clouds](https://github.com/mypaint/mypaint-brushes/blob/08da4a48a4b63f2e0f3303942d7c21da8479ea9f/brushes/ramon/Clouds.myb) supplies the four pressure trails in [cloudDabs](engine/cloudDabs.ts). The seed places them in a repeating 3D volume, with the height of the dab and its three slopes in the same texel. Light catches the raised side of a tuft, and the first two samples towards the sun follow its shape. The canopy and the camera share the volume.
+* [Deevad’s watercolor glazing](https://github.com/mypaint/mypaint-brushes/blob/08da4a48a4b63f2e0f3303942d7c21da8479ea9f/brushes/deevad/watercolor_glazing.myb) carries the middle colour. [Tanda’s oil 03](https://github.com/mypaint/mypaint-brushes/blob/08da4a48a4b63f2e0f3303942d7c21da8479ea9f/brushes/tanda/oil-03-paint.myb) breaks the loaded end into short groups. [cloudBrush](engine/cloudBrush.ts) bends both around one arc. The shader follows the changing light across a bank while preserving a quieter shadow mass.
+* For the figure I used the narrow, long-bellied stroke of [Tanda’s oil 06](https://github.com/mypaint/mypaint-brushes/blob/08da4a48a4b63f2e0f3303942d7c21da8479ea9f/brushes/tanda/oil-06-paint.myb) as a shape reference. [The contour shader](engine/settle.ts) constructs it along the live silhouette. The stroke samples the figure at its heel, retains pigment on the inside and lifts at a sharp turn. Fey carries the pressure pattern with her. Armour uses the turn of its contour.
+
+To regenerate the two 64 × 24 imprints, run this from the repository root with the pinned brush checkout in `$BRUSHES` and the libmypaint 1.6 shared library installed.
+
+```sh
+python3 soar/scripts/bake-cloud-tips.py "$BRUSHES/brushes/deevad/watercolor_glazing.myb" \
+  "$BRUSHES/brushes/tanda/oil-03-paint.myb" soar2/engine/cloud-tips.bin
+```
+
+To record a cloud trail, start a fresh Clouds brush at zero pressure at the origin. After a one-second initial sample, feed 76 points with zero tilt at intervals of T/75 seconds. At u = i/75 use x = Lu, y = 4Au(1−u) + S sin(4πu) and pressure P√sin(πu). The four (L, A, P, T, S) tuples are (141, 41, .88, 4, 6), (131, 18, .71, 4, 12), (112, 20, .42, 3.6, −10) and (122, 25, .77, 4, −11). From the draw callback retain dabs above 10% opacity, rounded to integer position, radius and percentage opacity.
+
 ## Relighting the city
 
 The [starting roof in Soar](comparison/classic/spawn.webp) sets the colour target for Apricot sky. The [earlier Soar2 light](comparison/cast/toward.webp) shows how the cloud layer scatters sunlight into the distance. Compare the depth of the towers, the open space between shafts and the colour of the shaded shoulders of each cloud. The offline viewer also keeps the more recent high-contrast version for comparison.
@@ -32,7 +69,7 @@ On her face, the texture coordinates of the portrait follow the skinned head. Th
 
 The skin reflection follows the smooth surface normal and the direction halfway between the eye and the sun. The sun must reach the surface. A broad, warm wash varies with the underlying pigment and contributes at most 3.8% of the lit skin colour per channel. Wetness cannot add a sharp reflection to the skin. The eyes keep their separate painted catchlights. On cloth and hair a narrow raised edge can also pick up light from the sky.
 
-A broad sweep of silver crosses several locks, with smaller strokes following each lock from root to tip. The cloth takes longer strokes along the weave. The shawl closes below the necklace. Its broad wash wraps once around the cloth and the fine marks wrap twice. The bend repeats over a full turn too. The sampler filters across the join while the UVs stay unwrapped for derivatives, so both colour and the light on the bristles meet at the front. Across the sash and wrist wraps the direction turns to follow the bands. The projection on the body blends three directions using the original surface normal before animation. These [material choices](engine/fibres.ts) apply only to Soar2’s player. The other actors keep their existing treatment.
+A broad sweep of silver crosses several locks, with smaller strokes following each lock from root to tip. The cloth takes longer strokes along the weave. The shawl closes below the necklace. Its broad wash wraps once around the cloth and the fine marks wrap twice. The bend repeats over a full turn too. The sampler filters across the join while the UVs stay unwrapped for derivatives, so both colour and the light on the bristles meet at the front. Across the sash and wrist wraps the direction turns to follow the bands. The projection on the body blends three directions using the original surface normal before animation. These [material choices](engine/fibres.ts) apply only to Soar2’s player. Other actors keep their own materials and share the new contour brush.
 
 ### Painting the figure and the station in the same light
 
@@ -255,11 +292,11 @@ Both sun maps use [depth comparison](../soar/src/pcf.ts). A 4096 × 4096 map use
 
 **Check where the stems meet the roof.** On moss and concrete the [contact pass](engine/contact.ts) traces toward the sun only when some of the beam remains. Ambient occlusion and light reflected by nearby surfaces still contribute in shade. On the thin stems themselves, estimating a slope across two intersecting strips used to draw black lines up the stalk. The leaves and flowers now keep their own light, including the cool wash at the root, and skip the solid surface probes.
 
-The [stencil draws](../soar/src/cloudvol.ts) already used for the figure identify these plants in the same three draws. Blue alone means foliage. Blue over green gives the figure her cyan mask. The [edge brush](engine/settle.ts) follows Fey only on cyan, so a turn through the sage keeps its strokes in the garden.
+The [stencil draws](../soar/src/cloudvol.ts) already used for the figure identify these plants in the same three draws. Blue alone means foliage. Blue over green gives the figure her cyan mask. Blue over yellow gives a moving NPC a white mask. The [edge brush](engine/settle.ts) follows figures where green and blue overlap, keeping strokes on the sage in the garden.
 
 **Follow a wall into the distance.** The [dry edge function](../soar/src/plaster.ts) measures the gap to the projected outside of the storey. Soar2 skips the pigment reads beyond a narrow band. The distant mesh groups small channels and retains the bounds checks at the top and bottom of every storey.
 
-**Check the edges against the sky.** In Apricot sky, turn until the light reaches Fey’s forearm. It should follow the curve of the arm without tracing the seams between triangles. Move the camera past her hair and the station roof. The outline should carry short, uneven marks on both sides. Turn the brushwork down to zero to compare the underlying silhouette.
+**Check the edges against the sky.** In Apricot sky, turn until the light reaches Fey’s forearm. It should follow the curve of the arm without tracing the seams between triangles. Move the camera past her hair and the station roof. Look for a continuous, tapered mark inside the figure with a narrow pickup at its edge. Turn the brushwork down to zero to compare the underlying silhouette.
 
 On masked equipment the [contact pass](engine/contact.ts) still projects the sun into the camera view. Two samples across the silhouette measure how close the sun is to clearing the edge. Two more spread out to either side. An open arc catches light along a curve. A fifth sample back toward the surface reduces isolated sparks. The higher the sun, the shorter and fainter the accent becomes. City shadows, cloud transmission and contact shadows all limit the light. Thin details and the edge of the screen can limit what the mask sees.
 

@@ -154,6 +154,9 @@ export class ContactLight extends Effect {
         // them into black seams. Leave the roof under them on the full
         // path so a stem still blocks the light reaching the moss.
         if (mask.b > 0.5 && mask.g < 0.5) return;
+        // White NPCs receive the same lighting as green charcoal.
+        // Only the outline pass needs to separate them from props.
+        if (mask.b > 0.5 && mask.r > 0.5) mask.rb = vec2(0.);
         bool fey = mask.b > 0.5;
         bool ambient = radius >= 1.5 && aoIntensity > 0. && -p.z < 400.;
         float footprint = mask.g > 0.5 && mask.r < 0.5 && !fey ? metres : 0.;
@@ -214,7 +217,12 @@ export class ContactLight extends Effect {
             // Compare the neighbour's actual outgoing radiance to the sky
             // that it replaces. Never reflect across a mixed-coverage edge.
             vec3 incoming = max(hit.rgb, 0.) * 3.141593;
-            reflected += horizon * step(0.999, hit.a) * incoming / max(incoming + sky, vec3(1e-6));
+            // A single diffuse return, bounded to keep a hot specular
+            // texel from lighting a whole crevice. Keep its hue by
+            // compressing all channels with the same luminance ratio.
+            const vec3 luma = vec3(0.2126, 0.7152, 0.0722);
+            float energy = max(1.e-6, dot(incoming + sky, luma));
+            reflected += horizon * step(0.999, hit.a) * incoming / energy;
           }
           axis = mat2(0.5, 0.8660254, -0.8660254, 0.5) * axis;
         }
@@ -240,13 +248,13 @@ export class ContactLight extends Effect {
         vec3 face = mat3(viewToWorld) * normalize(n + 1.35 * turn);
         float incidence = max(dot(sunWorld, face), 0.);
         float visibility = 1.;
-        bool figure = !fey && playerOn > 0.5 && mask.g > 0.5 && brushwork > 0.;
-        if ((cosine > 0. || rounded > 0.01 || figure) && shadowStrength > 0.) {
+        bool figure = !fey && playerOn > 0.5 && mask.g > 0.5 && brushwork > 0. && cosine > 0.;
+        if ((cosine > 0. || rounded > 0.01) && shadowStrength > 0.) {
           visibility = cityVisibility(world, normal);
           // A blocked beam cannot be further screened by actors or clouds.
           if (visibility > 0. && playerOn > 0.5 && mask.g < 0.5) visibility = min(visibility, pastActors(world));
           if (visibility > 0.) visibility *= cloudSun(world, sunWorld, 0.7).y;
-          visibility = mix(1., visibility, shadowStrength);
+          visibility = mix(1., visibility, nearShadowStrength(shadowStrength, distanceM));
         }
         // The contact ray only attenuates the remaining beam. Trace it
         // under Fey's boots, but keep her face free of depth creases.
@@ -257,10 +265,10 @@ export class ContactLight extends Effect {
         // individual depth triangles redraw the painted eye sockets.
         if (fey) weight *= 0.53;
         vec3 loss = vec3(shade) - reflected * (luminous ? 0.80 : 0.64);
-        vec3 blocked = clamp(loss * ((fey ? 2.6 : 3.05) / 6.0) * weight * aoIntensity, 0.0, 0.87);
-        // Estimate the sky fraction before shadowing. This prevents
-        // contact darkening from increasing when the beam is unblocked.
-        vec3 skyFraction = sky / max(0.5 * directLight * cosine + sky, vec3(1e-6));
+        vec3 blocked = clamp(loss * ((fey ? 2.6 : 3.05) / 6.0) * weight * aoIntensity, -0.16, 0.87);
+        // A surface in cast shadow receives the whole neighbour
+        // response. Only the uncovered beam bypasses the horizon.
+        vec3 skyFraction = sky / max(0.5 * beam + sky, vec3(1e-6));
         vec3 beamFraction = beam / max(beam + sky, vec3(1e-6));
         vec3 occlusion = (1. - blocked * skyFraction) * (1. - 0.87 * contactShadow * beamFraction);
         if (!fey && ambient && playerOn > 0.5 && soleLines[0].w > 0. && normal.y > 0.55 && distanceM < 18.) {
@@ -317,7 +325,8 @@ export class ContactLight extends Effect {
           float glancing = rim * smoothstep(-0.32, 0.58, dot(n, key));
           float catchLight = max(contour * (0.17 + 0.69 * lift), glancing * (0.12 + 0.42 * lift));
           catchLight *= 0.29 + 0.71 * inside;
-          float touch = facing * min(1., 1.6 * brushwork) * visibility * (1. - contactShadow);
+          float touch = facing * min(1., 1.6 * brushwork) * visibility * (1. - contactShadow)
+                      * smoothstep(0., 0.32, cosine);
           float strength = 0.146 - 0.09 * highSun;
           result.rgb += directLight * (strength * touch * catchLight) * occlusion;
         }
