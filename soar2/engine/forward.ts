@@ -55,6 +55,8 @@ export class ForwardRenderer extends RasterScene {
 
   override setLightColours(look: Look) {
     this.lighting.set(look);
+    this.surfaceShadowLift.value = look.shadowLift;
+    this.shadowSkyRange.value.set(look.shadowSkyNear, look.shadowSkyFar, look.shadowFadeStart, look.shadowFadeEnd);
     this.environment.setPalette(look);
     this.air.setPalette(look);
     this.clouds.uniforms.get('atmosphereTint')!.value.copy(this.lighting.tint);
@@ -81,6 +83,8 @@ export class ForwardRenderer extends RasterScene {
     return this.sunIntensity * THREE.MathUtils.smoothstep(elevation, -0.012, 0.035);
   }
 
+  private readonly surfaceShadowLift = new THREE.Uniform(0);
+  private readonly shadowSkyRange = new THREE.Uniform(new THREE.Vector4());
   private readonly deckBeam = new THREE.Color();
   protected override seaIrradiance(beam: THREE.Color, up: number) {
     // The automatic probe should not reflect white sunlight from the deck
@@ -182,6 +186,8 @@ export class ForwardRenderer extends RasterScene {
     this.aerial.defines.set('SOAR_SUN_COVERAGE', '1');
     this.tone.defines.set('SOFT_GAMUT', '1');
     bindSunFilter({ glsl: SURFACE_LIGHT_GLSL, uniforms: this.canopy.visibility });
+    this.clouds.uniforms.set('surfaceShadowLift', this.surfaceShadowLift);
+    this.clouds.uniforms.set('shadowSkyRange', this.shadowSkyRange);
     this.clouds.uniforms.set('tSkyView', this.environment.texture);
     this.clouds.uniforms.set('skyAzimuth', this.environment.azimuth);
     this.clouds.setVolume(this.volume);

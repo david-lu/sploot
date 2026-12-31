@@ -56,6 +56,25 @@ try {
   assert.equal(await page.locator('#view-toward, #view-away, .away-only').count(), 0);
   assert.equal(await page.locator('[aria-label="Even shadows"], [aria-label="Watercolour shadows"], [aria-label="Facade contrast"]').count(), 0);
   assert.ok(await page.evaluate(() => window.soar.picture.naturalLight));
+  // Surface shadow controls must reach the forward composite without
+  // moving the existing direct-light strength control.
+  assert.ok(await page.evaluate(() => {
+    const { uniforms } = window.soar.picture.clouds;
+    const value = key => uniforms.get(key).value;
+    const range = value('shadowSkyRange'), original = range.clone();
+    const lift = value('surfaceShadowLift'), strength = value('hazeShadowStrength');
+    const adjust = (label, key) => document.querySelector(`[aria-label="${label}"]`)
+      .dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+    adjust('Sky colour near', 'ArrowUp');
+    adjust('Sky colour far', 'ArrowDown');
+    adjust('Shadow colour fade start', 'ArrowUp');
+    adjust('Shadow colour fade end', 'ArrowDown');
+    adjust('Shadow lift', 'ArrowDown');
+    const changed = range.x > original.x && range.y < original.y && range.z > original.z && range.w < original.w
+      && value('surfaceShadowLift') < lift && value('hazeShadowStrength') === strength;
+    Array.from(document.querySelectorAll('button')).find(b => b.textContent === 'Reset surface shadows').click();
+    return changed && range.equals(original) && value('surfaceShadowLift') === lift;
+  }), 'Surface shadow controls and reset update the composite independently of cast strength');
   // A cold load must have the chase indices before building the merged
   // caster. A visible player alone also passes with the full mesh fallback.
   assert.ok(await page.evaluate(() => {
@@ -679,6 +698,7 @@ try {
       return data;
     };
     const sea = clouds.uniforms.get('seaOn'), distant = sea.value;
+    const range = clouds.uniforms.get('shadowSkyRange').value, savedRange = range.clone();
     const [deep, , , crest] = clouds.toon.ramp;
     const shadeColour = deep.clone(), sunColour = crest.clone();
     const previous = renderer.getRenderTarget();
@@ -696,26 +716,39 @@ try {
         sky.render(renderer, a, b, 0);
         return read(b);
       };
+      // Move only the fade. Shaded walls must pick up the cloud shadow
+      // swatch at distance, even with the clear sky held fixed.
+      range.set(0, 1, 19980, 20000);
+      const localRed = sample(deep, true), localBlue = sample(deep, false);
+      range.set(0, 1, 0, 20);
       const red = sample(deep, true), blue = sample(deep, false);
+      range.copy(savedRange);
       deep.copy(shadeColour);
       const warm = sample(crest, true), cool = sample(crest, false);
-      let shaded = 0, lit = 0;
+      const same = (x, y, i) => x[i] === y[i] && x[i + 1] === y[i + 1] && x[i + 2] === y[i + 2];
+      let shaded = 0, lit = 0, protectedLit = 0;
       for (let i = 0; i < surface.length; i += 4) {
+        // Half-float 0.75 means at least half direct light.
+        if (surface[i + 3] >= 0x3a00) {
+          if (!same(localRed, red, i) || !same(localBlue, blue, i)) return false;
+          protectedLit++;
+        }
         // Half-float 0.5 marks a fully covered pixel with no direct sun.
         if (surface[i + 3] === 0x3800) {
-          if (warm[i] !== cool[i] || warm[i + 1] !== cool[i + 1] || warm[i + 2] !== cool[i + 2]) return false;
-          if (red[i] > blue[i] + 4 && blue[i + 2] > red[i + 2] + 4) shaded++;
+          if (!same(warm, cool, i)) return false;
+          if (same(localRed, localBlue, i) && red[i] > blue[i] + 4 && blue[i + 2] > red[i + 2] + 4) shaded++;
         } else if (surface[i + 3] > 0x3800 && warm[i] > cool[i] + 4 && cool[i + 2] > warm[i + 2] + 4) lit++;
       }
-      return shaded > 100 && lit > 100;
+      return shaded > 100 && lit > 100 && protectedLit > 100;
     } finally {
+      range.copy(savedRange);
       deep.copy(shadeColour);
       crest.copy(sunColour);
       sea.value = distant;
       depth.setReversed(reversed);
       renderer.setRenderTarget(previous);
     }
-  }), 'Mesh shadows follow the deep stop and only sunlit surfaces respond to the cloud crest');
+  }), 'Distance tint and the deep stop colour mesh shadows while the crest colours sunlit surfaces');
   // The cloud field is integrated along the view ray. Thinning it must
   // transmit more light at wispy edges without moving the camera.
   const cloud = await page.evaluate(() => {
