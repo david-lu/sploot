@@ -154,7 +154,10 @@ export const LIGHT_KNOBS: Record<Control, string> = {
 export function lightPanel(panel: Panel, options: Look & { cloudPalette: string }, apply: () => void) {
   const section = panel.section('Light and shade');
   const painted = panel.paired(section);
-  const shared: Control[] = ['buildingSpecular', 'cloudShadowStrength', 'skyHazeMix', 'hazeLiftLimit', 'hazeHighlightFade'];
+  const shared: Control[] = [
+    'buildingSpecular', 'cloudShadowStrength', 'skyHazeMix', 'hazeLiftLimit', 'hazeHighlightFade',
+    'shadowBrushAmount', 'shadowBrushSize', 'shadowBrushSoft', 'shadowBrushVariation',
+  ];
   function slider(key: Exclude<Control, 'shadowBrush'>, tip: string, max = 100, metres = false) {
     return panel.slider(shared.includes(key) ? section : painted, {
       label: LIGHT_KNOBS[key], value: options[key], tip,
@@ -168,15 +171,17 @@ export function lightPanel(panel: Panel, options: Look & { cloudPalette: string 
   const distant = slider('distantSunlight', `Extra sunlight on distant buildings. Rises from zero at ${SHADOW_FROM} m to the full amount where the skyline starts to fade. At 100% the direct sunlight doubles.`, 400);
   const specular = slider('buildingSpecular', 'Strength of sunlight reflected by buildings. Fly past a sunlit wall in Last embers to see the highlight move.', 200);
   slider('buildingBounce', 'Light reflected onto shaded concrete from the opposite sky and cloud banks: walls, ramps and floors under a cast shadow alike. Recesses and downward faces receive less, and sunlit roofs stay unchanged.');
-  const brush = panel.toggle(painted, {
+  const brush = panel.toggle(section, {
     label: LIGHT_KNOBS.shadowBrush, value: options.shadowBrush,
-    tip: 'Soften the edges of building and character shadows with overlapping watercolour dabs. Turn off for smooth edges and keep your settings.',
+    tip: 'Paint the edges of building and character shadows on the receiving surface. Turn off for smooth edges and keep your settings.',
     set: value => { options.shadowBrush = value; apply(); },
   });
   const amount = slider('shadowBrushAmount', 'How far pigment spreads across the edge. Picture → Brushwork scales the wash. Lighting → Shadow strength controls darkness.', 200);
   const size = slider('shadowBrushSize', 'Size of each pool of pigment. Lower values give smaller dabs.', 400);
   const soft = slider('shadowBrushSoft', 'Blend the rims of neighbouring dabs. Raise this for a wetter, softer edge.');
-  const variation = slider('shadowBrushVariation', 'Group small dabs into clusters with larger pools and quieter stretches between them. At 0% the spacing stays regular.');
+  const variation = slider('shadowBrushVariation', panel.singlePalette
+    ? 'Vary the edge along the surface. At 0% the shadow keeps an even contour.'
+    : 'Group small dabs into clusters with larger pools and quieter stretches between them. At 0% the spacing stays regular.');
   const clouds = slider('cloudShadowStrength', 'How much sunlight clouds block on surfaces and in the air. Skylight still fills the haze.');
   slider('cloudShadeMix', 'Pull shaded walls and cast shadows toward the cloud shadow colours while keeping their brightness. At 0% the colours are independent.');
   slider('localShadowDepth', 'Adds contrast to local shadows. At 0% they keep their natural depth. Use Local shadow opacity in Sky to fade them out.');
@@ -192,7 +197,13 @@ export function lightPanel(panel: Panel, options: Look & { cloudPalette: string 
   slider('skyHazeMix', 'At 100% the city picks up the same sky colour as clouds in that direction. At 0% only sky brightness comes through. Distance tints apply on top.');
   const haze = slider('hazeLiftLimit', 'Cap the extra shadow lift from distance haze and cloud-top mist together, as a percentage of daylight. At 0% the base haze remains.', 10);
   slider('hazeHighlightFade', 'Let bright cloud crests and reflections fade into the air sooner. Keeps dark silhouettes and clear air unchanged.');
-  if (panel.singlePalette) return () => { clouds.disabled = !options.shadows || options.shadowStrength === 0; };
+  function syncBrush() {
+    clouds.disabled = !options.shadows || options.shadowStrength === 0;
+    brush.disabled = clouds.disabled || options.brushwork === 0;
+    amount.disabled = brush.disabled || !options.shadowBrush;
+    size.disabled = soft.disabled = variation.disabled = amount.disabled || options.shadowBrushAmount === 0;
+  }
+  if (panel.singlePalette) return syncBrush;
   panel.button(section, {
     label: 'Reset light and shade', tip: 'Restore the controls in this section to the values in the selected preset.',
     click: () => {
@@ -216,10 +227,7 @@ export function lightPanel(panel: Panel, options: Look & { cloudPalette: string 
     start.el.disabled = !options.matchShadowsToSky;
     light.disabled = start.el.disabled || options.lightSkyBlend === 0;
     contrast.disabled = fill.disabled = start.el.disabled || !options.shadowByHeight;
-    clouds.disabled = !options.shadows || options.shadowStrength === 0;
-    brush.disabled = clouds.disabled || options.brushwork === 0;
-    amount.disabled = brush.disabled || !options.shadowBrush;
-    size.disabled = soft.disabled = variation.disabled = amount.disabled || options.shadowBrushAmount === 0;
+    syncBrush();
     distant.disabled = options.sunIntensity === 0;
     specular.disabled = options.sunIntensity === 0 || options.sunHeight <= 0;
     haze.disabled = options.hazeShadows === 0;

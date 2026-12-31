@@ -468,8 +468,14 @@ export function castShadows(shader: THREE.WebGLProgramParametersWithUniforms) {
         // A cloud filtering all the light over a roof is not a penumbra.
         float roofLoad = min(1., 1.45 * brushwork) * smoothstep(0.82, 0.99, planeNormal.y)
           * (1. - smoothstep(9., 32., length(vViewPosition)));
-        soarCast = roofCover(clamp(soarCast, 0., 1.), roofLoad) * opacityCast;
+        soarCast = stoneCast(clamp(soarCast, 0., 1.), soarBoundary, planeNormal, length(vViewPosition)) * opacityCast;
         float roofShade = roofLoad * soarCast;
+      #elif defined(SOAR_SKY_ACCESS)
+        #ifdef CHARCOAL_FISH
+          soarCast = clamp(soarCast, 0., 1.) * opacityCast;
+        #else
+          soarCast = objectCast(clamp(soarCast, 0., 1.), soarBoundary, castPoint, length(vViewPosition)) * opacityCast;
+        #endif
       #else
         soarCast = brushedCast(clamp(soarCast, 0.0, 1.0), soarBoundary, castPoint, soarFar) * opacityCast;
       #endif

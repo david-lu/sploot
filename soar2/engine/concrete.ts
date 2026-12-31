@@ -36,22 +36,21 @@ const surface = /* glsl */ `
     }
   #endif
 
-  // Pull shadow colour diagonally along the roof's own axes. Take
-  // derivatives before branching so mip selection holds on narrow edges.
-  float roofCover(float cover, float load) {
+  // Anchor the narrow edge to the receiving plane. Drag the roof
+  // stroke across the slab, and turn the brush upright on walls.
+  float stoneCast(float cover, float boundary, vec3 n, float range) {
+    float load = 2.02 * brushwork * shadowBrushAmount * smoothstep(0., 0.105, boundary)
+      * (1. - smoothstep(13., 54., range));
     vec2 sheet = vec2(dot(vWallX, vConcrete.xz), dot(vec2(-vWallX.y, vWallX.x), vConcrete.xz));
-    vec2 uv = mat2(0.94, 0.342, -0.342, 0.94) * sheet / vec2(4.7, 3.1);
+    vec2 wall = vec2(vConcrete.y, abs(n.x) > abs(n.z) ? vConcrete.z : vConcrete.x);
+    vec2 uv = abs(n.y) > 0.72 ? mat2(0.91, 0.415, -0.415, 0.91) * sheet : wall;
+    uv /= vec2(1.74, 1.06) * max(0.25, shadowBrushSize);
     vec2 dx = dFdx(uv), dy = dFdy(uv);
-    if (load <= 0. || cover <= 0.027 || cover >= 0.973) return cover;
+    float edgeWidth = fwidth(cover);
+    if (load <= 0.) return cover;
     vec4 daub = textureGrad(tWeather, vec3(uv, 1.), dx, dy) - 0.502;
-    float paint = dot(daub.rba, vec3(1.22, 0.81, 0.32));
-    // Preserve both ends of the ramp. Limiting the shift to less
-    // than a quarter keeps coverage monotone through the turn.
-    float t = (cover - 0.027) / 0.946;
-    float moved = t + 4. * t * (1. - t) * clamp(paint, -0.226, 0.226);
-    float width = 0.37 + 0.17 * daub.g;
-    float pressed = mix(moved, smoothstep(0.5 - width, 0.5 + width, moved), 0.47);
-    return mix(cover, 0.027 + 0.946 * pressed, load);
+    float paint = dot(daub.rba, vec3(1.19, 0.83, 0.53));
+    return pressCast(cover, paint, edgeWidth, load);
   }
 
   struct ConcreteSample {
@@ -494,9 +493,7 @@ const lighting = /* glsl */ `
     float visibility = smoothstep(0., 0.085, facing) * stone.sun;
     // Shadow projection is clamped near sunset for stability. Shade the
     // surface with the visible sun, even when it is lower than that.
-    // Shift only the penumbra. A fully blocked beam stays blocked.
-    float penumbra = soarCast + soarCast * (1. - soarCast) * clamp(2.4 * stone.paint.b, -0.9, 0.9) * (1. - roofLoad);
-    vec3 beam = directionalLights[0].color * visibility * (1. - penumbra);
+    vec3 beam = directionalLights[0].color * visibility * (1. - soarCast);
     // Rough diffuse reflection with retroreflection at grazing light.
     float nl = max(0., dot(n, sun));
     float grazing = max(0., dot(eye, sun) - dot(n, eye) * nl);

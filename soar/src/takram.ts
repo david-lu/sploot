@@ -516,7 +516,7 @@ export class Lighting {
     this.clouds.uniforms.get('skyHazeMix')!.value = look.skyHazeMix;
     this.clouds.uniforms.get('hazeHighlightFade')!.value = look.hazeHighlightFade;
     this.hazeLiftLimit.value = look.hazeLiftLimit;
-    SHADOW_UNIFORMS.shadowBrushAmount.value = !this.naturalLight && look.shadowBrush ? look.shadowBrushAmount : 0;
+    SHADOW_UNIFORMS.shadowBrushAmount.value = look.shadowBrush ? look.shadowBrushAmount : 0;
     SHADOW_UNIFORMS.surfaceWetness.value = look.wetness ?? 0;
     SHADOW_UNIFORMS.surfaceSpecularity.value = look.specularity ?? 1;
     for (const key of ['shadowBrushSize', 'shadowBrushSoft', 'shadowBrushVariation', 'buildingSpecular', 'buildingBounce', 'distantSunlight', 'localShadowDepth', 'localShadowStart', 'lightSkyFade', 'skyShadowContrast', 'skyShadowFill'] as const) {

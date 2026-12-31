@@ -7,6 +7,33 @@ export const SURFACE_LIGHT_GLSL = /* glsl */ `
   #define SOAR_SKY_ACCESS
   ${CLOUD_SUN_GLSL}
   uniform vec3 beamDirection;
+  #ifdef SOAR_CAST_RECEIVER
+    // A firm stroke and a thinner translucent shoulder. Coverage comes
+    // from the shadow maps, before cloud, strength and facing terms.
+    // A fully blocked ray stays blocked, a clear ray stays clear.
+    float pressCast(float cover, float pigment, float edgeWidth, float load) {
+      float pull = clamp(pigment, -0.24, 0.24) * shadowBrushVariation;
+      float dragged = cover + 4. * cover * (1. - cover) * pull;
+      float halfWidth = min(0.49, max(0.073 + 0.107 * shadowBrushSoft, 0.64 * edgeWidth));
+      float cut = smoothstep(0.5 - halfWidth, 0.5 + halfWidth, dragged);
+      return mix(cover, mix(dragged, cut, 0.89), min(1., load));
+    }
+
+    // On curved receivers stretch a single wash across the sun's path.
+    // Use world metres, so orbiting the camera never rotates the brush.
+    float objectCast(float cover, float boundary, vec3 p, float range) {
+      float load = 1.86 * brushwork * shadowBrushAmount * smoothstep(0., 0.12, boundary)
+        * (1. - smoothstep(11., 42., range));
+      float edgeWidth = fwidth(cover);
+      vec3 dx = dFdx(p), dy = dFdy(p);
+      if (load <= 0.) return cover;
+      vec3 axis = vec3(-beamDirection.z, 0.24, beamDirection.x);
+      axis *= inversesqrt(dot(axis, axis));
+      mat3 frame = (mat3(1.) - 0.76 * outerProduct(axis, axis)) * (2.1 / max(0.25, shadowBrushSize));
+      float ink = textureGrad(tDabs, frame * p, frame * dx, frame * dy).r - 0.502;
+      return pressCast(cover, ink * 0.74, edgeWidth, load);
+    }
+  #endif
   float sunTransmission(vec3 p) {
     return cloudSun(p, beamDirection, 0.7).y;
   }
