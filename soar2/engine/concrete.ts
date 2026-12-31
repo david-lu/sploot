@@ -367,7 +367,7 @@ const surface = /* glsl */ `
     vec2 slope = (bed.rg * 255. - 128.) / 72.;
     float crest = bed.a;
     float wet = min(1., 1.45 * brushwork);
-    float leaf = (bed.b - 0.23) * (0.22 + 0.78 * wet) + 0.26 * wet * s.paint.r;
+    float leaf = (bed.b - 0.36) * (0.22 + 0.78 * wet) + 0.26 * wet * s.paint.r;
     float clump = crest - 0.41 + 0.27 * leaf + 0.18 * s.paint.g;
     // Let moisture and pockets in the concrete shape the perimeter.
     // Retain the garden footprint under the existing stems.
@@ -392,8 +392,8 @@ const surface = /* glsl */ `
     vec3 base = mix(vec3(0.020, 0.070, 0.052), vec3(0.047, 0.118, 0.056), smoothstep(-0.24, 0.12, tone));
     vec3 shoots = mix(vec3(0.046, 0.168, 0.075), vec3(0.145, 0.278, 0.069), smoothstep(-0.19, 0.21, tone));
     float tip = smoothstep(0.39, 0.94, bed.b) * wet;
-    vec3 moss = mix(base, shoots, clamp(0.30 + 0.65 * crown + 0.15 * leaf, 0., 1.));
-    moss += tip * (0.20 + 0.80 * crown) * vec3(0.038, 0.053, 0.012);
+    vec3 moss = mix(base, shoots, clamp(0.36 + 0.54 * crown + 0.46 * leaf, 0., 1.));
+    moss += tip * (0.20 + 0.80 * crown) * vec3(0.052, 0.060, 0.008);
     // Damp margins and the contact beneath raised cushions.
     float contact = smoothstep(0., 0.37, edge) * fringe;
     s.cavity *= 1. - 0.38 * contact;

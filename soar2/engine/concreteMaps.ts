@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { brushStrokes, STROKE_ROWS } from '../../soar/src/brushstroke';
 import { pigment } from './pigment';
 import { random } from '../../soar/src/world';
 
@@ -151,47 +152,56 @@ function fillMoss(data: Uint8ClampedArray, n: number) {
   const height = new Float32Array(n * n);
   const at = (x: number, y: number) => (x & (n - 1)) + n * (y & (n - 1));
 
-  // Low overlapping cushions grow in colonies, with smaller lobes
-  // around the sides. The smoothly rounded crowns meet in deep channels.
-  function cushion(x: number, y: number, r: number, h: number) {
-    const angle = rand() * Math.PI, c = Math.cos(angle), s = Math.sin(angle);
-    const stretch = 1 + 0.75 * rand();
-    for (let j = Math.floor(y - r); j <= y + r; j++) {
-      for (let i = Math.floor(x - r); i <= x + r; i++) {
-        const a = (i - x) * c + (j - y) * s, b = ((j - y) * c - (i - x) * s) * stretch;
-        const d = 1 - (a * a + b * b) / (r * r);
-        if (d <= 0) continue;
-        const k = at(i, j);
-        height[k] = Math.max(height[k], h * smooth(clamp(d * 1.18)) ** 0.54);
+  // Paint the moss into its existing atlas layer. Lay a cooler,
+  // damp underpainting first, then carry its colour along the grain
+  // of each bank. The height and sun-facing tips share each mark.
+  const brush = brushStrokes(), rowHeight = brush.size / STROKE_ROWS;
+  const pile = new Float32Array(n * n);
+  for (let i = 0; i < height.length; i++) {
+    const u = (i % n) / n, v = Math.floor(i / n) / n;
+    const drift = noise(u, v, 4);
+    const bank = noise(u + 0.042 * drift, v + 0.053 * noise(v, u, 8), 8, 16);
+    const nap = noise(u + 0.035 * bank, v - 0.026 * drift, 32, 64);
+    const bed = smooth(clamp(0.52 + 0.38 * bank + 0.39 * drift + 0.12 * nap));
+    height[i] = 0.017 + 0.041 * bed + 0.002 * nap;
+    pile[i] = 0.12 + 0.28 * bed + 0.065 * nap;
+  }
+
+  // Stagger the butt and dry end of neighbouring strokes. Each
+  // family shares a slope and pigment. Shorter marks catch the light
+  // toward the high edge, leaving broad, quiet gaps between groups.
+  for (let i = 0; i < 630; i++) {
+    const x = rand() * n, y = rand() * n;
+    const angle = 0.87 * noise(x / n, y / n, 4) + 0.48 * (rand() - 0.5);
+    const c = Math.cos(angle), s = Math.sin(angle);
+    const stain = height[at(x, y)] * 7 + rand() * 0.69;
+    const length = 20 + 47 * rand();
+    for (let j = 0; j < 6; j++) {
+      const row = Math.floor(rand() * STROKE_ROWS) * rowHeight;
+      const span = j ? length * (0.19 + 0.49 * rand()) : length;
+      const width = span * (j ? 0.19 + 0.22 * rand() : 0.38);
+      const dx = j ? (rand() - 0.5) * length : 0;
+      const dy = j ? (rand() - 0.68) * length * 0.70 : 0;
+      const tone = clamp(stain + 0.24 * (rand() - 0.5) - 0.30 * dy / length);
+      const bend = width * (rand() - 0.5);
+      for (let a = -Math.floor(span); a < span; a++) {
+        const t = a / span;
+        const col = Math.floor((0.5 + 0.5 * t) * (brush.size - 1));
+        const b0 = dy + bend * (1 - t * t);
+        for (let b = -Math.floor(width); b < width; b++) {
+          const line = row + Math.floor((0.5 + 0.5 * b / width) * (rowHeight - 1));
+          const load = brush.data[4 * (line * brush.size + col)] / 255;
+          const k = at(Math.round(x + (a + dx) * c - (b + b0) * s),
+                       Math.round(y + (a + dx) * s + (b + b0) * c));
+          pile[k] += 0.78 * load * (tone - pile[k]);
+          height[k] += 0.0034 * load * (tone - 0.27);
+        }
       }
     }
   }
-  for (let i = 0; i < 105; i++) {
-    const x = rand() * n, y = rand() * n, r = 24 + 64 * rand();
-    const h = 0.016 + r * 0.00062 + 0.011 * rand();
-    cushion(x, y, r, h);
-    for (let j = 0; j < 12; j++) {
-      const a = rand() * Math.PI * 2, d = (0.64 + 0.89 * rand()) * r;
-      const scale = 0.23 + rand() * 0.51;
-      cushion(x + d * Math.cos(a), y + d * Math.sin(a), r * scale, h * (scale + 0.12));
-    }
-  }
-  const mounds = height.slice();
   for (let i = 0; i < height.length; i++) {
-    const x = i % n, y = Math.floor(i / n), u = x / n, v = y / n;
-    // Low velvet follows the underlying stone. Bend a broken grain
-    // around each bank, sharing its direction across adjoining tufts.
-    const broad = noise(u, v, 16), nap = noise(u, v, 64);
-    const dx = 7 * broad + 2 * noise(u, v, 32) + nap;
-    const dy = 7 * noise(v, u, 16) + 2 * noise(v, u, 32) - nap;
-    const h = mounds[at(Math.round(x + dx), Math.round(y + dy))];
-    const thread = noise(u + 0.002 * nap, v + 0.18 * h + 0.003 * broad, 64, 128);
-    const grain = noise(v, u, 256);
-    // Keep the highlight in irregular patches on higher ground. The
-    // same fine grain gently breaks both the colour and the relief.
-    const pile = clamp(0.52 * nap + 0.57 * thread + 0.13 * grain + 4.3 * h - 0.045);
-    height[i] = 0.012 + 0.59 * h + 0.004 * broad + 0.003 * nap + 0.0028 * pile;
-    data[4 * i + 2] = 30 + 221 * pile;
+    // Reserve the sun-catching channel for the upper ends of strokes.
+    data[4 * i + 2] = 255 * clamp(1.08 * pile[i] - 0.18);
     data[4 * i + 3] = 255 * height[i] / BED_HEIGHT;
   }
   // Fit a normal to the width of a mark. Individual bristles change

@@ -5,6 +5,7 @@ import { PLANT_SIZE } from '../src/gardenShade';
 import { PART, plantGeometry } from '../src/gardenPlants';
 import { leafStrokes, STROKE_ROWS } from '../src/brushstroke';
 import { mossDabs } from '../src/moss';
+import { TUFT_LIMIT } from '../src/mossTufts';
 
 import { mossAtlas, roofContacts, wallGardens } from '../src/mossProjection';
 import { buildingShelter } from '../src/shelter';
@@ -91,6 +92,45 @@ it('keeps every species on one slab, clear of holes, steps and lower floors', ()
       }
     }
   }
+});
+
+it('roots the short grass only in moss and reuses it without disturbing the taller plants', () => {
+  const top = new Float32Array(width * width).fill(height);
+  top.fill(0, 12 * width, 19 * width);
+  const moss = gardenMap(top, width, height);
+  const { view, layout, shade } = makeView(new THREE.Uniform(true));
+  const origin = new THREE.Matrix4().makeScale(20, 50, 20);
+  const show = (near: boolean) => view.show(moss, origin, undefined, undefined, false, near);
+  show(false);
+  expect(view.getObjectByName('moss tufts')).toBeUndefined();
+  const flowers = layout(), contacts = shade.instanceCount;
+  show(true);
+  const mat = view.getObjectByName('moss tufts') as THREE.Mesh<THREE.InstancedBufferGeometry>;
+  const g = mat.geometry, roots = g.getAttribute('root') as THREE.InstancedBufferAttribute;
+  const first = roots.array.slice(0, g.instanceCount * 4), version = roots.version;
+  expect(g.instanceCount).toBeGreaterThan(0);
+  expect(g.instanceCount).toBeLessThanOrEqual(TUFT_LIMIT);
+  expect(g.getAttribute('position').count).toBeLessThanOrEqual(24);
+  for (let i = 0; i < g.instanceCount; i++) {
+    const x = roots.getX(i) * width - 0.5, z = roots.getZ(i) * width - 0.5;
+    const k = Math.floor(x) + Math.floor(z) * width;
+    const sample = (off: number) => moss.map.image.data![4 * (k + off)] / 255;
+    const mix = THREE.MathUtils.lerp;
+    const cover = mix(mix(sample(0), sample(1), x % 1), mix(sample(width), sample(width + 1), x % 1), z % 1);
+    expect(cover).toBeGreaterThan(0.489);
+    for (const j of [0, 1, width, width + 1]) expect(top[k + j]).toBe(height);
+  }
+  show(false);
+  expect(mat.visible).toBe(false);
+  show(true);
+  expect(roots.version).toBe(version);
+  expect(mat.visible).toBe(true);
+  expect(layout()).toEqual(flowers);
+  expect(shade.instanceCount).toBe(contacts);
+  view.hide();
+  expect(g.instanceCount).toBe(0);
+  show(true);
+  expect(roots.array.slice(0, g.instanceCount * 4)).toEqual(first);
 });
 
 it('seeds from each roof position and reuses the draw buffers without altering the moss', () => {

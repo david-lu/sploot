@@ -26,6 +26,7 @@ import { maskBuildingLines } from './actorShadows';
 import { roofContacts } from './mossProjection';
 import { bindConcrete, bindPlaster, BuildingPaint, SATURATION } from './plaster';
 import { GARDEN_FROM, GARDEN_REACH, RoofGarden, gardenMaterial } from './garden';
+import { TUFT_REACH } from './mossTufts';
 import { CLOUD_LAYERS_GLSL, SCENE_DEPTH_GLSL } from './cloudDepth';
 import { CLEAR } from './looks';
 import { bindShelter, buildingShelter, cachedShelters, type Shelter } from './shelter';
@@ -869,7 +870,9 @@ export class City {
           this.gardens.push(garden);
           this.group.add(garden);
         }
-        this.gardens[gardens++].show(s.garden.moss, s.garden.matrix, eye, camera ? FRUSTUM : undefined, this.quality.plantDetail);
+        const closeMoss = !!this.concreteFinish && s.garden.bounds.distanceToPoint(eye) < TUFT_REACH;
+        this.gardens[gardens++].show(s.garden.moss, s.garden.matrix, eye, camera ? FRUSTUM : undefined,
+          this.quality.plantDetail, closeMoss);
       }
       const seen = !camera || (tightBounds ? inView(s) : intersectsStorey(FRUSTUM, s));
       // A ribbon can extend past the viewport boundary. Only boxes outside

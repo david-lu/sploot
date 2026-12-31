@@ -50,7 +50,8 @@ export class GrowthField {
     let count = 0;
     for (const { object, material, geometry } of r.renderLists.get(scene, 0).opaque) {
       if (!(material instanceof THREE.MeshLambertMaterial) || material.defines?.GARDEN_SURFACE === undefined ||
-          !(geometry instanceof THREE.InstancedBufferGeometry) || !geometry.instanceCount) continue;
+          !(geometry instanceof THREE.InstancedBufferGeometry) || !geometry.instanceCount ||
+          geometry.userData.mossTufts) continue; // The short tips already carry their own directional strokes.
       const guide = this.guide(material);
       let batch = this.batches[count++];
       if (!batch) {

@@ -7,6 +7,7 @@ import { random } from './world';
 import { PART, plantGeometry, type Plant } from './gardenPlants';
 import { gardenShade, PLANT_SIZE, ROOT_LIGHT } from './gardenShade';
 import { GARDEN_FROM, MOSS_PALETTE } from './moss';
+import { seedTufts, tuftGeometry, TUFT_LIMIT, TUFT_REACH, TUFT_SLACK } from './mossTufts';
 import { washField } from './plaster';
 
 export { GARDEN_FROM };
@@ -76,7 +77,7 @@ function plantBatch(geometry: THREE.InstancedBufferGeometry, material: THREE.Mat
   mesh.receiveShadow = true;
   return {
     mesh,
-    add({ root, bloom }: PlantRoot) {
+    add({ root, bloom }: Pick<PlantRoot, 'root' | 'bloom'>) {
       const i = geometry.instanceCount++;
       roots.setXYZW(i, root.x, root.y, root.z, root.w);
       blooms.setXYZW(i, bloom.x, bloom.y, bloom.z, bloom.w);
@@ -95,6 +96,8 @@ function plantBatch(geometry: THREE.InstancedBufferGeometry, material: THREE.Mat
 export class RoofGarden extends THREE.Group {
   private readonly batches;
   private readonly shade;
+  private tufts?: ReturnType<typeof plantBatch>;
+  private tuftCentre?: THREE.Vector3;
   private source?: ReturnType<typeof gardenMap>;
 
   constructor(material: THREE.Material, private readonly plantShadows = new THREE.Uniform(false),
@@ -120,9 +123,26 @@ export class RoofGarden extends THREE.Group {
     this.add(this.shade.mesh);
   }
 
-  show(moss: ReturnType<typeof gardenMap>, matrix: THREE.Matrix4, eye?: THREE.Vector3, frustum?: THREE.Frustum, full = false) {
+  show(moss: ReturnType<typeof gardenMap>, matrix: THREE.Matrix4, eye?: THREE.Vector3, frustum?: THREE.Frustum,
+       full = false, closeMoss = false) {
     const rebuild = this.source !== moss || !this.matrix.equals(matrix);
-    if (rebuild) this.seed(moss, matrix);
+    if (rebuild) {
+      this.seed(moss, matrix);
+      this.tuftCentre = undefined;
+    }
+    if (closeMoss && (!this.tuftCentre || (eye && this.tuftCentre.distanceToSquared(eye) >= TUFT_SLACK ** 2))) {
+      if (!this.tufts) {
+        this.tufts = plantBatch(tuftGeometry(), this.batches[0].near.mesh.material, 'moss tufts', TUFT_LIMIT);
+        this.add(this.tufts.mesh);
+      }
+      this.tufts.mesh.geometry.instanceCount = 0;
+      this.tuftCentre ??= new THREE.Vector3();
+      if (eye) this.tuftCentre.copy(eye);
+      else this.tuftCentre.set(0.5, 1, 0.5).applyMatrix4(matrix);
+      seedTufts(moss, matrix, this.tuftCentre, this.tufts.add);
+      this.tufts.upload();
+    }
+    if (this.tufts) this.tufts.mesh.visible = closeMoss && this.tufts.mesh.geometry.instanceCount > 0;
     let shadeChanged = rebuild;
     for (const { plants, used, near, far } of this.batches) {
       let changed = rebuild;
@@ -238,6 +258,7 @@ export class RoofGarden extends THREE.Group {
     this.shade.set(null, 0);
     this.source = undefined;
     this.visible = false;
+    if (this.tufts) this.tufts.mesh.geometry.instanceCount = 0;
     for (const { near, far } of this.batches) near.mesh.geometry.instanceCount = far.mesh.geometry.instanceCount = 0;
   }
 }
@@ -303,7 +324,14 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
           // Pick up the actual shaded moss, including overlapping root
           // shadows, in the first few centimetres of a stem or low blade.
           float fromRoot = max(vRoot.x, 0.) + (blade ? 0.40 * t : 0.);
-          diffuseColor.a *= mix(0.16, 1., smoothstep(0., 0.11, fromRoot));
+          #ifdef SOAR_BLADE_LIGHT
+            // Carry the actual shaded bed up between the leaves. Keep
+            // the stems attached and let short shoots taper into it.
+            float rootSpan = part < 0. ? 0.34 : blade ? 0.22 : 0.11;
+            diffuseColor.a *= mix(0.12, 1., smoothstep(0., rootSpan, fromRoot));
+          #else
+            diffuseColor.a *= mix(0.16, 1., smoothstep(0., 0.11, fromRoot));
+          #endif
           float stemShade = 1.;
           if (blade) {
             vec2 coords = vec2(t, (vStroke.w + 0.5 + 0.5 * side) / ${STROKE_ROWS}.);
@@ -410,8 +438,11 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
       .replace('#include <begin_vertex>', /* glsl */ `
         vec3 place = (modelMatrix * vec4(root.xyz, 1.0)).xyz;
         vec3 size = vec3(length(modelMatrix[0].xyz), length(modelMatrix[1].xyz), length(modelMatrix[2].xyz));
-        float fade = 1.0 - smoothstep(16.0, gardenReach, distance(place, cameraPosition));
-        float scale = clamp(sqrt(size.x * size.z) / 20.0, 0.6, 2.4) * ${PLANT_SIZE.toFixed(3)} * fade;
+        float range = distance(place, cameraPosition);
+        float fade = ink.x < 0. ? 1. - smoothstep(1.7, ${TUFT_REACH.toFixed(1)}, range)
+                                : 1. - smoothstep(16., gardenReach, range);
+        float scale = clamp(sqrt(size.x * size.z) / 20.0, 0.6, 2.4) * ${PLANT_SIZE.toFixed(3)};
+        scale = (ink.x < 0. ? min(scale, 0.78) : scale) * fade;
         float c = cos(bloom.x), s = sin(bloom.x);
         mat2 turn = mat2(c, s, -s, c);
         float spread = bloom.z * (0.42 + 0.58 * root.w);
@@ -444,7 +475,8 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
           // Anchor the whole gradient to the moss colour under the stem.
           vec2 facade = mat2(modelMatrix[0].xz / size.x, modelMatrix[2].xz / size.z) * (root.xz - 0.5);
           vec3 bed = washCoords(place, facade, root.y);
-          float value = cushionValue(mossWash(bed, vec3(0.), vec3(0.), 0.).r, bloom.w);
+          float wash = ink.x < 0. ? 0.43 * bloom.y : mossWash(bed, vec3(0.), vec3(0.), 0.).r;
+          float value = cushionValue(wash, bloom.w);
           vStem = mossGreen(value);
           float tip = ink.x == ${PART.stem}.0 ? 0. : uv.x;
           litNormal = mix(vec3(0., 1., 0.), litNormal, tip);
@@ -452,6 +484,13 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
           float light = fract(bloom.x * 1.73);
           float crown = smoothstep(-0.12, 0.16, value);
           vColor.rgb = (0.5 + (1.15 + 0.98 * crown) * light * light) * vec3(1.85, 1., 0.36);
+          #ifdef SOAR_BLADE_LIGHT
+            // A cooler green where a strip crosses the moss. The
+            // exposed part of each leaf keeps its original colour.
+            float foot = 1. - smoothstep(0.01, 0.16, ink.z);
+            vStem = mix(vStem, vec3(0.060, 0.157, 0.061), 0.52 * foot);
+            if (ink.x < 0.) vColor.rgb *= 0.38;
+          #endif
           #ifdef SOAR_BLADE_LIGHT
             // The colour slot on a blade carries its cross-section.
             // Shear it by the derivative of the same gust that bends
