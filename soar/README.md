@@ -663,7 +663,7 @@ Select a preset to adopt the new lighting and mist.
   Switching the layer off keeps your edits. **Reset cloud-top mist** restores the selected
   preset’s layer and leaves the distance curve alone.
 - **Picture → Brushwork** controls the strokes in Fey’s hair, the fine plaster texture on nearby walls and roofs, the paint
-  on rooftop equipment, the sky wash, updraft wisps, watercolour shadow edges and strokes on nearby cloud contours.
+  on rooftop equipment, updraft wisps, watercolour shadow edges and strokes on nearby cloud contours.
   With **Painted buildings** on, it also controls broad strokes across distant façades and
   the roughness of their silhouettes. The marks stay on each tower as you fly past and
   fade into finer plaster up close. The broad building colours have their own controls.

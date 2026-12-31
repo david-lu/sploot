@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { BRUSHWORK, brushTexture } from './brushstroke';
 import { SKY_STOP_LIMIT, skyPaint, skyRamp, type SkyGradients } from './skyGradient';
 
 // Two vec4s per side hold all boundaries between the horizon and zenith.
@@ -37,8 +36,6 @@ export const PAINTED_SKY_GLSL = /* glsl */ `
   uniform vec3 paintRamps; // Toward and away stop counts, then inverse exposure.
   uniform vec3 paintSun;
   uniform vec2 paintSunShape; // Radius on the unit sphere and glow strength.
-  uniform sampler2D skyBrush;
-  uniform float skyBrushwork;
 
   // Signed alignment along the horizon. Keep both projected lengths so
   // the two sides meet smoothly overhead. Ease through zero so the change
@@ -89,8 +86,8 @@ export const PAINTED_SKY_GLSL = /* glsl */ `
     return mix(a.rgb, b.rgb, smoothstep(a.w, b.w, angle));
   }
 
-  // The gradient colours already include the preset tints. The disc, halo
-  // and paper texture still go over the artist's paint. Ease the bearing
+  // The gradient colours already include the preset tints. Add the disc
+  // and halo after applying the edited stops. Ease the bearing
   // toward the mean at either pole, where a compass direction disappears.
   vec3 skyWithEdits(vec3 base, vec3 ray, vec3 up, vec3 sun, float h) {
     if (paintRamps.x + paintRamps.y == 0.0 || paintSingle) return base;
@@ -108,10 +105,10 @@ export const PAINTED_SKY_GLSL = /* glsl */ `
     return mix(away, toward, blend);
   }
 
-  vec3 paintedGradient(vec3 d, vec3 up, vec3 sun, bool textured) {
+  vec3 paintedGradient(vec3 d, vec3 up, vec3 sun) {
     if (paintSingle) return paintMid;
     // Mirror the gradient below the horizon, but use the real ray for the halo.
-    float elevation = dot(d, up), h = abs(elevation);
+    float h = abs(dot(d, up));
     float mu = clamp(dot(d, sun), 0.0, 1.0);
     float band = h * paintBand.x;
     vec3 c = mix(paintHorizon, paintMid, smoothstep(0.0, 0.3, band));
@@ -126,21 +123,12 @@ export const PAINTED_SKY_GLSL = /* glsl */ `
       c = directionalPaint(c, az * paintDirection.x, mix(0.15, 1.0, low));
     }
     c = skyWithEdits(c, d, up, sun, h);
-    // The visible sky carries the wash. Air over clouds and buildings
-    // takes its directional colour without projecting strokes onto them.
-    if (textured) {
-      float angle = h < 0.99 ? atan(d.z, d.x) : 0.0;
-      vec2 uv = vec2(angle * (5.0 / 6.28318531), 1.33 * elevation + 0.13 * d.x * d.z);
-      vec2 wash = textureLod(skyBrush, uv, 0.8).rg - 0.5;
-      float weight = (0.38 + 0.62 * smoothstep(0.0, 0.24, h)) * (1.0 - smoothstep(0.68, 0.97, h));
-      c *= 1.0 + (0.24 * wash.x + vec3(0.13, 0.02, -0.10) * wash.y) * weight * skyBrushwork;
-    }
     return c + paintGlow * (0.08 * pow(mu, 24.0) + 0.24 * pow(mu, 150.0)) * paintAmount.z;
   }
   /** Only rays that see the sky get the disc and its close glow. Haze samples the gradient alone. */
   vec3 paintedSky(vec3 d, vec3 up, vec3 sun, bool disc) {
     float h = dot(d, up);
-    vec3 c = paintedGradient(d, up, sun, true);
+    vec3 c = paintedGradient(d, up, sun);
     if (!disc || paintAmount.w <= 0.0) return c;
 
     // Chord length keeps small suns precise. Measure the halo from the rim in disc radii.
@@ -264,8 +252,6 @@ export class PaintedSky {
     ['paintCuts', new THREE.Uniform(this.cuts)],
     ['paintRamps', new THREE.Uniform(this.ramps)],
     ['paintSunShape', new THREE.Uniform(new THREE.Vector2(sunChord(SUN_DEFAULTS.sunSize), SUN_DEFAULTS.sunGlow))],
-    ['skyBrush', new THREE.Uniform(brushTexture())],
-    ['skyBrushwork', BRUSHWORK],
   ]);
 
   // Shared by the sky, opaque materials, haze, wisps and both cloud passes.

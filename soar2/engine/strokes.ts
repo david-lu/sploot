@@ -330,22 +330,19 @@ const place = /* glsl */ `
     float growth = state.z > 0. ? max(0., -pigment.a) : 0.;
     vec2 dir = texelFetch(tBrush, cell, 0).xy;
     vec2 side = vec2(-dir.y, dir.x);
-    dir += (dice.x - 0.5) * mix(state.z < 0. ? 0.16 : 0.56, 0.075, smoothstep(0.,0.42,growth)) * side;
+    if (state.z > 0.) dir += (dice.x - 0.5) * mix(0.56, 0.075, smoothstep(0.,0.42,growth)) * side;
     float span = (fine ? 12. : 30.) * (0.72 + 0.58 * dice.y);
     float width = (fine ? 4.8 : 9.5) * (0.72 + 0.53 * dice.x);
     width *= (1. + 0.33*far) * (1. - 0.45*growth);
     span *= 1. + 0.37*growth;
-    // Long filbert strokes follow the turn of a bank. Tilt each band of
-    // bristles towards the projected sun before shading its relief.
     vec3 sun = sunWorld * mat3(viewToWorld);
     impasto = vec3(oil, dot(side, sun.xy) / max(0.01, length(side)), dice.x - 0.5);
     if (state.z < 0.) {
-      // A soft drag stretches along the bank. Shorten the stroke and
-      // spread the bristles as the brush lays down a thicker edge.
-      span *= mix(1.16, 0.85, oil) * (fine ? 1.03 : 0.93);
-      width *= mix(1.08, 1.53, oil);
+      // A stroke now crosses the value change. Keep its ends close
+      // to the fold so a bright tip cannot stamp a stripe into the sky.
+      span *= mix(0.64, 0.46, oil);
+      width *= mix(0.91, 0.78, oil);
     }
-    width *= 1. - oil * (fine ? 0.14 : 0.25);
     // Bend a segmented strip along the two neighbouring brush tangents.
     float t = position.x;
     vec4 end = textureLod(tGuide, centre + t * span * dir * pixel, 0.);
@@ -353,6 +350,7 @@ const place = /* glsl */ `
     float gap = abs(end.z - state.z) / max(0.1, abs(state.z));
     float bend = 1. - smoothstep(0.04, state.z < 0. ? 0.68 : 0.18, gap);
     bend *= smoothstep(0., 0.28, dot(along, dir));
+    if (state.z < 0.) bend *= end.w;
     along = mix(dir, along, bend);
     if (growth > 0.) {
       // A narrow tip can end over moss or sky. Bend the strip only
@@ -458,7 +456,7 @@ const deposit = /* glsl */ `
     float contrast = smoothstep(0.032, 0.23, length(load.rgb - base));
     float ends = smoothstep(0.05, 0.44, abs(stamp.x - 0.5));
     float pickup = (layer.x < 0. ? 1. : near) * (0.15 + 0.36 * contrast + 0.22 * ends + 0.15 * contact);
-    pickup *= 1. - 0.31 * impasto.x;
+    if (layer.x < 0.) pickup = mix(pickup, 1., 0.36 + 0.48 * ends);
     vec3 pigment = mix(load.rgb, base, pickup);
     if (impasto.x > 0.001 && here.z < 0.) {
       // Both flanks are prefiltered at the same footprint as the load.
@@ -468,8 +466,8 @@ const deposit = /* glsl */ `
       float stroke = 0.13 * impasto.z + 0.34 * (0.71 * ridge + 0.51 * thickness);
       vec3 drag = vec3(0.065,0.01,-0.055) * impasto.z;
       vec3 sheen = vec3(1.0,0.89,0.72) * 0.21 * crest * (0.21 + pigment.g);
-      pigment = max(vec3(0.), pigment * (1. + impasto.x * (stroke + drag)) + impasto.x * sheen);
-      pressure = min(1., pressure * (1. + impasto.x * 0.48));
+      pigment = max(vec3(0.), pigment + 0.30 * impasto.x * (pigment * (stroke + drag) + sheen));
+      pressure *= 1. - impasto.x * 0.14;
     }
     gl_FragColor = vec4(pigment, pressure * (1. - 0.66 * dry));
   }

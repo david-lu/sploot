@@ -32,18 +32,18 @@ export const settle = /* glsl */ `
   }
 
   // A thick stroke holds its colour to the lip of the cloud. Sample
-  // across the bristles at display resolution. Move along the measured
+  // along the bristles at display resolution. Move along the measured
   // colour change, leaving the two endpoints and flat washes alone.
   void cloudLip(inout vec3 colour, vec2 axis, float depth, vec2 contrast) {
     float oil = textureLod(tRef, vUv, 0.).a;
     // A lit crest can sit just inside the silhouette. Follow the break
     // in light there, keeping the strongest pressure on the oil marks.
     float edge = smoothstep(0.044, 0.193, length(contrast));
-    float ridge = 0.68 * edge * min(1., oilPower * textureStrength);
+    float ridge = 0.37 * edge * min(1., oilPower * textureStrength);
     // Stop concentrating the rim when it recedes into the horizon wash.
     float load = max(smoothstep(0.015, 0.4, oil), ridge) * min(1., pressure) * (1. - smoothstep(3150., 4350., depth));
     if (load <= 0.) return;
-    vec2 n = vec2(-axis.y, axis.x) / max(0.36, length(axis));
+    vec2 n = axis / max(0.36, length(axis));
     if (dot(n, contrast) < 0.) n = -n;
     vec2 tap = 3.85 * pixel * mix(n, contrast / max(0.04, length(contrast)), edge);
     vec3 flank = textureLod(inputBuffer, vUv - tap, 0.).rgb;
@@ -53,7 +53,7 @@ export const settle = /* glsl */ `
     load *= smoothstep(0.0004, 0.005, power);
     // Widen the transition when a bristle spans only a few texels.
     float tip = mix(0.21, 0.386, smoothstep(0.75, 1.46, pixel.y / invSize.y));
-    colour += load * (smoothstep(tip, 1. - tip, t) - t) * gap;
+    colour += 0.46 * load * (smoothstep(tip, 1. - tip, t) - t) * gap;
   }
 
   // Hold the two sides of a distant cornice apart. Project the current

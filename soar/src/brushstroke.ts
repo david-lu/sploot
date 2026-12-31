@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-/** Shared by the concrete, sky wash and sunlit cloud paint. */
+/** Shared by the concrete, foliage and sunlit cloud paint. */
 export const BRUSHWORK = new THREE.Uniform(1);
 
 /**

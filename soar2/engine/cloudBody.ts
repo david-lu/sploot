@@ -10,7 +10,7 @@ export const cloudBody = /* glsl */ `
 
   // Compare a neighbour only to the same bank. An unrelated colour
   // has zero influence even on the direction of the brush. Keep the
-  // signed rise for the tangent. The neighbour's depth is premultiplied
+  // signed rise along the brush. The neighbour's depth is premultiplied
   // by its coverage, so the rise needs no division at a wispy edge.
   vec4 difference(vec2 uv, vec2 layer, vec4 centre, out float rise) {
     vec4 other = textureLod(tCurDist, uv, 0.);
@@ -23,9 +23,9 @@ export const cloudBody = /* glsl */ `
   }
 
   // Each field is painted twice, on crossing planes in world space.
-  // Prefer the stroke whose long side runs along the turn of the light.
+  // Prefer the stroke whose long side runs from shade towards light.
   // Squaring the cross-stroke component makes the two directions of
-  // a tangent equivalent, including at the top of a curl.
+  // the gradient equivalent, including at the top of a curl.
   vec4 swath(vec2 a, vec2 b, vec2 span, float foot, float weight, float fold) {
     // The paint grid spans up to two samples per optical texel.
     float lod = log2(max(1.14, 0.44 * foot * float(textureSize(tStreaks, 0).x) / span.y));
@@ -91,27 +91,25 @@ export const cloudBody = /* glsl */ `
     float distanceFade = smoothstep(260., 1750., d);
     vec2 stepUV = (1.48 - 0.37 * distanceFade + 0.41 * warp) * reach / size;
     vec4 slope;
-    // A short wet stroke between two folds, even if both are in
-    // shade. The integrated bend places the mark. Stretch and depth
-    // separation lift it off gaps between banks.
+    // A thin, wet wash across the whole near face, even in shade.
+    // Don't project it onto a mean depth between separate banks.
     vec3 bloom = vec3(0.);
-    if (d < 770. && abs(warp + 0.34) < 0.39) {
+    if (d < 770. && foreground.w > 0.) {
       float nearWet = smoothstep(18., 93., d) * (1. - smoothstep(330., 770., d));
       float footM = 2. * d * abs(ccProjInv[1][1]) / size.y;
       float plain = smoothstep(0.82, 0.98, foreground.y)
         * (1. - smoothstep(0.45, 3.6, widthM / max(0.1, footM)));
-      float edge = 1. - smoothstep(0.06, 0.39, abs(warp + 0.34));
+      float firm = min(1., foreground.w / bank.a);
       vec2 pitch = vec2(173., 111.) * max(0.25, textureScale);
       vec2 fieldAt = vec2(dot(p.xz, vec2(0.72, -0.69)), p.y + dot(p.xz, vec2(0.31, 0.35)));
       fieldAt += vec2(-6., 9.) * warp;
-      float mip = log2(max(1.22, 0.76 * (footM + 0.34 * widthM) * float(textureSize(tStreaks, 0).x) / pitch.y));
+      float mip = log2(max(3.8 - 1.7 * firm, 0.76 * (footM + 0.34 * widthM) * float(textureSize(tStreaks, 0).x) / pitch.y));
       vec4 daub = textureLod(tStreaks, fieldAt / pitch + brushOrigin.yx, mip) - 128. / 255.;
-      float loaded = clamp(2.6 * daub.b + 1.36 * daub.r + 1.6 * daub.a, -1., 1.);
-      float toneAt = 0.64 + 0.41 * warp;
-      float drag = smoothstep(0.28, 0.72, toneAt + 0.23 * loaded) - toneAt;
-      float tip = clamp(1.55 * daub.a + 0.96 * daub.g, -0.26, 0.26);
-      float deposit = 0.58 * loadBrush * nearWet * plain * edge;
-      bloom = deposit * (0.51 * drag + tip) * vec3(0.77, 0.69, 0.34);
+      // Both pigments are centred in the atlas. Carry the broad wash
+      // under the broken tip, with a smaller, independent change in hue.
+      float value = 0.18 * daub.r + 0.11 * firm * daub.b;
+      vec3 tint = daub.g * vec3(0.13, 0.02, -0.09);
+      bloom = loadBrush * nearWet * plain * (value + tint);
       gl_FragColor = vec4(raw * bloom, 0.);
     }
     if (pressure <= 0.) return;
@@ -129,19 +127,21 @@ export const cloudBody = /* glsl */ `
 
     vec3 tone = vec3(0.24, 0.64, 0.12);
     vec2 gradient = vec2(dot((r-l).rgb, tone), dot((t-b).rgb, tone));
-    vec2 tangent = vec2(-gradient.y, gradient.x) * inversesqrt(1.e-6 + dot(gradient, gradient));
-    // Lift the light contour onto the sloping cloud. The rise between
-    // opposite taps gives its component along the view ray. Ignoring
-    // that rise turns the brush across the grain on steep shoulders.
-    vec3 axis = mat3(ccViewInv) * vec3(tangent, 0.);
+    vec2 flow = gradient * inversesqrt(1.e-6 + dot(gradient, gradient));
+    // Lift the light gradient onto the sloping face. The difference
+    // in depth along the stroke supplies its component along the ray.
+    vec3 axis = mat3(ccViewInv) * vec3(flow, 0.);
     axis -= ray * dot(ray, axis);
     float span = 4. * d * stepUV.y * abs(ccProjInv[1][1]) * abs(direction.z);
-    axis += ray * (dot(tangent, slope.yw - slope.xz) / max(0.1, span));
+    axis += ray * (dot(flow, slope.yw - slope.xz) / max(0.1, span));
     axis *= inversesqrt(0.01 + dot(axis, axis));
     // A mean depth between layers can travel across the sky in one
     // pixel. Only put paint on a contiguous foreground.
     float coherence = smoothstep(0.59 - 0.22 * high, 0.95 - 0.22 * high, foreground.y / bank.a);
-    float firmness = mix(clamp(foreground.w / bank.a, 0., 1.), 1., 0.42 * high) * coherence;
+    // Only a foreground puff can carry pigment. A bare colour break
+    // still follows the signed pull, without picking up a second wash.
+    float pigment = smoothstep(0., 0.25, foreground.w / bank.a);
+    float firmness = mix(clamp(foreground.w / bank.a, 0., 1.), 1., 0.42 * high * pigment) * coherence;
     float foot = 2. * d * abs(ccProjInv[1][1]) / size.y;
     // A slit between overlapping banks can span kilometres. Filter
     // before the projected stroke becomes narrower than a sample.
@@ -150,7 +150,7 @@ export const cloudBody = /* glsl */ `
     firmness *= 1. - smoothstep(0.81, 4.65, stretch);
     vec4 ink = vec4(0.);
     if (firmness > 0.) {
-      // Pull the bristle tracks around the light, keeping the bend
+      // Draw the bristles through the light, keeping the bend
       // bounded even on a bright silver lining.
       float luma = dot(centre.rgb, tone);
       float fold = (luma - 0.3) / (luma + 0.3);
@@ -162,7 +162,7 @@ export const cloudBody = /* glsl */ `
     // turns that still receive some direct light through the bank.
     float glaze = smoothstep(0.006, 0.115, beam);
     float wet = ink.r * 4.91;
-    float oil = (ink.b - ink.r + 0.86 * ink.a) * (2.62 + 1.03 * glaze);
+    float oil = (ink.b - ink.r + 0.86 * ink.a) * (1.68 + 0.64 * glaze);
     float drag = clamp(warp * (1. - 0.84 * firmness) + firmness * (wet + oil), -1., 1.);
     drag = mix(drag, sign(drag) * smoothstep(0.11, 0.84, abs(drag)), (0.29 + 0.35 * glaze) * firmness);
     float load = pressure * smoothstep(0.5, 0.94, bank.a) * turn
@@ -174,19 +174,29 @@ export const cloudBody = /* glsl */ `
     // Deep folds can pick up more light from a neighbouring crest
     // than reaches the same fold in sunlight. Keep the underpaint.
     load *= 1. - 0.54 * smoothstep(0.84, 1., centre.a);
-    vec4 picked = drag > 0. ? vec4(light.rgb, dark.a) : vec4(dark.rgb, light.a);
+    // Sample both ends of a shorter stroke along the light gradient.
+    // The broad probes bound the colour range. Only the two tips
+    // transfer pigment, with the same depth test at each end.
+    vec2 tips = stepUV * flow * mix(0.62, 0.39, firmness);
+    float rise;
+    vec4 lowEnd = difference(uv - tips, layer, centre, rise);
+    vec4 highEnd = difference(uv + tips, layer, centre, rise);
+    vec4 picked = drag > 0. ? highEnd : lowEnd;
     vec4 dye = picked * (abs(drag) * min(0.94, 0.133 / max(0.001, contrast)));
     // A strong division already has a firm edge. Pull less paint
     // across it as it crosses a sample during a turn.
     float split = smoothstep(0.13, 0.38, contrast);
-    // Let the pigments meet wet-on-wet within a fold. Pressure comes
-    // back on an exposed rim, a change of layer or a strong light break.
+    // Strong changes of colour within one bank can still be wet.
+    // Save the broken edge for a silhouette, an overlap or a cast
+    // shadow. The thinner upper banks carry a longer wash.
+    float cityCover = smoothstep(0.02, 0.76, foreground.w / bank.a - 1.);
+    float wash = pigment * (1. - cityCover) * mix(0.47, 0.88, high);
     float seam = max(1. - smoothstep(0.70, 0.99, bank.a), 1. - coherence);
-    float contour = max(seam, smoothstep(0.11, 0.30, contrast));
+    float contour = max(seam, (1. - wash) * smoothstep(0.11, 0.30, contrast));
     float middle = (1. - contour) * pressure;
     load *= 1. - 0.68 * middle;
     float dry = (0.61 - 0.26 * split) * firmness * (1. - 0.45 * abs(drag));
-    dye -= dry * contour * (l + r + b + t) * 0.25;
+    dye -= dry * contour * (lowEnd + highEnd) * 0.5;
     // Ease the warm pigment out at deep violet shadow boundaries.
     dye.rgb += range * (1. - 0.79 * split) * (firmness * ink.g) * 1.22 * vec3(1., 0.07, -1.);
     dye.rgb += centre.rgb * (1. - 0.65 * split) * (firmness * (0.17 + 0.34 * glaze) * (ink.b + ink.a));
@@ -206,7 +216,6 @@ export const cloudBody = /* glsl */ `
     // Project only onto colours present on this bank. Keep both ends
     // fixed, even along a pale strip between two towers.
     float turnAt = clamp(-dot(dark.rgb, tone) / max(1.e-5, dot(range, tone)), 0., 1.);
-    float cityCover = smoothstep(0.02, 0.76, foreground.w / bank.a - 1.);
     if (cityCover > 0.) {
       // Pull the loaded edge along the projected tower. Use the
       // long axis of the sun trace, turning across it with the billow.
@@ -232,10 +241,9 @@ export const cloudBody = /* glsl */ `
     float cutAt = smoothstep(0.27, 0.73, stepAt);
     float pressureAt = pressure * turn * smoothstep(0.57, 0.94, bank.a)
       * (1. - cityCover) * (0.77 + 0.23 * coherence);
-    // Each difference already rejects a different layer. Draw a little
-    // of the four adjacent colours into the body, never across a cast.
-    vec3 wetMix = 0.25 * (l + r + b + t).rgb * middle * (1. - cityCover);
-    vec3 relief = range * (cutAt - turnAt) * pressureAt * contour + 0.31 * wetMix;
+    vec3 wetMix = mix(lowEnd.rgb, highEnd.rgb, 0.5 + 0.11 * drag);
+    wetMix *= middle * (1. - cityCover) * pigment * (0.31 + 0.24 * wash);
+    vec3 relief = range * (cutAt - turnAt) * pressureAt * contour + wetMix;
     vec3 lo = max(-0.28 * centre.rgb, dark.rgb - 0.072 * range);
     vec3 hi = min(0.36 * centre.rgb, light.rgb + 0.072 * range);
     vec3 shift = clamp((0.76 * load) * dye.rgb + relief, lo, hi);

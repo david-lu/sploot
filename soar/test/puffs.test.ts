@@ -24,6 +24,22 @@ describe('puffs', () => {
   test('the same world grows the same clouds', () => {
     expect(puffsOf(world.clouds)).toEqual(puffs);
   });
+  test('shallow heaps vary between low banks and connected high crowns', () => {
+    const height = 270;
+    const tops = Array.from({ length: 48 }, (_, i) => {
+      const bank = puffsOf([{ min: [-450, 0, -338], max: [450, height, 338], shape: 'heap', seed: 1021 * i }]);
+      const top = Math.max(...bank.map(p => p.y + p.ry));
+      // Check the entire rising column, including the join to the
+      // lower bank, so a detached tip cannot count as extra height.
+      for (const [j, puff] of bank.entries()) {
+        if (puff.y + puff.ry <= height) continue;
+        expect(bank.slice(0, j).some(parent => joined(puff, parent))).toBe(true);
+      }
+      return top / height;
+    });
+    expect(tops.filter(h => h < 1.05).length).toBeGreaterThan(8);
+    expect(tops.filter(h => h > 1.2).length).toBeGreaterThan(8);
+  });
   test.each(['heap', 'streak'] as const)('a %s grows in varied directions without stretching its folds', shape => {
     // Measure the actual silhouettes from below, including the farthest
     // curls. Rotating a stretched bank would still leave its folds elongated.

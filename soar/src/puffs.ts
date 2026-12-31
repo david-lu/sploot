@@ -192,7 +192,9 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
         v += 0.5 * (side - v) + range(-0.135, 0.135);
         const tip = count > 2 && i === count - 1;
         const width = range(0.31, 0.51) * (1 - 0.075 * i) * (tip ? 0.8 : 1);
-        const rise = range(0.55, 1.1) * width;
+        // Let the line of rolls run out into a thin tail. Keep the
+        // footprint and the draws for all subsequent clouds unchanged.
+        const rise = range(0.55, 1.1) * width * (1 - 0.54 * i / (count - 1));
         folds(mass(u, rise * range(0.32, 0.78), v, width, rise, width), 8, 'flank');
         u += width * range(0.57, 0.79);
       }
@@ -226,6 +228,32 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
       }
     }
 
+    if (sea && tall) {
+      // Carry one long ridge under the forked heads. Its wide flank
+      // joins their shadows without filling in the saddle at the top.
+      mass(peak * 0.45, 0.48, across * 0.65, 0.75, 0.31, 0.54);
+    } else if (!sea) {
+      // Build up only one side of the bank. A broad shoulder, a higher
+      // overlapping head and a last, smaller turn share the same lean.
+      // Use a separate stream so the shelf, updraft clearance and shape
+      // of the next bank don't depend on how many turns are visible.
+      const plume = random(seed + 4 + (b.seed ?? ci * 7919));
+      const lift = Math.min(0.79, 0.54 * long / h) * plume() ** 1.35;
+      const turn = 2 * Math.PI * plume();
+      const lean = 0.14 + 0.19 * plume();
+      const base = tall ? 0.68 : 0.56;
+      const radius = 0.36 + 0.09 * plume();
+      const steps = 2 + Math.round(2 * lift);
+      for (let j = 0; j <= steps; j++) {
+        const t = j / steps;
+        const r = radius * (1 - 0.4 * t);
+        const angle = turn + 0.85 * t;
+        const u = peak + lean * t * Math.cos(angle), v = across + lean * t * Math.sin(angle);
+        const y = base + (0.18 + lift) * t;
+        mass(u, y, v, r, r * (0.77 + 0.41 * lift), r);
+      }
+    }
+
     // Staggered shoulders step down into the base. Adjacent banks in the
     // sea already overlap on every side, so they need fewer small folds.
     const n = sea ? 3 : 7;
@@ -236,6 +264,19 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
       const rise = range(0.15, 0.4) * (1 - 0.45 * Math.abs(peak - u));
       const p = mass(u, rise, v, range(0.25, 0.4), rise * 1.07, range(0.28, 0.49));
       folds(p, sea ? 5 : 9);
+    }
+    if (!sea) {
+      // Draw the shoulders in to leave blue sky between banks. Keep
+      // the first, load-bearing roll over the full width of the current.
+      // Scale every fold with its parent, after drawing the last curl.
+      const span = 0.76 + 0.24 * random(seed + 6 + (b.seed ?? ci * 7919))();
+      for (let i = starts[ci] + 1; i < out.length; i++) {
+        const p = out[i];
+        p.x = cx + (p.x - cx) * span;
+        p.z = cz + (p.z - cz) * span;
+        p.rx *= span;
+        p.rz *= span;
+      }
     }
   }
   if (billows) {
@@ -314,15 +355,15 @@ function addBillows(bank: readonly Puff[], rnd: () => number, sea: boolean): Puf
     // Boiling stretches crowd with heads; calm ones carry fewer, but enough
     // that no broad lobe is left a bare dome.
     const heat = boil(p.x, p.y, p.z);
-    const tries = Math.round((depth === 0 ? 15 + 33 * heat ** 1.5 : 4 + 8 * heat) * range(0.7, 1.3) * exposed);
+    const tries = Math.round((depth === 0 ? 9 + 30 * heat ** 1.5 : 2 + 6 * heat) * range(0.7, 1.3) * exposed);
     // Bunch the heads around a few spots on the lobe.
     const spots = Array.from({ length: 1 + Math.floor(rnd() * 3) }, () => [rnd() * Math.PI * 2, range(0.15, 1)]);
     for (let i = 0; i < tries; i++) {
       let angle: number, up: number;
-      if (rnd() < 0.6) {
+      if (rnd() < 0.82) {
         const [a, u] = spots[Math.floor(rnd() * spots.length)];
-        angle = a + range(-0.9, 0.9);
-        up = Math.min(1, Math.max(-0.3, u + range(-0.45, 0.45)));
+        angle = a + range(-0.65, 0.65);
+        up = Math.min(1, Math.max(-0.3, u + range(-0.32, 0.32)));
       } else {
         angle = rnd() * Math.PI * 2;
         // Mostly the crown and shoulders, sometimes down past the widest point.

@@ -694,6 +694,7 @@ export class Lighting {
     cu.get('hazeShadowStrength')!.value = sun.shadow.intensity;
     au.get('soarFadeFrom')!.value = FADE_FROM * cu.get('hazeFar')!.value;
     au.get('soarFadeTo')!.value = FADE_TO * cu.get('hazeFar')!.value;
+    this.surfaceLight(sun, sky, elevation);
   }
   private fresh = true;
 
@@ -750,6 +751,7 @@ export class Lighting {
 
   protected lightSky(_probe: THREE.SphericalHarmonics3) {}
   protected filterSun(_beam: THREE.Color) {}
+  protected surfaceLight(_sun: THREE.DirectionalLight, _sky: THREE.LightProbe, _elevation: number) {}
 
   protected illuminate(sun: THREE.DirectionalLight, sky: THREE.LightProbe, elevation: number) {
     // (Under the painted sky, as the sun goes: the world lit by that sky's glow, so the buildings and she aren't cut
@@ -1545,7 +1547,7 @@ ${SURFACE_DEPTH_GLSL}
 vec3 soarSky(vec3 dir, float shadowLength, float fragmentAngle, bool disc) {
   vec3 up = normalize(vCameraPosition);
   float h = dot(dir, up);
-  // Both the background and the clouds' haze sample the sky brush in world space.
+  // Both the background and the clouds' haze use the same world-space sky gradient.
   mat3 toWorld = transpose(mat3(worldToECEFMatrix));
   if (singlePalette) {
     // Below the horizon the cloud sea intercepts the view. Continue the
