@@ -103,6 +103,7 @@ describe('nearby city occlusion', () => {
     const edges = {
       lines, slots: [], count: 0,
       instances: new THREE.InstancedInterleavedBuffer(new Float32Array(50), 25),
+      make() {},
       setInstance() {},
     };
     Object.assign(city, { ready: true, ruins: {}, kinds: [{ lods, edges }], storeys });

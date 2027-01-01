@@ -104,9 +104,6 @@ export const WALL_AO_GLSL = /* glsl */ `
   }
 
   vec3 wallOcclusion(vec3 normal, float eye) {
-    #ifdef WALL_MID
-      return vec3(1.);
-    #endif
     vec3 face = sign(normal) * step(0.99, abs(normal));
     vec3 p = vConcrete.xyz;
     bool level = abs(face.y) > 0.5;

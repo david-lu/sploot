@@ -204,7 +204,8 @@
     city.drawEdgesAfterWorld(EDGE_LAYER, picture.edges.uniforms);
     city.setEdges(true, 2000);
     city.setEdgeStyle(true, 5, 0, 0);
-    const { lines, setInstance, instances } = city.makeEdges(new THREE.Mesh(wall.geometry), 1);
+    const { lines, make, setInstance, instances } = city.makeEdges(new THREE.Mesh(wall.geometry), 1);
+    make();
     lines.geometry.instanceCount = 1;
     const { sharp, inCloud } = picture.clouds;
     sun.layers.enable(EDGE_LAYER);

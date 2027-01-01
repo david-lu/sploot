@@ -73,8 +73,8 @@ export const OPTIMIZATIONS = {
     tip: 'March every fourth cloud ray each way, then every second, and fill in the rest where the cloud between them is smooth. Silhouettes, folds and shadow edges still get a ray for every pixel.',
   },
   wallRanges: {
-    label: 'Soar2: concrete shader by distance',
-    tip: 'Draw near, middle and far walls with their own smaller shaders. Each leaves out only the code that never runs at its distance. Near walls also stop using discard and alpha coverage, so hidden walls are never shaded.',
+    label: 'Soar2: separate skyline shader',
+    tip: 'Draw walls past 465 m with a program that holds only the skyline shading, instead of leaving the complete concrete shader early at every pixel.',
   },
   wallOrder: {
     label: 'Soar2: near walls first',
@@ -83,6 +83,10 @@ export const OPTIMIZATIONS = {
   skylineNear: {
     label: 'Soar2: simpler concrete from 260 m',
     tip: 'Change distant walls to the small skyline shader between 150 and 260 m instead of 240 and 465 m.',
+  },
+  idleCity: {
+    label: 'Soar2: set aside buildings out of view',
+    tip: 'Take the draws of buildings that are out of view, and the shadow casters between shadow updates, out of the scene that every pass walks through. The same picture with less work on the main thread.',
   },
   cloudsFirst: {
     label: 'Soar2: dense clouds hide the city',

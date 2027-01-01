@@ -77,16 +77,12 @@ interface Batch {
   fade: THREE.InstancedBufferAttribute;
   slabAbove: THREE.InstancedBufferAttribute;
   fading: boolean;
-  /** The complete wall material these draws stand in for. */
+  /** The complete wall material that a skyline draw stands in for. */
   base?: THREE.Material | THREE.Material[];
 }
-/** Bounds (m) of the code each wall material leaves out. Nearer than the first plane of distantPaint there is no
- * frayed contour or skyline; past WALL_MID_FROM no relief, contact paint or kit texture; past skylineBand the
- * skyline alone. A storey crossing a bound keeps the complete material. */
-const WALL_MID_FROM = 65.5, PAINT_SPAN = 145;
+/** Where (m) the walls cross to the skyline shader (see skylineBand). */
 const SKYLINE = [240, 465], SKYLINE_NEAR = [150, 260];
-const WALL_RANGES = ['', 'WALL_NEAR', 'WALL_MID', 'WALL_FAR'];
-interface Kind { size: THREE.Vector3; shelter: Shelter; seat: number; lods: Batch[]; ranged?: Batch[][]; edges?: ReturnType<City['makeEdges']> }
+interface Kind { size: THREE.Vector3; shelter: Shelter; seat: number; lods: Batch[]; far?: Batch[]; edges?: ReturnType<City['makeEdges']> }
 interface Storey {
   plinth?: Plinth;
   kind: number; matrix: THREE.Matrix4; centre: THREE.Vector3; reach: number; tint: THREE.Color; box: THREE.Box3;
@@ -132,9 +128,12 @@ function outside({ normal: n, constant }: THREE.Plane, { min, max }: THREE.Box3)
   return n.x * (n.x > 0 ? max.x : min.x) + n.y * (n.y > 0 ? max.y : min.y)
        + n.z * (n.z > 0 ? max.z : min.z) + constant < 0;
 }
-function farthest({ min, max }: THREE.Box3, eye: THREE.Vector3) {
-  return 1 + Math.hypot(Math.max(eye.x - min.x, max.x - eye.x), Math.max(eye.y - min.y, max.y - eye.y),
-    Math.max(eye.z - min.z, max.z - eye.z));
+/** A group that only takes part in a frame on demand. Its children never move. */
+function resting(awake: () => boolean) {
+  const group = new THREE.Group();
+  Object.defineProperty(group, 'visible', { get: awake });
+  group.updateMatrixWorld = () => {};
+  return group;
 }
 // Batches draw the same vertices but need instance data of their own.
 function sharedGeometry(from: THREE.BufferGeometry) {
@@ -162,6 +161,12 @@ function inView(s: Storey) {
 
 export class City {
   readonly group = new THREE.Group();
+  // Three visits every child of a visible group several times a frame, and
+  // most models have nothing in view. Soar2 keeps those draws in here.
+  private readonly idle = resting(() => false);
+  private readonly casters = resting(() => !optimized('idleCity')
+    || this.suns.some(({ shadow }) => shadow.autoUpdate || shadow.needsUpdate));
+  private resting = false;
   readonly rayModels: Model[] = [];
   readonly facades = new BakedFacades();
   readonly wind = new THREE.Uniform(0);
@@ -198,6 +203,20 @@ export class City {
     private readonly concreteFinish?: (shader: THREE.WebGLProgramParametersWithUniforms) => void,
   ) {
     suns.forEach((sun, i) => sun.shadow.camera.layers.enable(SHADOW_LAYER + i));
+    if (concreteFinish) this.group.add(this.idle, this.casters);
+  }
+
+  private add(mesh: THREE.Mesh) { (this.resting ? this.idle : this.group).add(mesh); }
+
+  /** Apply the switch to the draws with nothing in view. */
+  private rest() {
+    const on = !!this.concreteFinish && optimized('idleCity');
+    if (on === this.resting) return;
+    this.resting = on;
+    for (const { lods, far, edges } of this.kinds) {
+      for (const batch of [...lods, ...far ?? []]) for (const mesh of batch.meshes) if (!batch.count) this.add(mesh);
+      if (edges && !edges.count) this.add(edges.lines);
+    }
   }
 
   private wideLod = 0;
@@ -230,7 +249,7 @@ export class City {
       mesh.count = n;
       return n > 0;
     };
-    this.group.add(mesh);
+    (this.concreteFinish ? this.casters : this.group).add(mesh);
   }
 
   /** The colour maps that have a painted version: each as the file has it (a photograph) and repainted. */
@@ -338,25 +357,23 @@ export class City {
     // Each building's meshes by its number and version; its materials lit as plainly as the rest of the world,
     // and able to dissolve (see `dissolving`).
     const lit = new Map<THREE.Mesh, THREE.Material>();
-    const ranged = new Map<THREE.Material, THREE.MeshLambertMaterial[]>();
-    const plain = (m: THREE.Mesh, concrete: boolean, shelter: Shelter, range = 0): THREE.Material => {
-      if (range) {
+    const skylines = new Map<THREE.Material, THREE.MeshLambertMaterial>();
+    const plain = (m: THREE.Mesh, concrete: boolean, shelter: Shelter, far = false): THREE.Material => {
+      if (far) {
         const base = plain(m, concrete, shelter) as THREE.MeshLambertMaterial;
         if (!concrete || base.alphaMap || base.alphaTest || base.side !== THREE.FrontSide) return base;
-        let variants = ranged.get(base);
-        if (!variants) ranged.set(base, variants = []);
-        if (variants[range]) return variants[range];
+        const known = skylines.get(base);
+        if (known) return known;
         const made = dissolving(new THREE.MeshLambertMaterial({
           map: base.map, color: base.color, vertexColors: base.vertexColors,
-          // Without coverage or discard, tile-based GPUs resolve which
-          // wall is in front before running any of this shader.
-          alphaToCoverage: range !== 1,
+          alphaToCoverage: true,
         }), shelter, m.matrixWorld, this.paint, concrete, this.concreteFinish);
-        made.defines = { WALL_SOLID: '', [WALL_RANGES[range]]: '' };
+        made.defines = { WALL_FAR: '' };
         wallSurfaces.set(made, wallSurfaces.get(base)!);
         this.surfaceDetail(made);
         this.materials.push(made);
-        return variants[range] = made;
+        skylines.set(base, made);
+        return made;
       }
       if (!lit.has(m)) {
         const s = m.material as THREE.MeshStandardMaterial, cut = s.alphaTest > 0 || s.transparent;
@@ -514,7 +531,7 @@ export class City {
       // A tower far up the sun ray can shade a nearby bank even behind
       // the eye. Let each light cull the full set when it redraws its map.
       const casters = this.storeys.filter(s => s.kind === i);
-      const set = (lod: number, skyline?: THREE.BufferGeometry, range = 0, from?: Batch): Batch => {
+      const set = (lod: number, skyline?: THREE.BufferGeometry, from?: Batch): Batch => {
         const meshes: THREE.InstancedMesh[] = [];
         // The walls and rebar have different unpack matrices, but the
         // storey order, tint and dissolve are identical for both draws.
@@ -528,7 +545,7 @@ export class City {
           if (!mesh || !counts[i]) continue;
           // The middle LOD preserves open floors without retracing the
           // decorative rebar or changing geometry during screen-space fades.
-          if (!from && lod === 1 && p === 'building') this.rayModels.push({
+          if (!from && lod === 1 && p === 'building' && !this.concreteFinish) this.rayModels.push({
             mesh, transforms: casters.map(s => new THREE.Matrix4().multiplyMatrices(s.matrix, mesh.matrixWorld)),
           });
           if (!from && !simpleShadows && lod === 0 && this.cityShadow) {
@@ -539,7 +556,7 @@ export class City {
           const packed = lod === 2 && p === 'building' ? farWalls[i] : undefined;
           const exteriorOnly = !!this.concreteFinish && p === 'building' && lod < 2;
           const geometry = from ? sharedGeometry(from.meshes[part].geometry) : skyline ?? packed ?? (world.ruins ? indexedRuin(mesh.geometry, exteriorOnly) : mesh.geometry.clone());
-          const inst = new THREE.InstancedMesh(geometry, plain(mesh, p === 'building', shelter, range), room);
+          const inst = new THREE.InstancedMesh(geometry, plain(mesh, p === 'building', shelter, !!from), room);
           if (p === 'building') inst.layers.enable(WALL_LAYER);
           else maskBuildingLines(inst); // Exposed rebar can cross the edge of a slab.
           inst.userData.unpack = mesh.matrixWorld.clone();
@@ -553,7 +570,7 @@ export class City {
           // (Where the sun's shadows are on, the buildings cast them and take them.)
           inst.receiveShadow = true;
           inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-          this.group.add(inst);
+          this.add(inst);
           meshes.push(inst);
           if (skyline || from) continue; // No changes to shadow casters or baked facades.
           this.suns.forEach((_, j) => this.shadowMesh(inst, casters, j, lod));
@@ -571,18 +588,22 @@ export class City {
       const indices = reduced[i];
       const skyline = indices && distantGeometry(farWalls[i], indices);
       if (skyline) lods.push(set(2, skyline));
-      // The same storeys again with the code for one range of distances.
-      // The rest stay in the batches above, as do all those dissolving.
-      const ranged = this.concreteFinish && world.ruins && counts[i]
-        ? [1, 2, 3].map(range => lods.map((batch, j) => set(Math.min(j, 2), j === 3 ? skyline : undefined, range, batch))) : undefined;
+      // The same storeys again with the skyline's code alone. Those still
+      // crossing to it or dissolving stay with the complete material.
+      const far = this.concreteFinish && world.ruins && counts[i]
+        ? lods.map((batch, j) => set(Math.min(j, 2), j === 3 ? skyline : undefined, batch)) : undefined;
       // Share the distant wall buffers across the whole sun view. Never
       // bake camera-dependent LODs, dissolves or subpixel rebar into it.
       if (simpleShadows && casters.length) {
         staticBatches.push({ mesh: k.parts.building2!, geometry: skyline ?? farWalls[i], storeys: casters });
       }
-      this.kinds.push({ size: k.size, shelter, seat: k.seat, lods, ranged, edges });
+      this.kinds.push({ size: k.size, shelter, seat: k.seat, lods, far, edges });
     });
     this.cityShadow?.setCasters(staticBatches, simpleShadows ? 'single' : 'tiled');
+    // Every draw and the distant shadow now have packed copies. The kit's
+    // own triangles are several times larger, and closures such as the
+    // facades' would keep them for good.
+    if (simpleShadows) for (const k of made) for (const mesh of Object.values(k.parts)) mesh!.geometry = NO_GEOMETRY;
     this.ready = true;
   }
 
@@ -683,9 +704,9 @@ export class City {
 
   /** One set of pencil strokes per building model, instanced on the nearby storeys. */
   makeEdges(mesh: THREE.Mesh, count: number, shelter?: Shelter) {
-    const edges = creases(mesh);
-    if (!edges.segments.length) return;
-    const geo = ribbons(edges);
+    let strokes: Creases | undefined = creases(mesh);
+    if (!strokes.segments.length) return;
+    const geo = new THREE.InstancedBufferGeometry();
     // The nearby storeys have their own instance order. Keep the tint and wash scale beside each transform.
     const data = new Float32Array(count * 25);
     const instances = new THREE.InstancedInterleavedBuffer(data, 25).setUsage(THREE.DynamicDrawUsage);
@@ -719,8 +740,14 @@ export class City {
     depthLines.layers = lines.layers;
     lines.frustumCulled = depthLines.frustumCulled = false;
     lines.visible = false;
-    this.group.add(lines);
-    return { lines, instances, setInstance, slots: [] as Storey[], count: 0, changed: false };
+    this.add(lines);
+    // The ribbons are five times the size of the creases, and a whole city
+    // of them fills more than a gigabyte. Make them as a model comes near.
+    const make = () => {
+      if (strokes) ribbons(geo, strokes);
+      strokes = undefined;
+    };
+    return { lines, instances, make, setInstance, slots: [] as Storey[], count: 0, changed: false };
   }
 
   /** How bright the buildings are drawn (1: as their textures are; the pack's are dark) and the colour they're tinted. */
@@ -871,6 +898,7 @@ export class City {
     // Most models and detail levels have no visible instances. Keep
     // last frame's draws until the end so an exiting batch is hidden
     // once. Append new draws only on the first slot of a vacant batch.
+    this.rest();
     const { activeBatches, activeEdges } = this;
     for (const edges of activeEdges) { edges.count = 0; edges.changed = false; }
     for (const batch of activeBatches) {
@@ -883,22 +911,23 @@ export class City {
     // (Edges only on what's drawn in full, and no further than that.)
     const edgeReach = this.edges.on ? Math.min(this.edges.reach, near) : -Infinity;
     const tightBounds = this.concreteFinish && this.ruins;
-    const ranges = optimized('wallRanges') && !this.inspecting && this.paint.paintConcrete.value
+    const skylineOnly = optimized('wallRanges') && !this.inspecting && this.paint.paintConcrete.value
       && camera instanceof THREE.PerspectiveCamera && this.cityShadow?.uniforms.cityBakedOn.value;
     skylineBand.value.fromArray(optimized('skylineNear') ? SKYLINE_NEAR : SKYLINE);
-    const nearReach = camera ? Math.min(230, 0.98 * PAINT_SPAN / 2 * camera.projectionMatrix.elements[5]) : 0;
-    const rangeOf = (s: Storey, distance: number) => distance > skylineBand.value.y + 1 ? 3 : distance > WALL_MID_FROM ? 2
-      : farthest(s.box, eye) < nearReach ? 1 : 0;
+    const skylineFrom = skylineBand.value.y + 1;
     let drawn = 0;
     const put = (s: Storey, lod: number, fade: number, distance = 0) => {
-      const { lods, ranged } = this.kinds[s.kind];
-      const range = ranges && ranged && fade === 1 ? rangeOf(s, distance) : 0;
+      const { lods, far } = this.kinds[s.kind];
       let batch = lods[lod];
       // A baked facade can replace the far wall's material at any time.
-      if (range && ranged![range - 1][lod].base === batch.meshes[0]?.material) batch = ranged![range - 1][lod];
+      if (skylineOnly && far && fade === 1 && distance > skylineFrom
+          && far[lod].base === batch.meshes[0]?.material) batch = far[lod];
       const at = batch.count++;
       if (!at) batch.first = drawn++;
-      if (!at && !batch.slots.length) activeBatches.push(batch);
+      if (!at && !batch.slots.length) {
+        activeBatches.push(batch);
+        if (this.resting) for (const mesh of batch.meshes) this.group.add(mesh);
+      }
       // Only the fade can change while a storey keeps its slot.
       if (batch.slots[at] === s) {
         if (batch.fade.getX(at) !== Math.fround(fade)) {
@@ -951,7 +980,11 @@ export class City {
       if (edges && d < edgeReach && s.box.distanceToPoint(eye) < this.edges.reach
           && (seen || (FRUSTUM.intersectsSphere(bounds(s)) && (!pencil || pencil.intersectsBox(s.box))))) {
         const slot = edges.count++;
-        if (!slot && !edges.slots.length) activeEdges.push(edges);
+        if (!slot && !edges.slots.length) {
+          activeEdges.push(edges);
+          edges.make();
+          if (this.resting) this.group.add(edges.lines);
+        }
         if (edges.slots[slot] !== s) {
           edges.slots[slot] = s;
           edges.setInstance(slot, s.matrix, s.tint, s.washScale, s.slabAbove);
@@ -1014,6 +1047,7 @@ export class City {
     for (const edges of activeEdges) {
       const { lines, instances, count } = edges;
       if (count) activeEdges[edgeCount++] = edges;
+      else if (this.resting) this.idle.add(edges.lines);
       edges.slots.length = lines.geometry.instanceCount = count;
       lines.visible = count > 0;
       if (edges.changed) uploadPrefix(instances, count * instances.stride);
@@ -1023,6 +1057,7 @@ export class City {
     for (const batch of activeBatches) {
       const { count, changed, fade } = batch;
       if (count) activeBatches[batchCount++] = batch;
+      else if (this.resting) this.idle.add(...batch.meshes);
       batch.slots.length = count;
       if (changed || batch.fading) uploadPrefix(fade, count * 4);
       if (changed) uploadPrefix(batch.slabAbove, count * 2);
@@ -1047,6 +1082,7 @@ export class City {
     return changed;
   }
 }
+const NO_GEOMETRY = new THREE.BufferGeometry();
 const FRUSTUM = new THREE.Frustum(), VIEW = new THREE.Matrix4(), BALL = new THREE.Sphere();
 const PENCIL = new THREE.Frustum(), WIDEN = new THREE.Matrix4();
 function pencilFrustum(view: THREE.Matrix4) {
@@ -1292,10 +1328,9 @@ function creases(mesh: THREE.Mesh): Creases {
  * own lines are one device pixel wide, half a page pixel on a sharp screen. As three.js's fat lines
  * (LineSegments2) do it, but instanced per storey.
  */
-function ribbons(creases: Creases): THREE.InstancedBufferGeometry {
+function ribbons(geo: THREE.InstancedBufferGeometry, creases: Creases) {
   const { segments, normals, uvs } = creases;
   const n = segments.length / 6, corner = new Float32Array(n * 8), index = new Uint32Array(n * 6);
-  const geo = new THREE.InstancedBufferGeometry();
   // Both ends are needed even at a single vertex when the near plane clips the segment.
   const addPair = (data: Float32Array, size: number, first: string, second: string) => {
     const values = new Float32Array(n * 4 * size * 2);
@@ -1319,7 +1354,6 @@ function ribbons(creases: Creases): THREE.InstancedBufferGeometry {
   }
   geo.setAttribute('corner', new THREE.BufferAttribute(corner, 2));
   geo.setIndex(new THREE.BufferAttribute(index, 1));
-  return geo;
 }
 
 /** The edges' settings, shared by every building's lines (see edgeMaterial). */

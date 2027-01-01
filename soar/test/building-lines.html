@@ -82,7 +82,8 @@
     map.needsUpdate = true;
     const mesh = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ map }));
     function seam(transform) {
-      const { lines, setInstance } = test.makeEdges(mesh, 1);
+      const { lines, make, setInstance } = test.makeEdges(mesh, 1);
+      make();
       setInstance(0, transform, new THREE.Color(1, 0.6, 0.8));
       lines.geometry.instanceCount = 1;
       return lines;
@@ -215,6 +216,7 @@
     positions.setXYZ(5, 0, -2, 0);
     const transform = new THREE.Matrix4().makeRotationX(-Math.PI / 4);
     const crossing = test.makeEdges(new THREE.Mesh(geo), 2);
+    crossing.make();
     crossing.lines.geometry.setDrawRange(0, 6);
     const rear = new THREE.Matrix4().makeRotationY(Math.PI / 2).multiply(transform).setPosition(0, -0.25, 0);
     function cross(order) {
