@@ -995,7 +995,7 @@ try {
     const before = renderer.getRenderTarget(), gl = renderer.getContext();
     const depth = renderer.state.buffers.depth, reversed = depth.getReversed();
     const source = targets.history.clone(), layer = targets.history.clone();
-    const sky = targets.history.clone(), guide = dabs.map.clone();
+    const sky = targets.history.clone(), guide = dabs.map.clone(), front = targets.history.clone();
     const fill = (target, x, y, rgba) => {
       target.scissorTest = true;
       target.scissor.set(x, y, 64 - x, 64 - y);
@@ -1003,7 +1003,7 @@ try {
       gl.clearBufferfv(gl.COLOR, 0, new Float32Array(rgba));
     };
     try {
-      for (const t of [source, layer, sky, guide]) t.setSize(64, 64);
+      for (const t of [source, layer, sky, guide, front]) t.setSize(64, 64);
       depth.setReversed(!!window.soar.picture.worldCamera);
       fill(sky, 0, 0, [depth.getReversed() ? 0 : 1, 0, 0, 0]);
       fill(layer, 0, 0, [0, 0, 0, 0]);
@@ -1024,11 +1024,45 @@ try {
             throw Error(`Cloud brush (${dx}, ${dy}) missed the (${x}, ${y}) gradient at ${v}`);
         }
       }
+      // Hold the light, camera and vertical edge fixed. Only the
+      // pressure integrated through the cloud changes along the rim.
+      u.tCloudNear.value = front.texture;
+      fill(front, 0, 0, [0, 0, 0, 0]);
+      fill(source, 0, 0, [0.25, 0.25, 0.25, 1]);
+      fill(source, 32, 0, [0.81, 0.81, 0.81, 1]);
+      const stroke = firmness => {
+        fill(front, 32, 0, [500, 1, 0, firmness]);
+        pass.render(renderer, source, guide);
+        const sample = (x, attachment) => {
+          renderer.readRenderTargetPixels(guide, x, 33, 1, 1, data, undefined, attachment);
+          return new Float16Array(data.buffer).slice();
+        };
+        const [dx, dy] = sample(33, 0);
+        if (sample(30, 0)[3] || sample(30, 1)[3]) throw Error('Paint reached the clear side of the rim');
+        return { size: Math.hypot(dx, dy), oil: sample(33, 1)[3] };
+      };
+      const wash = stroke(0.08), tip = stroke(0.95);
+      if (!(tip.size > 0 && wash.size > tip.size * 1.4 && tip.oil > wash.oil + 0.1))
+        throw Error('Missing contrast between cloud strokes ' + JSON.stringify({ wash, tip }));
+      // A translucent strand crosses the edge even when the light
+      // changes along it. Turn the silhouette and light together.
+      u.tCloudNear.value = layer.texture;
+      for (const [x, y] of [[32, 0], [0, 32]]) {
+        fill(layer, 0, 0, [0, 0, 0, 0]);
+        fill(layer, x, y, [210, 0.42, 0, 0.42]);
+        fill(source, 0, 0, [0.25, 0.25, 0.25, 1]);
+        fill(source, y, x, [0.81, 0.81, 0.81, 1]);
+        pass.render(renderer, source, guide);
+        renderer.readRenderTargetPixels(guide, 33, 33, 1, 1, data);
+        const [dx, dy, , load] = new Float16Array(data.buffer);
+        if (!(load > 0 && Math.abs(dx * x + dy * y) > 0.99 * 32 * Math.hypot(dx, dy)))
+          throw Error(`Wisp (${dx}, ${dy}) missed the edge normal (${x}, ${y})`);
+      }
     } finally {
       for (const [key, value] of Object.entries(saved)) u[key].value = value;
       depth.setReversed(reversed);
       renderer.setRenderTarget(before);
-      for (const t of [source, layer, sky, guide]) t.dispose();
+      for (const t of [source, layer, sky, guide, front]) t.dispose();
     }
   });
   // Swap the shaft pigment under the same light. With far depth and

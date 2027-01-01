@@ -3809,6 +3809,68 @@ const COMPOSITE_GLSL = /* glsl */ `
   }
   #endif
 
+  #ifdef CLOUD_VOLUME
+  void drawWisps(vec2 uv, float press, inout vec4 cl, inout vec4 data, inout vec4 front) {
+    if (press <= 0. || data.a >= 0.999) return;
+    // Find the inward normal of the visible silhouette in pixel space.
+    // This spans several bristles, so they travel as a group around a curl.
+    vec2 radius = vec2(texelSize.x / texelSize.y, 1.) * 0.025;
+    vec2 slope = vec2(0.);
+    for (int k = 0; k < 12; ++k) {
+      float angle = float(k) * 0.52359878;
+      vec2 tap = vec2(cos(angle), sin(angle));
+      slope += tap * textureLod(tCloudDist, uv + tap * radius, 0.).a;
+    }
+    float span = length(slope);
+    if (span <= 0.12) return;
+
+    // Pick up two neighbouring loads across the brush. Let them overlap
+    // as the brush lifts, keeping the stroke perpendicular to the rim.
+    const int steps = 8;
+    vec2 normal = slope / span;
+    vec2 across = radius * vec2(-normal.y, normal.x);
+    vec2 stride = radius * normal * (0.88 / float(steps));
+    // Approximate 80th percentile of pull minus firmness at half coverage.
+    const float wispThreshold = 0.37;
+    vec4 ink = vec4(0.), held = vec4(0.), nearInk = vec4(0.);
+    for (int side = -1; side <= 1; side += 2) {
+      float prior = data.a;
+      for (int i = 1; i <= steps; ++i) {
+        if (prior >= 0.999) break;
+        float along = (float(i) - 0.5) / float(steps);
+        float width = 0.072 - 0.032 * along * along;
+        vec2 root = uv + stride * float(i) + across * (float(side) * width);
+        vec4 sampleData = textureLod(tCloudDist, root, 0.);
+        float rise = max(0., sampleData.a - prior);
+        prior = max(prior, sampleData.a);
+        if (rise < 0.001) continue;
+        vec4 tip = textureLod(tCloudNear, root, 0.);
+        float lift = (tip.z - 0.70 * tip.w) / sampleData.a;
+        float load = smoothstep(wispThreshold - 0.51, wispThreshold + 0.51, lift);
+        float t = along / mix(0.30, 1., load);
+        if (load <= 0. || t >= 1.) continue;
+        // A wet dab holds its colour through the middle and lifts in
+        // a rounded tip. The drier strands alongside it still taper.
+        float taper = (1. - t) * (1. - t * t);
+        float dab = 1. - smoothstep(0.32, 1., t);
+        float paint = mix(taper, dab, smoothstep(0.22, 0.78, load));
+        float metres = sampleData.x / sampleData.a;
+        float amount = 0.5 * rise * paint * load / sampleData.a;
+        amount *= smoothstep(55., 270., metres) * (1. - smoothstep(2300., 4900., metres));
+        ink += textureLod(tClouds, root, 0.) * amount;
+        held += sampleData * amount;
+        nearInk += tip * amount;
+      }
+    }
+    // Both halves together carry at most the uncovered fraction. Applying
+    // it twice would put a dip in opacity just where the stroke joins.
+    float weight = 0.78 * press * smoothstep(0.12, 2.50, span);
+    cl += ink * weight * (1. - cl.a) / (1. - data.a);
+    front += nearInk * weight;
+    data += held * weight;
+  }
+  #endif
+
   void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth, out vec4 outputColor) {
     // Sample the same sky behind clouds and city. Only open sky sees the disc.
     vec4 vp = ccProjInv * vec4(uv * 2.0 - 1.0, 1.0, 1.0);
@@ -3845,19 +3907,21 @@ const COMPOSITE_GLSL = /* glsl */ `
     cl.rgb = max(vec3(0.), cl.rgb + change.rgb);
     data.z = clamp(data.z + change.a, 0., data.a);
     vec4 front = textureLod(tCloudNear, uv, 0.);
-    vec4 layers = splitCloud(data, front.rg);
-    // Finish a billow on the display grid, after filtering. The same
-    // integrated brush bend and firmness travel with its optical depth.
-    // Only change visible pigment. Keep both depths and the fraction of
-    // the near layer intact for silhouettes crossing the cloud.
+    // Finish a billow on the display grid, after filtering.
+    float press = min(1., skyBrushwork * 1.5) * min(1., textureStrength);
     if (cl.a > 0.01 && cl.a < 0.995) {
       vec2 mark = front.ba / max(data.a, 0.01);
-      float press = min(1., skyBrushwork * 1.5) * min(1., textureStrength);
-      press *= smoothstep(0.24, 0.94, mark.y) * smoothstep(45., 160., layers.y);
-      float curl = cl.a + cl.a * (1. - cl.a) * clamp(0.66 * mark.x, -0.53, 0.53);
-      float cut = smoothstep(0.20, 0.80, curl);
-      cl *= mix(1., cut / cl.a, 0.83 * press);
+      float dry = smoothstep(0.05, 0.55, mark.y);
+      float distanceM = data.x / max(data.a, 0.01);
+      dry *= smoothstep(45., 160., distanceM) * (1. - smoothstep(2600., 4700., distanceM));
+      float curl = cl.a + cl.a * (1. - cl.a) * clamp(0.78 * mark.x, -0.58, 0.58);
+      // Leave some of the underpainting at a dry root. A hard cutoff
+      // can turn thin continuous coverage into a hole beside the stroke.
+      float cut = smoothstep(0.20, 0.68, curl);
+      cl *= mix(1., cut / cl.a, 0.67 * press * dry);
     }
+    drawWisps(uv, press * min(1., edgeWash.x), cl, data, front);
+    vec4 layers = splitCloud(data, front.rg);
     #else
     // The outer taps decide whether a filter can contribute. Wider
     // brushes always take the full path. Reserve one texel for filtering.
