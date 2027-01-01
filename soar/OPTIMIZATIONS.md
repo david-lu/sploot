@@ -89,14 +89,14 @@ so read them as less shader work, not as FPS.** SwiftShader doesn't show
 tile memory traffic, which is what `singleSampleEffects` and `freshTargets`
 save. With every switch on, a whole frame at 1512×982 took 15–32% less time in
 five views. Close to walls the walls themselves take two thirds of the frame,
-and nothing here makes them clearly cheaper. Measure on your machine with `npm run benchmark --prefix soar2`, and
+and nothing here makes near walls cheaper. Measure on your machine with `npm run benchmark --prefix soar2`, and
 add `-- --passes` to rank the passes or `-- --each` to time each switch.
 
 | Switch | What it does | Gain | Picture |
 | --- | --- | --- | --- |
 | `cloudSparseRays` | Marches every fourth cloud ray each way, then every second, and fills in the rest where the cloud is smooth. Rays that are still needed are packed together, because scattered ones shade whole 2×2 blocks. Silhouettes, folds and shadow edges keep a ray per pixel. | Cloud march 34–35% less. On a Mac the packing adds about 30 small passes of unknown cost. | 0.01–0.06% |
 | `cloudMeshCulling` | Draws only the kilometre blocks of cloud surface within the sides of the view. Blocks past the draw distance stay, because the march needs the far side of each bank. | 3.9 M → 0.9 M triangles per peel close to walls | Same surface |
-| `wallRanges`, `wallOrder` | A short program for the skyline, and near walls first. | Not shown on their own yet | ≤0.011% |
+| `wallRanges`, `wallOrder` | A short program for the skyline, and near walls first. | World pass about 13% less at skyline, 17% toward the sun and 5% at side, with overlapping runs | ≤0.011% |
 | `idleCity` | Takes buildings out of view out of the scene every pass walks through. | Script per frame 23.5 → 18.3 ms on a slow core | Same |
 | `airTable`, `skyRays`, `airVolume` | Physical air, open sky and lit haze from coarse grids, read at each pixel's own distance. | Atmosphere about 28% less at spawn | 0.015–0.063% |
 | `sunVolume` | Stores the sun through low clouds. Walls, contact light, wisps and shafts read it once instead of walking six steps. | Shafts about 50% less at spawn | 0.1–0.2 of full light can differ at cloud shadow edges 60–200 m up |
