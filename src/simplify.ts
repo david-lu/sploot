@@ -112,6 +112,7 @@ export function* smoothingWindows(keys: Float64Array, order: Uint32Array, stride
 function smoothCell(
   order: Uint32Array, start: number, end: number, P: Float32Array, C: Uint8Array, out: Uint8Array,
   ranges: Uint32Array, used: number, cs: Float64Array, stol2: number, inv2s2: number,
+  ids?: Uint32Array, clusterIds?: Uint32Array,
 ) {
   for (let t = start; t < end; t++) {
     const i = order[t];
@@ -120,6 +121,7 @@ function smoothCell(
     let W = 0, sr = 0, sg = 0, sb = 0;
     for (let j = 0; j < used; j += 2) {
       for (let k = ranges[j]; k < ranges[j + 1]; k++) {
+        if (ids && clusterIds && ids[i] !== clusterIds[k]) continue;
         const o = k * 7;
         const mr = cs[o + 4], mg = cs[o + 5], mb = cs[o + 6];
         const distance = (r - mr) ** 2 + (g - mg) ** 2 + (b - mb) ** 2;
@@ -135,6 +137,7 @@ function smoothCell(
 }
 
 interface Arrays {
+  surfaceIds?: Uint32Array;
   positions: Float32Array;
   scales: Float32Array;
   rotations: Float32Array;
@@ -303,6 +306,7 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
   const oC = new Uint8Array(n * 4);
   const oR = new Float32Array(n);
   const oB = back ? new Uint8Array(n) : null;
+  const ids = inp.surfaceIds, oIds = ids && new Uint32Array(n);
   let m = 0;
 
   const MAXG = 16;
@@ -323,6 +327,7 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
     }
     oR[m] = RK[i];
     if (oB && back) oB[m] = back[i];
+    if (ids && oIds) oIds[m] = ids[i];
     m++;
   };
 
@@ -423,6 +428,7 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
     oC[m * 4 + 3] = Math.round(alpha * 255);
     oR[m] = rk / W;
     if (oB && back) oB[m] = back[members[0]];
+    if (ids && oIds) oIds[m] = ids[members[0]];
     m++;
   };
 
@@ -446,6 +452,7 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
           let bestD = Infinity, bestG = 0;
           for (let gk = 0; gk < ng; gk++) {
             const l = gLead[gk];
+            if (ids && ids[i] !== ids[l]) continue;
             const d = (C[i * 4] - C[l * 4]) ** 2 + (C[i * 4 + 1] - C[l * 4 + 1]) ** 2 + (C[i * 4 + 2] - C[l * 4 + 2]) ** 2;
             const sameBrush = band(i) === band(l);
             let ok = sameBrush && d <= tol2;
@@ -484,6 +491,7 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
     // Clusters, cell by cell (in sorted order): sums of weight, w·position, w·colour.
     const cap = Math.min(n, 1 << 22);
     const cs = new Float64Array(cap * 7);
+    const clusterIds = ids && new Uint32Array(cap);
     const cellKeys = new Float64Array(cap);
     const firstCluster = temp; // reuse the sort buffer until the next sort
     let cells = 0, nc = 0;
@@ -499,11 +507,15 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
           const r = C[i * 4], g = C[i * 4 + 1], b = C[i * 4 + 2];
           let best = first, bestD = Infinity;
           for (let k = first; k < nc; k++) {
+            if (ids && clusterIds && ids[i] !== clusterIds[k]) continue;
             const W = cs[k * 7];
             const d = (r - cs[k * 7 + 4] / W) ** 2 + (g - cs[k * 7 + 5] / W) ** 2 + (b - cs[k * 7 + 6] / W) ** 2;
             if (d < bestD) { bestD = d; best = k; }
           }
-          if (nc === first || (bestD > tight2 && nc - first < MAXG)) best = nc++;
+          if (nc === first || (bestD > tight2 && nc - first < MAXG)) {
+            best = nc++;
+            if (ids && clusterIds) clusterIds[best] = ids[i];
+          } else if (bestD === Infinity) continue;
           const w = weight[i], o = best * 7;
           cs[o] += w;
           cs[o + 1] += w * P[i * 3]; cs[o + 2] += w * P[i * 3 + 1]; cs[o + 3] += w * P[i * 3 + 2];
@@ -550,7 +562,7 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
         const inv2s2 = 1 / (2 * sigma * sigma);
         const start = t++;
         while (t < stop && keys[order[t]] === key) t++;
-        smoothCell(order, start, t, P, C, out, ranges, used, cs, stol2, inv2s2);
+        smoothCell(order, start, t, P, C, out, ranges, used, cs, stol2, inv2s2, ids, clusterIds);
       }
     };
 
@@ -584,6 +596,7 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
     if (C !== oC) oC.set(C.subarray(0, oC.length));
     oR.set(RK.subarray(0, n));
     if (oB && back) oB.set(back.subarray(0, n));
+    if (ids && oIds) oIds.set(ids.subarray(0, n));
     m = n;
   }
 
@@ -593,6 +606,7 @@ function merge(inp: Arrays, opts: SimplifyOptions): Arrays & { cell: number; ms:
     rotations: m === n ? oQ : oQ.slice(0, m * 4),
     colors: m === n ? oC : oC.slice(0, m * 4),
     rank: m === n ? oR : oR.slice(0, m),
+    surfaceIds: oIds && m !== n ? oIds.slice(0, m) : oIds,
     back: oB && m !== n ? oB.slice(0, m) : oB,
     count: m,
     cell,
@@ -606,6 +620,7 @@ function simplify(data: SplatData, back: Uint8Array | null, options: Partial<Sim
     data: {
       count: out.count, positions: out.positions, scales: out.scales, rotations: out.rotations, colors: out.colors,
       elongationRank: out.rank,
+      surfaceIds: out.surfaceIds,
     },
     backLayer: out.back,
     stats: { input: data.count, output: out.count, cell: out.cell, ms: out.ms },

@@ -15,6 +15,7 @@ import { requestWebGPU, type WebGPUBackend } from './webgpu/device';
 import type { WebGPURenderer } from './webgpu/renderer';
 import { StrokeRenderer, type FrameParams } from './renderer';
 import type { Layer } from './layers';
+import type { SplatSurface } from './surface';
 import { DepthSorter, type NearView } from './sorter';
 import { type buildDetail, defaultDetail, detailInclude, detailWeights, type DetailChunks, type DetailOptions } from './detail';
 import { GPU_SORT_MAX, GpuSorter } from './gpusort';
@@ -256,6 +257,8 @@ export class SplootViewer {
    */
   private detailOpts: DetailOptions = { ...defaultDetail };
   private drawn: SplatData | null = null;
+  private surface?: SplatSurface;
+  private lastClipMode = 0;
   private detail: DetailChunks | null = null;
   private detailW = new Float32Array(0);
   private detailInc = new Uint8Array(0);
@@ -489,11 +492,13 @@ export class SplootViewer {
    * Display splats you built or parsed yourself. Resolves once they are on
    * screen. Throws if they're more than this GPU can draw (`gpuMaxSplats`).
    */
-  async setSplats(data: SplatData, opts: Pick<LoadOptions, 'fit' | 'up' | 'simplify' | 'signal'> = {}) {
+  async setSplats(data: SplatData, opts: Pick<LoadOptions, 'fit' | 'up' | 'simplify' | 'signal'> & { surface?: SplatSurface } = {}) {
+    if (opts.surface && (!data.surfaceIds || data.surfaceIds.length < data.count))
+      throw Error('sploot: missing surface IDs');
     await this.replaceScene({ ...opts }, () => data);
   }
 
-  private async replaceScene(request: LoadOptions, read: (signal: AbortSignal) => Promise<SplatData> | SplatData) {
+  private async replaceScene(request: LoadOptions & { surface?: SplatSurface }, read: (signal: AbortSignal) => Promise<SplatData> | SplatData) {
     const check = () => {
       request.signal?.throwIfAborted();
       if (this.disposed || this.pending !== request) throw new DOMException('Scene superseded', 'AbortError');
@@ -671,7 +676,7 @@ export class SplootViewer {
     return { raw, data, back, detail, simplifyStats, packed, jitter: (so.smoothColor ?? 0) > 0 };
   }
 
-  private commit(prepared: Awaited<ReturnType<SplootViewer['prepare']>>, request?: LoadOptions) {
+  private commit(prepared: Awaited<ReturnType<SplootViewer['prepare']>>, request?: LoadOptions & { surface?: SplatSurface }) {
     const { data, back, detail } = prepared;
     const drawn = detail ? detail.data : data;
     const drawnBack = detail ? detail.back : back;
@@ -682,6 +687,8 @@ export class SplootViewer {
     if (request) {
       this.retireProcessing(); // retire outstanding edits to the previous scene
       this.raw = prepared.raw;
+      if (this.surface !== request.surface) this.surface?.dispose();
+      this.surface = request.surface;
       this.simplifyOpt = request.simplify ?? 0;
       if (request.up) this.controls.up = request.up;
     }
@@ -1260,7 +1267,11 @@ export class SplootViewer {
     this.stepPending = false;
     // Strokes' occlusion eases over ~90 ms (see FrameParams.settle), so draw on
     // for half a second after a change; a still render (snapshot) takes it as is.
-    const settle = still ? 1 : 1 - Math.exp(-Math.min(elapsed, 100) / 90);
+    // When clipping is enabled, last frame's colour may contain another part.
+    const clipMode = this.surface?.mode ?? 0;
+    const clipChanged = clipMode !== this.lastClipMode;
+    this.lastClipMode = clipMode;
+    const settle = still || clipChanged ? 1 : 1 - Math.exp(-Math.min(elapsed, 100) / 90);
     this.lastFrame = now;
 
     const { width, height } = this.canvas;
@@ -1283,6 +1294,7 @@ export class SplootViewer {
     this.renderer.render({
       view,
       proj,
+      surface: this.surface && this.drawn ? { source: this.surface, data: this.drawn } : undefined,
       backCore: this.sortLayers ? [...this.sortLayers.center, this.sortLayers.coreRadius] : undefined,
       width,
       height,
@@ -1293,7 +1305,7 @@ export class SplootViewer {
       grain: this.grain,
       resolution: this.bands.length === 1 ? resolution * this.bands[0].scale : resolution,
       resolutionBands: this.bands.length > 1 && this.supportsDepthResolution ? this.bands : undefined,
-      fade: layersMoving ? 0 : fade,
+      fade: layersMoving || clipChanged ? 0 : fade,
       sky: this.hasSky ? {
         ray: skyRayMatrix(view, proj, this.controls.up),
         exposure: 2 ** this.skyOptions.exposure,
@@ -1505,6 +1517,7 @@ export class SplootViewer {
   private restoreContext = () => this.restoreRenderer(new StrokeRenderer(this.canvas));
 
   private restoreRenderer(renderer: StrokeRenderer | WebGPURenderer) {
+    this.surface?.dispose();
     const previous = this.renderer;
     this.renderer = renderer;
     renderer.layers = this.layers;
@@ -1549,6 +1562,7 @@ export class SplootViewer {
     this.controls.dispose();
     this.sorter.dispose();
     for (const l of this.layers.splice(0)) l.dispose?.();
+    this.surface?.dispose();
     this.renderer.dispose();
     if (this.ownsCanvas) this.canvas.remove();
   }
@@ -1564,6 +1578,7 @@ function withoutEnvironment(d: SplatData): SplatData {
     rotations: d.rotations.subarray(0, n * 4),
     colors: d.colors.subarray(0, n * 4),
     elongationRank: d.elongationRank?.subarray(0, n),
+    surfaceIds: d.surfaceIds?.subarray(0, n),
   };
 }
 

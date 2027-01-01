@@ -8,7 +8,8 @@ import {
   layerSplitFrag, paperFrag, paperVert, projectFrag, projectVert, strokeFragWith, strokeVertWith, surfaceBlurFrag, surfaceHalveFrag,
 } from './shaders';
 import { MAX_LAYER_PARTS, RANK_TABLE, type Layer, type LayerDrawContext, type LayerSplats } from './layers';
-import { defaultBrush, type BrushSettings, type FillOptions } from './types';
+import { defaultBrush, type BrushSettings, type FillOptions, type SplatData } from './types';
+import { clipParams, type SplatSurface, type SurfaceMap } from './surface';
 import { textures, textureModes } from './brushes/catalog';
 import { MaskAtlas, pencilStrip } from './brushes/masks';
 import { brushTips, ruleUniforms, SHAPES, type BrushTips } from './brushes/packing';
@@ -112,7 +113,7 @@ function compile(gl: WebGL2RenderingContext, type: number, src: string) {
   return s;
 }
 
-function link(gl: WebGL2RenderingContext, vs: string, fs: string) {
+export function link(gl: WebGL2RenderingContext, vs: string, fs: string) {
   const p = gl.createProgram()!;
   gl.attachShader(p, compile(gl, gl.VERTEX_SHADER, vs));
   gl.attachShader(p, compile(gl, gl.FRAGMENT_SHADER, fs));
@@ -204,6 +205,7 @@ function nearestTexture(gl: WebGL2RenderingContext) {
 }
 
 export interface FrameParams {
+  surface?: { source: SplatSurface; data: SplatData };
   view: Float32Array;
   proj: Float32Array;
   /** Scene centre and radius used by the sorter's background cutaway. */
@@ -355,6 +357,7 @@ export class GaussianCache {
     }
     const b = f.brush;
     const key = [
+      f.surface?.source.mode, f.surface?.source.reach,
       ...f.view, ...f.proj, f.width, f.height, f.pxScale,
       f.backCore?.[0], f.backCore?.[1], f.backCore?.[2], f.backCore?.[3],
       tips.tip[0], tips.tip[1], Math.max(b.minWidth, b.maxWidth), b.maxLength,
@@ -374,6 +377,8 @@ export class GaussianCache {
 }
 
 export class StrokeRenderer {
+  private surface?: SurfaceMap<WebGLTexture>;
+  private surfacePaint: Target | null = null;
   readonly gl: WebGL2RenderingContext;
   /** GPU time per pass (off by default; see GpuTimer). */
   readonly timer: GpuTimer;
@@ -1011,7 +1016,16 @@ export class StrokeRenderer {
     // scales it up, grades it and cross-fades it with the previous frame.
     const target = (this.low = this.ensureTarget(this.low, Math.round(frame.width * k), Math.round(frame.height * k), this.halfTargets));
     const f = { ...frame, width: target.w, height: target.h, pxScale: frame.pxScale * (target.w / frame.width) };
-    this.draw(f, target);
+    const map = this.surface = f.surface?.source.webgl(gl, f, f.surface.data);
+    if (map) {
+      const paint = this.surfacePaint = this.ensureTarget(this.surfacePaint, target.w, target.h, this.halfTargets);
+      this.draw(f, paint);
+      this.drawPaper(f, target.fbo, false);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      map.composite(paint.tex);
+      gl.disable(gl.BLEND);
+    } else this.draw(f, target);
     this.countDirty = this.countStrokes;
 
     const cur = this.presentIndex;
@@ -1146,6 +1160,21 @@ export class StrokeRenderer {
     return low;
   }
 
+  private bindSurface(f: FrameParams, u: Record<string, WebGLUniformLocation | null>, w = f.width, h = f.height) {
+    const gl = this.gl, v = f.view;
+    gl.uniform4fv(u.uClip, clipParams(f, w, h));
+    if (u.uClipAxis) gl.uniform4f(u.uClipAxis, -v[2], -v[6], -v[10], -v[14]);
+    gl.activeTexture(gl.TEXTURE14);
+    gl.bindTexture(gl.TEXTURE_2D, this.surface?.pixels ?? this.texture);
+    gl.uniform1i(u.uSurface, 14);
+    if (u.uSurfacePoints) {
+      gl.activeTexture(gl.TEXTURE15);
+      gl.bindTexture(gl.TEXTURE_2D, this.surface?.points ?? this.texture);
+      gl.uniform1i(u.uSurfacePoints, 15);
+    }
+    gl.activeTexture(gl.TEXTURE0);
+  }
+
   private draw(f: FrameParams, target: Target) {
     const gl = this.gl;
     const fbo = target.fbo;
@@ -1194,7 +1223,18 @@ export class StrokeRenderer {
         this.projectStrokes(f, occlude, tips, set);
       }
     }
-    if (!this.drawCount && !parts.length && !this.frameSets.size) {
+    if (this.surface) {
+      // Keep paper out of the paint layer. The surface compositor adds
+      // underpainting and edges after gap filling, in either blend order.
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      if (gapPx < 2) {
+        this.drawStrokes(f, target, parts, tips);
+        this.timer.end();
+        return;
+      }
+    } else if (!this.drawCount && !parts.length && !this.frameSets.size) {
       this.timer.begin('paper');
       this.drawPaper(f, fbo, false);
       this.timer.end();
@@ -1205,7 +1245,7 @@ export class StrokeRenderer {
     // over the paper with its small gaps filled.
     if (gapPx >= 2) {
       this.timer.begin('paper');
-      this.drawPaper(f, fbo, false);
+      if (!this.surface) this.drawPaper(f, fbo, false);
       const g = this.ensureGap(f.width, f.height);
       gl.bindFramebuffer(gl.FRAMEBUFFER, g.layer.fbo);
       gl.clearColor(0, 0, 0, 0);
@@ -1349,6 +1389,7 @@ export class StrokeRenderer {
     };
     const bindStrokes = () => {
       gl.useProgram(program);
+      this.bindSurface(f, u);
       bindSet();
       gl.activeTexture(gl.TEXTURE2);
       gl.bindTexture(gl.TEXTURE_2D, this.noise);
@@ -1874,6 +1915,7 @@ export class StrokeRenderer {
     gl.enable(gl.BLEND);
     gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.useProgram(p.composite.program);
+    this.bindSurface(f, p.composite.u);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, g.layer.tex);
     gl.activeTexture(gl.TEXTURE1);
@@ -2006,6 +2048,7 @@ export class StrokeRenderer {
     const b = f.brush;
     const px = f.pxScale * (w / f.width);  // brush px → this buffer's px
     gl.useProgram(program);
+    this.bindSurface(f, u, w, h);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.texture);
     gl.activeTexture(gl.TEXTURE1);
@@ -2144,6 +2187,7 @@ export class StrokeRenderer {
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT2, gl.TEXTURE_2D, st.seenTex[0], 0);
     gl.viewport(0, 0, 1024, st.rows);
     gl.useProgram(program);
+    this.bindSurface(f, u);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, st.texture);
     gl.uniform1i(u.uSplats, 0);
@@ -2265,7 +2309,7 @@ export class StrokeRenderer {
     this.masks.dispose();
     this.mapTex.forEach((t) => gl.deleteTexture(t));
     gl.deleteFramebuffer(this.fbo);
-    for (const t of [this.low, ...this.present, ...this.effectBuffers.values()]) {
+    for (const t of [this.low, this.surfacePaint, ...this.present, ...this.effectBuffers.values()]) {
       if (!t) continue;
       gl.deleteFramebuffer(t.fbo);
       gl.deleteTexture(t.tex);

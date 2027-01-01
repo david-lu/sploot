@@ -1,0 +1,9 @@
+body[data-mesh] #stage.drop::after { content: 'Drop a GLB, glTF or OBJ'; }
+body[data-mesh] .row.wide > input.scrub.number-slider {
+  width: 100%; min-width: 0; padding: 3px 6px; text-align: right; cursor: ew-resize;
+  background: linear-gradient(to right, #b5562e25 var(--scrub-fill), #b5562e08 var(--scrub-fill));
+}
+body[data-mesh] .row.wide > input.scrub[data-editing] { cursor: text; background: #fff; }
+body[data-mesh] .mesh-ink input[type=color] { width: 42px; cursor: pointer; }
+body[data-mesh] #stage canvas { cursor: grab; }
+body[data-mesh] #stage canvas:active { cursor: grabbing; }

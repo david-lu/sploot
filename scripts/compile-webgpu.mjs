@@ -8,6 +8,7 @@ import { resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import init from '@webgpu/glslang';
 import * as sploot from '../src/shaders.ts';
+import * as mesh from '../mesh/shaders.ts';
 
 const compiler = init();
 const temp = mkdtempSync(resolve(tmpdir(), 'sploot-shader-'));
@@ -352,6 +353,8 @@ try {
     fragment: shader('layers', 'meshFrag'),
   });
   programs.pseudo = program('pseudo', { compute: shader('splats', 'vert') });
+  programs.surfaceMap = program('surfaceMap', { vertex: mesh.vertex, fragment: mesh.fragment });
+  programs.surfacePaint = program('surfacePaint', { fragment: mesh.composite });
   const out = 'src/webgpu';
   mkdirSync(out, { recursive: true });
   for (const [file, table] of Object.entries({ programs, variants })) {

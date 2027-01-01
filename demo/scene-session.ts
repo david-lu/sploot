@@ -1,4 +1,4 @@
-import type { OrbitState, SplootViewer } from '../src';
+import type { LoadOptions, OrbitState, SplootViewer } from '../src';
 import { applyViewParam, viewParam } from './camera-ui';
 import { simplifyOptions, type simplifySettings } from './simplify-ui';
 import { openSource, sourceName, type Source } from './open-scene';
@@ -22,6 +22,10 @@ interface Options {
   panel: ReturnType<typeof buildVisualPanel>;
   settings: ReturnType<typeof simplifySettings>;
   scenes: SceneInfo[];
+  mesh?: {
+    load(src: File | string, options: LoadOptions): Promise<void>;
+    frame(camera?: SceneInfo['camera']): void;
+  };
   reloadOnFlip?: boolean;
   view?: () => 'first' | 'third';
   start(name: string): void;
@@ -37,6 +41,7 @@ export function sceneSession(options: Options) {
   const { viewer, panel, settings, scenes } = options;
   const picker = scenePicker({
     scenes,
+    mesh: !!options.mesh,
     onScene: id => select({ sample: sample(id) }),
     onOpen: own => select({ own }),
   });
@@ -77,8 +82,9 @@ export function sceneSession(options: Options) {
   async function resolve(selection: Selection, signal: AbortSignal, initial?: Initial): Promise<Scene> {
     const source: Source = 'sample' in selection ? {
       src: selection.sample.url, name: selection.sample.title, camera: selection.sample.camera,
-      fov: (selection.sample.fov ?? 50) * Math.PI / 180, up: '-y', background: null,
-    } : await openSource(selection.own, viewer.canvas.clientWidth / Math.max(viewer.canvas.clientHeight, 1), signal);
+      fov: (selection.sample.fov ?? 50) * Math.PI / 180, up: options.mesh ? 'y' : '-y', background: null,
+    } : options.mesh ? { src: selection.own, name: sourceName(selection.own), up: 'y', background: null }
+      : await openSource(selection.own, viewer.canvas.clientWidth / Math.max(viewer.canvas.clientHeight, 1), signal);
     signal.throwIfAborted();
     const up = initial?.up === 'y' || initial?.up === '-y' ? initial.up : source.up;
     const down = up ? up === '-y' : manualDown;
@@ -105,7 +111,7 @@ export function sceneSession(options: Options) {
       signal.throwIfAborted();
       const before = panel.getLook();
       const staged = look ? merge(defaultLook, look.look) : before;
-      await viewer.load(source.src, {
+      const load: LoadOptions = {
         simplify: simplifyOptions(staged.simplify), fit: false, up: down ? [0, -1, 0] : [0, 1, 0], signal,
         lod(counts, suggested, environment) {
           const max = viewer.gpuMaxSplats - environment;
@@ -124,7 +130,9 @@ export function sceneSession(options: Options) {
             if (!signal.aborted) options.progress?.(source.name, received, size);
           });
         }),
-      });
+      };
+      if (options.mesh) await options.mesh.load(source.src, load);
+      else await viewer.load(source.src, load);
       signal.throwIfAborted();
 
       if (reload && active?.down !== down) manualDown = down;
@@ -141,11 +149,14 @@ export function sceneSession(options: Options) {
       }
       if (fit) {
         if (source.fov) viewer.controls.fov = source.fov;
-        viewer.fit();
-        viewer.controls.set({ roll: 0, ...source.camera });
-        const depth = viewer.sceneDepth();
-        viewer.targetScene(undefined, depth);
-        viewer.controls.speed = viewer.suggestedSpeed(depth);
+        if (options.mesh) options.mesh.frame(source.camera);
+        else {
+          viewer.fit();
+          viewer.controls.set({ roll: 0, ...source.camera });
+          const depth = viewer.sceneDepth();
+          viewer.targetScene(undefined, depth);
+          viewer.controls.speed = viewer.suggestedSpeed(depth);
+        }
         // Save the fitted starting pose, including any corrected orbit target,
         // before applying a link's camera. Level changes keep the same home.
         home = { ...viewer.controls.state, fov: viewer.controls.fov };
@@ -184,7 +195,8 @@ export function sceneSession(options: Options) {
     } else {
       active.down = manualDown = flip.checked;
       viewer.controls.up = manualDown ? [0, -1, 0] : [0, 1, 0];
-      viewer.fit();
+      if (options.mesh) options.mesh.frame(active.source.camera);
+      else viewer.fit();
     }
   };
 
