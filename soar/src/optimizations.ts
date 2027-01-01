@@ -99,10 +99,6 @@ export const OPTIMIZATIONS = {
     label: 'Soar2: lay both stroke sizes in one visit',
     tip: 'Move the broad and the fine strokes first, then draw both. The picture is loaded from memory and stored once instead of twice.',
   },
-  leanPigment: {
-    label: 'Soar2: fewer samples in the cloud brushwork',
-    tip: 'Mix the two ends of each cloud stroke from the four samples already taken around it, instead of reading the cloud four more times.',
-  },
   tightWisps: {
     label: 'Soar2: trim updraft wisps to their strokes',
     tip: 'Pinch each ribbon shut between its moving strokes and trim it to their width, instead of shading the empty part and discarding it.',

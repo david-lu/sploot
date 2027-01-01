@@ -177,18 +177,10 @@ export const cloudBody = /* glsl */ `
     // Sample both ends of a shorter stroke along the light gradient.
     // The broad probes bound the colour range. Only the two tips
     // transfer pigment, with the same depth test at each end.
-    #ifdef LEAN_BODY
-      // The tips lie inside the ring of probes. Blend the two nearest.
-      vec2 tips = flow * mix(0.62, 0.39, firmness);
-      vec2 ahead = max(vec2(0.), tips), behind = max(vec2(0.), -tips);
-      vec4 lowEnd = l * ahead.x + r * behind.x + b * ahead.y + t * behind.y;
-      vec4 highEnd = r * ahead.x + l * behind.x + t * ahead.y + b * behind.y;
-    #else
-      vec2 tips = stepUV * flow * mix(0.62, 0.39, firmness);
-      float rise;
-      vec4 lowEnd = difference(uv - tips, layer, centre, rise);
-      vec4 highEnd = difference(uv + tips, layer, centre, rise);
-    #endif
+    vec2 tips = stepUV * flow * mix(0.62, 0.39, firmness);
+    float rise;
+    vec4 lowEnd = difference(uv - tips, layer, centre, rise);
+    vec4 highEnd = difference(uv + tips, layer, centre, rise);
     vec4 picked = drag > 0. ? highEnd : lowEnd;
     vec4 dye = picked * (abs(drag) * min(0.94, 0.133 / max(0.001, contrast)));
     // A strong division already has a firm edge. Pull less paint
