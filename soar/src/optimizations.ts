@@ -43,17 +43,9 @@ export const OPTIMIZATIONS = {
     label: 'Soar2: draw only the cloud surface in view',
     tip: 'Skip the kilometre blocks of cloud surface that are behind or beside the camera or past the draw distance. The same surface is drawn.',
   },
-  cloudProbes: {
-    label: 'Soar2: keep the wide cloud light',
-    tip: 'Store the sky above each point of the cloud field, and the far part of the way to the sun, in two 3D textures. They are redrawn only when the sun moves. The first stretch toward the sun and tower shadows are still sampled live.',
-  },
   cloudSparseRays: {
     label: 'Soar2: fill smooth cloud between rays',
     tip: 'March every fourth cloud ray each way, then every second, and fill in the rest where the cloud between them is smooth. Silhouettes, folds and shadow edges still get a ray for every pixel.',
-  },
-  cloudPairedEddies: {
-    label: 'Soar2: read cloud eddies at every second sample',
-    tip: 'Keep all four density samples in each interval of a cloud ray, but read the broad eddies that shape them at two points and interpolate.',
   },
   sunVolume: {
     label: 'Soar2: keep sunlight through low clouds',

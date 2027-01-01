@@ -1,6 +1,5 @@
 import { CloudMesh } from './cloudMesh';
 import { CloudFill, cloudScreen, PACKED_VERTEX } from './cloudFill';
-import { CLOUD_PROBES_GLSL, CloudProbes } from './cloudProbes';
 import { CloudChords } from './cloudChords';
 import * as THREE from 'three';
 import { ShaderPass } from 'postprocessing';
@@ -81,18 +80,10 @@ const march = /* glsl */ `
     return textureLod(tPuff, coord.yxz, lod).r;
   }
 
-  #ifdef PROBES
-  ${CLOUD_PROBES_GLSL}
-  #endif
-
   // Integrate the beam through the broad mass. The first two probes
   // resolve the light at the surface, then the cone widens rapidly.
   // Reuse two of its samples for the slope of the whole shoulder.
-  vec3 sunDepth(vec3 p, float high, vec2 lip
-    #ifdef PROBES
-      , float farCone, vec2 onward
-    #endif
-  ) {
+  vec3 sunDepth(vec3 p, float high, vec2 lip) {
     // Each interval doubles. Its midpoint is (1.5 * 2^i - 1)
     // initial strides from p. Issue independent probes together so a
     // texture read need not wait for the preceding loop iteration.
@@ -102,15 +93,9 @@ const march = /* glsl */ `
     // curl shouldn't put an entire interval in darkness. Let the bank
     // share its shadow across the adjoining heads.
     vec4 nearMass = vec4(field(p + 0.5 * stride, 0.), field(p + 2. * stride, 0.),
-                         field(p + 5. * stride, 0.),
-    #ifdef PROBES
-      onward.x);
-    vec3 farMass = vec3(onward.y, 0., 0.);
-    #else
-      field(p + 11. * stride, 1.));
+                         field(p + 5. * stride, 0.), field(p + 11. * stride, 1.));
     vec3 farMass = vec3(field(p + 23. * stride, 1.), field(p + 47. * stride, 2.), 0.);
     if (detailed) farMass.z = field(p + 95. * stride, 3.);
-    #endif
     // Continue the local brush slope over just the first two probes.
     // Otherwise the newly raised lip would float in front of its shadow.
     nearMass.xy += (lip.x - lip.y * vec2(0.16, 0.55)) * vec2(0.97, 0.72) * (1. - 0.34 * high);
@@ -119,9 +104,6 @@ const march = /* glsl */ `
     float sigma = mix(lowExtinction, upperExtinction, high);
     vec4 inner = stepM * vec4(1., 2., 4., 8.) * smoothstep(0.389, 0.625, nearMass) * sigma;
     vec3 outer = stepM * vec3(16., 32., 64.) * smoothstep(0.30, 0.75, farMass) * sigma;
-    #ifdef PROBES
-      outer.y = 96. * stepM * sigma * farCone;
-    #endif
     float optical = inner.x + inner.y + inner.z + inner.w + outer.x + outer.y + outer.z;
     // Occlusion just outside this lobe. Keep the broad depth for the
     // transmitted light and a shorter baseline for the sunward slope.
@@ -245,12 +227,6 @@ const march = /* glsl */ `
       vec4 density = vec4(0.), pigment = vec4(0.), slopes = vec4(0.);
       vec2 veilSum = vec2(0.);
       float bandWeight = 0.;
-      #ifdef PAIRED_EDDIES
-        // The eddies are far wider than a sample spacing. Read them at two
-        // of the eight eighths and run a line through them.
-        vec4 dabs[2], wash[2];
-        bool stirred = false;
-      #endif
       for (int k = 0; k < 4; ++k) {
         float d = startD + (float(k) + 0.5) * ds;
         vec3 p = eye + ray * d;
@@ -333,36 +309,12 @@ const march = /* glsl */ `
       }
       t += ds;
     #endif
-      #ifdef PAIRED_EDDIES
-        if (!stirred) {
-          for (int j = 0; j < 2; ++j) {
-            vec3 q = eye + ray * (startD + float(2 * j + 1) * ds);
-            dabs[j] = eddies(q, 1., wash[j].z);
-            wash[j].xy = textureLod(tPuffSoft, ((q - puffMin) / (puffMax - puffMin)).yxz, 0.).rg;
-          }
-          stirred = true;
-        }
-        float between = 0.5 * float(k) - 0.25;
-        vec3 washed = mix(wash[0].xyz, wash[1].xyz, between);
-        vec2 region = washed.xy;
-      #else
       vec2 region = textureLod(tPuffSoft, ((p - puffMin) / (puffMax - puffMin)).yxz, 0.).rg;
-      #endif
       float soft = region.r;
       float detail = 1. - smoothstep(700., 2350., d);
       vec4 dab;
       vec2 mark;
-      #ifdef PAIRED_EDDIES
-        float rho = 1.;
-        mark = vec2(0.);
-        dab = vec4(0.);
-        if (base < 0.82) {
-          dab = mix(dabs[0], dabs[1], between) * eddyGrowth(base, soft);
-          rho = wetEdge(p, base, detail, soft, washed.z, dab, mark);
-        }
-      #else
       float rho = water(p, base, detail, soft, mark, dab);
-      #endif
       float pull = mark.x;
       rho *= smoothstep(2., 16., d);
       if (rho < 0.001) continue;
@@ -408,13 +360,7 @@ const march = /* glsl */ `
       float altitude = smoothstep(385., 1060., p.y);
     #endif
       vec2 lip = vec2(dab.r, dot(dab.gba, sunWorld));
-      #ifdef PROBES
-        vec4 skyProbe, sunProbe;
-        cloudProbes(p, skyProbe, sunProbe);
-        vec3 depth = sunDepth(p, high, lip, skyProbe.a, sunProbe.rg);
-      #else
-        vec3 depth = sunDepth(p, high, lip);
-      #endif
+      vec3 depth = sunDepth(p, high, lip);
       // The first part of the beam crosses the same thin layer.
       float tau = depth.x * (1. - 0.72 * baseVeil * (1. - moisture));
       // The sunward slope modulates even the bright area of a crown.
@@ -481,12 +427,8 @@ const march = /* glsl */ `
       // Suppress broad warm fill where the sun is behind a shoulder.
       float openness = smoothstep(0.26, 0.81, facing) * throughBank.y;
       bounce *= mix(1., 0.53 + 0.60 * openness, 0.94 * form);
-      #ifdef PROBES
-        float ceiling = skyProbe.r, attic = skyProbe.g;
-      #else
-        float ceiling = field(p + vec3(0., 55., 0.), 1.), attic = field(p + vec3(0., 139., 0.), 2.);
-      #endif
-      float sky = exp(-4.4 * ceiling - 1.25 * attic);
+      float ceiling = field(p + vec3(0., 55., 0.), 1.);
+      float sky = exp(-4.4 * ceiling - 1.25 * field(p + vec3(0., 139., 0.), 2.));
       // Let the upper part of the forward scattering cone reach
       // exposed crests. The city still occludes this wide path.
       if (lowSky > 0. && form > 0.) {
@@ -502,13 +444,9 @@ const march = /* glsl */ `
       // the cloud. Gather sky visibility in a cone above the lit sample.
       // The central samples alone miss neighbouring overhangs.
       if (detailed && keyShape > 0.) {
-        #ifdef PROBES
-          float sideSky = exp(-6.8 * skyProbe.b);
-        #else
-          vec3 side = 66. * lightFrame[0];
-          vec3 top = p + vec3(0., 67., 0.);
-          float sideSky = exp(-3.4 * (field(top + side, 1.) + field(top - side, 1.)));
-        #endif
+        vec3 side = 66. * lightFrame[0];
+        vec3 top = p + vec3(0., 67., 0.);
+        float sideSky = exp(-3.4 * (field(top + side, 1.) + field(top - side, 1.)));
         sky = mix(sky, sky * (0.79 + 0.21 * sideSky), keyShape);
         light *= mix(1., 0.85 + 0.15 * throughBank.y, keyShape);
       }
@@ -562,20 +500,12 @@ const march = /* glsl */ `
       // Integrate the visible skin with more weight than the interior.
       // A fold catching skylight may still be underneath another head.
       float localSun = smoothstep(-0.18, 0.32, base - depth.z + 0.62 * tooth);
-      #ifdef PROBES
-        float over = sunProbe.a;
-      #else
-        float over = field(p + vec3(0., 39., 0.), 0.);
-      #endif
+      float over = field(p + vec3(0., 39., 0.), 0.);
       float skyward = smoothstep(-0.21, 0.34, base - over + 0.21 * dab.b);
       // Look across the flanks of a high bank. A steep probe here
       // repeats the overhead sample and joins the caps into one stripe.
-      #ifdef PROBES
-        float side = sunProbe.b;
-      #else
-        float rise = mix(36., -58. * sunWorld.y, high);
-        float side = field(p + sunWorld * 83. + vec3(0., rise, 0.), 0.);
-      #endif
+      float rise = mix(36., -58. * sunWorld.y, high);
+      float side = field(p + sunWorld * 83. + vec3(0., rise, 0.), 0.);
       float hollowAt = smoothstep(0.32, 0.82, 0.48 * over + 0.32 * side + 0.20 * depth.y);
       float recess = hollowAt * (1. - 0.65 * throughBank.x);
       planes += front * vec3(localSun, skyward, recess);
@@ -811,7 +741,6 @@ export class CloudVolume implements VolumeRenderer {
   readonly colourShift = this.paint.texture;
   private readonly stepScale = new THREE.Uniform(1);
   private readonly detailed = new THREE.Uniform(false);
-  private readonly probes: CloudProbes;
   private scale = 0.5;
 
   private readonly brushOrigin = new THREE.Vector3();
@@ -819,7 +748,6 @@ export class CloudVolume implements VolumeRenderer {
   private lastSeed?: number;
 
   constructor(private readonly clouds: CloudsEffect, private readonly canopy: CloudLight) {
-    this.probes = new CloudProbes(clouds, canopy.uniforms.lightFrame, this.detailed);
     const vertexShader = 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }';
     const { data, size } = cloudImpressions();
     const strokes = this.streaks = new THREE.DataTexture(data, size, size);
@@ -844,7 +772,7 @@ export class CloudVolume implements VolumeRenderer {
       depthWrite: false, depthTest: false, vertexShader,
       fragmentShader: march,
       uniforms: {
-        ...Object.fromEntries(clouds.uniforms), ...canopy.uniforms, ...this.probes.uniforms,
+        ...Object.fromEntries(clouds.uniforms), ...canopy.uniforms,
         tShape: clouds.field.uniforms.tShape, tDetail: clouds.field.uniforms.tDetail,
         stepScale: this.stepScale, detailed: this.detailed,
       },
@@ -915,17 +843,6 @@ export class CloudVolume implements VolumeRenderer {
       this.lastSeed = seed;
     }
     this.canopy.update(renderer);
-    if (optimized('cloudProbes')) this.probes.update(renderer);
-    for (const pass of [this.surface, this.sparse, this.packed]) {
-      if (!pass) continue;
-      const material = pass instanceof ShaderPass ? pass.fullscreenMaterial as THREE.ShaderMaterial : pass;
-      for (const [define, on] of [['PROBES', optimized('cloudProbes')], ['PAIRED_EDDIES', optimized('cloudPairedEddies')]] as const) {
-        if (on === define in material.defines) continue;
-        if (on) material.defines[define] = 1;
-        else delete material.defines[define];
-        material.needsUpdate = true;
-      }
-    }
     const w = Math.ceil(width * this.scale), h = Math.ceil(height * this.scale);
     // Increase only the colour resolution. No extra optical rays or
     // resampling of depth. Limit the small stroke buffer to page size.
@@ -962,7 +879,6 @@ export class CloudVolume implements VolumeRenderer {
   }
 
   dispose() {
-    this.probes.dispose();
     this.canopy.dispose();
     this.releaseMesh();
     this.chords?.dispose();

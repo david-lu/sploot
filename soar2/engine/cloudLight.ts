@@ -62,23 +62,28 @@ export const DROPLETS_GLSL = /* glsl */ `
     return dab;
   }
 
-  float eddyGrowth(float f, float soft) {
-    return smoothstep(0.16, 0.34, f) * (1. - 0.45 * soft) * (1. - smoothstep(0.58, 0.82, f));
-  }
-
-  vec4 eddies(vec3 p, float growth, out float pull) {
-    if (p.y <= 286.) return eddy(p, growth, 1., pull);
-    if (p.y >= 493.) return eddy(p, growth, 0., pull);
-    float a, b;
-    float w = smoothstep(286., 493., p.y);
-    vec4 lowDab = eddy(p, growth, 1., a);
-    vec4 highDab = eddy(p, growth, 0., b);
-    pull = mix(a, b, w);
-    return mix(lowDab, highDab, w);
-  }
-
-  // The boundary once its displacement is known.
-  float wetEdge(vec3 p, float f, float detail, float soft, float pull, vec4 dab, out vec2 mark) {
+  // Shape the boundary in world metres for both the view and the city
+  // shadow. Brush pressure in the colour pass never changes the density.
+  float water(vec3 p, float f, float detail, float soft, out vec2 mark, out vec4 dab) {
+    dab = vec4(0.);
+    mark = vec2(0.);
+    if (f <= emptyField) return 0.;
+    if (f >= 0.82) return 1.;
+    float pull;
+    // Fade the two displacements, never their sampling coordinates.
+    // Changing pitch with height would stretch the field far from the
+    // origin. Only a head that crosses this band needs both profiles.
+    float growth = smoothstep(0.16, 0.34, f) * (1. - 0.45 * soft) * (1. - smoothstep(0.58, 0.82, f));
+    if (p.y <= 286.) dab = eddy(p, growth, 1., pull);
+    else if (p.y >= 493.) dab = eddy(p, growth, 0., pull);
+    else {
+      float a, b;
+      float w = smoothstep(286., 493., p.y);
+      vec4 lowDab = eddy(p, growth, 1., a);
+      vec4 highDab = eddy(p, growth, 0., b);
+      dab = mix(lowDab, highDab, w);
+      pull = mix(a, b, w);
+    }
     float v = f + dab.r;
     float wet = smoothstep(-0.39, 0.37, pull + 0.64 * (soft - 0.34));
     float width = mix(0.022, 0.154, wet) + 0.028 * soft + 0.038 * (1. - detail);
@@ -99,21 +104,6 @@ export const DROPLETS_GLSL = /* glsl */ `
     float rho = core + (1. - core) * 0.31 * wet * wash;
     mark = vec2(pull, 1. - wet);
     return rho;
-  }
-
-  // Shape the boundary in world metres for both the view and the city
-  // shadow. Brush pressure in the colour pass never changes the density.
-  float water(vec3 p, float f, float detail, float soft, out vec2 mark, out vec4 dab) {
-    dab = vec4(0.);
-    mark = vec2(0.);
-    if (f <= emptyField) return 0.;
-    if (f >= 0.82) return 1.;
-    float pull;
-    // Fade the two displacements, never their sampling coordinates.
-    // Changing pitch with height would stretch the field far from the
-    // origin. Only a head that crosses this band needs both profiles.
-    dab = eddies(p, eddyGrowth(f, soft), pull);
-    return wetEdge(p, f, detail, soft, pull, dab, mark);
   }
 
   // Let the undersides of high clouds turn into thin travelling
