@@ -71,6 +71,22 @@ export const OPTIMIZATIONS = {
     label: 'Soar2: fewer samples in each cloud ray',
     tip: 'Read the cloud density at two Gauss points in each interval instead of four even ones, and light faint intervals together with the next.',
   },
+  wallRanges: {
+    label: 'Soar2: concrete shader by distance',
+    tip: 'Draw near, middle and far walls with their own smaller shaders. Each leaves out only the code that never runs at its distance. Near walls also stop using discard and alpha coverage, so hidden walls are never shaded.',
+  },
+  wallOrder: {
+    label: 'Soar2: near walls first',
+    tip: 'Draw the nearest storeys first so that depth testing rejects the walls behind them before they are shaded. Distance is grouped in steps, so the order seldom changes in flight.',
+  },
+  skylineNear: {
+    label: 'Soar2: simpler concrete from 260 m',
+    tip: 'Change distant walls to the small skyline shader between 150 and 260 m instead of 240 and 465 m.',
+  },
+  cloudsFirst: {
+    label: 'Soar2: dense clouds hide the city',
+    tip: 'Mark the depth of fully opaque cloud before drawing the city instead of erasing the walls behind it afterwards. Hidden walls fail the depth test and are never shaded.',
+  },
   sunVolume: {
     label: 'Soar2: keep sunlight through low clouds',
     tip: 'Store how much sun the low clouds let through at each point. Walls, contact light and light shafts read it once instead of taking six samples toward the sun.',

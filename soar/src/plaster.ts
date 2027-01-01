@@ -310,6 +310,9 @@ const RUBBLE_NORMAL = /* glsl */ `
     #ifdef CONCRETE_RELIEF
       if (!deepRelief) strengthR = 0.0;
     #endif
+    #ifdef WALL_MID
+      strengthR = 0.0;
+    #endif
     if (strengthR > 0.0 && weightsR.x + weightsR.y > 0.0) {
       vec4 slopes = (textureGrad(rubbleRelief, vRubble.zw * scaleR, dxR * scaleR, dyR * scaleR) * 255.0 - 128.0) / 127.0;
       vec2 tiltR = (slopes.rg * weightsR.x + slopes.ba * weightsR.y) * strengthR;

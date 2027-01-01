@@ -86,6 +86,21 @@ export function bindSunFilter(filter: SunFilter) {
   sunFilter = filter;
 }
 
+/** Recompile after a switch changes code inside onBeforeCompile. Three cannot
+ * see that text, so the defines also give the programs a key of their own. */
+export function rebuildSurfaces(scene: THREE.Scene, defines: Record<string, number>) {
+  const seen = new Set<THREE.Material>();
+  scene.traverse(object => {
+    if (!(object instanceof THREE.Mesh)) return;
+    for (const material of Array.isArray(object.material) ? object.material : [object.material]) {
+      if (seen.has(material) || !(material instanceof THREE.MeshLambertMaterial)) continue;
+      seen.add(material);
+      material.defines = { ...material.defines, ...defines };
+      material.needsUpdate = true;
+    }
+  });
+}
+
 export function bindShadowSky(sky: PaintedSky, sun: THREE.Vector3, naturalLight = false) {
   sunFilter = undefined;
   SHADOW_UNIFORMS.naturalLight.value = naturalLight;
