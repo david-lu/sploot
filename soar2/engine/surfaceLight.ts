@@ -105,8 +105,18 @@ export const SURFACE_LIGHT_GLSL = /* glsl */ `
       return washCast(cover, 0.60 * pool, stroke, edgeWidth, load);
     }
   #endif
+  #ifdef CONCRETE_RELIEF
+    // The skyline blend, close material and neighbouring strip see the
+    // same column of cloud. Trace it at most once per concrete fragment.
+    float stoneTransmission = -1.;
+  #endif
   float sunTransmission(vec3 p) {
-    return cloudSun(p, beamDirection, 0.7).y;
+    #ifdef CONCRETE_RELIEF
+      if (stoneTransmission < 0.) stoneTransmission = cloudSun(p, beamDirection, 0.7).y;
+      return stoneTransmission;
+    #else
+      return cloudSun(p, beamDirection, 0.7).y;
+    #endif
   }
   float skyTransmissionAt(vec3 p) {
     return cloudSky(p, beamDirection.y);
