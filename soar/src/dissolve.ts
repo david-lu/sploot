@@ -8,8 +8,8 @@ export const dissolveRes = new THREE.Uniform(new THREE.Vector2(1, 1));
 export function bindDissolve(shader: THREE.WebGLProgramParametersWithUniforms, instanceFade?: string) {
   shader.uniforms.dissolveRes = dissolveRes;
   shader.vertexShader = shader.vertexShader.replace('void main() {', `
-    #ifndef WALL_SOLID
     ${instanceFade ? '' : 'attribute vec4 fade;'}
+    #ifndef WALL_SOLID
     uniform vec2 dissolveRes;
     varying float vFade;
     varying vec2 vDissolveAt;
