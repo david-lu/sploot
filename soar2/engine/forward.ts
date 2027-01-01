@@ -322,7 +322,6 @@ export class ForwardRenderer extends RasterScene {
 
     // Contact light and air see the opaque depth. The cloud composite needs
     // the lit scene, then translucent geometry tests both cloud and world depth.
-    this.contact.prepare(r, world);
     if (optimized('airTable') && this.airTable.usable) {
       this.airTable.prepare(r, world, dt);
       this.tableIllumination.render(r, world, a, dt);

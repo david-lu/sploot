@@ -43,10 +43,6 @@ export const OPTIMIZATIONS = {
     label: 'Soar2: haze on a grid of distances',
     tip: 'Light the haze at 24 distances on a grid of 80 by 96 view rays, then read it at each pixel\'s own depth. Walls and clouds keep their native edges. Used while haze takes the full sky colour.',
   },
-  coarseHorizon: {
-    label: 'Soar2: ambient shade at half resolution',
-    tip: 'Trace the soft shade and reflected colour around corners at half resolution and rebuild it along each surface. Cast shadows, contact shadows and lit edges stay at full resolution.',
-  },
   skyRays: {
     label: 'Soar2: sky and mist per ray',
     tip: 'Work out the sky colour and the full column of mist behind the scene on a coarse grid of view rays. Haze in front of clouds and walls still uses each pixel\'s own distance.',

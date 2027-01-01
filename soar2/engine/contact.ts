@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BlendFunction, Effect, EffectAttribute, EffectPass } from 'postprocessing';
+import { BlendFunction, Effect, EffectAttribute } from 'postprocessing';
 import { CITY_CASCADE_GLSL } from '../../soar/src/pcf';
 import { CITY_SHADOW_GLSL } from '../../soar/src/cityShadow';
 import { TOWER_SHADOW_GLSL } from './skyline';
@@ -9,217 +9,11 @@ import type { OcclusionEffect } from '../../soar/src/takram';
 import { optimized } from '../../soar/src/optimizations';
 import { CLOUD_SUN_GLSL, type CloudLight } from './cloudLight';
 
-const GEOMETRY_GLSL = /* glsl */ `
-  // Every horizon and contact tap uses the same perspective camera.
-  // Only x and y scale with screen position. Keep the off-axis offsets
-  // and use conventional depth here even when the world draws reversed.
-  vec3 surfaceViewAt(vec2 uv, float depth, mat4 projInv) {
-    vec2 scale = vec2(projInv[0][0], projInv[1][1]);
-    vec4 v = vec4((uv * 2.0 - 1.0) * scale + projInv[3].xy, projInv[3].z,
-                  projInv[2].w * (depth * 2.0 - 1.0) + projInv[3].w);
-    return v.xyz / v.w;
-  }
-
-  // At a silhouette use the neighbour closest in depth. Inside a
-  // bend the resolved MSAA sample can sit slightly ahead of both
-  // neighbours. Measure across the pair there, so that one sample
-  // can't reverse the normal and draw a dotted shadow on the enamel.
-  vec3 tangentAt(vec2 uv, vec2 stepUV, vec3 centre, float pixel, inout float bend, out vec2 pairDepth) {
-    pairDepth = vec2(readDepth(uv - stepUV), readDepth(uv + stepUV));
-    vec3 a = centre - surfaceViewAt(uv - stepUV, pairDepth.x, clipToView);
-    vec3 b = surfaceViewAt(uv + stepUV, pairDepth.y, clipToView) - centre;
-    vec3 side = abs(a.z) < abs(b.z) ? a : b;
-    if (pixel <= 0.) return side;
-    float change = abs(a.z - b.z);
-    float continuous = 1. - smoothstep(4. * pixel, 8. * pixel, change);
-    bend = max(bend, change * continuous);
-    return mix(side, 0.5 * (a + b), continuous);
-  }
-`;
-
-const SKY_GLSL = /* glsl */ `
-  // Same cosine convolution as Three's irradiance probe in the forward
-  // materials. Resolve only the relative light on the geometric normal.
-  vec3 skyAt(vec3 n) {
-    return max(vec3(0.), 0.886227 * skyLight[0]
-      + 1.023328 * (n.y * skyLight[1] + n.z * skyLight[2] + n.x * skyLight[3])
-      + 0.858086 * (n.x * n.y * skyLight[4] + n.y * n.z * skyLight[5] + n.x * n.z * skyLight[7])
-      + (0.743125 * n.z * n.z - 0.247708) * skyLight[6]
-      + 0.429043 * (n.x * n.x - n.y * n.y) * skyLight[8]);
-  }
-`;
-
-const HORIZON_GLSL = /* glsl */ `
-  void horizons(vec2 uv, ivec2 pixel, vec3 p, vec3 n, float metres, float radius, float threshold, bool onFigure,
-                vec2 xPair, vec2 yPair, vec3 sky, out float shade, out vec3 reflected, out vec3 bent) {
-    shade = 0.;
-    reflected = bent = vec3(0.);
-    float reach = metres * radius;
-    // Fixed opposed spokes, with closer spacing near the point of contact.
-    // No jitter or history to trail the wings during a fast turn.
-    vec2 axis = vec2(0.9659258, 0.258819);
-    for (int i = 0; i < 6; ++i) {
-      float horizon = 0.0;
-      vec2 source = uv;
-      // Keep the three inner samples in place. The outer ring at
-      // the full radius had just 1.7% weight at that distance,
-      // often less after following the depth down a sloping face.
-      for (int j = 1; j <= 3; ++j) {
-        float fraction = float(j) * 0.25;
-        float stride = max(float(j), radius * fraction * fraction * fraction);
-        vec2 offset = round(axis * stride);
-        vec2 tap = uv + offset * texelSize;
-        if (any(lessThanEqual(tap, vec2(0.0))) || any(greaterThanEqual(tap, vec2(1.0)))) continue;
-        // The inner ring often lands on an axial neighbour
-        // already read for the normal. Keep the exact depth,
-        // including at a discontinuity. Diagonals and longer
-        // strides still sample their own texel.
-        float prior;
-        if (j == 1 && abs(offset.x) + abs(offset.y) == 1.) {
-          prior = offset.x == 0. ? (offset.y < 0. ? yPair.x : yPair.y)
-                                : (offset.x < 0. ? xPair.x : xPair.y);
-        } else prior = readDepth(tap);
-        vec3 ray = surfaceViewAt(tap, prior, clipToView) - p;
-        float d = max(length(ray), 0.001);
-        float elevation = max((dot(n, ray) - 0.25 * metres) / d - threshold, 0.0);
-        float block = elevation * (1.0 - smoothstep(0.06 * reach, 1.08 * reach, d));
-        if (block > horizon) {
-          // A fixed horizon tap can stamp an offset copy of a leg
-          // onto the floor, including its reflected colour. Actors
-          // already have a sun map, contact rays and posed feet.
-          // Keep the horizon on scenery and retain self-shading.
-          if (!onFigure) {
-            vec2 tag = texelFetch(tActorMask, pixel + ivec2(offset), 0).gb;
-            if (tag.x + tag.y > 1.) continue;
-          }
-          horizon = block;
-          source = tap;
-        }
-      }
-      shade += horizon;
-      if (horizon > 0.0) {
-        vec4 hit = textureLod(inputBuffer, source, 0.0);
-        bent -= horizon * vec3(axis, 0.);
-        // Compare the neighbour's actual outgoing radiance to the sky
-        // that it replaces. Never reflect across a mixed-coverage edge.
-        vec3 incoming = max(hit.rgb, 0.) * 3.141593;
-        // A single diffuse return, bounded to keep a hot specular
-        // texel from lighting a whole crevice. Keep its hue by
-        // compressing all channels with the same luminance ratio.
-        const vec3 luma = vec3(0.2126, 0.7152, 0.0722);
-        float energy = max(1.e-6, dot(incoming + sky, luma));
-        reflected += horizon * step(0.999, hit.a) * incoming / energy;
-      }
-      axis = mat2(0.5, 0.8660254, -0.8660254, 0.5) * axis;
-    }
-  }
-`;
-
-// The horizon covers up to two metres around a point and changes slowly
-// along a plane. Trace it at every other pixel of every other row, and
-// rebuild each pixel from the traces that lie on its own plane. Pixels
-// without such a neighbour, or between unlike ones, trace their own.
-class CoarseHorizon extends Effect {
-  constructor(shared: ReadonlyMap<string, THREE.Uniform>) {
-    const names = ['clipToView', 'skyLight', 'viewToWorld', 'aoIntensity', 'aoRadius', 'tActorMask'];
-    super('CoarseHorizon', /* glsl */ `
-      layout(location = 1) out highp vec4 bentView;
-      uniform mat4 clipToView, viewToWorld;
-      uniform vec3 skyLight[9];
-      uniform float aoIntensity, aoRadius;
-      uniform sampler2D tActorMask;
-      ${GEOMETRY_GLSL}
-      ${SKY_GLSL}
-      ${HORIZON_GLSL}
-      void mainImage(const in vec4 inputColor, const in vec2 screen, out vec4 outputColor) {
-        outputColor = bentView = vec4(0.);
-        // texelSize and resolution describe the full picture here.
-        ivec2 pixel = min(2 * ivec2(gl_FragCoord.xy), ivec2(resolution) - 1);
-        vec2 uv = (vec2(pixel) + 0.5) * texelSize;
-        float depth = readDepth(uv);
-        if (depth >= 1. || texelFetch(inputBuffer, pixel, 0).a < 1.) return;
-        vec3 p = surfaceViewAt(uv, depth, clipToView);
-        float metres = max(0.001, -p.z * clipToView[1][1] * 2. * texelSize.y);
-        float radius = min(aoRadius / metres, 0.1 * resolution.y);
-        vec3 mask = texelFetch(tActorMask, pixel, 0).rgb;
-        if (mask.b > 0.5 && mask.g < 0.5 || radius < 1.5 || aoIntensity <= 0. || -p.z >= 400.) return;
-        bool onFigure = mask.g + mask.b > 1.;
-        if (mask.b > 0.5 && mask.r > 0.5) mask.rb = vec2(0.);
-        float footprint = mask.g > 0.5 && mask.r < 0.5 && mask.b <= 0.5 ? metres : 0.;
-        float bend = 0.;
-        vec2 xPair, yPair;
-        vec3 dx = tangentAt(uv, vec2(texelSize.x, 0.), p, footprint, bend, xPair);
-        vec3 dy = tangentAt(uv, vec2(0., texelSize.y), p, footprint, bend, yPair);
-        vec3 n = normalize(cross(dx, dy));
-        float threshold = 0.06 + 0.46 * smoothstep(0.12 * metres, 0.75 * metres, bend);
-        float shade;
-        vec3 reflected, bent;
-        horizons(uv, pixel, p, n, metres, radius, threshold, onFigure, xPair, yPair, skyAt(mat3(viewToWorld) * n),
-          shade, reflected, bent);
-        outputColor = vec4(reflected, shade / 6.);
-        // Alpha packs the normal in two five-bit halves. Its sign marks the figure.
-        vec2 facing = floor(clamp(n.xy * 0.5 + 0.5, 0., 1.) * 31. + 0.5);
-        bentView = vec4(bent.xy, -p.z, (facing.x * 32. + facing.y + 1.) * (onFigure ? -1. : 1.));
-      }`, {
-      blendFunction: BlendFunction.SRC, attributes: EffectAttribute.DEPTH,
-      uniforms: new Map(names.map(name => [name, shared.get(name)!] as const)),
-    });
-  }
-}
-
-const COARSE_GLSL = /* glsl */ `
-  uniform highp sampler2D tHorizon, tHorizonView;
-  // False where too few traces lie on this pixel's surface, or where they
-  // disagree, as on the ground between blades of grass.
-  bool coarseHorizon(vec2 uv, vec3 p, vec3 n, float metres, bool onFigure, inout float shade, inout vec3 reflected, inout vec3 bent) {
-    vec2 at = 0.5 * (gl_FragCoord.xy - 0.5);
-    ivec2 base = ivec2(at), last = textureSize(tHorizon, 0) - 1;
-    vec2 f = at - vec2(base);
-    vec2 scale = vec2(clipToView[0][0], clipToView[1][1]);
-    float tolerance = 1. / (2.5 * metres + 0.004);
-    vec4 light = vec4(0.);
-    vec2 lean = vec2(0.), range = vec2(1., 0.);
-    float total = 1e-6;
-    for (int i = 0; i < 4; ++i) {
-      ivec2 corner = ivec2(i & 1, i >> 1);
-      vec2 side = mix(1. - f, f, vec2(corner));
-      float weight = side.x * side.y;
-      if (weight <= 0.) continue;
-      ivec2 texel = min(base + corner, last);
-      vec4 view = texelFetch(tHorizonView, texel, 0);
-      if (view.z <= 0.) continue;
-      vec2 clip = (vec2(2 * texel) + 0.5) * texelSize * 2. - 1.;
-      vec3 q = vec3((clip * scale + clipToView[3].xy) * view.z, -view.z);
-      float gap = dot(n, q - p) * tolerance;
-      weight *= exp2(-gap * gap);
-      if (onFigure != (view.a < 0.)) continue;
-      float code = abs(view.a) - 1.;
-      vec2 facing = vec2(floor(code / 32.), mod(code, 32.)) * (2. / 31.) - 1.;
-      float agree = dot(n, vec3(facing, sqrt(max(0., 1. - dot(facing, facing)))));
-      weight *= smoothstep(0.72, 0.94, agree);
-      vec4 trace = texelFetch(tHorizon, texel, 0);
-      range = vec2(min(range.x, trace.a), max(range.y, trace.a));
-      light += weight * trace;
-      lean += weight * view.xy;
-      total += weight;
-    }
-    if (total < 0.45 || range.y - range.x > 0.018) return false;
-    light /= total;
-    reflected = light.rgb;
-    shade = 6. * light.a;
-    bent = vec3(lean / total, 0.);
-    return true;
-  }
-`;
-
 /** Horizon-based occlusion on the indirect light. Keep one horizon per
  * direction so a continuous wall doesn't block the same light three times.
  * Sample the painted surface at that horizon for a little reflected colour. */
 export class ContactLight extends Effect {
   readonly soles: THREE.Matrix4;
-  private readonly horizon = new THREE.WebGLRenderTarget(1, 1, { count: 2, type: THREE.HalfFloatType, depthBuffer: false });
-  private readonly horizonPass: EffectPass;
-  private masked = false;
 
   constructor(camera: THREE.PerspectiveCamera, controls: OcclusionEffect, clouds: CloudsEffect,
     luminous: THREE.Uniform<boolean>, private readonly shadows: CloudShadowEffect, canopy: CloudLight) {
@@ -237,7 +31,32 @@ export class ContactLight extends Effect {
       uniform float aoIntensity, aoRadius;
       uniform float brushwork;
       uniform bool luminous;
-      ${GEOMETRY_GLSL}
+      // Every horizon and contact tap uses the same perspective camera.
+      // Only x and y scale with screen position. Keep the off-axis offsets
+      // and use conventional depth here even when the world draws reversed.
+      vec3 surfaceViewAt(vec2 uv, float depth, mat4 projInv) {
+        vec2 scale = vec2(projInv[0][0], projInv[1][1]);
+        vec4 v = vec4((uv * 2.0 - 1.0) * scale + projInv[3].xy, projInv[3].z,
+                      projInv[2].w * (depth * 2.0 - 1.0) + projInv[3].w);
+        return v.xyz / v.w;
+      }
+
+      // At a silhouette use the neighbour closest in depth. Inside a
+      // bend the resolved MSAA sample can sit slightly ahead of both
+      // neighbours. Measure across the pair there, so that one sample
+      // can't reverse the normal and draw a dotted shadow on the enamel.
+      vec3 tangentAt(vec2 uv, vec2 stepUV, vec3 centre, float pixel, inout float bend, out vec2 pairDepth) {
+        pairDepth = vec2(readDepth(uv - stepUV), readDepth(uv + stepUV));
+        vec3 a = centre - surfaceViewAt(uv - stepUV, pairDepth.x, clipToView);
+        vec3 b = surfaceViewAt(uv + stepUV, pairDepth.y, clipToView) - centre;
+        vec3 side = abs(a.z) < abs(b.z) ? a : b;
+        if (pixel <= 0.) return side;
+        float change = abs(a.z - b.z);
+        float continuous = 1. - smoothstep(4. * pixel, 8. * pixel, change);
+        bend = max(bend, change * continuous);
+        return mix(side, 0.5 * (a + b), continuous);
+      }
+
       ${ACTOR_SHADOW_GLSL}
       ${CLOUD_SUN_GLSL}
       ${CITY_CASCADE_GLSL}
@@ -266,12 +85,15 @@ export class ContactLight extends Effect {
         return mix(close, 1. - shade, wide);
       }
 
-      ${SKY_GLSL}
-
-      #ifdef COARSE_HORIZON
-        ${COARSE_GLSL}
-      #endif
-      ${HORIZON_GLSL}
+      // Same cosine convolution as Three's irradiance probe in the forward
+      // materials. Resolve only the relative light on the geometric normal.
+      vec3 skyAt(vec3 n) {
+        return max(vec3(0.), 0.886227 * skyLight[0]
+          + 1.023328 * (n.y * skyLight[1] + n.z * skyLight[2] + n.x * skyLight[3])
+          + 0.858086 * (n.x * n.y * skyLight[4] + n.y * n.z * skyLight[5] + n.x * n.z * skyLight[7])
+          + (0.743125 * n.z * n.z - 0.247708) * skyLight[6]
+          + 0.429043 * (n.x * n.x - n.y * n.y) * skyLight[8]);
+      }
 
       // The screen-space horizon loses the narrow gap under a planted
       // foot. Follow the posed sole, fading the heel and toe independently
@@ -384,16 +206,68 @@ export class ContactLight extends Effect {
         // Reject shallow self-occlusion where the two slopes disagree.
         // A deep recess can still intercept the light at the same joint.
         float threshold = 0.06 + 0.46 * smoothstep(0.12 * metres, 0.75 * metres, bend);
+        float reach = metres * radius;
         float shade = 0.0;
         vec3 reflected = vec3(0.0);
         vec3 sky = skyAt(normal);
         vec3 bent = vec3(0.);
-        #ifdef COARSE_HORIZON
-          bool trace = ambient && !coarseHorizon(uv, p, n, metres, onFigure, shade, reflected, bent);
-        #else
-          bool trace = ambient;
-        #endif
-        if (trace) horizons(uv, ivec2(gl_FragCoord.xy), p, n, metres, radius, threshold, onFigure, xPair, yPair, sky, shade, reflected, bent);
+        // Fixed opposed spokes, with closer spacing near the point of contact.
+        // No jitter or history to trail the wings during a fast turn.
+        vec2 axis = vec2(0.9659258, 0.258819);
+        for (int i = 0; ambient && i < 6; ++i) {
+          float horizon = 0.0;
+          vec2 source = uv;
+          // Keep the three inner samples in place. The outer ring at
+          // the full radius had just 1.7% weight at that distance,
+          // often less after following the depth down a sloping face.
+          for (int j = 1; j <= 3; ++j) {
+            float fraction = float(j) * 0.25;
+            float stride = max(float(j), radius * fraction * fraction * fraction);
+            vec2 offset = round(axis * stride);
+            vec2 tap = uv + offset * texelSize;
+            if (any(lessThanEqual(tap, vec2(0.0))) || any(greaterThanEqual(tap, vec2(1.0)))) continue;
+            // The inner ring often lands on an axial neighbour
+            // already read for the normal. Keep the exact depth,
+            // including at a discontinuity. Diagonals and longer
+            // strides still sample their own texel.
+            float prior;
+            if (j == 1 && abs(offset.x) + abs(offset.y) == 1.) {
+              prior = offset.x == 0. ? (offset.y < 0. ? yPair.x : yPair.y)
+                                    : (offset.x < 0. ? xPair.x : xPair.y);
+            } else prior = readDepth(tap);
+            vec3 ray = surfaceViewAt(tap, prior, clipToView) - p;
+            float d = max(length(ray), 0.001);
+            float elevation = max((dot(n, ray) - 0.25 * metres) / d - threshold, 0.0);
+            float block = elevation * (1.0 - smoothstep(0.06 * reach, 1.08 * reach, d));
+            if (block > horizon) {
+              // A fixed horizon tap can stamp an offset copy of a leg
+              // onto the floor, including its reflected colour. Actors
+              // already have a sun map, contact rays and posed feet.
+              // Keep the horizon on scenery and retain self-shading.
+              if (!onFigure) {
+                vec2 tag = texelFetch(tActorMask, ivec2(gl_FragCoord.xy + offset), 0).gb;
+                if (tag.x + tag.y > 1.) continue;
+              }
+              horizon = block;
+              source = tap;
+            }
+          }
+          shade += horizon;
+          if (horizon > 0.0) {
+            vec4 hit = textureLod(inputBuffer, source, 0.0);
+            bent -= horizon * vec3(axis, 0.);
+            // Compare the neighbour's actual outgoing radiance to the sky
+            // that it replaces. Never reflect across a mixed-coverage edge.
+            vec3 incoming = max(hit.rgb, 0.) * 3.141593;
+            // A single diffuse return, bounded to keep a hot specular
+            // texel from lighting a whole crevice. Keep its hue by
+            // compressing all channels with the same luminance ratio.
+            const vec3 luma = vec3(0.2126, 0.7152, 0.0722);
+            float energy = max(1.e-6, dot(incoming + sky, luma));
+            reflected += horizon * step(0.999, hit.a) * incoming / energy;
+          }
+          axis = mat2(0.5, 0.8660254, -0.8660254, 0.5) * axis;
+        }
         float cosine = max(dot(sunWorld, normal), 0.);
         // At skyline distances the material already integrated the broad
         // sky and key. Fade the micro-glints before one sample spans
@@ -542,9 +416,6 @@ export class ContactLight extends Effect {
       ]),
     });
     this.soles = soles;
-    this.uniforms.set('tHorizon', new THREE.Uniform(this.horizon.textures[0]));
-    this.uniforms.set('tHorizonView', new THREE.Uniform(this.horizon.textures[1]));
-    this.horizonPass = new EffectPass(camera, new CoarseHorizon(this.uniforms));
     shadows.useSurfaceMask();
   }
 
@@ -553,49 +424,13 @@ export class ContactLight extends Effect {
     this.uniforms.get('skyLight')!.value = sky.sh.coefficients;
   }
 
-  override setDepthTexture(depth: THREE.Texture | null) {
-    this.shadows.setDepthTexture(depth);
-    this.horizonPass.setDepthTexture(depth!);
-  }
-
-  override initialize(renderer: THREE.WebGLRenderer, alpha: boolean, type: number) {
-    super.initialize(renderer, alpha, type as never);
-    this.horizonPass.initialize(renderer, alpha, type);
-  }
-
-  override setSize(width: number, height: number) {
-    // The pass reads the full picture. Only its output is coarse.
-    this.horizonPass.setSize(width, height);
-    this.horizon.setSize(Math.ceil(width / 2), Math.ceil(height / 2));
-  }
-
-  prepare(renderer: THREE.WebGLRenderer, input: THREE.WebGLRenderTarget) {
-    if (!optimized('coarseHorizon')) return;
-    this.shadows.update(renderer);
-    this.masked = true;
-    renderer.setRenderTarget(this.horizon);
-    renderer.clear(true, false, false);
-    this.horizonPass.render(renderer, input, this.horizon);
-  }
-
-  override dispose() {
-    this.horizonPass.dispose();
-    this.horizon.dispose();
-    super.dispose();
-  }
+  override setDepthTexture(depth: THREE.Texture | null) { this.shadows.setDepthTexture(depth); }
   override update(renderer: THREE.WebGLRenderer) {
-    // The coarse pass has already drawn the actor mask for this frame.
-    if (!this.masked) this.shadows.update(renderer);
-    this.masked = false;
-    let changed = false;
-    const define = (name: string, on: boolean) => {
-      if (on === this.defines.has(name)) return;
-      changed = true;
-      if (on) this.defines.set(name, '1');
-      else this.defines.delete(name);
-    };
-    define('SUN_VOLUME', optimized('sunVolume'));
-    define('COARSE_HORIZON', optimized('coarseHorizon'));
-    if (changed) this.setChanged();
+    this.shadows.update(renderer);
+    const on = optimized('sunVolume');
+    if (on === this.defines.has('SUN_VOLUME')) return;
+    if (on) this.defines.set('SUN_VOLUME', '1');
+    else this.defines.delete('SUN_VOLUME');
+    this.setChanged();
   }
 }
