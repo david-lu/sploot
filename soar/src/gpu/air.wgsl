@@ -393,6 +393,17 @@ fn nearBank(ray: vec3f, metres: f32, tint: vec3f) -> Air {
   }
   return Air(light*opacity,1.-opacity);
 }
+fn airCityLight(world: vec3f) -> f32 {
+  if f.sun.w<=0. { return 1.; }
+  let c = depthCoord(world,0);
+  let reachWide = cityReach(c,0,true);
+  var light = 1.;
+  if reachWide>0. && all(abs(c-.5)<vec3f(.5)) {
+    light = textureSampleCompareLevel(city,compare,c.xy,0,c.z+f.shadows.z);
+  }
+  if reachWide<1. { light = mix(bakedLight(world),light,reachWide); }
+  return light;
+}
 fn hazeLight(ray: vec3f, metres: f32, centre: f32, share: f32, phase: f32) -> vec3f {
   var sun = 1.;
   if f.atmosphere.y>0. && any(f.hazeBeam.rgb>vec3f(0)) {
@@ -401,14 +412,7 @@ fn hazeLight(ray: vec3f, metres: f32, centre: f32, share: f32, phase: f32) -> ve
     for (var j=0;f.sun.w>0. && j<i32(f.quality.z);j++) {
       let t = centre+reach*((2.*f32(j)+1.)/f.quality.z-1.);
       let world = f.eye.xyz+ray*t;
-      let c = depthCoord(world,0);
-      let reachWide = cityReach(c,0,true);
-      var light = 1.;
-      if reachWide>0. && all(abs(c-.5)<vec3f(.5)) {
-        light = textureSampleCompareLevel(city,compare,c.xy,0,c.z+f.shadows.z);
-      }
-      if reachWide<1. { light = mix(bakedLight(world),light,reachWide); }
-      vis += light;
+      vis += airCityLight(world);
     }
     let cloud = sunlight(f.eye.xyz+ray*centre,select(6,12,f.cloud.y>0));
     sun = mix(1.,vis/f.quality.z*cloud,f.atmosphere.y);

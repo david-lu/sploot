@@ -3,10 +3,11 @@
 import * as THREE from 'three';
 import { BRUSHWORK, brushTexture } from './brushstroke';
 import { CLOUD_VISIBILITY_GLSL } from './cloudDepth';
-import { CLOUD_HAZE_GLSL } from './cloudHaze';
+import { CITY_SHADOW_GLSL, SCATTER_LIGHT_GLSL } from './cityShadow';
+import { CLOUD_HAZE_GLSL, puffTransmissionGLSL } from './cloudHaze';
 import { HAZE_GLSL } from './haze';
 import { FADE_FROM, FADE_TO } from './paintsky';
-import { surfaceShadows } from './shadowColour';
+import { surfaceShadows, type SunFilter } from './shadowColour';
 import { type Updraft, type UpdraftPoint, type UpdraftSample, type World, random, rotationRate, sampleUpdraft } from './world';
 
 // In the foreground, shade darkens the local paint. With distance it picks
@@ -29,8 +30,8 @@ export const WISP_FADE = { start: 320, end: 1350 } as const;
 export class WorldView {
   readonly group = new THREE.Group();
   private flows: { wisps: THREE.Mesh; levels: THREE.InstancedBufferGeometry[]; level: number; tube?: THREE.Mesh }[] = [];
-  private wispMat = wispMaterial();
-  private tubeMat = flowMaterial(this.wispMat.uniforms);
+  private readonly wispMat: THREE.ShaderMaterial;
+  private readonly tubeMat: THREE.ShaderMaterial;
   private showTubes = false;
   /** Draw the updrafts among the clouds in takram.ts's SeeThroughPass. */
   drawWispsAfterClouds(layer: number, uniforms: Record<string, THREE.IUniform>) {
@@ -49,7 +50,9 @@ export class WorldView {
   private beaconOf: number[] = [];
   private landedShown = 0;
 
-  constructor(readonly world: World) {
+  constructor(readonly world: World, wispSun?: SunFilter) {
+    this.wispMat = wispMaterial(wispSun);
+    this.tubeMat = flowMaterial(this.wispMat.uniforms);
     // (With a bottom there's no ground and no floor: the sky goes on all the way down, under the puffs of the sea
     // of cloud, takram.ts and cloudvol.ts.)
     if (world.bottom === undefined) this.addGround();
@@ -373,9 +376,10 @@ const UPDRAFT_VISIBILITY = /* glsl */ `
     return a;
   }`;
 
-function wispMaterial(): THREE.ShaderMaterial {
+function wispMaterial(sun?: SunFilter): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
+      ...sun?.uniforms,
       uTime: { value: 0 }, uRange: { value: 2500 }, uUnit: { value: 1 }, uPixelRatio: { value: 1 },
       uDistantOpacity: { value: 1 },
       uBrush: { value: brushTexture() }, uBristles: { value: brushTexture('directional') },
@@ -430,6 +434,32 @@ function wispMaterial(): THREE.ShaderMaterial {
     fragmentShader: /* glsl */ `
       ${UPDRAFT_VISIBILITY}
       uniform vec3 uSun, uShade, uSunDir;
+      #ifdef AFTER_CLOUDS
+        ${CITY_SHADOW_GLSL}
+        ${SCATTER_LIGHT_GLSL}
+        uniform vec3 hazeBeam;
+        uniform float hazeShadowStrength, cloudShade;
+        ${sun?.glsl ?? puffTransmissionGLSL(72, 2.1, 6)}
+        // The eye ray points outwards, so it aligns with the sun when
+        // light travels through the wisp towards the eye. Match mesh.wgsl.
+        vec3 wispScatter(float here) {
+          float mu = min(1.0, dot((vWorld - cameraPosition) / max(here, 1e-5), hazeSun));
+          if (mu <= 0.8 || !any(greaterThan(hazeBeam, vec3(0.0)))) return vec3(0.0);
+          float direct = 1.0;
+          if (hazeShadowStrength > 0.0) {
+            direct = citySun(vWorld, here);
+            if (direct > 0.0 && cloudShade > 0.0) {
+              direct *= ${sun ? 'cloudSun(vWorld, hazeSun, 0.7).x' : 'mix(1.0, puffTransmission(vWorld, hazeSun), cloudShade)'};
+            }
+            direct = mix(1.0, direct, hazeShadowStrength);
+          }
+          // Half-strength Henyey-Greenstein (g = 0.8), tapered to zero
+          // outside the forward lobe so side-lit strokes keep their paint.
+          float f = 1.64 - 1.60 * mu;
+          float scatter = 0.18 * smoothstep(0.8, 0.95, mu) / (f * sqrt(f));
+          return hazeBeam * (direct * scatter / hazeExposure);
+        }
+      #endif
       uniform float uDistantOpacity;
       uniform sampler2D uBrush, uBristles;
       uniform float brushwork;
@@ -497,7 +527,11 @@ function wispMaterial(): THREE.ShaderMaterial {
         float light = 0.5 + 0.5 * dot(normalize(vRadial), uSunDir);
         float warmth = 0.12 + 0.38 * light + 0.18 * pulse + 0.28 * paint + 0.35 * load;
         vec3 colour = mix(uShade, uSun, clamp(warmth, 0.0, 1.0)) * (1.0 + 0.28 * near * paint);
-        gl_FragColor = vec4(colour, a * fade * visibility(here));
+        float alpha = a * fade * visibility(here);
+        #ifdef AFTER_CLOUDS
+          colour += wispScatter(here);
+        #endif
+        gl_FragColor = vec4(colour, alpha);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }`,
