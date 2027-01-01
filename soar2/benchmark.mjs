@@ -2,6 +2,7 @@
  *
  *   npm run benchmark --prefix soar2                       every Soar2 switch together
  *   npm run benchmark --prefix soar2 -- --each             also each switch on its own
+ *   npm run benchmark --prefix soar2 -- --passes           also where the time goes, pass by pass
  *   npm run benchmark --prefix soar2 -- --opt a,b          only these switches
  *   npm run benchmark --prefix soar2 -- --size 1728x1117   another page size, in CSS pixels at 2x
  *
@@ -14,7 +15,7 @@ import { parseArgs } from 'node:util';
 
 const { values: args } = parseArgs({ options: {
   size: { type: 'string', default: '1512x982' }, dpr: { type: 'string', default: '2' }, opt: { type: 'string', default: '' },
-  each: { type: 'boolean', default: false }, frames: { type: 'string', default: '90' }, rounds: { type: 'string', default: '3' },
+  each: { type: 'boolean', default: false }, passes: { type: 'boolean', default: false }, frames: { type: 'string', default: '90' }, rounds: { type: 'string', default: '3' },
 } });
 const [width, height] = args.size.split('x').map(Number), frames = +args.frames, rounds = +args.rounds;
 if (![width, height, frames, rounds, +args.dpr].every(n => n > 0)) throw Error('--size WIDTHxHEIGHT, --dpr, --frames and --rounds must be positive');
@@ -52,7 +53,7 @@ try {
   await page.waitForFunction(() => window.tick && window.soar && !document.querySelector('#loading'), null, { polling: 500 });
   const info = await page.evaluate(() => {
     const gl = soar.renderer.getContext(), ext = gl.getExtension('WEBGL_debug_renderer_info');
-    let time = performance.now();
+    let time0 = performance.now();
     const turn = () => new Promise(done => { const c = new MessageChannel(); c.port1.onmessage = done; c.port2.postMessage(0); });
     const done = async sync => {
       for (;;) {
@@ -73,7 +74,7 @@ try {
         if (i === warm) { while (queue.length) await done(queue.shift()); start = performance.now(); cpu = 0; }
         if (window.verbose) console.log('frame', i);
         const before = performance.now();
-        window.tick(time += 1000 / 60);
+        window.tick(time0 += 1000 / 60);
         cpu += performance.now() - before;
         queue.push(gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0));
         if (queue.length > 2) await done(queue.shift());
@@ -82,6 +83,44 @@ try {
       while (queue.length) await done(queue.shift());
       const gaps = ends.slice(1).map((t, i) => t - ends[i]).sort((a, b) => a - b);
       return { ms: (performance.now() - start) / frames, js: cpu / frames, slow: gaps[Math.floor(gaps.length * 0.95)] };
+    };
+    /** Milliseconds per pass, waiting for the GPU before and after each. The waits stop passes from overlapping,
+     * so the sum is longer than a real frame. Use it to rank the passes, not to predict the frame rate. */
+    window.passes = async frames => {
+      const drain = () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel), pixel = new Uint8Array(4);
+      const wait = () => { const bound = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING); gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null); drain(); gl.bindFramebuffer(gl.READ_FRAMEBUFFER, bound); };
+      const p = soar.picture, v = p.volume, rows = {}, undo = [];
+      const time = (owner, method, name) => {
+        const original = owner?.[method];
+        if (typeof original !== 'function') return;
+        const own = Object.hasOwn(owner, method);
+        owner[method] = function (...args) {
+          wait();
+          const start = performance.now(), result = original.apply(this, args);
+          wait();
+          (rows[name] ??= []).push(performance.now() - start);
+          return result;
+        };
+        undo.push(() => { if (own) owner[method] = original; else delete owner[method]; });
+      };
+      time(v.mesh, 'draw', 'cloud surface'); time(v, 'render', 'clouds, all'); time(v.body, 'render', 'cloud pigment');
+      time(p.targets, 'drawWorld', 'world'); time(p.illumination, 'render', 'contact light and air');
+      time(p.tableIllumination, 'render', 'contact light and air'); time(p.contact, 'prepare', 'contact light, half size');
+      time(p.air, 'prepare', 'light shafts'); time(p.sky, 'render', 'atmosphere'); time(p.wisps, 'render', 'wisps');
+      time(p.grade, 'render', 'tone'); time(p.dabs, 'render', 'strokes'); time(p.brush, 'render', 'paint filter'); time(p.smooth, 'render', 'edge smoothing');
+      const whole = [];
+      try {
+        for (let i = 0; i < frames; i++) {
+          wait();
+          const start = performance.now();
+          window.tick(time0 += 1000 / 60);
+          wait();
+          whole.push(performance.now() - start);
+          await turn();
+        }
+      } finally { undo.forEach(f => f()); }
+      const mid = list => [...list].sort((a, b) => a - b)[list.length >> 1];
+      return { 'whole frame, serial': mid(whole), ...Object.fromEntries(Object.entries(rows).map(([k, list]) => [k, mid(list)])) };
     };
     return { gpu: ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : 'unknown',
       size: [gl.drawingBufferWidth, gl.drawingBufferHeight], list: soar.optimizations.list() };
@@ -116,6 +155,18 @@ try {
   };
   await compare(chosen.length === 1 ? chosen[0] : `${chosen.length} switches`, chosen);
   if (args.each && chosen.length > 1) for (const k of chosen) await compare(k, [k]);
+  if (args.passes) {
+    const at = {};
+    for (const state of [false, true]) {
+      await set(chosen, state);
+      await page.evaluate(() => fly(1, 30));
+      at[state] = await page.evaluate(() => passes(40));
+    }
+    console.log(`${'GPU and script, one pass at a time'.padEnd(34)}${'off'.padStart(8)}   ${'on'.padStart(8)}`);
+    for (const k of new Set([...Object.keys(at[false]), ...Object.keys(at[true])])) {
+      console.log(`${k.padEnd(34)}${(at[false][k]?.toFixed(1) ?? '-').padStart(8)}   ${(at[true][k]?.toFixed(1) ?? '-').padStart(8)} ms`);
+    }
+  }
 } finally {
   await browser?.close();
   await server.close();
