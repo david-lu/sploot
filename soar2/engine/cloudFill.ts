@@ -16,6 +16,7 @@ const fill = /* glsl */ `
   uniform int rayStep; // cloud pixels between the rays of this grid
   uniform highp sampler2D tSparse0, tSparse1, tSparse2;
   uniform vec4 tolerance; // tone, coverage, relative depth, brush
+  const float crease = 0.004;
   struct Ray { vec4 colour, depths, front; };
   ivec2 last;
   Ray ray(ivec2 p) {
@@ -53,23 +54,23 @@ const fill = /* glsl */ `
     bool agree = true;
     if (odd == ivec2(0)) r = ray(p);
     else {
-      // The mesh gives the surface at this exact pixel. A step between
-      // it and the rays beside it is an edge they would miss.
-      vec2 e;
+      // The mesh gives the surface at this exact pixel, as the inverse of
+      // its distance, which is linear across a plane. A crease or a step
+      // between the rays beside it is an edge they would miss.
+      vec3 e;
       if (odd == ivec2(1)) {
         Ray s;
         agree = between(p, ivec2(1), r) && between(p + ivec2(0, 1), ivec2(1, -1), s);
         r = Ray(0.5 * (r.colour + s.colour), 0.5 * (r.depths + s.depths), 0.5 * (r.front + s.front));
         vec4 k = vec4(entry(p), entry(p + 1), entry(p + ivec2(1, 0)), entry(p + ivec2(0, 1)));
-        e = vec2(min(min(k.x, k.y), min(k.z, k.w)), max(max(k.x, k.y), max(k.z, k.w)));
+        e = vec3(min(min(k.x, k.y), min(k.z, k.w)), max(max(k.x, k.y), max(k.z, k.w)), dot(k, vec4(0.25)));
       } else {
         agree = between(p, odd, r);
         vec2 k = vec2(entry(p), entry(p + odd));
-        e = vec2(min(k.x, k.y), max(k.x, k.y));
+        e = vec3(min(k.x, k.y), max(k.x, k.y), 0.5 * (k.x + k.y));
       }
       // The eye leaves the bank it is in through a back face.
-      float slack = 0.02 * pair.x + 1e-4;
-      agree = agree && pair.x > e.x - slack && pair.x < e.y + slack && e.y - e.x < 4. * slack;
+      agree = agree && abs(pair.x - e.z) < crease * pair.x + 1e-4 && e.y - e.x < 0.08 * pair.x + 4e-4;
     }
     if (!agree) discard;
     outColour = r.colour;
