@@ -5,6 +5,8 @@
   "scripts": {
     "dev": "npm --prefix ../soar run dev -- --mode soar2",
     "build": "npm --prefix ../soar run build -- --mode soar2",
+    "postbuild": "node draw-profile.mjs --restore",
+    "profile": "npm run build && node benchmark.mjs high --capture --profile && node benchmark.mjs high --capture && node draw-profile.mjs",
     "preview": "npm --prefix ../soar run preview -- --mode soar2",
     "typecheck": "npm --prefix ../soar run typecheck",
     "benchmark": "node benchmark.mjs",

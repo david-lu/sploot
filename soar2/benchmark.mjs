@@ -1,20 +1,26 @@
 import assert from 'node:assert/strict';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { createServer } from 'vite';
+import { createServer, preview } from 'vite';
 
 // Same screen, viewpoints and Walrus flight as soar/scripts/test-webgpu.mjs.
 // Count real game draws and include the final GPU drain in elapsed time.
 const profile = process.argv.includes('--profile');
-const preset = process.argv.slice(2).find(arg => arg !== '--profile') ?? 'high';
+const capture = process.argv.includes('--capture');
+const preset = process.argv.slice(2).find(arg => !['--capture', '--profile'].includes(arg)) ?? 'high';
 assert.equal(preset, 'high', 'This benchmark checks native High');
-const server = await createServer({
-  root: resolve(import.meta.dirname, '../soar'), mode: 'soar2', logLevel: 'error',
-  server: { host: '127.0.0.1', port: 5383, hmr: false, watch: null },
-});
+const config = { root: resolve(import.meta.dirname, '../soar'), mode: 'soar2', logLevel: 'error' };
+const address = { host: '127.0.0.1', port: 5383 };
+// The local report measures the production build in a separate browser.
+const cache = resolve(import.meta.dirname, 'node_modules/.cache/draw-profile');
+const samples = {};
+const server = capture ? await preview({ ...config, preview: address })
+  : await createServer({ ...config, server: { ...address, hmr: false, watch: null } });
 let browser;
 try {
-  await server.listen();
+  if (!capture) await server.listen();
+  else await mkdir(cache, { recursive: true });
   browser = await chromium.launch({
     channel: process.env.CHROME_PATH ? undefined : 'chrome', executablePath: process.env.CHROME_PATH,
     args: ['--enable-gpu', ...(profile ? ['--enable-webgl-developer-extensions'] : []), ...(process.platform === 'darwin' ? ['--use-angle=metal'] : [])],
@@ -29,7 +35,7 @@ try {
   url.searchParams.set('performance', preset);
   await page.goto(url.href);
   await page.locator('#loading').waitFor({ state: 'hidden', timeout: 240_000 });
-  console.log(preset, await page.evaluate(() => {
+  const hardware = await page.evaluate(() => {
     const { renderer, picture, camera, effects } = soar;
     const gl = renderer.getContext();
     const hardware = gl.getExtension('WEBGL_debug_renderer_info');
@@ -71,40 +77,56 @@ try {
       }
       const end = drain();
       if (draws - first !== frames) throw Error('Missing game draw');
-      const ms = at.slice(1).map((now, i) => now - at[i]).sort((a, b) => a - b);
-      return { frames, fps: 1000 * frames / (end - start), p95ms: ms[Math.ceil(frames * 0.95) - 1],
+      const intervals = at.slice(1).map((now, i) => +(now - at[i]).toFixed(2));
+      const ms = [...intervals].sort((a, b) => a - b);
+      return { intervals, frames, fps: 1000 * frames / (end - start), p95ms: ms[Math.ceil(frames * 0.95) - 1],
         peakMs: ms.at(-1), over25ms: ms.filter(t => t > 25).length, drainMs: end - at.at(-1) };
     };
     check();
     return { gpu: hardware && gl.getParameter(hardware.UNMASKED_RENDERER_WEBGL),
       screen: [gl.drawingBufferWidth, gl.drawingBufferHeight],
       rays: [picture.volume.target.width, picture.volume.target.height] };
-  }));
+  });
+  console.log(preset, hardware);
+  async function timePasses(name) {
+    console.log(name, 'median of 15 isolated draws');
+    samples[name] = await page.evaluate(profileDraws);
+    if (capture) {
+      // Keep the HUD out of the reference images. This runs after timing.
+      await page.screenshot({
+        path: resolve(cache, name + '.jpg'), type: 'jpeg', quality: 86, scale: 'css',
+        style: 'body > :not(#app), #app > :not(canvas) { visibility: hidden !important; }',
+      });
+    }
+    console.table(samples[name]);
+    assert.deepEqual(errors, []);
+  }
   async function sample(name, count, missile = false) {
     const result = await page.evaluate(([frames, effects]) => measure(frames, effects), [count, missile]);
     assert.deepEqual(errors, []);
-    console.log(name, JSON.stringify(result, (_, v) => typeof v === 'number' ? +v.toFixed(2) : v));
+    samples[name] = result;
+    const { intervals, ...summary } = result;
+    console.log(name, JSON.stringify(summary, (_, v) => typeof v === 'number' ? +v.toFixed(2) : v));
   }
   for (const [name, y, heading] of [['spawn', 0, 0], ['above clouds', 674, 35], ['in clouds', 19, 210]]) {
     if (y) await page.evaluate(([y, heading]) => soar.goTo({
       pos: [-118, y, -170], heading, noclip: true, vel: [0, 0, 0], camera: { orbit: [heading, 10, 1] },
     }), [y, heading]);
     await page.evaluate(() => measure(50));
-    if (profile) {
-      console.log(name, 'median of 15 isolated draws');
-      console.table(await page.evaluate(profileDraws));
-      assert.deepEqual(errors, []);
-    } else await sample(name, 300);
+    if (profile) await timePasses(name);
+    else await sample(name, 300);
   }
-  await page.evaluate(() => soar.goTo({
+  const launch = () => page.evaluate(() => soar.goTo({
     pos: [-118, 830, -170], mode: 'flying', noclip: false, heading: 35, vel: [8, 0, 12], camera: { orbit: [35, 10, 1] },
   }));
-  if (profile) {
+  await launch();
+  if (profile || capture) {
     await page.evaluate(() => measure(28));
-    console.log('flight', 'median of 15 isolated draws');
-    console.table(await page.evaluate(profileDraws));
-    assert.deepEqual(errors, []);
-  } else {
+    if (profile) await timePasses('flight');
+    else await sample('flight', 90);
+  }
+  if (!profile) {
+    if (capture) await launch();
     await page.evaluate(() => measure(8));
     await page.keyboard.down('v');
     await sample('Walrus call', 150);
@@ -113,6 +135,13 @@ try {
     await sample('missile and explosion', 180, true);
   }
   assert.equal(await page.evaluate(() => localStorage.getItem('soar.options')), null);
+  if (capture) {
+    const index = await readFile(resolve(import.meta.dirname, 'dist/index.html'), 'utf8');
+    const build = index.match(/src="([^"]*main-[^"]+\.js)"/)?.[1];
+    assert.ok(build, 'Expected a built Soar2 entry');
+    const report = { build, hardware, chrome: browser.version(), measured: new Date().toISOString(), samples };
+    await writeFile(resolve(cache, profile ? 'gpu.json' : 'frames.json'), JSON.stringify(report));
+  }
 } finally {
   await browser?.close();
   await server.close();
