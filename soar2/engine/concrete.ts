@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { skyline, TOWER_SHADOW_GLSL } from './skyline';
 import { WALL_SHADE_GLSL } from './wallShade';
+import { WALL_BOUNCE } from './wallBounce';
 import { FOOTING_LIGHT, RoofFootings } from './roofFootings';
 import type { Quality } from '../../soar/src/quality';
 import { WEATHERED_METAL } from '../../soar/src/weatheredMetal';
@@ -9,6 +10,7 @@ import { BED_HEIGHT, BED_WIDTH, CAST_DEPTH, CAST_HEIGHT, CAST_WIDTH, castMap, we
 const surface = /* glsl */ `
   uniform highp sampler2DArray tCast, tWeather;
   uniform bool deepRelief;
+  ${WALL_BOUNCE}
   ${FOOTING_LIGHT}
   ${TOWER_SHADOW_GLSL}
   ${WEATHERED_METAL}
@@ -592,6 +594,14 @@ const lighting = /* glsl */ `
     float daylight = smoothstep(0., 0.32, luminance(directionalLights[0].color));
     float plane = rangeWeight * wall * daylight * mix(0.73, 1., smoothstep(0.39, 0.74, sun.y));
     indirect *= wallShade(plane, wall * daylight);
+    #if defined(USE_SHADOWMAP) && defined(SHADOWMAP_TYPE_PCF) && NUM_DIR_LIGHT_SHADOWS > 1
+      // Apply the tower's mean stone reflectance at the source and
+      // the actual paint at the receiver. This is diffuse light only.
+      float returned = wallBounce(vConcrete.xyz, planeNormal, distanceM);
+      vec3 stoneAlbedo = clamp(diffuse * vec3(0.215, 0.212, 0.205), 0., 1.);
+      indirect += diffuseColor.rgb * stoneAlbedo * directionalLights[0].color
+        * (RECIPROCAL_PI * returned * stone.cavity);
+    #endif
     direct *= 1. + 0.55 * plane;
     spec *= 1. - 0.60 * plane;
     fittingLight(planeNormal, sun, facing, wall * bareConcrete, distanceM, shelter,

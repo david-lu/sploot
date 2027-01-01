@@ -43,6 +43,36 @@ describe('forward environment lighting', () => {
     expect(light.intensity).toBe(1);
   });
 
+  it('keeps equally exposed sides of a tower symmetric about the sun after metering', () => {
+    const rig = new EnvironmentLighting();
+    const sun = new DirectionalLight();
+    const measured = new SphericalHarmonics3();
+    measured.coefficients[0].setScalar(1);
+    measured.coefficients[3].set(0.5, 0.3, 0.1);
+    for (const source of ['Gradient', 'Atmosphere', 'Colour'] as const) {
+      rig.set({ ...ENVIRONMENT_LIGHT, ambientSource: source });
+      for (const angle of [0, 0.8, Math.PI]) {
+        const sky = new SphericalHarmonics3();
+        rotateSky(sky, measured, angle);
+        const sh = sky.clone();
+        rig.apply(sun.color, sh, 1, sky);
+        sun.intensity = 1;
+        const direction = new Vector3(Math.cos(angle), 0.3, Math.sin(angle)).normalize();
+        rig.shape(sun, sh, direction, 0.3);
+        const wall = (a: number) => sh.getIrradianceAt(
+          new Vector3(Math.cos(a), 0, Math.sin(a)), new Vector3());
+        // Same incidence on either side of the solar plane, including
+        // walls facing away from the key and walls in a cast shadow.
+        for (const offset of [0.6, Math.PI / 2, 2.4]) {
+          expect(wall(angle + offset).distanceTo(wall(angle - offset))).toBeLessThan(1e-6);
+        }
+        const contrast = wall(angle).x - wall(angle + Math.PI).x;
+        if (source === 'Colour') expect(contrast).toBe(0);
+        else expect(contrast).toBeGreaterThan(0);
+      }
+    }
+  });
+
   it('bounces sunlight onto the walls facing away from it, evenly on both sides', () => {
     const rig = new EnvironmentLighting();
     const sun = new DirectionalLight(new Color(1, 0.6, 0.3), 2);

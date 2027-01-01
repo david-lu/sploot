@@ -52,6 +52,9 @@ try {
   };
 
   await open('?debug=1', 'soar2');
+  const wallLight = '/@fs/' + resolve(root, '../soar2/testWallLight.mjs').replaceAll('\\', '/');
+  assert.ok(await page.evaluate(async url => (await import(url)).checkWallLight(), wallLight),
+    'A shaded receiver picks up only the facing, illuminated strip, falling off with separation and cloud cover');
   assert.equal(await page.evaluate(() => window.soar.picture.clouds.defines.has('ANALYTIC_MIST')), true);
   const specialized = () => page.evaluate(() => window.soar.picture.clouds.defines.has('SIX_STOP_HAZE'));
   assert.equal(await specialized(), true);
@@ -135,6 +138,12 @@ try {
     const { flyer, world, gunners, mechs, spiders, fey } = window.soar;
     return !!(gunners && mechs && spiders && fey && world.blocks.length > 5000 && flyer.mode === 'ground');
   }));
+  // Hold the grid and pixel counts fixed for the optical comparisons.
+  // At half resolution the starting roof can have fewer than 100 pixels
+  // with majority direct sun, even when the palette is correct.
+  const adaptive = page.locator('[aria-label="Adaptive resolution"]');
+  const restoreAdaptive = await adaptive.isChecked();
+  if (restoreAdaptive) await adaptive.evaluate(input => input.click());
   await checkFrame();
   // Compare the two distant-view thresholds in the running atmosphere pass.
   // The switch must update the bound uniform without changing optical rays.
@@ -222,6 +231,7 @@ try {
       const types = new Set([gl.SAMPLER_2D, gl.SAMPLER_2D_ARRAY, gl.SAMPLER_3D, gl.SAMPLER_CUBE,
         gl.SAMPLER_2D_SHADOW, gl.SAMPLER_2D_ARRAY_SHADOW, gl.SAMPLER_CUBE_SHADOW]);
       const counts = { city: [], fey: [], metal: [], props: [], garden: [] };
+      let litFigure = false;
       for (const { program } of renderer.info.programs) {
         if (!program) continue;
         const active = name => gl.getUniformLocation(program, name) !== null;
@@ -229,7 +239,12 @@ try {
           : active('tWeather') ? 'metal' : active('panelRoughness') ? 'props' : active('leafStroke') ? 'garden' : null;
         if (!surface) continue;
         if (surface === 'metal' && !active('panelRoughness')) throw Error('Missing roughness on weathered steel');
-        if (surface === 'fey' && !active('feyRoughness')) throw Error('Missing roughness on a figure material');
+        // The ambient-only variant still samples tFeyPaint, but the
+        // roughness lobe is compiled only under NUM_DIR_LIGHTS > 0.
+        if (surface === 'fey' && active('directionalLights[0].color')) {
+          litFigure = true;
+          if (!active('feyRoughness')) throw Error('Missing roughness on a lit figure material');
+        }
         let count = 0;
         const n = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS);
         for (let i = 0; i < n; i++) {
@@ -238,6 +253,7 @@ try {
         }
         counts[surface].push(count);
       }
+      if (!litFigure) throw Error('Missing figure material with directional light');
       return counts;
     });
     for (const [surface, units] of Object.entries(counts)) {
@@ -1445,6 +1461,10 @@ try {
       strip.dispose();
     }
   });
+  if (restoreAdaptive) {
+    await adaptive.evaluate(input => input.click());
+    await checkFrame();
+  }
   // Read all three half-float attachments in the actual city. For positive
   // half floats the stored bits sort in the same order as the values.
   const volume = await page.evaluate(() => {

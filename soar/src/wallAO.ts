@@ -48,12 +48,22 @@ export const WALL_AO_GLSL = /* glsl */ `
   vec2 wallPlane(ivec3 cell, vec3 p, vec3 u, vec3 v) {
     vec3 planes = texelFetch(tShelter, cell, 0).gba * 255.;
     vec3 offset = (planes - 128.) / ${CELL_STEPS}.0 + (vec3(cell) + 0.5 - p);
-    vec3 dist = abs(offset) + 100. * (1. - step(vec3(0.5), planes));
+    // Keep the side of the joint for Soar2's diffuse return. Empty cells
+    // are outside the reach of both the paint and the reflected light.
+    vec3 dist = mix(vec3(100.), offset, step(vec3(0.5), planes));
     return vec2(dot(dist, u), dot(dist, v));
   }
+  float nearerPlane(float a, float b) {
+    return abs(a) < abs(b) ? a : b;
+  }
+  #ifdef CONCRETE_RELIEF
+    // Signed distances to the two perpendicular reflectors in building
+    // coordinates. The receiver's own axis and missing planes stay clear.
+    vec3 adjacentPlanes = vec3(0.), adjacentWeight = vec3(0.);
+  #endif
   float joinDistance(float a, float b, float t, float width) {
     // A missing neighbour indicates the end of the joint, as at a door.
-    return mix(min(a * width, wallReach), min(b * width, wallReach), smoothstep(0., 1., t));
+    return mix(min(abs(a) * width, wallReach), min(abs(b) * width, wallReach), smoothstep(0., 1., t));
   }
 
   // Sample just out into the room. Only obstacles perpendicular to the
@@ -75,8 +85,17 @@ export const WALL_AO_GLSL = /* glsl */ `
     vec2 c = wallPlane(cell + ivec3(v), point, u, v);
     vec2 e = wallPlane(cell + ivec3(u + v), point, u, v);
     vec3 fraction = fract(sampleAt), sizeM = vWallExtent / vec3(dims);
-    float du = joinDistance(min(a.x, b.x), min(c.x, e.x), dot(fraction, v), dot(sizeM, u));
-    float dv = joinDistance(min(a.y, c.y), min(b.y, e.y), dot(fraction, u), dot(sizeM, v));
+    float u0 = nearerPlane(a.x, b.x), u1 = nearerPlane(c.x, e.x);
+    float v0 = nearerPlane(a.y, c.y), v1 = nearerPlane(b.y, e.y);
+    float du = joinDistance(u0, u1, dot(fraction, v), dot(sizeM, u));
+    float dv = joinDistance(v0, v1, dot(fraction, u), dot(sizeM, v));
+    #ifdef CONCRETE_RELIEF
+      // Use the real plane for the light-map lookup. Fade its solid
+      // angle at the end of the joint, without moving it into empty air.
+      vec2 fade = 1. - smoothstep(0.55 * wallReach, wallReach, vec2(du, dv));
+      adjacentPlanes = sizeM * (u * nearerPlane(u0, u1) + v * nearerPlane(v0, v1));
+      adjacentWeight = u * fade.x + v * fade.y;
+    #endif
     return u * du + v * dv + abs(face) * 100.;
   }
 
@@ -110,9 +129,17 @@ export const WALL_AO_GLSL = /* glsl */ `
     vec2 uv = level ? p.xz : vec2(p.x - p.z, p.y);
     float reach = max(0.05, wallReach);
     vec2 dx = dFdx(uv), dy = dFdy(uv);
-    if (wallMode == 0 || wallStrength <= 0. || eye >= 65.) return vec3(1.);
-    if (dot(face, face) == 0.) return vec3(1.);
+    if (eye >= 65. || dot(face, face) == 0.) return vec3(1.);
+    bool washEnabled = wallMode != 0 && wallStrength > 0.;
+    // Soar2 still needs the reflecting planes on vertical walls when
+    // the artist turns the dark wash off. Other surfaces can skip them.
+    #if defined(CONCRETE_RELIEF) && defined(USE_SHADOWMAP) && defined(SHADOWMAP_TYPE_PCF) && NUM_DIR_LIGHT_SHADOWS > 1
+      if (!washEnabled && level) return vec3(1.);
+    #else
+      if (!washEnabled) return vec3(1.);
+    #endif
     vec3 dist = wallDistances(face);
+    if (!washEnabled) return vec3(1.);
     float horizontal = min(dist.x, dist.z);
     float nearest = min(dist.y, horizontal);
     if (nearest >= reach) return vec3(1.);

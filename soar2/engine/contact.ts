@@ -14,6 +14,9 @@ import { CLOUD_SUN_GLSL, type CloudLight } from './cloudLight';
  * Sample the painted surface at that horizon for a little reflected colour. */
 export class ContactLight extends Effect {
   readonly soles: THREE.Matrix4;
+  private readonly lower = new THREE.Vector3();
+  private readonly upper = new THREE.Vector3();
+  private readonly pole = new THREE.Vector3();
 
   constructor(camera: THREE.PerspectiveCamera, controls: OcclusionEffect, clouds: CloudsEffect,
     luminous: THREE.Uniform<boolean>, private readonly shadows: CloudShadowEffect, canopy: CloudLight) {
@@ -25,7 +28,7 @@ export class ContactLight extends Effect {
     const soles = new THREE.Matrix4();
     super('ContactLight', /* glsl */ `
       uniform mat4 clipToView, worldToView, viewToWorld;
-      uniform vec3 sunWorld, directLight;
+      uniform vec3 sunWorld, directLight, bankLight;
       uniform vec3 skyLight[9];
       uniform float shadowStrength;
       uniform float aoIntensity, aoRadius;
@@ -45,10 +48,10 @@ export class ContactLight extends Effect {
       // bend the resolved MSAA sample can sit slightly ahead of both
       // neighbours. Measure across the pair there, so that one sample
       // can't reverse the normal and draw a dotted shadow on the enamel.
-      vec3 tangentAt(vec2 uv, vec2 stepUV, vec3 centre, float pixel, inout float bend, out vec2 pairDepth) {
-        pairDepth = vec2(readDepth(uv - stepUV), readDepth(uv + stepUV));
-        vec3 a = centre - surfaceViewAt(uv - stepUV, pairDepth.x, clipToView);
-        vec3 b = surfaceViewAt(uv + stepUV, pairDepth.y, clipToView) - centre;
+      vec3 tangentAt(vec2 uv, vec2 stepUV, vec3 centre, float pixel, inout float bend, out vec3 minusRay, out vec3 plusRay) {
+        minusRay = surfaceViewAt(uv - stepUV, readDepth(uv - stepUV), clipToView) - centre;
+        plusRay = surfaceViewAt(uv + stepUV, readDepth(uv + stepUV), clipToView) - centre;
+        vec3 a = -minusRay, b = plusRay;
         vec3 side = abs(a.z) < abs(b.z) ? a : b;
         if (pixel <= 0.) return side;
         float change = abs(a.z - b.z);
@@ -148,8 +151,7 @@ export class ContactLight extends Effect {
       // A convex turn in the actual depth field exposes the neighbouring
       // face to the light. Reject silhouette gaps and coplanar triangles.
       // Work in metres, with a pixel footprint for subpixel corners.
-      vec3 roll(vec3 p, vec3 n, vec2 uv, float width) {
-        vec3 d = surfaceViewAt(uv, readDepth(uv), clipToView) - p;
+      vec3 roll(vec3 n, vec3 d, float width) {
         float lengthD = max(1e-5, length(d));
         float slope = dot(n, d) / lengthD;
         float edge = smoothstep(0.10, 0.73, -slope) * (1. - smoothstep(2., 6., lengthD / width));
@@ -192,9 +194,9 @@ export class ContactLight extends Effect {
         bool ambient = radius >= 1.5 && aoIntensity > 0. && -p.z < 400.;
         float footprint = mask.g > 0.5 && mask.r < 0.5 && !fey ? metres : 0.;
         float bend = 0.;
-        vec2 xPair, yPair;
-        vec3 dx = tangentAt(uv, vec2(texelSize.x, 0.), p, footprint, bend, xPair);
-        vec3 dy = tangentAt(uv, vec2(0., texelSize.y), p, footprint, bend, yPair);
+        vec3 left, right, down, up;
+        vec3 dx = tangentAt(uv, vec2(texelSize.x, 0.), p, footprint, bend, left, right);
+        vec3 dy = tangentAt(uv, vec2(0., texelSize.y), p, footprint, bend, down, up);
         vec3 n = normalize(cross(dx, dy));
         vec3 world = (viewToWorld * vec4(p, 1.)).xyz;
         vec3 normal = mat3(viewToWorld) * n;
@@ -211,31 +213,23 @@ export class ContactLight extends Effect {
         vec3 reflected = vec3(0.0);
         vec3 sky = skyAt(normal);
         vec3 bent = vec3(0.);
-        // Fixed opposed spokes, with closer spacing near the point of contact.
-        // No jitter or history to trail the wings during a fast turn.
-        vec2 axis = vec2(0.9659258, 0.258819);
-        for (int i = 0; ambient && i < 6; ++i) {
+        // The four inner samples are the same rays that built the
+        // normal. Extend each by two more steps into the scene. Keep
+        // the first extension near the join and spread the second one
+        // between the axes to pick up diagonal creases.
+        vec2 axis = vec2(1., 0.);
+        float inner = max(2., round(radius * 0.125));
+        vec2 outer = round(vec2(0.39, 0.16) * max(7., radius));
+        for (int i = 0; ambient && i < 4; ++i) {
           float horizon = 0.0;
           vec2 source = uv;
-          // Keep the three inner samples in place. The outer ring at
-          // the full radius had just 1.7% weight at that distance,
-          // often less after following the depth down a sloping face.
-          for (int j = 1; j <= 3; ++j) {
-            float fraction = float(j) * 0.25;
-            float stride = max(float(j), radius * fraction * fraction * fraction);
-            vec2 offset = round(axis * stride);
+          vec3 neighbour = i == 0 ? right : i == 1 ? up : i == 2 ? left : down;
+          for (int j = 0; j < 3; ++j) {
+            vec2 offset = j == 0 ? axis : j == 1 ? axis * inner
+              : axis * outer.x + vec2(-axis.y, axis.x) * outer.y;
             vec2 tap = uv + offset * texelSize;
             if (any(lessThanEqual(tap, vec2(0.0))) || any(greaterThanEqual(tap, vec2(1.0)))) continue;
-            // The inner ring often lands on an axial neighbour
-            // already read for the normal. Keep the exact depth,
-            // including at a discontinuity. Diagonals and longer
-            // strides still sample their own texel.
-            float prior;
-            if (j == 1 && abs(offset.x) + abs(offset.y) == 1.) {
-              prior = offset.x == 0. ? (offset.y < 0. ? yPair.x : yPair.y)
-                                    : (offset.x < 0. ? xPair.x : xPair.y);
-            } else prior = readDepth(tap);
-            vec3 ray = surfaceViewAt(tap, prior, clipToView) - p;
+            vec3 ray = j == 0 ? neighbour : surfaceViewAt(tap, readDepth(tap), clipToView) - p;
             float d = max(length(ray), 0.001);
             float elevation = max((dot(n, ray) - 0.25 * metres) / d - threshold, 0.0);
             float block = elevation * (1.0 - smoothstep(0.06 * reach, 1.08 * reach, d));
@@ -266,7 +260,7 @@ export class ContactLight extends Effect {
             float energy = max(1.e-6, dot(incoming + sky, luma));
             reflected += horizon * step(0.999, hit.a) * incoming / energy;
           }
-          axis = mat2(0.5, 0.8660254, -0.8660254, 0.5) * axis;
+          axis = vec2(-axis.y, axis.x);
         }
         float cosine = max(dot(sunWorld, normal), 0.);
         // At skyline distances the material already integrated the broad
@@ -278,17 +272,22 @@ export class ContactLight extends Effect {
         // triangle boundaries down a curved pipe or through a face.
         vec3 turn = vec3(0.);
         if (!fey && mask.g < 0.5 && metres < 0.36) {
-          vec2 width = vec2(clamp(0.065 / metres, 1., 7.), 0.);
-          float span = width.x * metres;
-          turn = roll(p, n, uv + width * texelSize, span) + roll(p, n, uv - width * texelSize, span)
-               + roll(p, n, uv + width.yx * texelSize, span) + roll(p, n, uv - width.yx * texelSize, span);
+          float width = clamp(0.065 / metres, 1., 7.);
+          float span = width * metres;
+          if (width == 1.) {
+            turn = roll(n, right, span) + roll(n, left, span) + roll(n, up, span) + roll(n, down, span);
+          } else {
+            vec2 dx = vec2(width * texelSize.x, 0.), dy = vec2(0., width * texelSize.y);
+            turn = roll(n, surfaceViewAt(uv + dx, readDepth(uv + dx), clipToView) - p, span)
+                 + roll(n, surfaceViewAt(uv - dx, readDepth(uv - dx), clipToView) - p, span)
+                 + roll(n, surfaceViewAt(uv + dy, readDepth(uv + dy), clipToView) - p, span)
+                 + roll(n, surfaceViewAt(uv - dy, readDepth(uv - dy), clipToView) - p, span);
+          }
           // Once the bevel is a fraction of a pixel, a one-pixel probe
           // would widen it into a flashing line across distant storeys.
           turn *= 1. - smoothstep(0.13, 0.36, metres);
         }
         float rounded = min(1., length(turn)) / (1. + 3. * metres);
-        vec3 face = mat3(viewToWorld) * normalize(n + 1.35 * turn);
-        float incidence = max(dot(sunWorld, face), 0.);
         float visibility = 1.;
         bool figure = !fey && playerOn > 0.5 && mask.g > 0.5 && brushwork > 0. && cosine > 0.;
         if ((cosine > 0. || rounded > 0.01) && shadowStrength > 0.) {
@@ -308,7 +307,7 @@ export class ContactLight extends Effect {
         // individual depth triangles redraw the painted eye sockets.
         if (fey) weight *= 0.53;
         vec3 loss = vec3(shade) - reflected * (luminous ? 0.80 : 0.64);
-        vec3 blocked = clamp(loss * ((fey ? 2.6 : 3.05) / 6.0) * weight * aoIntensity, -0.16, 0.87);
+        vec3 blocked = clamp(loss * ((fey ? 2.6 : 3.05) / 4.0) * weight * aoIntensity, -0.16, 0.87);
         // A surface in cast shadow receives the whole neighbour
         // response. Only the uncovered beam bypasses the horizon.
         vec3 skyFraction = sky / max(0.5 * beam + sky, vec3(1e-6));
@@ -322,27 +321,33 @@ export class ContactLight extends Effect {
           occlusion *= 1. - 0.82 * ground * (0.49 + 0.40 * skyFraction) * vec3(1., 0.94, 0.83);
         }
         if (shade > 0.) {
-          vec3 open = normalize(normal + 0.38 * mat3(viewToWorld) * bent);
+          vec3 open = normalize(normal + 0.57 * mat3(viewToWorld) * bent);
           vec3 returnLight = skyAt(open) / max(sky, vec3(1e-6));
-          occlusion *= mix(vec3(1.), clamp(returnLight, 0.55, 1.35), weight * min(1., shade) * skyFraction);
+          occlusion *= mix(vec3(1.), clamp(returnLight, 0.55, 1.35), weight * min(1., 1.5 * shade) * skyFraction);
         }
         // Let sunlit corners catch a thin highlight. A recess, a flat
         // painted detail or an isolated silhouette casts no such light.
         float rim = pow(1. - clamp(dot(-normalize(p), n), 0., 1.), 4.);
         if (fade > 0.) {
-          vec3 edge = directLight * max(0., incidence - cosine) * visibility;
-          edge += max(vec3(0.), skyAt(face) - sky);
-          vec3 reflectedSky = skyAt(reflect(mat3(viewToWorld) * normalize(p), face));
+          vec3 glint = vec3(0.);
+          if (!fey) {
+            vec3 face = normal;
+            if (rounded > 0.) {
+              face = mat3(viewToWorld) * normalize(n + 1.35 * turn);
+              float extra = max(0., dot(sunWorld, face) - cosine);
+              vec3 edge = directLight * extra * visibility + max(vec3(0.), skyAt(face) - sky);
+              glint = edge * (0.078 * rounded);
+            }
+            vec3 reflectedSky = skyAt(reflect(mat3(viewToWorld) * normalize(p), face));
+            glint += reflectedSky * (0.016 * rim + 0.008 * rounded);
+          }
           float bank = normal.y < 0.95 ?
             nearbyBank(world, normal) * (1. - smoothstep(0.05, 0.95, normal.y)) : 0.;
-          vec3 under = skyAt(vec3(0., -1., 0.));
-          vec3 upper = skyAt(vec3(0., 1., 0.));
           // Nearby clouds add to the deck light already in the probe.
           // Limit the return by the surface colour so dark paint and
           // contact shadows can't pick up a flat patch of cloud radiance.
-          vec3 bounce = bank * min(0.06 * mix(under, upper, 0.32), 0.15 * max(result.rgb, 0.));
-          vec3 glint = edge * (0.078 * rounded) + reflectedSky * (0.016 * rim + 0.008 * rounded);
-          result.rgb += ((fey ? vec3(0.) : glint) + bounce) * fade;
+          vec3 bounce = bank * min(bankLight, 0.15 * max(result.rgb, 0.));
+          result.rgb += (glint + bounce) * fade;
         }
         result.rgb *= occlusion;
 
@@ -403,6 +408,7 @@ export class ContactLight extends Effect {
         ['soleLines', new THREE.Uniform(soles)],
         ['viewToWorld', new THREE.Uniform(camera.matrixWorld)],
         ['directLight', new THREE.Uniform(new THREE.Vector3())],
+        ['bankLight', new THREE.Uniform(new THREE.Vector3())],
         ['skyLight', new THREE.Uniform(new THREE.SphericalHarmonics3().coefficients)],
         ...casts.map(name => [name, shadows.u(name)] as const),
         ...baked.map(name => [name, clouds.uniforms.get(name)!] as const),
@@ -423,6 +429,10 @@ export class ContactLight extends Effect {
   setLight(sun: THREE.DirectionalLight, sky: THREE.LightProbe) {
     this.uniforms.get('directLight')!.value.setFromColor(sun.color).multiplyScalar(sun.intensity);
     this.uniforms.get('skyLight')!.value = sky.sh.coefficients;
+    // The two pole samples are common to every surface in the frame.
+    sky.sh.getIrradianceAt(this.pole.set(0, -1, 0), this.lower).clampScalar(0, Infinity);
+    sky.sh.getIrradianceAt(this.pole.set(0, 1, 0), this.upper).clampScalar(0, Infinity);
+    this.uniforms.get('bankLight')!.value.lerpVectors(this.lower, this.upper, 0.32).multiplyScalar(0.06);
   }
 
   override setDepthTexture(depth: THREE.Texture | null) { this.shadows.setDepthTexture(depth); }
