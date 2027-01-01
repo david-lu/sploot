@@ -31,7 +31,8 @@ export function rearSocket(b: KitBlock, side: number) {
 export type PanelPart = 'shutter' | 'filter' | 'exchanger' | 'brace';
 export type Equipment = Mount & (
   { kind: 'grille'; seat: Seat } |
-  { kind: PanelPart | DeckPart | 'cowl' | 'duct' | 'single' | 'pair' | 'bank' | 'header' }
+  { kind: 'coolingLoop' | 'coolingRiser'; mirrored: boolean } |
+  { kind: PanelPart | DeckPart | 'filterBank' | 'cowl' | 'duct' | 'single' | 'pair' | 'bank' | 'header' }
 );
 
 /** Scale a rigid casting uniformly to clear all three sides of its bay.
@@ -68,12 +69,41 @@ export function fitGrille(slot: Mount, returns: Partial<Record<Seat, number>>): 
   return best;
 }
 
+// The square grate sits flat on a wall. Fit its castings to the
+// available setback and keep both pipes in one mounting rectangle.
+// A cut to either end takes the entire circuit with it.
+const grilleShare = 0.61, valveShare = 0.31;
+export function wallCooling(slot: Mount, mirrored = false): Equipment | undefined {
+  const { width, height, depth, mount: [x, y, z] } = slot;
+  if (width > 2 * height) {
+    const h = Math.min(height, width / 5.3, depth * parts.grate.rise / parts.grate.reach, 5);
+    if (h < 1.15 || width > 13 * h) return;
+    return { kind: 'filterBank', normal: slot.normal, mount: [x, y + (height - h) / 2, z],
+      width, height: h, depth: h * parts.grate.reach / parts.grate.rise };
+  }
+  const w = Math.min(width, height / 2.55, depth / (grilleShare * parts.grate.reach), 12);
+  if (w < 2.7) return;
+  // A long lift needs larger bores. Feed the underside of a full grate
+  // from a distribution box, leaving room for the brackets along the run.
+  const span = Math.min(w, depth / parts.grate.reach);
+  if (height > 5.2 * w && span >= 2.7) {
+    const h = Math.min(height, span * 15);
+    return { kind: 'coolingRiser', mirrored, normal: slot.normal, mount: [x, y + height - h, z],
+      width: span, height: h, depth: span * parts.grate.reach };
+  }
+  const h = Math.min(height, w * 9);
+  return { kind: 'coolingLoop', mirrored, normal: slot.normal, mount: [x, y + height - h, z],
+    width: w, height: h, depth: w * grilleShare * parts.grate.reach };
+}
+
 /** A neighbouring wing can close a recess even when both mounts fit.
  * Keep a full intake depth clear in front of the blades. */
 export function blockedBy(unit: Equipment, b: KitBlock) {
   const { mount: [x, y, z], normal: [nx, nz], width, height, depth } = unit;
   if (b.y0 >= y + height || b.y1 <= y) return false;
-  const reach = unit.kind === 'grille' ? 2 * depth : depth;
+  const vent = unit.kind === 'grille' || unit.kind === 'filterBank' ||
+    unit.kind === 'coolingLoop' || unit.kind === 'coolingRiser';
+  const reach = vent ? 2 * depth : depth;
   const x1 = x + nx * reach, z1 = z + nz * reach;
   const top = b.pad ?? b;
   // A branch meeting its socket exactly can differ by a few ulps after
@@ -115,27 +145,94 @@ export function drawEquipment(unit: Equipment, cutters: { cut: Cut }[],
   // Lay out a header as a bank turned through 90 degrees. Its foot is
   // the collector on the right. Keep the winding and outward axis intact.
   const across = kind === 'header';
+  const mirror = 'mirrored' in unit && unit.mirrored;
   const place = (part: keyof typeof parts, offset: number, bottom: number, w: number, h: number, d: number,
       rotate = false, tint?: Vec3) => {
     const { xyz, faces } = parts[part];
     const vertices: Vec3[] = [];
     // Only lengthen straight sections. The collar, jog and elbow in
     // Plane.008 keep their proportions even on a multi-storey run.
-    const extra = part === 'pipe' ? Math.max(0, h - 9 * d) : 0;
+    const jog = part === 'offsetPipe';
+    const barrel = jog ? d / parts.offsetPipe.reach : w;
+    const extra = jog ? Math.max(0, h - barrel * parts.offsetPipe.rise) :
+      part === 'pipe' ? Math.max(0, h - 9 * d) : 0;
     for (let i = 0; i < xyz.length; i += 3) {
       const a = xyz[i] / 10000, b = xyz[i + 1] / 10000;
-      const n = part === 'tube' ? depth * 0.49 + d * (xyz[i + 2] / 10000 - 0.5)
+      const n = part === 'tube' || jog ? depth * 0.49 + d * (xyz[i + 2] / 10000 - 0.5)
         : (d + embed) * xyz[i + 2] / 10000 - embed;
-      const lateral = offset + w * (seat === 'left' ? b - 0.5 : rotate ? 0.5 - b : a - 0.5);
-      const along = bottom + (h - extra) * (seat === 'left' ? 1 - a : rotate ? a : b)
-        + extra * (b < 0.1 ? 0 : b < 0.4 ? 0.28 : b < 0.8 ? 0.56 : 1);
-      const u = across ? width / 2 - along : lateral, v = across ? height / 2 + lateral : along;
+      // Plane.037 ends with a straight horizontal stub. Extend only its
+      // last section to the grille. Keep the bends and both bores alike.
+      const lateral = jog ? offset - w / 2 + (a === 1 ? w : a * barrel) :
+        offset + w * (seat === 'left' ? b - 0.5 : rotate ? 0.5 - b : a - 0.5);
+      const stretch = jog ? (b < 0.2 ? 0 : b < 0.7 ? 0.46 : 1) :
+        (b < 0.1 ? 0 : b < 0.4 ? 0.28 : b < 0.8 ? 0.56 : 1);
+      const along = bottom + (h - extra) * (seat === 'left' ? 1 - a : rotate ? a : b) + extra * stretch;
+      const u = across ? width / 2 - along : mirror ? -lateral : lateral;
+      const v = across ? height / 2 + lateral : along;
       vertices.push([x + nz * u + nx * n, y + v, z - nx * u + nz * n]);
     }
     for (const [tone, polygons] of Object.entries(faces)) {
-      for (const indices of polygons) face(indices.map(i => vertices[i]), tint ?? enamel[tone]);
+      for (const indices of polygons) {
+        const points = indices.map(i => vertices[i]);
+        face(mirror ? points.reverse() : points, tint ?? enamel[tone]);
+      }
     }
   };
+  if (kind === 'coolingRiser') {
+    const rise = width * parts.grate.rise, box = width * 0.75;
+    const foot = box * parts.junction.rise, centre = -0.09 * width;
+    place('grate', 0, height - rise, width, rise, depth);
+    place('junction', centre, 0, box, foot, box * parts.junction.reach);
+    const start = foot * 0.72, end = height - rise + width * 0.08;
+    for (const side of [-1, 1]) {
+      const bore = width * (side < 0 ? 0.135 : 0.098);
+      place('tube', centre + side * width * 0.16, start, bore, end - start, bore, false,
+        side < 0 ? enamel.steel : enamel.blade);
+    }
+    const brackets = Math.ceil((end - start) / (width * 3));
+    for (let i = 1; i <= brackets; i++) {
+      place('saddle', centre, start + (end - start) * i / (brackets + 1) - width * 0.04,
+        width * 0.61, width * 0.08, depth * 0.84);
+    }
+    return;
+  }
+  if (kind === 'coolingLoop') {
+    const grate = width * grilleShare, rise = grate * parts.grate.rise;
+    const valve = width * valveShare, base = valve * parts.valve.rise;
+    place('grate', (width - grate) / 2, height - rise, grate, rise, depth);
+    place('valve', (valve - width) / 2, 0, valve, base, valve * parts.valve.reach);
+    // The outer line climbs past the inner elbow to the high port.
+    // Both penetrate the top flange and end inside the near jamb.
+    const start = base * 0.84, end = width / 2 - grate * 0.94;
+    const line = (foot: number, port: number, bore: number, tint: Vec3) => {
+      const left = width * foot;
+      place('offsetPipe', (left + end) / 2, start, end - left,
+        height - port * rise - start, width * bore, false, tint);
+    };
+    line(-0.45, 0.24, 0.068, enamel.steel);
+    line(-0.31, 0.68, 0.054, enamel.blade);
+    // One wall shoe on each straight section, clear of the doglegs.
+    const free = height - base - rise;
+    for (const [t, x] of [[0.19, -0.35], [0.81, -0.256]]) {
+      place('saddle', x * width, base + t * free, width * 0.28, width * 0.065, depth * 0.76);
+    }
+    return;
+  }
+  if (kind === 'filterBank') {
+    const grille = height / parts.grate.rise, filters = height * 0.44 / parts.cartridges.rise;
+    place('grate', (grille - width) / 2, 0, grille, height, depth);
+    place('cartridges', (width - filters) / 2, height * 0.28, filters, height * 0.44, filters * parts.cartridges.reach);
+    const length = width - grille - filters + height * 0.14, centre = (grille - filters) / 2;
+    for (const y of [0.39, 0.61]) {
+      place('tube', centre, (y - 0.065) * height, length, height * 0.13, height * 0.13, true, y < 0.5 ? enamel.steel : enamel.blade);
+    }
+    const brackets = Math.max(1, Math.floor(length / (height * 2.8)));
+    for (let i = 1; i <= brackets; i++) {
+      place('saddle', centre + length * (i / (brackets + 1) - 0.5), height * 0.24,
+        height * 0.14, height * 0.52, depth * 0.79);
+    }
+    return;
+  }
   if (kind !== 'pair' && kind !== 'single' && kind !== 'bank' && !across) {
     place(kind, 0, 0, width, height, depth, seat === 'right');
     return;

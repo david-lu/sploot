@@ -176,6 +176,71 @@ def pipe(straight=False):
     return m.pack()
 
 
+def grate():
+    # 1C has a flat face. Crop the back of the housing to the jambs and
+    # retain the crossing bars and pitched rain cap over its four slots.
+    s, m = Source("1C"), Mesh()
+    v = s.v
+    left, right = s.bounds(494), s.bounds(266)
+    m.box("shadow", left[0], v[0].y, left[2], right[3], left[4], v[36].z)
+    for post in (left, right):
+        m.box("blade", *post, bevel=0.6)
+    m.box("steel", left[3], v[39].y, left[2], right[0], v[41].y, v[33].z, bevel=0.6)
+    m.box("rim", left[0], s.bounds(94)[1], v[35].z, right[3], left[4], s.bounds(94)[5], bevel=0.7)
+    for i in range(0, 32, 8):
+        m.box("iron", left[3], v[32].y, v[i].z, right[0], v[41].y, v[i + 3].z)
+    # Keep every other upright and give it the combined thickness.
+    for i in range(1318, 1358, 16):
+        x, y, _, X, Y, _ = s.bounds(i)
+        m.box("blade", x - 0.22, y - 0.8, v[33].z, X + 0.22, Y, v[35].z)
+    return m.fitting()
+
+
+def valve():
+    # The narrow 1A assembly has a flanged body between two yokes.
+    # The mounting wall swallows the tails of its four tie bars.
+    s, m = Source("1A"), Mesh()
+    case = s.bounds(70)
+    back = case[4]
+    for i, tint in [(0, "steel"), (8, "blade"), (999, "blade")]:
+        casting = s.bounds(i)
+        casting[4] = back
+        m.box(tint, *casting)
+    m.box("iron", *case)
+    for i in (174, 677, 1165, 1668):
+        casting = s.bounds(i)
+        casting[4] = back
+        m.box("rim", *casting)
+    return m.fitting()
+
+
+def cartridges():
+    # One full-width row of 1G1, with the original cartridge breaks
+    # between the two rails. Merge the coplanar sections of each rail.
+    s, m = Source("1G1"), Mesh()
+    box = s.bounds(234, 1540)
+    box[1], box[4] = s.bounds(368)[1], s.bounds(368)[4]
+    box[2] -= 0.95
+    box[5] += 0.95
+    m.box("steel", *box, bevel=0.47)
+    for i in (234, 638, 919, 1944, 1540):
+        x, y, z, X, Y, Z = s.bounds(i)
+        m.box("shadow", x + 0.19, y, z, X - 0.19, Y, Z)
+    for i in (62, 78):
+        m.box("blade", *s.bounds(i, i + 1306))
+    return m.fitting()
+
+
+def offset_pipe():
+    # Plane.037 jogs sideways before the elbow. Sample the original
+    # sweep through both tangencies, stopping inside the receiver.
+    v = points("Plane.037")
+    m = Mesh()
+    m.sweep([([v[i * 24 + j] for j in range(0, 24, 4)], "blade")
+             for i in (2, 3, 7, 8, 12, 13, 18, 22, 23)])
+    return m.fitting()
+
+
 def shutter():
     s, m = Source("1B"), Mesh()
     # Crop the deep rear housing at the jambs. Repeat the original rib
@@ -576,5 +641,6 @@ parts = dict(grille=grille(), duct=duct(), pipe=pipe(), tube=pipe(straight=True)
              shutter=shutter(), filter=filter_mesh().fitting(), exchanger=exchanger(), junction=junction(), brace=brace(), cowl=cowl(),
              compressor=compressor(), cooler=cooler(), aerial=aerial(roof), switchgear=switchgear(roof), rack=rack(roof),
              trunk=trunk(), regulator=regulator(), vessel=vessel(), powerPack=power_pack(),
-             hatch=hatch(), terminal=terminal(), feeder=feeder())
+             hatch=hatch(), terminal=terminal(), feeder=feeder(),
+             grate=grate(), valve=valve(), cartridges=cartridges(), offsetPipe=offset_pipe())
 OUT.write_text(json.dumps(parts, separators=(",", ":")) + "\n")

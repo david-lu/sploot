@@ -1,7 +1,7 @@
 import { type BufferGeometry, DoubleSide, Mesh, MeshBasicMaterial, Raycaster, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
 import { detailBlock, supportOf } from '../src/blockDetail';
-import { blockedBy, drawEquipment, fitGrille, isDeckPart, type Equipment } from '../src/blockEquipment';
+import { blockedBy, drawEquipment, fitGrille, isDeckPart, wallCooling, type Equipment } from '../src/blockEquipment';
 import { cutterFaces, cutPour } from '../src/blockCuts';
 import { bayCost, brokenBays, slabBreak, type Wall } from '../src/ruinBays';
 import { damageRuns } from '../src/ruinEdges';
@@ -359,7 +359,58 @@ describe('sci-fi brutalist blocks', () => {
     expect(outside).toBe(0);
     expect(walls.size).toBe(4);
     expect(types).toEqual(new Set(['duct', 'grille', 'single', 'pair', 'bank', 'header',
-      'filter', 'shutter', 'exchanger', 'brace']));
+      'filter', 'shutter', 'exchanger', 'brace', 'coolingLoop', 'coolingRiser', 'filterBank']));
+  });
+
+  it('chooses a circuit by the shape and depth of the recess and keeps both pipe ends seated', () => {
+    const slot = { mount: [0, 0, 0] as [number, number, number], normal: [0, 1] as [number, number],
+      width: 6, height: 24, depth: 2 };
+    expect(wallCooling({ ...slot, depth: 0.2 })).toBeUndefined();
+    expect(wallCooling({ ...slot, height: 4 })).toBeUndefined();
+    for (const mirrored of [false, true]) {
+      const tall = wallCooling(slot, mirrored)!;
+      expect(tall).toMatchObject({ kind: 'coolingLoop', mirrored, width: 6, height: 24 });
+      const wide = wallCooling({ ...slot, width: 24, height: 4 })!;
+      expect(wide.kind).toBe('filterBank');
+      const riser = wallCooling({ ...slot, height: 60 }, mirrored)!;
+      expect(riser.kind).toBe('coolingRiser');
+      for (const unit of [tall, wide, riser]) {
+        const { width, height, depth } = unit;
+        const faces: number[][][] = [];
+        drawEquipment(unit, [], face => faces.push(face));
+        const points = faces.flat();
+        expect(points.every(([x, y, z]) => Math.abs(x) <= width / 2 + 1e-6 &&
+          y >= -1e-6 && y <= height + 1e-6 && z <= depth + 1e-6)).toBe(true);
+        // Each six-sided pipe cap should end inside one of the castings.
+        // Look for the solid's two opposing faces bracketing that point.
+        const caps = faces.filter(f => f.length === 6 && f.every(p => p[2] > depth * 0.15 && p[2] < depth * 0.83));
+        expect(caps).toHaveLength(4);
+        for (const cap of caps) {
+          const [x, y, z] = [0, 1, 2].map(i => cap.reduce((sum, p) => sum + p[i], 0) / cap.length);
+          for (const side of [-1, 1]) {
+            expect(faces.some(f => f.length === 4 && f.every(p => (p[2] - z) * side > 0) &&
+              f.some(p => p[0] < x) && f.some(p => p[0] > x) && f.some(p => p[1] < y) && f.some(p => p[1] > y))).toBe(true);
+          }
+        }
+      }
+    }
+  });
+
+  it('keeps air clear in front of flat grates and takes both lines out when either end is cut', () => {
+    for (const [width, height] of [[6, 24], [24, 4], [6, 60]]) {
+      const unit = wallCooling({ mount: [0, 0, 0], normal: [0, 1], width, height, depth: 3 })!;
+      const wing: KitBlock = { face: 'spine', x: 0, z: unit.depth * 1.5, w: 1, d: 0.1,
+        y0: 0, y1: height, corner: 0 };
+      expect(blockedBy(unit, wing)).toBe(true);
+      expect(blockedBy(unit, { ...wing, z: unit.depth * 2 + 1 })).toBe(false);
+      for (const side of [-1, 1]) {
+        const x = width * 0.4 * side, y = height * (0.5 + 0.4 * side);
+        const cut = { x0: x - 0.2, x1: x + 0.2, y0: y - 0.2, y1: y + 0.2, z0: -1, z1: 1 };
+        let faces = 0;
+        drawEquipment(unit, [{ cut }], () => faces++);
+        expect(faces).toBe(0);
+      }
+    }
   });
 
   it('fits the sloped grille only along an inside edge and turns its foot onto that surface', () => {
@@ -393,7 +444,7 @@ describe('sci-fi brutalist blocks', () => {
           if (!top) solids.push({ base: panel ? [...base].reverse() : base, y0, y1 });
         }, undefined, part => parts.push(part));
         for (const unit of parts) {
-          if (!['grille', 'shutter', 'brace', 'filter', 'exchanger'].includes(unit.kind)) continue;
+          if (!['grille', 'shutter', 'brace', 'filter', 'exchanger', 'coolingLoop', 'coolingRiser', 'filterBank'].includes(unit.kind)) continue;
           mounted.add(unit.kind);
           const { mount: [x, y, z], normal: [nx, nz], width, height, depth } = unit;
           const filled = (u: number, v: number, n: number) => {
@@ -432,7 +483,7 @@ describe('sci-fi brutalist blocks', () => {
     }
     expect(corners).toBeGreaterThan(0);
     expect(sills).toBeGreaterThan(0);
-    expect(mounted).toEqual(new Set(['grille', 'filter', 'shutter', 'exchanger', 'brace']));
+    expect(mounted).toEqual(new Set(['grille', 'filter', 'shutter', 'exchanger', 'brace', 'coolingLoop', 'coolingRiser', 'filterBank']));
   });
 
   const stations = ['uplink', 'repeater', 'chillers', 'relay', 'switchroom', 'manifold', 'scrubber', 'pump', 'rectifier'] as const;

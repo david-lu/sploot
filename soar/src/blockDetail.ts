@@ -1,5 +1,5 @@
 import { footprint, rng, type Foot, type KitBlock } from './kitBlocks';
-import { coilHeight, fitGrille, fitPanel, isDeckPart, rearClearance, rearSocket, type Equipment, type PanelPart } from './blockEquipment';
+import { coilHeight, fitGrille, fitPanel, isDeckPart, rearClearance, rearSocket, wallCooling, type Equipment, type PanelPart } from './blockEquipment';
 
 type Point = [number, number];
 type Tint = [number, number, number];
@@ -362,10 +362,16 @@ export function detailBlock(b: KitBlock, seed: number, lod: number, pour: Pour, 
     // wall fixed if a small bay cannot take a fitting. Work in metres so
     // a long slab never stretches a grille across the whole building.
     const fittings = rng(seed ^ Math.imul(i + 1, 0x51b37));
-    const mount = (kind: Exclude<Equipment['kind'], 'grille'>, centre: number, bottom: number, front: number,
+    const mount = (kind: 'bank' | 'header' | 'duct' | 'single' | 'pair', centre: number, bottom: number, front: number,
         width: number, height: number, depth: number): Equipment => {
       const [mx, mz] = point(centre, front);
       return { kind, mount: [mx, bottom, mz], normal: [-dz / L, dx / L], width, height, depth };
+    };
+    const circuit = (left: number, right: number, u: number, v: number, front: number, mirror = false) => {
+      if (!near) return;
+      const [mx, mz] = point((left + right) / 2, front);
+      return wallCooling({ mount: [mx, low + u * height, mz], normal: [-dz / L, dx / L],
+        width: (right - left) * L, height: (v - u) * height, depth: (0.99 - front) * depth }, mirror);
     };
     const casting = (kind: PanelPart, left: number, right: number, u: number, v: number, front: number, limit = 0.99) => {
       if (!near) return;
@@ -456,8 +462,9 @@ export function detailBlock(b: KitBlock, seed: number, lod: number, pour: Pour, 
     }
     if (head || face === 'bridge') {
       // Deep horizontal vision slit under a projecting command deck.
-      // Carry services across the long side, entirely above the glazing.
-      const header = (w >= d ? dx : dz) && lines('header', 0.09, 0.91, 0.43, 0.87, 0.61);
+      // Run headers down the long sides and filters across the ends.
+      const header = (w >= d ? dx : dz) ? lines('header', 0.09, 0.91, 0.43, 0.87, 0.61)
+        : circuit(0.09, 0.91, 0.43, 0.87, 0.61);
       panel(0, 0.18, 0, 1, 0.74, ash);
       panel(0.37, 0.93, 0.01, 0.99, header ? 0.61 : 0.98, cast);
       if (header) install?.(header);
@@ -534,15 +541,24 @@ export function detailBlock(b: KitBlock, seed: number, lod: number, pour: Pour, 
       const candidate = casting('brace', left, right, 0.79, 0.97, 0.4);
       const brace = candidate && candidate.width > 1.17 * L / n ? candidate : undefined;
       const half = brace ? 0.5 * brace.height / height : 0;
+      // Use the two fins already interrupted by the crosspiece. The
+      // lower cross rail and the brace frame a single cooling circuit.
+      const underside = 0.88 - half - 0.025;
+      const loop = circuit(left + gap, right - gap, 0.075, underside, 0.4, hand < 0);
       for (let j = 0; j < n; j++) {
         const a = (j + 0.04) / n, b = (j + 0.65) / n, tint = j % 4 ? ash : bone;
-        if (brace && (j === first || j === first + 1)) {
-          panel(0, 0.88 - half, a, b, 1, tint);
+        if ((brace || loop) && (j === first || j === first + 1)) {
+          panel(0, loop ? 0.075 : 0.88 - half, a, b, 1, tint);
+          if (loop) panel(underside, 0.88 - half, a, b, 1, tint);
           panel(0.88 + half, 0.991, a, b, 1, tint);
         } else panel(0, 0.991, a, b, 1, tint);
       }
       if (mid) {
         panel(0.045, 0.075, 0, 1, 0.63, slate);
+        if (loop) {
+          panel(0.075, underside, left, right, 0.4, slate);
+          install?.(loop);
+        }
         if (brace) {
           panel(0.87, 0.89, 0, left, 0.65, slate);
           panel(0.87, 0.89, right, 1, 0.65, slate);
@@ -574,7 +590,11 @@ export function detailBlock(b: KitBlock, seed: number, lod: number, pour: Pour, 
       const outlet = Math.ceil(0.8 * n) - 1;
       const cooler = filter && height > 4 * filter.height && casting('exchanger', start, end,
         Math.max(0.7, outlet / n + joint), Math.min(0.8, (outlet + 1) / n - joint), 0.49);
-      const unit = machine && fit(start, end, (storey + 0.04) / n, (storey + 0.96) / n - joint, 0.64);
+      // Face the grate toward the main riser. Keep the supply and return
+      // in one panel, with the lower housing just above its floor joint.
+      const foot = (storey + 0.04) / n, lintel = (storey + 0.96) / n - joint;
+      const unit = machine && ((bay && circuit(start, end, foot, lintel, 0.64, !machineLeft))
+        || fit(start, end, foot, lintel, 0.64));
       for (let j = 0; j < n; j++) {
         const y = j / n, top = (j + 1) / n - joint;
         const cooling = (filter && j === 0) || (cooler && j === outlet);
