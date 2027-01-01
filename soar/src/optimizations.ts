@@ -33,7 +33,7 @@ export const OPTIMIZATIONS = {
   },
   skipHiddenScenery: {
     label: 'Soar2: skip scenery behind dense clouds',
-    tip: 'Skip the distant cloud deck and skyline behind at least 99.5% cloud opacity. Keep the full background at building edges.',
+    tip: 'Skip hidden sky mist, the distant deck and the skyline at 99.5% cloud opacity. Keep the full background at building edges.',
   },
   cloudIndexOrder: {
     label: 'Cloud triangles in cache order',

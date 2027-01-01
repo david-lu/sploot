@@ -36,7 +36,7 @@ On the original Soar server, use [`?renderer=soar2`](http://localhost:5181/?rend
 
 ### Distant scenery behind clouds
 
-The [standard High renderer](http://localhost:5182/?performance=high) uses a mesh of the blended cloud field on desktop to calculate opacity, light and colour. The atmosphere pass then skips the distant deck and skyline where the cloud blocks at least 99.5% of the background and no solid geometry covers the pixel. Even a partly covered edge keeps the original calculation. The cutoff is the same while moving and standing still.
+The [standard High renderer](http://localhost:5182/?performance=high) uses a mesh of the blended cloud field on desktop to calculate opacity, light and colour. The atmosphere pass then skips the distant deck, skyline and background mist where the cloud blocks at least 99.5% of the background and no solid geometry covers the pixel. It keeps the mist when it colours the horizon on a visible cloud. Even a partly covered edge keeps the original calculation. The cutoff is the same while moving and standing still.
 
 [Disable the cutoff](http://localhost:5182/?performance=high&opt=skipHiddenScenery:0) to compare. You can also toggle **Soar2: skip scenery behind dense clouds** under **Debug → Optimizations**.
 

@@ -63,16 +63,23 @@ Two changes are always on, because they only change when work happens:
 
 ## Soar2 atmosphere
 
-`skipHiddenScenery` skips the distant deck and skyline where the composited
+`skipHiddenScenery` skips the distant deck, skyline and background mist where
 cloud opacity reaches 99.5% and the pixel has zero solid coverage. Even one
-covered MSAA sample keeps the original threshold of 100%. The cloud march,
-brushwork and resolution stay the same. Use `?opt=skipHiddenScenery:0` to
+covered MSAA sample keeps the original threshold of 100%. Mist still colours
+the horizon when a visible cloud needs it. This leaves the cloud geometry,
+brushwork and resolution unchanged. Use `?opt=skipHiddenScenery:0` to
 restore the 100% threshold everywhere.
 
-On an M5 Pro in Low Power Mode, two 90-frame flights per setting at native
-High (3024 × 1964) averaged 7.66 FPS off and 9.20 FPS on. The mean absolute
-change over 18 matched flight views was 0.031 RGB levels per channel out of
-255. Small local differences are possible near cloud edges.
+Before the mesh and mist changes, two 90-frame flights per setting at native
+High (3024 × 1964) on an M5 Pro in Low Power Mode averaged 7.66 FPS off and
+9.20 FPS on. The mean absolute change over 18 matched flight views was 0.031
+RGB levels per channel out of 255.
+
+With the mesh on AC power, extending the cutoff to background mist raised
+native High from 19.45 to 20.35 FPS in a matched replay of two 90-frame
+flights per setting. Across nine flight views, the mean absolute change was
+0.002 RGB levels per channel out of 255. Small differences are possible near
+cloud edges.
 
 ## Candidates not done yet
 

@@ -3987,9 +3987,21 @@ const COMPOSITE_GLSL = /* glsl */ `
     #endif
     vec4 mist = vec4(0.0);
     bool background = coverage < 1.0 || fade > 0.0;
-    bool hidesHorizon = coverage == 0.0 && opacity == 1.0 && overlap.z <= 0.001
+    float seaCutoff = 1.0;
+    bool opaqueSky = opacity == 1.0;
+    #ifdef CLOUD_VOLUME
+      // Only open sky attenuates the entire distant view by 1 - cl.a.
+      // Even one covered MSAA sample can show a wall between cloud layers.
+      if (coverage == 0.0) {
+        seaCutoff = distantViewCutoff;
+        opaqueSky = opacity >= seaCutoff;
+      }
+    #endif
+    // Sky mist is a background layer too. Still light the entire column
+    // if a distant cloud needs the horizon colour for its own paint.
+    bool hidesHorizon = coverage == 0.0 && opaqueSky && overlap.z <= 0.001
       && max(layers.x, layers.y) <= horizonStart && distantCloudContrast >= 0.35;
-    if ((background && opacity < 1.0) || (band > 0.0 && !hidesHorizon && (background || here > horizonStart)))
+    if ((background && opacity < seaCutoff) || (band > 0.0 && !hidesHorizon && (background || here > horizonStart)))
       mist = skyMist(v, ray);
     vec4 horizon = vec4(mix(skyCol, mist.rgb, mist.a), band);
     vec4 farCloud = vec4(0.0), nearCloud = vec4(0.0);
@@ -4031,12 +4043,6 @@ const COMPOSITE_GLSL = /* glsl */ `
     // MSAA coverage is independent of which sample won the depth resolve. The uncovered samples always
     // see the cloud. For the covered samples, fade the cloud into the surface over the puff's own scale.
     float seaDist = 0.0;
-    float seaCutoff = 1.0;
-    #ifdef CLOUD_VOLUME
-      // Only open sky attenuates the entire distant view by 1 - cl.a.
-      // Even one covered MSAA sample can show a wall between cloud layers.
-      if (coverage == 0.0) seaCutoff = distantViewCutoff;
-    #endif
     vec4 sea = cl.a < seaCutoff && background ? distantView(uv, ray, v, horizon, seaDist) : vec4(0.0);
     vec3 scene = inputColor.rgb;
     vec3 fogInk = v.fog;
