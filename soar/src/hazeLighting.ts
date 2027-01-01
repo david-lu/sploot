@@ -12,10 +12,20 @@ export const AIR_COLUMN_GLSL = /* glsl */ `
   }
 `;
 
+// The composite reads its air from a grid of rays (x, y) and distances, laid
+// out as tiles in one texture. Distances grow by a fixed ratio.
+export const AIR_VOLUME = { width: 96, height: 64, across: 4, down: 6, near: 60, far: 22000 };
+export const AIR_VOLUME_GLSL = /* glsl */ `
+  const vec2 airVolumeGrid = vec2(${AIR_VOLUME.width}., ${AIR_VOLUME.height}.), airVolumeTiles = vec2(${AIR_VOLUME.across}., ${AIR_VOLUME.down}.);
+  const float airVolumeSlices = airVolumeTiles.x * airVolumeTiles.y, airVolumeNear = ${AIR_VOLUME.near}.;
+  const float airVolumeRate = ${((AIR_VOLUME.across * AIR_VOLUME.down - 1) / Math.log(1 + AIR_VOLUME.far / AIR_VOLUME.near)).toFixed(6)};
+`;
+
 // Shared by opaque paint, the cloud fronts, the distant banks and open sky.
 // All colours here are scene-linear, before bloom or display mapping.
 export const HAZE_LIGHTING_GLSL = /* glsl */ `
   ${CITY_SHADOW_GLSL}
+  ${AIR_VOLUME_GLSL}
   uniform highp sampler2DShadow tCityWide;
   uniform bool cityWideOn;
   uniform int hazeSamples;
@@ -92,6 +102,9 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
     return HazeView(cityRay(ray), sky, fog, bank, upper, away, side, phase, weight);
   }
 
+  #ifndef AIR_UV
+    #define AIR_UV (gl_FragCoord.xy * texelSize)
+  #endif
   #ifdef SHARED_AIR
   uniform sampler2D tAirLight, tAirLoss;
   ${AIR_COLUMN_GLSL}
@@ -102,7 +115,7 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
     // Normalize the accumulated light by the amount of scattering.
     // The full-resolution mist still determines the optical depth.
     vec4 w = airWeights(metres);
-    vec2 uv = gl_FragCoord.xy * texelSize;
+    vec2 uv = AIR_UV;
     float loss = dot(w, textureLod(tAirLoss, uv, 0.));
     float lit = dot(w, textureLod(tAirLight, uv, 0.));
     float sun = loss > 1e-5 ? clamp(lit / loss, 0., 1.) : 1.;
@@ -189,9 +202,9 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
     }
   #endif
 
-  // RGB carries the lit air and surface. Alpha is the transmission through
-  // that same column, before the brightness-dependent highlight rolloff.
-  vec4 litHaze(vec3 colour, vec3 ray, float metres, HazeView v, float shade, bool world, float fade) {
+  // The colour of the lit air over one path, and its optical depth in alpha.
+  // No surface or cloud colour enters here.
+  vec4 airColumn(vec3 ray, float metres, HazeView v, bool world, float fade) {
     // A surface dissolves into the actual sky at the draw limit. Match
     // the open-sky column there, including its complete bank crossing.
     vec3 span = hazeSpan(metres, false);
@@ -219,19 +232,7 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
     vec2 mist = cloudHazePath(ccViewInv[3].xyz, ray, end, v.away);
     vec2 upper = upperHazePath(ccViewInv[3].y, ray.y, end);
     float depth = air + mist.x + upper.x;
-    #ifdef CLOUD_VOLUME
-      float spread = 0., low = 0.;
-      if (world) {
-        low = 1. - smoothstep(280., 880., top);
-        float path = (1. - exp(-max(0., metres - 45.) / 340.)) * (1. - exp(-160. * depth));
-        spread = path * smoothstep(0., 0.65, densityScale) * (1. - fade);
-        // The surface still receives diffuse light on short, clear paths.
-        // The sky itself and every cloud take the unmodified air path.
-        colour = surfaceInBankLight(liftSurfaceShade(colour), low, spread, clamp(1. - shade, 0., 1.),
-          surfaceShadowMix(metres) * (1. - fade));
-      }
-    #endif
-    if (depth < 1e-6) return vec4(colour, 1.0);
+    if (depth < 1e-6) return vec4(0., 0., 0., depth);
     float centre = (0.5 * metres * air + mist.y + upper.y) / depth;
     vec3 light = hazeLight(ray, max(metres, end), centre, mist.x / depth, v);
     // A tower and a cloud on the same sightline see the same sunward
@@ -255,7 +256,49 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
       airColour = mix(airColour, hazeTint(opposite, base, otherTint, density), share);
     }
     if (upper.x > 0.0) airColour = mix(airColour, v.upper * light, upper.x / (air + upper.x));
-    vec3 source = mix(airColour, v.bank * light, mist.x / depth);
+    return vec4(mix(airColour, v.bank * light, mist.x / depth), depth);
+  }
+
+  #ifdef AIR_VOLUME
+    // The same columns on a grid of rays and distances, filled before this
+    // pass. Colour is weighted by depth, so thin air adds no stray tint.
+    uniform highp sampler2D tAirVolume;
+    vec4 airAt(vec2 uv, float metres) {
+      float slice = clamp(log(1. + metres / airVolumeNear) * airVolumeRate, 0., airVolumeSlices - 1.001);
+      float low = floor(slice);
+      vec2 at = (uv * (airVolumeGrid - 1.) + 0.5) / airVolumeGrid;
+      vec2 tile = vec2(mod(low, airVolumeTiles.x), floor(low / airVolumeTiles.x));
+      vec2 next = vec2(mod(low + 1., airVolumeTiles.x), floor((low + 1.) / airVolumeTiles.x));
+      vec4 air = mix(textureLod(tAirVolume, (at + tile) / airVolumeTiles, 0.),
+                     textureLod(tAirVolume, (at + next) / airVolumeTiles, 0.), slice - low);
+      return vec4(air.rgb / max(air.a, 1e-7), air.a);
+    }
+  #endif
+
+  // RGB carries the lit air and surface. Alpha is the transmission through
+  // that same column, before the brightness-dependent highlight rolloff.
+  vec4 litHaze(vec3 colour, vec3 ray, float metres, HazeView v, float shade, bool world, float fade) {
+    #ifdef AIR_VOLUME
+      vec4 lit = fade > 0. ? airColumn(ray, metres, v, world, fade) : airAt(AIR_UV, metres);
+    #else
+      vec4 lit = airColumn(ray, metres, v, world, fade);
+    #endif
+    float depth = lit.a;
+    vec3 source = lit.rgb;
+    #ifdef CLOUD_VOLUME
+      float spread = 0., low = 0.;
+      float top = ccViewInv[3].y + ray.y * metres;
+      if (world) {
+        low = 1. - smoothstep(280., 880., top);
+        float path = (1. - exp(-max(0., metres - 45.) / 340.)) * (1. - exp(-160. * depth));
+        spread = path * smoothstep(0., 0.65, densityScale) * (1. - fade);
+        // The surface still receives diffuse light on short, clear paths.
+        // The sky itself and every cloud take the unmodified air path.
+        colour = surfaceInBankLight(liftSurfaceShade(colour), low, spread, clamp(1. - shade, 0., 1.),
+          surfaceShadowMix(metres) * (1. - fade));
+      }
+    #endif
+    if (depth < 1e-6) return vec4(colour, 1.0);
     #ifdef CLOUD_VOLUME
       if (spread > 0.) {
         // Leave mist pooled at the base. A clearer middle distance
