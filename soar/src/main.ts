@@ -465,7 +465,9 @@ scene.add(gunnersView.group);
 gunnersView.drawBoltsAfterClouds(SEE_THROUGH_LAYER, picture.wisps.uniforms);
 // Use both shadow cascades on the pencil, just as on the walls below it.
 city.drawEdgesAfterWorld(EDGE_LAYER, picture.edges.uniforms);
-for (const light of [sun, sunNear, skyLight]) light.layers.enable(EDGE_LAYER);
+// All the other passes of the scene too. Three looks up every lit material's
+// program again after any pass that sees a different set of lights.
+for (const light of [sun, sunNear, skyLight]) light.layers.enableAll();
 const gunnerBodies = new GunnerBodies();
 scene.add(gunnerBodies.group);
 // The walkers that guard the broadest roofs alongside their crews.

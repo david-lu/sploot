@@ -51,6 +51,10 @@ export const OPTIMIZATIONS = {
     label: 'Soar2: simpler concrete from 260 m',
     tip: 'Change distant walls to the small skyline shader between 150 and 260 m instead of 240 and 465 m.',
   },
+  idleCity: {
+    label: 'Soar2: set aside buildings out of view',
+    tip: 'Take the draws of buildings that are out of view, and the shadow casters between shadow updates, out of the scene that every pass walks through. The same picture with less work on the main thread.',
+  },
   cloudsFirst: {
     label: 'Soar2: dense clouds hide the city',
     tip: 'Mark the depth of fully opaque cloud before drawing the city instead of erasing the walls behind it afterwards. Hidden walls fail the depth test and are never shaded.',
