@@ -95,7 +95,7 @@ add `-- --passes` to rank the passes.
 | --- | --- | --- | --- |
 | `cloudSparseRays` | Marches every fourth cloud ray each way, then every second, and fills in the rest where the cloud is smooth. Rays that are still needed are packed together, because scattered ones shade whole 2×2 blocks. Silhouettes, folds and shadow edges keep a ray per pixel. | Cloud march 34–35% less | 0.03–0.06% |
 | `cloudMeshCulling` | Draws only the kilometre blocks of cloud surface within the sides of the view. Blocks past the draw distance stay, because the march needs the far side of each bank. | Fewer of the 3.9 M triangles per peel | Same surface |
-| `wallRanges`, `wallOrder`, `cloudsFirst` | A short program for the skyline, near walls first, and fully opaque cloud in the depth buffer before the city. | Unclear: in the full game the world pass took 765 ms against 1139 at side, and 1478 against 1294 at skyline | ≤0.011% |
+| `wallRanges`, `wallOrder` | A short program for the skyline, and near walls first. | WALL_PENDING | ≤0.011% |
 | `idleCity` | Takes buildings out of view out of the scene every pass walks through. | Script per frame 23.5 → 18.3 ms on a slow core | Same |
 | `airTable`, `skyRays`, `airVolume` | Physical air, open sky and lit haze from coarse grids, read at each pixel's own distance. | Atmosphere 50–60% less | 0.015–0.063% |
 | `sunVolume` | Stores the sun through low clouds. Walls, contact light, wisps and shafts read it once instead of walking six steps. | Shafts about 60% less | 0.1–0.2 of full light can differ at cloud shadow edges 60–200 m up |
@@ -111,9 +111,11 @@ Tried and dropped:
 - **Ambient shade at half resolution.** Specks that might flicker in flight, and little to gain.
 - **Fewer density samples per cloud ray.** Visible bands and broken folds.
 - **Fewer samples in the cloud brushwork.** Slightly more flicker in flight for a pass that is 2–4% of the frame.
-- **Baked wide cloud lighting.** The first version softened the folds.
+- **Baked wide cloud lighting.** Softened the folds.
+- **Cloud swirls at every second sample.** Moved a near cloud edge, for 10–15% of the march.
+- **Dense cloud in the depth buffer before the city.** World pass 29% less inside clouds, but 4–7% more in three other views.
 
-A low mean can hide a fault. `cloudsFirst` first drew dashed lines through
+A low mean can hide a fault. That last one first drew dashed lines through
 bright cloud at a mean of 0.008%. Count new one-pixel lines and look at a
 full-size crop as well.
 
