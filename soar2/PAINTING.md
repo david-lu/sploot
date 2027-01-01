@@ -137,6 +137,8 @@ Soar and Soar2 grow [a leaning crown](../soar/src/puffs.ts) over one shoulder an
 
 The small billows on a heap rise from fixed bases. Their centres move up by the same amount as their vertical radii grow. The lift stops increasing at a radius of 38 metres so the largest domes leave room for smaller curls. Applying the lift after all the billows have grown preserves their count and horizontal spacing.
 
+Look just below the white cap on a high heap. On an exposed shoulder, a smaller fold turns uphill beside a broader one. Their centres stay inside the parent roll, and a neighbouring roll can hide either fold. The generator skips those hidden folds and appends the rest after all the original billows so their paint seeds stay the same. The sea and thin high streaks keep their original shapes.
+
 The [sun samples](engine/clouds.ts) near the edge follow individual curls. Farther along the ray, each sample covers a wider patch of the bank. The same widening overhead lets several small folds share a patch of skylight. High above the city, the slope of the sunward shoulder separates the white crest from the broad shade below. The thin rim still lets light through.
 
 In **Clear day**, follow the white cap into the blue shade underneath. On high banks one of the light samples looks across the flank toward the sun. The nearest folds contribute most to the slope. For a step where the view transmittance drops from *a* to *b*, the weight is (a⁴ − b⁴) / 4. Splitting a long step across the same slope gives the same total weight. The longer path to the sun still determines which folds share a shadow. Translucent puffs get a wider colour transition, and at low sun more of the warm light comes through.

@@ -296,8 +296,45 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
         meta?.cloud.push(ci);
       }
     }
+    // The paint on a puff depends on its index. Append the shoulder folds
+    // after every bank's billows so the existing brushwork stays put.
+    for (const [ci, b] of clouds.entries()) {
+      if (b.shape && b.shape !== 'heap') continue;
+      const rolls = out.slice(starts[ci], starts[ci + 1]);
+      const rnd = random(seed + 7 + (b.seed ?? ci * 7919));
+      for (const p of shoulderFolds(rolls, b.min[1], rnd)) {
+        out.push(p);
+        meta?.cloud.push(ci);
+      }
+    }
   }
   return out;
+}
+
+// The high cloud field samples the bank about every 38 m across. Give
+// exposed rolls one fold at that scale and a smaller one turning uphill.
+function shoulderFolds(rolls: readonly Puff[], floor: number, rnd: () => number): Puff[] {
+  const base = rolls[0], folds: Puff[] = [];
+  for (const p of rolls) {
+    if (p === base || p.y < 850 || p.y < base.y || p.rx < 44 || p.ry < 32) continue;
+    const outward = Math.atan2(p.z - base.z, p.x - base.x) + 1.66 * (rnd() - 0.5);
+    const radius = Math.min(83, p.rx * 0.41 + 18) * (0.87 + 0.31 * rnd());
+    const turn = (rnd() < 0.5 ? -1 : 1) * radius / p.rx;
+    const rise = 0.05 + 0.51 * rnd();
+    for (let j = 0; j < 2; j++) {
+      const angle = outward + turn * j, dx = Math.cos(angle), dz = Math.sin(angle);
+      // Bury the centre in the parent so even a thin tip stays attached.
+      const up = rise + j * 0.27, side = 0.85 * Math.sqrt(1 - up * up);
+      const r = radius * (1 - 0.24 * j), ry = r * (0.72 + 0.34 * rnd());
+      const x = p.x + side * p.rx * dx, y = p.y + up * p.ry, z = p.z + side * p.rz * dz;
+      if (y - ry < floor) continue;
+      // Leave a quiet join where the next roll would hide the fold.
+      const tx = x + 0.65 * r * dx, tz = z + 0.65 * r * dz;
+      if (rolls.some(q => ((tx - q.x) / q.rx) ** 2 + ((y - q.y) / q.ry) ** 2 + ((tz - q.z) / q.rz) ** 2 < 1)) continue;
+      folds.push({ x, y, z, rx: r, ry, rz: r });
+    }
+  }
+  return folds;
 }
 
 /** Lobes at least this large (their longest radius, in metres) carry

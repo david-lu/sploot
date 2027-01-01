@@ -41,6 +41,23 @@ describe('puffs', () => {
     expect(taller).toBeGreaterThan(0);
     expect(taller).toBeLessThan(original.length);
   });
+  test('small high heaps grow attached shoulder folds without moving the base or reseeding nearby banks', () => {
+    // All the rolls here are too small for the large billow pass.
+    const bank: Cloud = { min: [-108, 1600, -108], max: [108, 1755, 108], seed: 5, shape: 'heap' };
+    const rolls = puffsOf([bank]);
+    const full = puffsOf([bank], 11, undefined, undefined, true);
+    expect(full.slice(0, rolls.length)).toEqual(rolls);
+    const folds = full.slice(rolls.length);
+    expect(folds.length).toBeGreaterThan(0);
+    for (const p of folds) {
+      expect(p.y - p.ry).toBeGreaterThanOrEqual(bank.min[1]);
+      expect(rolls.some(q => joined(q, p))).toBe(true);
+    }
+    const nearby: Cloud = { ...bank, seed: 8, min: [400, 1600, -108], max: [616, 1755, 108] };
+    const meta: PuffMeta = { cloud: [], form: [] };
+    const both = puffsOf([nearby, bank], 11, undefined, meta, true);
+    expect(both.filter((_, i) => meta.cloud[i] === 1)).toEqual(full);
+  });
   test('shallow heaps vary between low banks and connected high crowns', () => {
     const height = 270;
     const tops = Array.from({ length: 48 }, (_, i) => {
