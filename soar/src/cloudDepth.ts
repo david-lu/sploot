@@ -76,11 +76,10 @@ export const CLOUD_LAYERS_GLSL = /* glsl */ `
   float layerContact(vec4 layers, float here, float span) {
     vec2 coverage = clamp((here - layers.xy) / span, 0.0, 1.0);
     #ifdef CLOUD_VOLUME
-      // A marched layer reports the mean distance of the droplets.
-      // Some already cover the surface before it reaches that mean.
-      // Keep the near field precise and resolve each bank separately.
-      float width = clamp(0.09 * here, 1., 4. * span);
-      vec2 volume = smoothstep(-width, width, here - layers.xy);
+      // Each bank reports the mean distance of its droplets. Centre the
+      // transition there, keeping it within the same contact span as the
+      // depth mask and light shafts even on a distant tower.
+      vec2 volume = smoothstep(-span, span, here - layers.xy);
       coverage = mix(coverage, volume, smoothstep(60., 360., here));
     #endif
     return dot(layers.zw, coverage);
