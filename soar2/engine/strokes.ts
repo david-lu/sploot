@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { fresh } from './targets';
+import { optimized } from '../../soar/src/optimizations';
 import type { CloudLight } from './cloudLight';
 import { GrowthField } from './growth';
 import { pigment } from './pigment';
@@ -585,6 +587,17 @@ export class StrokeField {
   invalidate() { this.uniforms.reset.value = true; }
   get guide() { return this.map.textures[0]; }
 
+  private lay(renderer: THREE.WebGLRenderer, input: THREE.WebGLRenderTarget, strokes: THREE.WebGLRenderTarget,
+              fine: boolean, amount: number) {
+    const u = this.uniforms;
+    [u.tParticles.value, u.tBrush.value, u.tPigment.value] = strokes.textures;
+    u.fine.value = fine;
+    u.pressure.value = amount * (fine ? 0.86 : 0.92);
+    this.strip.geometry.instanceCount = strokes.width * strokes.height;
+    renderer.setRenderTarget(input);
+    renderer.render(this.strip, this.canvas);
+  }
+
   render(renderer: THREE.WebGLRenderer, input: THREE.WebGLRenderTarget,
          output: THREE.WebGLRenderTarget, history: THREE.WebGLRenderTarget) {
     const { width, height } = input, u = this.uniforms;
@@ -601,6 +614,7 @@ export class StrokeField {
     u.tRef.value = this.map.textures[1];
     this.map.setSize(Math.ceil(width / 2), Math.ceil(height / 2));
     this.logFar.value = Math.log2(this.view.far + 1);
+    fresh(renderer, this.map);
     this.read.render(renderer, input, this.map);
     // Camera motion in clip space. A stationary camera uses the same
     // centres down to the last bit, even if the lights are edited.
@@ -619,6 +633,7 @@ export class StrokeField {
     else this.travel.set(2 * Math.acos(cosHalfAngle) * focal, distance * focal);
     this.previousPosition.copy(this.view.position);
     this.previousRotation.copy(this.view.quaternion);
+    const together = optimized('strokesTogether');
     for (const layer of this.layers) {
       // A sparse correction layer still resolves the same residual,
       // with fewer nearly transparent strips over flat washes.
@@ -630,20 +645,21 @@ export class StrokeField {
       layer.state.setSize(x, y);
       u.fine.value = layer.fine;
       [u.tPrevious.value, u.tOldBrush.value, u.tOldPigment.value] = layer.state.textures;
+      fresh(renderer, layer.next);
       this.step.render(renderer, input, layer.next);
-      [u.tParticles.value, u.tBrush.value, u.tPigment.value] = layer.next.textures;
-      u.pressure.value = amount * (layer.fine ? 0.86 : 0.92);
-      this.strip.geometry.instanceCount = x * y;
-      renderer.setRenderTarget(input);
-      renderer.render(this.strip, this.canvas);
+      if (!together) this.lay(renderer, input, layer.next, layer.fine, amount);
       [layer.next, layer.state] = [layer.state, layer.next];
     }
+    // Both sizes of stroke go down in one visit to the picture. The fine ones
+    // then judge lost detail before the broad ones land instead of after.
+    if (together) for (const layer of this.layers) this.lay(renderer, input, layer.state, layer.fine, amount);
     // Use the inverse motion for colour. Never read the target we draw.
     const reset = cut || width !== history.width || height !== history.height;
     u.reset.value = reset;
     this.toLastClip.value.multiplyMatrices(this.previousVP, this.view.matrixWorld);
     this.lastGuide.value = reset ? null : this.lastMap.textures[0];
     this.lastPaint.value = reset ? null : history.texture;
+    fresh(renderer, output);
     this.stabilise.render(renderer, input, output);
     this.previousVP.multiplyMatrices(this.view.projectionMatrix, this.view.matrixWorldInverse);
     this.last.copy(this.view.matrixWorld);

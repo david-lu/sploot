@@ -1,10 +1,19 @@
 import * as THREE from 'three';
+import { optimized } from '../../soar/src/optimizations';
 
 function depthStencil(reversed: boolean) {
   const depth = new THREE.DepthTexture(1, 1);
   depth.format = THREE.DepthStencilFormat;
   depth.type = reversed ? THREE.FloatType : THREE.UnsignedInt248Type;
   return depth;
+}
+
+/** Bind a target that the next draw covers completely. Without a clear, a
+ * tile-based GPU loads the old pixels from memory before it replaces them. */
+export function fresh(renderer: THREE.WebGLRenderer, target: THREE.WebGLRenderTarget) {
+  if (!optimized('freshTargets')) return;
+  renderer.setRenderTarget(target);
+  renderer.clear(true, false, false);
 }
 
 /** The world is the only multisampled surface. Post effects alternate
@@ -57,8 +66,15 @@ export class FrameTargets {
     const world = this.world;
     world.resolveDepthBuffer = true;
     renderer.setRenderTarget(world);
-    renderer.clear(true, true, true);
-    renderer.render(scene, camera);
+    if (optimized('freshTargets')) {
+      // Three may refresh a shadow map first. Clear after that, or the
+      // four cleared samples make a trip to memory and back.
+      renderer.autoClear = true;
+      try { renderer.render(scene, camera); } finally { renderer.autoClear = false; }
+    } else {
+      renderer.clear(true, true, true);
+      renderer.render(scene, camera);
+    }
     if (world.depthTexture !== this.depth) {
       // Three's copyTextureToTexture copies only depth. Blit both aspects
       // from the resolved framebuffer so the mask retains all the actor IDs.

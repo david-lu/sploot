@@ -75,6 +75,26 @@ export const OPTIMIZATIONS = {
     label: 'Soar2: keep sunlight through low clouds',
     tip: 'Store how much sun the low clouds let through at each point. Walls, contact light and light shafts read it once instead of taking six samples toward the sun.',
   },
+  singleSampleEffects: {
+    label: 'Soar2: draw air and wisps once per pixel',
+    tip: 'Keep four samples for the world and clouds only. The atmosphere fills the whole screen, and wisps, rain and sparks soften their own edges, so storing and resolving four copies of each pixel twice more changed nothing but the memory traffic.',
+  },
+  freshTargets: {
+    label: 'Soar2: clear targets before filling them',
+    tip: 'Clear each full-screen target just before a pass covers all of it. Tile-based GPUs otherwise read the old contents back from memory first. The same picture.',
+  },
+  leanKuwahara: {
+    label: 'Soar2: compact Kuwahara filter',
+    tip: 'Read the brush disc with 13 filtered samples instead of 29 overlapping ones, and keep four running sums per sector instead of six.',
+  },
+  foldedSmaa: {
+    label: 'Soar2: smooth edges in the paint pass',
+    tip: 'Follow each edge in the paint filter itself and draw straight to the screen, instead of three more full-screen passes through two more targets.',
+  },
+  strokesTogether: {
+    label: 'Soar2: lay both stroke sizes in one visit',
+    tip: 'Move the broad and the fine strokes first, then draw both. The picture is loaded from memory and stored once instead of twice.',
+  },
   cloudIndexOrder: {
     label: 'Cloud triangles in cache order',
     tip: 'Draw each cloud puff mesh\'s triangles in an order that reuses recently lit vertices, so the per-vertex cloud lighting runs fewer times. The same triangles, so the same picture.',
