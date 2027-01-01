@@ -55,6 +55,7 @@ function gradient(sh: THREE.SphericalHarmonics3, floor: THREE.Vector3, top: THRE
 function addSkyDetail(target: THREE.SphericalHarmonics3, measured: THREE.SphericalHarmonics3,
   roof: THREE.Color, floor: THREE.Vector3) {
   const c = measured.coefficients, t = target.coefficients;
+  const detail = [2, 3, 4, 5, 7, 8].map(() => new THREE.Vector3());
   for (const axis of ['x', 'y', 'z'] as const) {
     const top = 0.886227 * c[0][axis] + 1.023328 * c[1][axis] - 0.247708 * c[6][axis] - 0.429043 * c[8][axis];
     if (top <= 1e-9) continue;
@@ -66,10 +67,21 @@ function addSkyDetail(target: THREE.SphericalHarmonics3, measured: THREE.Spheric
       + Math.hypot(quadrupole, 0.429043 * c[7][axis]);
     const gain = Math.min(roof[axis === 'x' ? 'r' : axis === 'y' ? 'g' : 'b'] / top,
       0.8 * floor[axis] / Math.max(bound, 1e-9));
-    for (const i of [2, 3, 4, 5, 7]) t[i][axis] += gain * c[i][axis];
-    t[6][axis] -= gain * quadrupole * 1.5 / 0.743125;
-    t[8][axis] += gain * quadrupole * 0.5 / 0.429043;
+    [2, 3, 4, 5, 7].forEach((i, k) => { detail[k][axis] = gain * c[i][axis]; });
+    detail[5][axis] = gain * quadrupole;
   }
+  // The swatches choose the hue of the shade. Scaling each channel by its
+  // own sky turned one side of a tower navy and the next one brown. Carry
+  // the variation mostly as brightness of the darkest swatch, which also
+  // keeps the bound above, and let a third of the sky's own hue through.
+  const level = floor.dot(LUMA);
+  for (const d of detail) {
+    const value = level > 1e-9 ? d.dot(LUMA) / level : 0;
+    d.multiplyScalar(SKY_HUE).addScaledVector(floor, (1 - SKY_HUE) * value);
+  }
+  [2, 3, 4, 5, 7].forEach((i, k) => t[i].add(detail[k]));
+  t[6].addScaledVector(detail[5], -1.5 / 0.743125);
+  t[8].addScaledVector(detail[5], 0.5 / 0.429043);
 }
 
 /** Edit the incident light before the city, actors, clouds and haze use
@@ -98,9 +110,7 @@ export class EnvironmentLighting {
   }
 
   // Art direction in incident light. The meter has already seen the physical
-  // sky, so a change in key to fill survives auto exposure. The new lobe is
-  // the diffuse response of an opening to one side of the sun. In irradiance
-  // space it is E * (1 + dot(n, axis)) / 2 and needs only the first band.
+  // sky, so a change in key to fill survives auto exposure.
   // A flat ambient swatch must stay flat, including between the poles.
   readonly directionality = new THREE.Uniform(0);
   strength = 1;
@@ -120,9 +130,7 @@ export class EnvironmentLighting {
       probe.scale(1 - power * 0.12);
       return;
     }
-    // A fill directly opposite the key hits both sides of a backlit
-    // tower equally. Rotate it towards the open sky on one side instead.
-    // Its horizontal component vanishes continuously as the sun rises.
+    // Sample the open sky to one side of the sun for the cool return.
     const axis = this.returnAxis.copy(direction).normalize();
     axis.set(-0.44 * axis.x - 0.898 * axis.z, 0.54, 0.898 * axis.x - 0.44 * axis.z).normalize();
     const back = probe.getIrradianceAt(axis, this.returnLight).max(ZERO);
@@ -132,8 +140,26 @@ export class EnvironmentLighting {
     back.multiply(COOL).multiplyScalar(0.205 * power);
     c[0].addScaledVector(back, 1 / 0.886227);
     c[1].addScaledVector(back, axis.y / 1.023328);
-    c[2].addScaledVector(back, axis.z / 1.023328);
-    c[3].addScaledVector(back, axis.x / 1.023328);
+    // Spread it evenly around the horizon. Leaning it to one side made the
+    // two shaded faces of a tower different colours for no visible reason.
+  }
+
+  // Sunlit towers and the lit side of the cloud banks face away from the
+  // sun's half of the sky, so they light the shaded walls that look at them.
+  // One diffuse return: E(n) = albedo * share * sun * (1 + dot(n, axis)) / 2,
+  // symmetric about the sun. Only surfaces receive it. The deck's own return
+  // is already in the probe for the clouds and the air.
+  bounceSunlight(sun: THREE.DirectionalLight, probe: THREE.SphericalHarmonics3, direction: THREE.Vector3) {
+    if (this.source === 'Colour') return;
+    const length = direction.length(), horizontal = Math.hypot(direction.x, direction.z);
+    if (!(direction.y > 0) || horizontal < 1e-6) return;
+    // An upright face turned to the sun receives cos(elevation) of the beam.
+    const light = this.returnLight.setFromColor(sun.color)
+      .multiplyScalar(0.5 * STONE_RETURN * sun.intensity * horizontal / length);
+    const c = probe.coefficients;
+    c[0].addScaledVector(light, 1 / 0.886227);
+    c[2].addScaledVector(light, -direction.z / horizontal / 1.023328);
+    c[3].addScaledVector(light, -direction.x / horizontal / 1.023328);
   }
 
   // Return part of the high sun as diffuse daylight of the same colour.
@@ -174,4 +200,9 @@ export class EnvironmentLighting {
 }
 
 const ZERO = new THREE.Vector3();
+const LUMA = new THREE.Vector3(0.2126, 0.7152, 0.0722);
+// Share of the measured sky's hue, against its brightness, in the variation around a wall.
+const SKY_HUE = 0.33;
+// Concrete returns about a quarter of the light. Roughly an eighth of what a wall sees is another sunlit one.
+const STONE_RETURN = 0.25 * 0.13;
 const COOL = new THREE.Vector3(0.45, 0.73, 1);

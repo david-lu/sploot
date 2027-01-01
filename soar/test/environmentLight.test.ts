@@ -16,26 +16,51 @@ function illuminate(settings: Partial<EnvironmentLight>, measured?: SphericalHar
 }
 
 describe('forward environment lighting', () => {
-  it('lights one side of a shaded corner from the sky and preserves flat or disabled light', () => {
+  it('cools both shaded sides of a tower equally and preserves flat or disabled light', () => {
     const rig = new EnvironmentLighting();
     const light = new DirectionalLight();
-    const side = (x: number, y: number, source: EnvironmentLight['ambientSource']) => {
+    const shape = (x: number, y: number, source: EnvironmentLight['ambientSource']) => {
       rig.set({ ...ENVIRONMENT_LIGHT, ambientSource: source });
       const sh = new SphericalHarmonics3();
       sh.coefficients[0].setScalar(1);
       light.intensity = 1;
       rig.shape(light, sh, new Vector3(x, y, 0).normalize(), y);
-      const at = (z: number) => sh.getIrradianceAt(new Vector3(0, 0, z), new Vector3());
-      return at(1).sub(at(-1));
+      return (nx: number, ny: number, nz: number) => sh.getIrradianceAt(new Vector3(nx, ny, nz), new Vector3());
     };
-    const opening = side(1, 0.3, 'Gradient');
-    expect(opening.x).toBeGreaterThan(0);
-    expect(opening.z).toBeGreaterThan(opening.x);
-    expect(side(-1, 0.3, 'Gradient').add(opening).length()).toBeLessThan(1e-6);
-    expect(side(0, 1, 'Atmosphere').length()).toBe(0);
-    expect(side(1, 0.3, 'Colour').length()).toBe(0);
-    expect(side(1, -0.1, 'Gradient').length()).toBe(0);
+    // A return leaning to one side of the sun made neighbouring faces navy
+    // and brown. Every wall must receive the same cool fill.
+    for (const x of [1, -1]) {
+      const at = shape(x, 0.3, 'Gradient');
+      const wall = at(0, 0, 1);
+      expect(wall.z).toBeGreaterThan(wall.x);
+      for (const [nx, nz] of [[0, -1], [1, 0], [-1, 0]]) expect(at(nx, 0, nz).distanceTo(wall)).toBeLessThan(1e-6);
+      expect(at(0, 1, 0).z).toBeGreaterThan(at(0, -1, 0).z);
+    }
+    const flat = shape(1, 0.3, 'Colour');
+    expect(flat(0, 1, 0).distanceTo(flat(0, -1, 0))).toBe(0);
+    const night = shape(1, -0.1, 'Gradient')(0, 0, 1);
+    expect(night.x).toBe(night.z);
     expect(light.intensity).toBe(1);
+  });
+
+  it('bounces sunlight onto the walls facing away from it, evenly on both sides', () => {
+    const rig = new EnvironmentLighting();
+    const sun = new DirectionalLight(new Color(1, 0.6, 0.3), 2);
+    const bounce = (direction: Vector3, source: EnvironmentLight['ambientSource'] = 'Gradient') => {
+      rig.set({ ...ENVIRONMENT_LIGHT, ambientSource: source });
+      const sh = new SphericalHarmonics3();
+      rig.bounceSunlight(sun, sh, direction);
+      return (x: number, y: number, z: number) => sh.getIrradianceAt(new Vector3(x, y, z), new Vector3());
+    };
+    const at = bounce(new Vector3(3, 1, 0));
+    expect(at(1, 0, 0).length()).toBeLessThan(1e-6);
+    expect(at(0, 0, 1).distanceTo(at(0, 0, -1))).toBeLessThan(1e-6);
+    expect(at(-1, 0, 0).x).toBeGreaterThan(at(0, 0, 1).x);
+    expect(at(-1, 0, 0).x).toBeGreaterThan(at(-1, 0, 0).z);
+    // The shade must stay far below the light that reaches it.
+    expect(at(-1, 0, 0).x).toBeLessThan(0.05 * sun.color.r * sun.intensity);
+    for (const dark of [bounce(new Vector3(0, 1, 0)), bounce(new Vector3(1, -0.1, 0)), bounce(new Vector3(3, 1, 0), 'Colour')])
+      expect(dark(-1, 0, 0).length()).toBe(0);
   });
 
   it('returns daylight to shade without changing the light on an open roof or an underside', () => {

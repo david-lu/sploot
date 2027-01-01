@@ -7,7 +7,7 @@ import { uploadPrefix } from './uploads';
 import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
 import { ACTOR_SHADOW_GLSL, CHARCOAL_STENCIL, FISH_STENCIL, GARDEN_STENCIL, PLAYER_STENCIL } from './actorShadows';
 import { Effect, EffectAttribute } from 'postprocessing';
-import { FADE_FROM, FADE_TO, PAINTED_SKY_GLSL } from './paintsky';
+import { DISTANCE_FADE_GLSL, FADE_FROM, PAINTED_SKY_GLSL } from './paintsky';
 import { DistanceHaze, HAZE_GLSL } from './haze';
 import { CLOUD_FADE_END, CLOUD_HAZE_GLSL, PUFF_FIELD_GLSL, puffTransmissionGLSL } from './cloudHaze';
 import { CLOUD_DISTANCE_GLSL, CLOUD_LIGHTING_GLSL, PRESET_TRANSITION_WIDTH } from './cloudLighting';
@@ -3432,9 +3432,7 @@ export const COMPOSITE_GLSL = /* glsl */ `
     if (wide.z > overlap.z) overlap = wide;
   }
 
-  float distanceFade(float d) {
-    return smoothstep(hazeFar * ${FADE_FROM.toFixed(3)}, hazeFar * ${FADE_TO.toFixed(3)}, d);
-  }
+  ${DISTANCE_FADE_GLSL}
 
   #ifdef FAST_CLOUD_LIGHT
     ${puffTransmissionGLSL(72, 2.1, 6)}
@@ -3899,8 +3897,12 @@ export const COMPOSITE_GLSL = /* glsl */ `
       coverage = min(1., 2. * inputColor.a);
       surfaceShade = 1. - max(0., 2. * inputColor.a - 1.);
     #endif
-    float here = distAt(uv, surfaceDepth(uv, depth, coverage));
-    float fade = distanceFade(here);
+    float surface = surfaceDepth(uv, depth, coverage);
+    float here = distAt(uv, surface);
+    // A thin bar can miss every depth sample. The aerial pass preserves
+    // that colour, so don't treat the missing depth as a distant surface.
+    float fade = surface < 1.0 ? distanceFade(here) : 0.0;
+    if (fade == 1.0) coverage = 0.0;
     vec3 overlap = vec3(0.0);
     #ifdef CLOUD_VOLUME
     vec4 cl = textureLod(tClouds, uv, 0.0);
@@ -4004,7 +4006,7 @@ export const COMPOSITE_GLSL = /* glsl */ `
     float visible = 0.0, fogPath = here;
     if (coverage > 0.0 && opacity > 0.0) {
       float back, span = max(data.y / max(data.a, 0.001), 1.0);
-      visible = mix(cloudContact(uv, data, layers, here, span, back), 1.0, fade);
+      visible = cloudContact(uv, data, layers, here, span, back);
       // If all nearby depths belong to the masked background, a surviving sample is in front.
       if (coverage < 1.0 && back > 0.0 && here > back) {
         visible = 0.0;
@@ -4050,7 +4052,7 @@ export const COMPOSITE_GLSL = /* glsl */ `
       #endif
     vec4 horizon = vec4(mix(skyCol, mist.rgb, mist.a), band);
     vec4 farCloud = vec4(0.0), nearCloud = vec4(0.0);
-    if (coverage < 1.0 || visible > 0.0) {
+    if (background || visible > 0.0) {
       #ifndef SKIP_PIGMENT
         if (colourStrokeOpacity > 0.0 && data.a >= 0.999) cl.rgb = brushColour(uv, ray, cl.rgb, data);
       #endif
@@ -4096,23 +4098,26 @@ export const COMPOSITE_GLSL = /* glsl */ `
       vec4 cover = nearCloud * min(visible, layers.z) + farCloud * max(0.0, visible - layers.z);
       if (cover.a < 1.0) {
         scene = litHaze(scene, ray, here, v, surfaceShade, true, fade).rgb;
-        scene = mix(horizonPaint(scene, horizon, here), horizon.rgb, fade * band);
-        scene = mix(scene, sea.rgb, sea.a * fade);
+        scene = horizonPaint(scene, horizon, here);
       }
       if (cover.a > 0.0) scene = resolveEdge(scene, cover.rgb / cover.a, cover.a);
       #ifndef CLOUD_VOLUME
         scene = mix(scene, fogInk, cloudFogAmount(ccViewInv[3].xyz, ray, fogPath));
       #endif
     }
-    if (coverage < 1.0) {
-      vec3 bg = coverage > 0.0 ? backgroundAt(uv, ray, skyCol) : inputColor.rgb;
+    if (background) {
+      // The aerial pass already fades the underlying radiance to the
+      // real sky. Fade the surface lighting and cloud contact with it,
+      // using the same mist, skyline and cloud layers as an open ray.
+      vec3 bg = inputColor.rgb;
+      if (coverage > 0.0 && coverage < 1.0) bg = mix(backgroundAt(uv, ray, skyCol), bg, fade);
       bg = mix(bg, mist.rgb, mist.a);
       bg = mix(bg, sea.rgb, sea.a);
       bg = bg * (1.0 - cl.a) + cl.rgb;
       #ifndef CLOUD_VOLUME
         bg = mix(bg, fogInk, cloudFogAmount(ccViewInv[3].xyz, ray, 6e4));
       #endif
-      scene = resolveEdge(bg, scene, coverage);
+      scene = mix(resolveEdge(bg, scene, coverage), bg, fade);
     }
     // (Nor a NaN on to the bloom, which would spread it over everything.)
     if (any(isnan(scene)) || any(isinf(scene))) scene = vec3(0.0);
@@ -4124,8 +4129,8 @@ export const COMPOSITE_GLSL = /* glsl */ `
       float seaBlur = sea.a * hazeBlur(seaDist, eyeY, ray, v.away);
       float cloudBlur = hazeBlur(layers.y, eyeY, ray, v.away);
       if (layers.z > 0.0) cloudBlur = mix(cloudBlur, hazeBlur(layers.x, eyeY, ray, v.away), layers.z);
-      float covered = mix(hazeBlur(here, eyeY, ray, v.away), seaBlur, fade);
-      blur = mix(mix(seaBlur, cloudBlur, cl.a), mix(covered, cloudBlur, cl.a * visible), coverage);
+      float covered = hazeBlur(here, eyeY, ray, v.away);
+      blur = mix(mix(seaBlur, cloudBlur, cl.a), mix(covered, cloudBlur, cl.a * visible), coverage * (1.0 - fade));
     }
     outputColor = vec4(scene, 1.0 - blur);
   }`;

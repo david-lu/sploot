@@ -1,0 +1,68 @@
+<!doctype html>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<title>Soar draw distance regression</title>
+<pre id="results">Rendering…</pre>
+<script type="module">
+  // Run on the Vite server with ?renderer=soar2, webgl or webgpu.
+  import * as THREE from 'three';
+  import { bakeClouds } from '../src/cloudBake';
+  import { resolveFrameSettings } from '../src/frameSettings';
+  import { SKIES, presetViews } from '../src/looks';
+  import { FADE_FROM, FADE_TO } from '../src/paintsky';
+  import { configurePicture } from '../src/pictureStyle';
+  import { QUALITY_PRESETS } from '../src/quality';
+  import { renderBackend } from '../src/renderBackend';
+
+  const { gpu, renderer, rendererName, createPicture } = await renderBackend(new URLSearchParams(location.search));
+  const output = document.querySelector('#results');
+  output.textContent = rendererName + '\n';
+  const size = 65, draw = 1500;
+  renderer.setSize(size, size);
+  const camera = new THREE.PerspectiveCamera(45, 1, 0.1, draw * 1.1);
+  camera.position.y = 500;
+  const scene = new THREE.Scene(), sky = new THREE.LightProbe();
+  const sun = new THREE.DirectionalLight(), near = new THREE.DirectionalLight();
+  const wall = new THREE.Mesh(new THREE.PlaneGeometry(1800, 1800), new THREE.MeshBasicMaterial({ color: 0x090909 }));
+  scene.add(wall, sun, near);
+  if (!gpu) scene.add(sky);
+  // Keep the cloud field behind the eye so no bank can mask a failed fade.
+  const clouds = bakeClouds([{ min: [-700, -400, 750], max: [-600, -300, 850], shape: 'ball' }], true);
+  const picture = createPicture(scene, camera, new THREE.Vector3(), clouds);
+  if (!gpu) picture.edges.enabled = false;
+  await Promise.all([picture.atmosphere, picture.clouds.brushes, picture.finish?.ready]);
+
+  const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  function sample(fraction) {
+    wall.visible = fraction > 0;
+    wall.quaternion.copy(camera.quaternion);
+    wall.position.copy(camera.position).addScaledVector(camera.getWorldDirection(new THREE.Vector3()), fraction * draw);
+    picture.render(0);
+    ctx.drawImage(renderer.domElement, 0, 0);
+    return ctx.getImageData(32, 32, 1, 1).data.slice(0, 3);
+  }
+
+  for (const name of ['Clear day', 'Last embers']) {
+    const style = { ...SKIES[name], ...presetViews(name), draw, paintFilter: 0, bloomOn: false, shadows: false, ao: 0 };
+    picture.setFrameSettings(resolveFrameSettings({ ...style, quality: QUALITY_PRESETS.Medium }, gpu ? 'webgpu' : 'webgl'));
+    configurePicture(picture, style, sun, near);
+    sun.position.copy(picture.sunDir).multiplyScalar(500);
+    near.position.copy(sun.position);
+    picture.playerAt(...camera.position.toArray(), true);
+    picture.light(sun, sky, 20, near);
+    for (const [view, ray] of [['high', new THREE.Vector3(0, 0.4, -1)], ['level', new THREE.Vector3(0, 0, -1)], ['sun', picture.sunDir]]) {
+      camera.lookAt(camera.position.clone().add(ray));
+      camera.updateMatrixWorld();
+      // Compare the graded pixel throughout the fade to the same ray
+      // with the wall removed. The disc can saturate before mid-fade.
+      const empty = sample(0);
+      const gap = rgb => Math.max(...Array.from(rgb, (v, i) => Math.abs(v - empty[i])));
+      const gaps = [FADE_FROM, (FADE_FROM + FADE_TO) / 2, FADE_TO - 0.02, FADE_TO + 0.02, 1.02].map(sample).map(gap);
+      const [start, middle, last, faded, beyond] = gaps;
+      const gradual = view === 'sun' || (start > middle && middle > last);
+      const ok = start > 4 && gradual && last <= 4 && faded <= 1 && beyond <= 1;
+      output.textContent += `${name}, ${view}  ${ok ? 'PASS' : 'FAIL'}  RGB gaps ${gaps.join(', ')}\n`;
+    }
+  }
+  if (output.textContent.includes('FAIL')) throw Error(output.textContent);
+</script>

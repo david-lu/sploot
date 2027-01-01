@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { skyline, TOWER_SHADOW_GLSL } from './skyline';
+import { WALL_SHADE_GLSL } from './wallShade';
 import { FOOTING_LIGHT, RoofFootings } from './roofFootings';
 import type { Quality } from '../../soar/src/quality';
 import { WEATHERED_METAL } from '../../soar/src/weatheredMetal';
@@ -476,9 +477,10 @@ const surface = /* glsl */ `
     // from below can lift the cool foot of a fully shaded panel.
     direct *= 1. + load * (mix(vec3(-0.44, -0.47, -0.29), vec3(0.32, 0.37, 0.42), light)
       + 0.34 * lip - 0.37 * shade + 0.26 * foot * drag);
-    indirect *= 1. + load * (mix(vec3(-0.11, 0.11, 0.44), vec3(0.36, 0.30, 0.18), light)
+    // Change only the value of the fill. Its hue belongs to the sky.
+    indirect *= 1. + load * (mix(0.09, 0.30, light)
       + 0.18 * lip - 0.43 * shade);
-    indirect += load * bounce * vec3(0.012, 0.017, 0.042) * (1. - light) * (0.32 + 0.60 * foot);
+    indirect += load * bounce * 0.018 * (1. - light) * (0.32 + 0.60 * foot);
   }
 
   // GGX distribution with correlated Smith visibility. The underlying
@@ -589,7 +591,7 @@ const lighting = /* glsl */ `
     float wall = 1. - smoothstep(0.22, 0.71, abs(planeNormal.y));
     float daylight = smoothstep(0., 0.32, luminance(directionalLights[0].color));
     float plane = rangeWeight * wall * daylight * mix(0.73, 1., smoothstep(0.39, 0.74, sun.y));
-    indirect *= 1. - vec3(0.70, 0.61, 0.44) * plane;
+    indirect *= wallShade(plane, wall * daylight);
     direct *= 1. + 0.55 * plane;
     spec *= 1. - 0.60 * plane;
     fittingLight(planeNormal, sun, facing, wall * bareConcrete, distanceM, shelter,
@@ -642,19 +644,20 @@ export class Concrete {
     shader.uniforms.footingCount = this.footings.count;
     shader.uniforms.footings = this.footings.bases;
     const pipe = 'varying float vServicePipe;\n';
-    shader.vertexShader = 'attribute float servicePipe;\n' + pipe + shader.vertexShader
+    // Match the depth of WallPrepass exactly.
+    shader.vertexShader = 'invariant gl_Position;\nattribute float servicePipe;\n' + pipe + shader.vertexShader
       .replace('#include <begin_vertex>', '#include <begin_vertex>\n    vServicePipe = servicePipe;');
     if (shader.defines && 'WALL_FAR' in shader.defines) {
       // Past the crossfade only the skyline remains. End the program
       // there, without compiling the surface it would return ahead of.
       const head = shader.fragmentShader.slice(0, shader.fragmentShader.indexOf('#include <map_fragment>'));
-      shader.fragmentShader = '#define CONCRETE_RELIEF\n' + head.replace('void main() {', TOWER_SHADOW_GLSL + '\nvoid main() {')
+      shader.fragmentShader = '#define CONCRETE_RELIEF\n' + head.replace('void main() {', WALL_SHADE_GLSL + TOWER_SHADOW_GLSL + '\nvoid main() {')
         + skyline.replace('smoothstep(240., 465., wallRange)', '1.') + '\n}';
       return;
     }
     shader.fragmentShader = '#define CONCRETE_RELIEF\n' + pipe + shader.fragmentShader
       .replace('#include <map_fragment>', skyline + wallMap)
       .replace('#include <opaque_fragment>', lighting)
-      .replace('void main() {', surface + '\nvoid main() {');
+      .replace('void main() {', WALL_SHADE_GLSL + surface + '\nvoid main() {');
   };
 }

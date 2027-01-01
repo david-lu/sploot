@@ -507,6 +507,17 @@ export function castShadows(shader: THREE.WebGLProgramParametersWithUniforms) {
         float skyAccess = mix(1.0, skyTransmissionAt(castPoint), opacityCast);
         irradiance *= skyAccess;
       #endif
+      // A shadow below full strength still returns light, but in the colour
+      // of the shade. A tenth of a low sun is as bright as the sky on a wall
+      // and would turn just its covered sides brown. Let the beam itself
+      // through only as the strength approaches zero.
+      if (soarCast > 0.0 && opacityCast < 1.0) {
+        #if defined(RE_IndirectDiffuse)
+          float soarReturn = soarCast * (1.0 - opacityCast) * max(0.0, dot(geometryNormal, directionalLights[0].direction));
+          irradiance *= 1.0 + soarReturn * luminance(directionalLights[0].color) / max(luminance(irradiance), 1e-5);
+        #endif
+        soarCast *= 2.0 - opacityCast;
+      }
       ` : ''}
       reflectedLight.directDiffuse *= 1.0 - soarCast;
     #endif`);

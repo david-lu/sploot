@@ -96,7 +96,7 @@ add `-- --passes` to rank the passes or `-- --each` to time each switch.
 | --- | --- | --- | --- |
 | `cloudSparseRays` | Marches every fourth cloud ray each way, then every second, and fills in the rest where the cloud is smooth. Rays that are still needed are packed together, because scattered ones shade whole 2×2 blocks. Silhouettes, folds and shadow edges keep a ray per pixel. | Cloud march 34–35% less. On a Mac the packing adds about 30 small passes of unknown cost. | 0.01–0.06% |
 | `cloudMeshCulling` | Draws only the kilometre blocks of cloud surface within the sides of the view. Blocks past the draw distance stay, because the march needs the far side of each bank. | 3.9 M → 0.9 M triangles per peel close to walls | Same surface |
-| `wallRanges`, `wallOrder` | A short program for the skyline, and near walls first. | World pass about 13% less at skyline, 17% toward the sun and 5% at side, with overlapping runs | ≤0.011% |
+| `wallRanges`, `wallOrder` | A short program for the skyline, and near walls first. | World pass about 13% less at skyline, 17% with the sun behind and 5% at side, with overlapping runs | ≤0.011% |
 | `idleCity` | Takes buildings out of view out of the scene every pass walks through. | Script per frame 23.5 → 18.3 ms on a slow core | Same |
 | `airTable`, `skyRays`, `airVolume` | Physical air, open sky and lit haze from coarse grids, read at each pixel's own distance. | Atmosphere about 28% less at spawn | 0.015–0.063% |
 | `sunVolume` | Stores the sun through low clouds. Walls, contact light, wisps and shafts read it once instead of walking six steps. | Shafts about 50% less at spawn | 0.1–0.2 of full light can differ at cloud shadow edges 60–200 m up |
@@ -119,6 +119,28 @@ Tried and dropped:
 A low mean can hide a fault. That last one first drew dashed lines through
 bright cloud at a mean of 0.008%. Count new one-pixel lines and look at a
 full-size crop as well.
+
+## Soar2 wall depth pass
+
+`wallPrepass` draws the depth of the two near wall LODs before the world
+pass. Hidden walls then skip the concrete shader. Storeys that are dissolving
+are left out, and so is anything from 140 m across the frame, where the paint
+frays the outline. The concrete shader can discard there. Beside a wall at
+800 × 450, each covered pixel was shaded about twice.
+
+There was no GPU on the test machine. These are medians from Chrome's software
+renderer at 800 × 450, alternating the switch inside one page beside a tower:
+
+| | Off | On |
+|---|---|---|
+| World pass, High | 1404 ms | 980 ms |
+| World pass, Medium | 734 ms | 564 ms |
+| Whole frame, High | 3477 ms | 3030 ms |
+| Whole frame, Medium | 1902 ms | 1724 ms |
+
+Expect a different gain on a real GPU, and measure it there. In two views at
+most 9 of 1.4 million channel values changed by more than 2 levels, against
+12 between two unchanged frames.
 
 ## Candidates not done yet
 

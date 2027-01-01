@@ -99,6 +99,10 @@ export const OPTIMIZATIONS = {
     label: 'Soar2: trim updraft wisps to their strokes',
     tip: 'Pinch each ribbon shut between its moving strokes and trim it to their width, instead of shading the empty part and discarding it.',
   },
+  wallPrepass: {
+    label: 'Soar2: depth of nearby walls first',
+    tip: 'Draw the depth of nearby walls before their paint and light, so the sides hidden behind them skip the concrete shader. The same picture.',
+  },
   cloudIndexOrder: {
     label: 'Cloud triangles in cache order',
     tip: 'Draw each cloud puff mesh\'s triangles in an order that reuses recently lit vertices, so the per-vertex cloud lighting runs fewer times. The same triangles, so the same picture.',

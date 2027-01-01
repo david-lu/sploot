@@ -21,7 +21,7 @@ import { QUALITY_PRESETS, type Quality } from './quality';
 import * as THREE from 'three';
 import { distantGeometry, distantIndices } from './distantWalls';
 import { CityOcclusion } from './cityOcclusion';
-import { buildingLevels, detailShare, skylineDistance, type BuildingLevels } from './buildingLod';
+import { BAND, buildingLevels, detailShare, skylineDistance, type BuildingLevels } from './buildingLod';
 import { maskBuildingLines } from './actorShadows';
 import { roofContacts } from './mossProjection';
 import { bindConcrete, bindPlaster, BuildingPaint, SATURATION } from './plaster';
@@ -29,9 +29,9 @@ import { GARDEN_FROM, GARDEN_REACH, RoofGarden, gardenMaterial } from './garden'
 import { TUFT_REACH } from './mossTufts';
 import { CLOUD_LAYERS_GLSL, SCENE_DEPTH_GLSL } from './cloudDepth';
 import { CLEAR } from './looks';
-import { bindShelter, buildingShelter, cachedShelters, type Shelter } from './shelter';
+import { bindShelter, buildingShelter, cachedShelters, restoreShelter, type Shelter } from './shelter';
 import { canCacheShadows, shadowKey } from './shadowCache';
-import type { CityShadowScene, CityShadowBatch } from './cityShadow';
+import { cityShadowUniforms, type CityShadowScene, type CityShadowBatch } from './cityShadow';
 import { bindDissolve, dissolveRes } from './dissolve';
 import { surfaceShadows } from './shadowColour';
 import { optimized } from './optimizations';
@@ -42,7 +42,8 @@ import type { Model } from '../engine/instances';
 import type { SolidPiece } from './solid';
 import type { SkylineSource } from './skyline';
 import { random, type Block, type World } from './world';
-import { buildRuinKit, indexedRuin, loadKitTextures, WALL_TILE_METRES } from './ruinMeshes';
+import { CityDetail, loadDetail, restoreMesh, roofSeat, usedKinds, type CityPack } from './cityPack';
+import { buildRuinKit, indexedRuin, kindGeometry, loadKitTextures, WALL_TILE_METRES } from './ruinMeshes';
 import type { RuinPlan, RuinSection } from './ruins';
 import type { Plinth } from './roofConcrete';
 
@@ -59,9 +60,6 @@ const WHITE = new THREE.Color(1, 1, 1), M = new THREE.Matrix4();
 /** A building model as loaded: its number, size and bounds, its parts by version, and how far up it (0-1) its outer
  * walls still stand most of the way round (where the next can sit). */
 interface Made { id: number; size: THREE.Vector3; box: THREE.Box3; seat: number; parts: Partial<Record<string, THREE.Mesh>> }
-
-/** Only the kit's sections that the plan uses: each kind costs a shelter volume and its draws. */
-const usedKinds = (plan: RuinPlan) => { const used = new Set(plan.sections.map(s => s.kind)); return plan.kinds.filter((_, i) => used.has(i)); };
 
 /** The generated ruins' concrete: the pack's middle shade, and a little paler and cooler on the later, sleeker towers. */
 const RUIN_TINT = { brutalist: new THREE.Color(0.93, 0.93, 0.93), scifi: new THREE.Color(0.97, 0.99, 1.04) };
@@ -168,6 +166,8 @@ export class City {
     || this.suns.some(({ shadow }) => shadow.autoUpdate || shadow.needsUpdate));
   private resting = false;
   readonly rayModels: Model[] = [];
+  /** The opaque walls of the two near LODs, for a depth pass. */
+  readonly nearWalls: THREE.InstancedMesh[] = [];
   readonly facades = new BakedFacades();
   readonly wind = new THREE.Uniform(0);
   private grass?: THREE.Material;
@@ -183,7 +183,8 @@ export class City {
   private readonly order = new Float64Array(65536);
   private readonly occlusion = new CityOcclusion();
   /** Each building's walls for the physics: positions (as the file packs them) and triangles, and the matrix that unpacks them. */
-  private walls: { at: THREE.BufferAttribute; index: Uint32Array; unpack: THREE.Matrix4 }[] = [];
+  private walls: { at: () => THREE.BufferAttribute; count: number; index?: Uint32Array; unpack: THREE.Matrix4 }[] = [];
+  private detail?: CityDetail;
   private clock = 1;
   /** The buildings' materials (their concrete's colour is the texture's, times a brightness and a tint: setTone). */
   private materials: THREE.MeshLambertMaterial[] = [];
@@ -220,8 +221,8 @@ export class City {
   }
 
   private wideLod = 0;
-  private shadowMesh(source: THREE.InstancedMesh, casters: Storey[], cascade: number, lod = 0) {
-    if (cascade === 1 && lod !== 0) return;
+  private shadowMesh(source: THREE.InstancedMesh, casters: Storey[], cascade: number, lod: number, lods: Batch[]) {
+    if (cascade === 1 && lod !== 0 && !(this.detail && lod === 2)) return;
     const paint = source.material;
     const solid = cascade === 1 && !Array.isArray(paint) && paint.side === THREE.FrontSide && !paint.alphaTest;
     const mesh = new THREE.InstancedMesh(source.geometry, solid ? NEAR_SOLID : paint, source.instanceMatrix.count);
@@ -234,7 +235,9 @@ export class City {
     // Three tests the light's frustum just before uploading the instances,
     // and only when this particular shadow map needs a refresh.
     mesh.intersectsFrustum = frustum => {
-      if (cascade === 0 && lod !== this.wideLod) return false;
+      // Both shadow maps can use the far wall until the other meshes arrive.
+      const target = cascade === 0 ? this.wideLod : 0;
+      if (lod !== (lods[0] === lods[2] ? 2 : target)) return false;
       let n = 0, changed = false;
       for (const s of casters) {
         if (!s.casting || !intersectsStorey(frustum, s)) continue;
@@ -311,11 +314,25 @@ export class City {
 
   /** Fit the building models to the world footprints. The same geometry supplies the collision meshes. With
    * generated ruins, their kit is modelled here (ruinMeshes.ts) in place of the pack at `url`, and placed as planned. */
-  async load(url: string, world: World) {
+  async load(url: string, world: World, baked?: Promise<CityPack>, start = world.spawn.pos) {
     this.ruins = world.ruins;
-    const scene = world.ruins
-      ? buildRuinKit(usedKinds(world.ruins), await loadKitTextures(url.replace(/[^/]+$/, '') + 'kit/'))
-      : (await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync(url)).scene;
+    const [pack, textures] = await Promise.all([baked, world.ruins
+      ? loadKitTextures(url.replace(/[^/]+$/, '') + 'kit/') : undefined]);
+    let scene: THREE.Group;
+    if (pack && textures) {
+      this.detail = new CityDetail();
+      scene = new THREE.Group();
+      const wall = new THREE.MeshStandardMaterial({ map: textures.walls });
+      const tinted = wall.clone();
+      tinted.vertexColors = true;
+      for (const m of pack.models) {
+        const geometry = restoreMesh(m.far);
+        const mesh = new THREE.Mesh(geometry, geometry.hasAttribute('color') ? tinted : wall);
+        mesh.name = `b${m.id}_building_lod2`;
+        scene.add(mesh);
+      }
+    } else if (world.ruins && textures) scene = buildRuinKit(usedKinds(world.ruins), textures);
+    else scene = (await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync(url)).scene;
 
     // Collect only the parts we draw, so older bakes with window panes also leave the openings clear.
     const found = new Map<number, Partial<Record<string, THREE.Mesh>>>();
@@ -397,21 +414,29 @@ export class City {
     // instance of it.)
     scene.updateMatrixWorld(true);
     const made: Made[] = [];
+    const bakedShelters: Shelter[] = [];
+    const contactPositions: (THREE.BufferAttribute | undefined)[] = [];
     for (const [id, parts] of found) {
+      if (pack) {
+        const i = made.length, model = pack.models[i], spec = pack.specs[i];
+        const box = (a: number[]) => new THREE.Box3(new THREE.Vector3().fromArray(a), new THREE.Vector3().fromArray(a, 3));
+        const full = box(model.fullBounds);
+        made.push({ id, size: full.getSize(new THREE.Vector3()), box: box(model.bounds), seat: model.seat, parts });
+        bakedShelters.push(restoreShelter(full, this.cityShadow?.uniforms ?? cityShadowUniforms(), i, model.top, model.volume, model.depths));
+        // Physics can't wait for a network request on a teleport. The
+        // original triangles have sequential indices up to solidCount.
+        this.walls.push({
+          at: () => contactPositions[i] ??= kindGeometry(spec, 0).building.attributes.position as THREE.BufferAttribute,
+          count: model.solidCount, unpack: new THREE.Matrix4(),
+        });
+        continue;
+      }
       // (What she can hit and stand on is the near version's walls: what she sees when she's close enough to touch.)
       const body = parts.building0, walls = parts.building0;
       if (!body || !walls || !body.geometry.getAttribute('position').count) continue;
       body.geometry.computeBoundingBox();
       const box = body.geometry.boundingBox!.clone().applyMatrix4(body.matrixWorld), size = box.getSize(new THREE.Vector3());
-      // These are ruins, their tops broken off unevenly. How high the outer walls still stand: the highest point in
-      // each cell round the edge of the foot (an 8 by 8 grid over it), and the height seven in ten of them reach.
-      const N = 8, tops = new Float32Array(N * N), at = body.geometry.getAttribute('position'), v = new THREE.Vector3();
-      for (let j = 0; j < at.count; j++) {
-        v.fromBufferAttribute(at, j).applyMatrix4(body.matrixWorld);
-        const cx = Math.min(N - 1, Math.floor(((v.x - box.min.x) / size.x) * N)), cz = Math.min(N - 1, Math.floor(((v.z - box.min.z) / size.z) * N));
-        tops[cz * N + cx] = Math.max(tops[cz * N + cx], (v.y - box.min.y) / size.y);
-      }
-      const ring = [...tops].filter((_, c) => c % N === 0 || c % N === N - 1 || c < N || c >= N * (N - 1)).sort((a, c) => a - c);
+      const seat = roofSeat(body, box, size);
       // Include protruding rebar and every level of detail. Tall storeys
       // have a sphere in view even when the whole wall is out.
       for (const part of Object.values(parts)) {
@@ -419,27 +444,27 @@ export class City {
         if (!part.geometry.boundingBox) part.geometry.computeBoundingBox();
         box.union(part.geometry.boundingBox!.clone().applyMatrix4(part.matrixWorld));
       }
-      made.push({ id, size, box, seat: Math.min(1, Math.max(0.5, ring[Math.floor(ring.length * 0.3)])), parts });
+      made.push({ id, size, box, seat, parts });
       // Only walls and heavy rubble need contacts. The procedural mesh
       // has one vertex per index, with chips and rebar after the solids.
       const positions = walls.geometry.getAttribute('position') as THREE.BufferAttribute;
       const indices = walls.geometry.getIndex()!.array;
       const count = walls.geometry.userData.solidVertices;
       const contacts = count === undefined ? positions : new THREE.BufferAttribute(positions.array.subarray(0, count * 3), 3);
-      this.walls.push({ at: contacts, index: Uint32Array.from(count === undefined ? indices : indices.subarray(0, count)), unpack: walls.matrixWorld.clone() });
+      this.walls.push({ at: () => contacts, count: contacts.count, index: Uint32Array.from(count === undefined ? indices : indices.subarray(0, count)), unpack: walls.matrixWorld.clone() });
     }
     if (!made.length) throw new Error('No building meshes in ' + url);
     // Only the painted procedural city needs a fourth camera mesh. Pack
     // the far walls once and overlap the worker with the shelter bake.
-    const farWalls = world.ruins && this.concreteFinish
+    const farWalls = pack ? made.map(k => k.parts.building2!.geometry) : world.ruins && this.concreteFinish
       ? made.map(k => indexedRuin(k.parts.building2!.geometry)) : [];
-    const simplifying = distantIndices(farWalls);
+    const simplifying = pack ? pack.models.map(m => m.skyline) : distantIndices(farWalls);
     const bodies = made.map(k => k.parts.building0!);
     // Only the generated kit has opaque, sequential triangles in local
     // coordinates. Imported models can also depend on external alpha maps.
-    const keys = world.ruins && this.cityShadow && canCacheShadows()
+    const keys = !pack && world.ruins && this.cityShadow && canCacheShadows()
       ? bodies.map(mesh => shadowKey(mesh.geometry.getAttribute('position').array as Float32Array)) : undefined;
-    const shelters = keys ? await cachedShelters(bodies, keys, this.cityShadow!.uniforms)
+    const shelters = pack ? bakedShelters : keys ? await cachedShelters(bodies, keys, this.cityShadow!.uniforms)
       : bodies.map((mesh, i) => buildingShelter(mesh, this.cityShadow?.uniforms, i));
     this.paint.gardenMap.value = roofContacts(shelters.map(s => s.garden.atlas));
 
@@ -531,6 +556,7 @@ export class City {
       // A tower far up the sun ray can shade a nearby bank even behind
       // the eye. Let each light cull the full set when it redraws its map.
       const casters = this.storeys.filter(s => s.kind === i);
+      const lods: Batch[] = [];
       const set = (lod: number, skyline?: THREE.BufferGeometry, from?: Batch): Batch => {
         const meshes: THREE.InstancedMesh[] = [];
         // The walls and rebar have different unpack matrices, but the
@@ -545,7 +571,7 @@ export class City {
           if (!mesh || !counts[i]) continue;
           // The middle LOD preserves open floors without retracing the
           // decorative rebar or changing geometry during screen-space fades.
-          if (!from && lod === 1 && p === 'building' && !this.concreteFinish) this.rayModels.push({
+          if (!from && !pack && lod === 1 && p === 'building' && !this.concreteFinish) this.rayModels.push({
             mesh, transforms: casters.map(s => new THREE.Matrix4().multiplyMatrices(s.matrix, mesh.matrixWorld)),
           });
           if (!from && !simpleShadows && lod === 0 && this.cityShadow) {
@@ -555,10 +581,11 @@ export class City {
           // A dissolving storey appears once in each of two different batches.
           const packed = lod === 2 && p === 'building' ? farWalls[i] : undefined;
           const exteriorOnly = !!this.concreteFinish && p === 'building' && lod < 2;
-          const geometry = from ? sharedGeometry(from.meshes[part].geometry) : skyline ?? packed ?? (world.ruins ? indexedRuin(mesh.geometry, exteriorOnly) : mesh.geometry.clone());
+          const geometry = from ? sharedGeometry(from.meshes[part].geometry) : skyline ?? packed ?? (pack ? mesh.geometry : world.ruins ? indexedRuin(mesh.geometry, exteriorOnly) : mesh.geometry.clone());
           const inst = new THREE.InstancedMesh(geometry, plain(mesh, p === 'building', shelter, !!from), room);
           if (p === 'building') inst.layers.enable(WALL_LAYER);
           else maskBuildingLines(inst); // Exposed rebar can cross the edge of a slab.
+          if (!from && p === 'building' && lod < 2 && !(inst.material as THREE.Material).alphaTest) this.nearWalls.push(inst);
           inst.userData.unpack = mesh.matrixWorld.clone();
           inst.instanceColor = colour;
           inst.geometry.setAttribute('fade', fade);
@@ -573,7 +600,7 @@ export class City {
           this.add(inst);
           meshes.push(inst);
           if (skyline || from) continue; // No changes to shadow casters or baked facades.
-          this.suns.forEach((_, j) => this.shadowMesh(inst, casters, j, lod));
+          this.suns.forEach((_, j) => this.shadowMesh(inst, casters, j, lod, lods));
           if (p === 'building' && lod === 2) {
             this.facades.register(k.id, inst, facade => {
               facade.material.map = (mesh.material as THREE.MeshStandardMaterial).map;
@@ -583,15 +610,41 @@ export class City {
         }
         return { meshes, lod, slots: [], count: 0, changed: false, first: 0, fade, slabAbove, fading: false, base: from?.meshes[0]?.material };
       };
-      const edges = counts[i] ? this.makeEdges(k.parts.building0!, counts[i], shelter) : undefined;
-      const lods = [set(0), set(1), set(2)];
+      // Soar2 never draws the original renderer's pencil ribbons.
+      const edges = !this.concreteFinish && counts[i] ? this.makeEdges(k.parts.building0!, counts[i], shelter) : undefined;
+      if (pack) {
+        const distant = set(2);
+        lods.push(distant, distant, distant);
+        this.detail!.add(i, async () => {
+          const data = await loadDetail(pack.base, pack.specs[i]);
+          const material = k.parts.building2!.material;
+          k.parts.building0 = new THREE.Mesh(restoreMesh(data.near), material);
+          k.parts.building1 = new THREE.Mesh(restoreMesh(data.middle), material);
+          contactPositions[i] = new THREE.BufferAttribute(data.contacts, 3);
+          lods[0] = set(0);
+          lods[1] = set(1);
+          if (far) for (const j of [0, 1]) far[j] = set(j, undefined, lods[j]);
+          for (const { shadow } of this.suns) {
+            if (casters.some(s => s.casting && (!shadow.map || intersectsStorey(shadow.getFrustum(), s)))) {
+              shadow.needsUpdate = true;
+            }
+          }
+        });
+      } else lods.push(set(0), set(1), set(2));
       const indices = reduced[i];
       const skyline = indices && distantGeometry(farWalls[i], indices);
       if (skyline) lods.push(set(2, skyline));
       // The same storeys again with the skyline's code alone. Those still
       // crossing to it or dissolving stay with the complete material.
-      const far = this.concreteFinish && world.ruins && counts[i]
-        ? lods.map((batch, j) => set(Math.min(j, 2), j === 3 ? skyline : undefined, batch)) : undefined;
+      let far: Batch[] | undefined;
+      if (this.concreteFinish && world.ruins && counts[i]) {
+        // Until the detail arrives one batch stands in for all three.
+        const copies = new Map<Batch, Batch>();
+        far = lods.map((batch, j) => {
+          if (!copies.has(batch)) copies.set(batch, set(batch.lod, j === 3 ? skyline : undefined, batch));
+          return copies.get(batch)!;
+        });
+      }
       // Share the distant wall buffers across the whole sun view. Never
       // bake camera-dependent LODs, dissolves or subpixel rebar into it.
       if (simpleShadows && casters.length) {
@@ -603,7 +656,10 @@ export class City {
     // Every draw and the distant shadow now have packed copies. The kit's
     // own triangles are several times larger, and closures such as the
     // facades' would keep them for good.
-    if (simpleShadows) for (const k of made) for (const mesh of Object.values(k.parts)) mesh!.geometry = NO_GEOMETRY;
+    if (simpleShadows && !pack) for (const k of made) for (const mesh of Object.values(k.parts)) mesh!.geometry = NO_GEOMETRY;
+    // Always have detailed collision and camera meshes on the opening
+    // roof, including a shared link to a distant part of the city.
+    if (this.detail) await this.detail.request(this.storeys, new THREE.Vector3(...start), 600);
     this.ready = true;
   }
 
@@ -835,7 +891,8 @@ export class City {
   solids(): SolidPiece[] {
     return this.storeys.map((s) => {
       const w = this.walls[s.kind];
-      const parts = Math.ceil(w.index.length / WALL_INDICES);
+      const length = w.index?.length ?? w.count;
+      const parts = Math.ceil(length / WALL_INDICES);
       return {
         centre: s.centre.toArray(), reach: s.reach, roof: s.roof, roofs: s.roofs,
         bounds: [s.box.min.toArray(), s.box.max.toArray()], parts,
@@ -845,12 +902,16 @@ export class City {
           // vertices only at identical positions. Keep whole meshes indexed.
           const slice = part !== undefined && parts > 1;
           const start = slice ? part * WALL_INDICES : 0;
-          const count = slice ? Math.min(WALL_INDICES, w.index.length - start) : w.at.count;
+          const at = w.at();
+          const count = slice ? Math.min(WALL_INDICES, length - start) : w.count;
           const vertices = new Float32Array(count * 3);
           for (let i = 0; i < count; i++) {
-            v.fromBufferAttribute(w.at, slice ? w.index[start + i] : i).applyMatrix4(m).toArray(vertices, i * 3);
+            const vertex = slice && w.index ? w.index[start + i] : start + i;
+            v.fromBufferAttribute(at, vertex).applyMatrix4(m).toArray(vertices, i * 3);
           }
-          return { vertices, indices: slice ? localIndices.subarray(0, count) : w.index };
+          if (!slice && w.index) return { vertices, indices: w.index };
+          const indices = count <= WALL_INDICES ? localIndices.subarray(0, count) : Uint32Array.from({ length: count }, (_, i) => i);
+          return { vertices, indices };
         },
       };
     });
@@ -893,8 +954,15 @@ export class City {
         }
       }
     };
-    const look = (this.clock += dt) >= 0.2;
-    if (look) this.clock = 0;
+    const trim = (this.clock += dt) >= 0.2;
+    if (trim) {
+      this.clock = 0;
+      if (this.detail) {
+        // Start fetching before the outer edge of the dissolve band.
+        const reach = (next === 2 ? near : lowPoly) * (1 + BAND) + 250;
+        void this.detail.request(this.storeys, eye, Math.min(far, Math.max(600, reach)));
+      }
+    }
     // Most models and detail levels have no visible instances. Keep
     // last frame's draws until the end so an exiting batch is hidden
     // once. Append new draws only on the first slot of a vacant batch.
@@ -947,11 +1015,12 @@ export class City {
     };
     for (const s of this.storeys) {
       const d = s.centre.distanceTo(eye) - s.reach;
-      // (Into sight or out of it at the draw distance, the haze has it: no fade, and a little slack so it isn't
-      // taken up and dropped by turns.)
-      if (look) {
-        const shown = s.lod >= 0, want = d <= far * (shown ? 1 + SLACK : 1 - SLACK);
-        if (want !== shown) s.lod = want ? 2 : -1;
+      // At short draw distances a fast approach can cross the margin
+      // before the next trim. Admit storeys every frame while still faded.
+      if (s.lod < 0) {
+        if (d <= far * (1 - SLACK)) s.lod = 2;
+      } else if (trim && d > far * (1 + SLACK)) {
+        s.lod = -1;
       }
       setCasting(s, s.lod >= 0 && shadowReach > 0);
       if (s.lod < 0) continue;
@@ -1000,7 +1069,9 @@ export class City {
       && occlusion.begin(camera, visible);
     if (cull) for (let i = 0; i < count; i++) {
       if (distances[i] > 12 || detailShare(distances[i], near) !== 1) continue;
-      const s = visible[i], wall = this.kinds[s.kind].lods[0].meshes[0];
+      const s = visible[i], lods = this.kinds[s.kind].lods;
+      if (lods[0] === lods[2]) continue; // Don't cache faces of a temporary mesh.
+      const wall = lods[0].meshes[0];
       if (wall?.layers.isEnabled(WALL_LAYER) && wall.layers.test(camera.layers)) {
         occlusion.consider(wall, s.matrix, wall.userData.unpack);
       }
@@ -1029,6 +1100,10 @@ export class City {
       // The facade toggle is on by default, even for a generated kit
       // with no matching masks. Only skip a wall actually using a cutout.
       const lods = this.kinds[s.kind].lods;
+      if (lods[0] === lods[2]) {
+        s.lod = 2;
+        share = 1;
+      }
       if (s.lod === 2 && lods[3] && lods[3].meshes[0].material === lods[2].meshes[0].material) {
         share = detailShare(distance, skyline);
         target = 3;

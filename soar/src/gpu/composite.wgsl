@@ -853,6 +853,11 @@ fn brushColour(uv: vec2f, colour: vec3f, base: Paint, depths: texture_2d<f32>) -
     if f.blur.y>0. { blur = hazeBlurAt(here,ray,v.away); }
     return vec4f(throughAir(shaded,nearBank(ray,here,v.fog)),1.-blur);
   }
+  // Distance applies to the entire surface, independently of elevation.
+  // Keep sample coverage separate for the HDR edge resolve.
+  let fade = smoothstep(.55,.9,here/f.air.y);
+  let coverage = surface.a*(1.-fade);
+  let open = coverage<1.;
   let cloud = textureSampleLevel(cloudRGB,clampLinear,uv,0);
   let raw = Paint(cloud.rgb,depthAt(uv),foreground(uv));
   var c = raw;
@@ -863,21 +868,20 @@ fn brushColour(uv: vec2f, colour: vec3f, base: Paint, depths: texture_2d<f32>) -
   let wash = min(1.,f.edgeWash.x*f.pigment.x);
   c = smudge(uv,c);
   if (wash>0. || (fastLighting && f.pigment.x>0.)) && (f.cloud.z>0. || f.transition.y>0.) {
-    if fastLighting { fringe = paintedEdges(uv,c,raw.rgb,cloud.a,wash,surface.a<1.,grow); }
+    if fastLighting { fringe = paintedEdges(uv,c,raw.rgb,cloud.a,wash,open,grow); }
     else {
       if own<RIM_DISTANCE { fringe = ownNearRim(uv,c,wash,own); }
-      else { fringe = paintFringe(uv,c,wash,surface.a<1.,rimScale(own),6e4); }
-      if wash>0. { fringe = nearRim(uv,fringe,wash,surface.a<1.,own); }
+      else { fringe = paintFringe(uv,c,wash,open,rimScale(own),6e4); }
+      if wash>0. { fringe = nearRim(uv,fringe,wash,open,own); }
     }
-    if surface.a<1. && raw.data.a>.75 && wash>0. {
+    if open && raw.data.a>.75 && wash>0. {
       fringe.overlap = brushJoin(uv,raw.data,fringe.overlap);
     }
     c = fringe.paint;
-  } else if fastLighting && f.folds.w>0. { c = softRim(uv,c,surface.a==0.,grow); }
+  } else if fastLighting && f.folds.w>0. { c = softRim(uv,c,coverage==0.,grow); }
   if f.outline.x>0. && (f.outline.y>0. || raw.data.a<1. || c.data.a<1.) {
     c = outline(uv,ray,raw,c,fringe.wash);
   }
-  let fade = smoothstep(.55,.9,here/f.air.y);
   let band = f.atmosphere.x*(1.-smoothstep(.095,.265,abs(ray.y)));
   let pair = splitLayers(c.front,c.data);
   let farWeight = layerWeight(ray,pair.y);
@@ -885,11 +889,10 @@ fn brushColour(uv: vec2f, colour: vec3f, base: Paint, depths: texture_2d<f32>) -
   if pair.z>0. { nearWeight = layerWeight(ray,pair.x); }
   let opacity = c.data.a*mix(farWeight,nearWeight,pair.z);
   var visible = 0.;
-  if surface.a>0. && opacity>0. {
-    visible = mix(cloudContact(uv,here,pair,c.data),1.,fade);
+  if coverage>0. && opacity>0. {
+    visible = cloudContact(uv,here,pair,c.data);
   }
-  let open = surface.a<1. || fade>0.;
-  let hides = surface.a==0. && opacity==1. && fringe.overlap.z<=.001
+  let hides = coverage==0. && opacity==1. && fringe.overlap.z<=.001
               && max(pair.x,pair.y)<=1900. && f.fog.z>=.35;
   var mist = vec4f(0);
   if (open && opacity<1.) || (band>0. && !hides && (open || here>1900.)) {
@@ -900,7 +903,7 @@ fn brushColour(uv: vec2f, colour: vec3f, base: Paint, depths: texture_2d<f32>) -
   let horizon = vec4f(mix(v.sky,mist.rgb,mist.a),band);
   var near = vec4f(0);
   var far = vec4f(0);
-  if c.data.a>.001 && (surface.a<1. || visible>0.) {
+  if c.data.a>.001 && (open || visible>0.) {
     let nearShare = max(f.layers.x,nearby(pair.x));
     let depths = mix(vec2f(mix(pair.y,pair.x,pair.z)),pair.xy,nearShare);
     if fastLighting && f.colourStroke.y>0. && raw.data.a>=.999 {
@@ -927,31 +930,31 @@ fn brushColour(uv: vec2f, colour: vec3f, base: Paint, depths: texture_2d<f32>) -
   var farView = Distant(vec4f(0),0);
   if layer.a<1. && open { farView = distantView(pixel.xy,ray,v,horizon); }
   let distant = farView.colour;
-  if surface.a>0. {
+  if coverage>0. {
     let cover = near*min(visible,pair.z)+far*max(0.,visible-pair.z);
     if cover.a<1. {
-      scene = viewHaze(scene,ray,here,v,0.,true,fade);
-      scene = mix(horizonPaint(scene,horizon.rgb,band,here),horizon.rgb,fade*band);
-      scene = mix(scene,distant.rgb,distant.a*fade);
+      scene = viewHaze(scene,ray,here,v,0.,true,0.);
+      scene = horizonPaint(scene,horizon.rgb,band,here);
     }
     if cover.a>0. { scene = resolveEdge(scene,cover.rgb/cover.a,cover.a); }
     scene = throughAir(scene,nearBank(ray,here,v.fog));
   }
-  if surface.a<1. {
+  if open {
     var bg = layer.rgb;
     if layer.a<1. {
       let sky = mix(background(ray),mist.rgb,mist.a);
       bg += mix(sky,distant.rgb,distant.a)*(1.-layer.a);
     }
-    scene = resolveEdge(throughAir(bg,nearBank(ray,6e4,v.fog)),scene,surface.a);
+    bg = throughAir(bg,nearBank(ray,6e4,v.fog));
+    scene = mix(resolveEdge(bg,scene,surface.a),bg,fade);
   }
   var blur = 0.;
   if f.blur.y>0. {
     let seaBlur = distant.a*hazeBlurAt(farView.metres,ray,v.away);
     var cloudBlur = hazeBlurAt(pair.y,ray,v.away);
     if pair.z>0. { cloudBlur = mix(cloudBlur,hazeBlurAt(pair.x,ray,v.away),pair.z); }
-    let covered = mix(hazeBlurAt(here,ray,v.away),seaBlur,fade);
-    blur = mix(mix(seaBlur,cloudBlur,layer.a),mix(covered,cloudBlur,layer.a*visible),surface.a);
+    let covered = hazeBlurAt(here,ray,v.away);
+    blur = mix(mix(seaBlur,cloudBlur,layer.a),mix(covered,cloudBlur,layer.a*visible),coverage);
   }
   return vec4f(scene,1.-blur);
 }

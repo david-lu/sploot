@@ -15,7 +15,8 @@ class Table extends Effect {
   constructor(private readonly source: AerialPerspectiveEffect) {
     const shader = source as unknown as { getFragmentShader(): string; getVertexShader(): string };
     const aerial = shader.getFragmentShader();
-    super('AirTable', aerial.slice(0, aerial.indexOf('void mainImage(')) + /* glsl */ `
+    // The disc is far smaller than a texel. AirTable draws it per pixel.
+    super('AirTable', '#define SOAR_NO_DISC\n' + aerial.slice(0, aerial.indexOf('void mainImage(')) + /* glsl */ `
       vec3 airAt(vec3 ray, float metres, out vec3 tau) {
         vec3 through;
         vec3 light = GetSkyRadianceToPoint(vCameraPosition, vCameraPosition + ray * (metres * METER_TO_LENGTH_UNIT),
@@ -41,7 +42,7 @@ class Table extends Effect {
         vec3 sun = through * GetSolarRadiance();
         sun *= 24. / (24. + max(max(sun.r, sun.g), sun.b));
         outputColor = tile.y < 0.5
-          ? (tile.x < 0.5 ? vec4(soarSky(ray, 0., 0., false), sun.b / 24.) : vec4(tau, 0.5 + 0.25 * bend))
+          ? (tile.x < 0.5 ? vec4(soarSky(ray, 0., 0.), sun.b / 24.) : vec4(tau, 0.5 + 0.25 * bend))
           : (tile.x < 0.5 ? vec4(4. * middle - end, sun.r / 24.) : vec4(2. * end - 4. * middle, sun.g / 24.));
       }`, {
       blendFunction: BlendFunction.SRC,
@@ -74,23 +75,28 @@ export class AirTable extends Effect {
       uniform float soarFadeFrom, soarFadeTo;
       ${SURFACE_DEPTH_GLSL}
       vec4 airTile(vec2 at, float x, float y) { return textureLod(tAir, 0.5 * (at + vec2(x, y)), 0.); }
+      // An open pixel and a surface at the draw limit see the same sky.
+      vec3 skyAt(vec2 at, vec3 ray, float span) {
+        vec4 sky = airTile(at, 0., 0.);
+        float r = length(ray - sunWorld);
+        if (paintSunShape.x > 0. && ray.y > 0. && r < paintSunShape.x + span) {
+          vec3 sun = 24. * vec3(airTile(at, 0., 1.).a, airTile(at, 1., 1.).a, sky.a);
+          sky.rgb += sun * (1. - smoothstep(paintSunShape.x - span, paintSunShape.x + span, r));
+        }
+        return sky.rgb;
+      }
       void mainImage(const in vec4 resolved, const in vec2 uv, const in float depth, out vec4 result) {
         result = resolved;
         vec4 view = airProjInv * vec4(uv * 2. - 1., depth * 2. - 1., 1.);
         vec2 grid = vec2(${WIDTH}., ${HEIGHT}.);
         vec2 at = (uv * (grid - 1.) + 0.5) / grid;
+        vec4 through = airProjInv * vec4(uv * 2. - 1., 1., 1.);
+        vec3 ray = mat3(airViewInv) * normalize(through.xyz);
+        float span = max(0.00001, 0.52 * length(dFdx(ray) + dFdy(ray)));
         // ContactLight shares alpha between coverage and direct light.
         float coverage = min(1., 2. * resolved.a);
         if (coverage == 0.) {
-          vec4 sky = airTile(at, 0., 0.);
-          vec3 ray = mat3(airViewInv) * normalize(view.xyz / view.w);
-          float span = max(0.00001, 0.52 * length(dFdx(ray) + dFdy(ray)));
-          float r = length(ray - sunWorld);
-          if (paintSunShape.x > 0. && ray.y > 0. && r < paintSunShape.x + span) {
-            vec3 sun = 24. * vec3(airTile(at, 0., 1.).a, airTile(at, 1., 1.).a, sky.a);
-            sky.rgb += sun * (1. - smoothstep(paintSunShape.x - span, paintSunShape.x + span, r));
-          }
-          result = vec4(sky.rgb + resolved.rgb, 0.);
+          result = vec4(skyAt(at, ray, span) + resolved.rgb, 0.);
           return;
         }
         result.rgb /= coverage;
@@ -107,7 +113,7 @@ export class AirTable extends Effect {
           + max(vec3(0.), x * (airTile(at, 0., 1.).rgb + x * airTile(at, 1., 1.).rgb));
         // Keep the actual sky at the draw limit.
         if (metres > soarFadeFrom)
-          result.rgb = mix(result.rgb, airTile(at, 0., 0.).rgb, smoothstep(soarFadeFrom, soarFadeTo, metres));
+          result.rgb = mix(result.rgb, skyAt(at, ray, span), smoothstep(soarFadeFrom, soarFadeTo, metres));
       }`, {
       blendFunction: BlendFunction.SRC, attributes: EffectAttribute.DEPTH,
       uniforms: new Map<string, THREE.Uniform>([
