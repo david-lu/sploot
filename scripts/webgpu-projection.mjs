@@ -109,7 +109,7 @@ vec2 rasterScale = vec2(1.0);
 `;
   const body = source.slice(start)
     .replace(/\b(uFocal|uViewport)\b/g, '($1 * rasterScale)')
-    .replace(/\b(uMinWidth|uMaxWidth|uMaxLength|uPencilWidth|uBoilPx|uVolBlurPx|uSizes\[\w+\])/g, '($1 * rasterScale.x)')
+    .replace(/\b(uMinWidth|uMaxWidth|uMaxLength|uRulePx|uPencilWidth|uBoilPx|uVolBlurPx|uSizes\[\w+\])/g, '($1 * rasterScale.x)')
     .replace('  vec4 clip = uProj * cam;', `
   for (int band = 0; band < ${MAX_RESOLUTION_KEYS}; band++) {
     vec4 stepInfo = uResolutionSteps[band];

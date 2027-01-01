@@ -2,7 +2,7 @@ import type { DepthResolutionKey } from './depth-resolution';
 import { EffectStack } from './effect-passes';
 import type { ColorEffect } from './grade';
 import { animationUniforms, type AnimationStep } from './animation';
-import { COV_SCALE, type PackedSplats } from './pack';
+import { COV_SCALE, halfToFloat, type PackedSplats } from './pack';
 import {
   aoBlurFrag, aoFrag, countFrag, countVert, gapCompositeFrag, gapFarFrag, gapMaskFrag, gapNearFrag, gapReachFrag, gapReachInitFrag, gapSeedFrag, gradeFrag, jumpFloodFrag, markOpaqueFrag, occludeFrag, occludeVert,
   layerSplitFrag, paperFrag, paperVert, projectFrag, projectVert, strokeFragWith, strokeVertWith, surfaceBlurFrag, surfaceHalveFrag,
@@ -11,8 +11,7 @@ import { MAX_LAYER_PARTS, RANK_TABLE, type Layer, type LayerDrawContext, type La
 import { defaultBrush, type BrushSettings, type FillOptions } from './types';
 import { textures, textureModes } from './brushes/catalog';
 import { MaskAtlas, pencilStrip } from './brushes/masks';
-import { brushTips, SHAPES, type BrushTips } from './brushes/packing';
-import { ruleBoxes } from './rules';
+import { brushTips, ruleUniforms, SHAPES, type BrushTips } from './brushes/packing';
 import { GpuSorter } from './gpusort';
 import { GpuTimer } from './gputimer';
 import type { SkyImage } from './sky';
@@ -2190,18 +2189,18 @@ export class StrokeRenderer {
     gl.uniform1f(u.uMinAspect, b.minAspect);
     gl.uniform1f(u.uMaxLength, b.maxLength * s);
     gl.uniform1i(u.uShape, SHAPES[b.shape] ?? 0);
-    // Each rule's `or` groups, as intervals on each quantity; a group
-    // carries its rule's brush and tip slot.
-    const rules = tips.rules;
-    const boxes = ruleBoxes(rules);
-    gl.uniform1i(u.uRuleCount, boxes.length);
-    if (boxes.length) {
-      gl.uniform1iv(u.uRuleShape, boxes.map((x) => SHAPES[rules[x.rule].brush]));
-      gl.uniform1iv(u.uRuleSlot, boxes.map((x) => x.rule + 1));
-      gl.uniform4fv(u.uRuleA, boxes.flatMap((x) => [...x.ratio, ...x.opacity]));
-      gl.uniform4fv(u.uRuleB, boxes.flatMap((x) => [...x.rank, ...x.hue]));
-      gl.uniform4fv(u.uRuleC, boxes.flatMap((x) => [...x.saturation, ...x.brightness]));
-      gl.uniform4fv(u.uRuleD, boxes.flatMap((x) => [...x.lightness, 0, 0]));
+    const rules = ruleUniforms(tips.rules);
+    gl.uniform1i(u.uRuleCount, rules.uRuleCount);
+    if (rules.uRuleCount) {
+      gl.uniform1f(u.uRulePx, s);
+      gl.uniform1i(u.uRuleAngle, rules.uRuleAngle);
+      gl.uniform1iv(u.uRuleShape, rules.uRuleShape);
+      gl.uniform1iv(u.uRuleSlot, rules.uRuleSlot);
+      gl.uniform4fv(u.uRuleA, rules.uRuleA);
+      gl.uniform4fv(u.uRuleB, rules.uRuleB);
+      gl.uniform4fv(u.uRuleC, rules.uRuleC);
+      gl.uniform4fv(u.uRuleD, rules.uRuleD);
+      gl.uniform4fv(u.uRuleE, rules.uRuleE);
     }
     gl.uniform1f(u.uPencilWidth, Math.max(b.pencilWidth, 0.3) * s);
     gl.uniform4fv(u.uTip, tips.tip);
@@ -2341,11 +2340,4 @@ export function rankTable(data: Uint32Array, count: number): Float32Array {
   const ranks = new Float32Array(RANK_TABLE);
   for (let k = 0; k < RANK_TABLE; k++) last = ranks[k] = Math.max(halfToFloat(hi[k]), last);
   return ranks;
-}
-
-function halfToFloat(h: number) {
-  const e = (h >> 10) & 0x1f, m = h & 0x3ff, sign = h & 0x8000 ? -1 : 1;
-  if (e === 0) return sign * m * 2 ** -24;
-  if (e === 31) return m ? NaN : sign * Infinity;
-  return sign * (1 + m / 1024) * 2 ** (e - 15);
 }

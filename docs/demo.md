@@ -61,12 +61,28 @@ For a third-person character who can walk, jump and collide with the scenery, op
 
 1. **Pick a preset.** Type in the **Preset** menu to search. Try **Pencil** for fine lines or **Watercolour** for soft washes.
 2. **Choose a brush.** Under **Brush**, click the swatch on **Otherwise** to open the [brush library](#brush-library). Choose **Brush Settings** to change the mark.
-3. **Mix brushes.** Use **+ Add rule** to match splats by shape, opacity or colour. For example, *pencil when ratio > 10* applies the pencil head to long, narrow splats. The first matching rule wins. Drag the grip to reorder rules.
+3. **Mix brushes.** Use **+ Add rule** to match splats by shape, opacity, colour, screen angle, screen size or a random value. For example, *pencil when ratio > 10* applies the pencil head to long, narrow splats. The first matching rule wins. Drag the grip to reorder rules.
 4. **Adjust colour.** Under **Effects**, the preset menu shows the active stack or **Preset…** after edits. Pick a thumbnail to replace the stack or use **+ Add effect** to keep the current effects. Drag the cards to reorder them or click **fx** to disable one.
 5. **Add depth.** Turn on **Volumetric** and click the gradient to add a keypoint. Lower the opacity near the lens to hide clutter, or tint distant splats to add haze.
 6. **Finish the painting.** Use **Rendering → Fill gaps** where paper shows through, or **Crease shading** to darken corners. Under **Simplify**, try **Merge splats** for bolder strokes or **Smooth colour** to even out blotches.
 
 Drag a number up or down to adjust it. Hold Shift for larger steps or Ctrl/Cmd for finer ones. Click to type or Alt-click to restore a default.
+
+### Brush rule blocks
+
+In Sploot and Monet, open **Brush** and choose **+ Add rule**. The blue menu picks what to test. Click **>** or **<** to flip it, then drag the number or click to type.
+
+To paint a random sample of large, nearly horizontal splats, try this rule.
+
+1. Choose **random** and leave the comparison at **> 0.7**. Each splat keeps its number, so roughly 30% qualify even as strokes animate.
+2. Choose **+ group**. The group starts with **screen angle < 15° OR screen angle > 165°**. This catches both sides of horizontal. Angles run counter-clockwise from 0° to just under 180°, with vertical at 90°.
+3. Below the purple group, choose **+ condition** and select **screen size > 20px**. This measures the splat’s long axis before the brush changes its size.
+
+<img src="brush-rules.png" alt="Pencil head when random exceeds 0.7, the angle is below 15° or above 165°, and the size exceeds 20 pixels" width="333">
+
+Click **AND** or **OR** to switch between requiring both tests and accepting either one. AND runs first. Purple groups act as parentheses. **Group all** wraps the blocks at that level, and **Ungroup** removes the parentheses while keeping the blocks. Drag a grip to move a block. With the grip focused, use ↑ or ↓ to reorder, → to move into a neighbouring group and ← to move out.
+
+With screen tests active, percentages count scene splats whose centres are in view. They update when the camera stops. Here, 12% of those splats pass all three tests. With no screen tests, the percentages cover the whole scene.
 
 ### Color grading
 

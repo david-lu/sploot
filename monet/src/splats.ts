@@ -24,7 +24,8 @@
  * by `stretch`. A vertex shader writes them, two texels each, into a buffer
  * by transform feedback, copied into a texture: sploot's renderer sorts
  * them, picks each a brush by the style's rules (its elongation, ranked
- * against the scene's, its opacity and colour) and paints them with the
+ * against the scene's, opacity, colour, screen angle, screen size and
+ * stable random value) and paints them with the
  * scene's strokes (see Layer.splats).
  */
 import { COV_SCALE, RANK_TABLE, TEX_WIDTH, type LayerFrameContext } from 'sploot';

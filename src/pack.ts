@@ -14,6 +14,13 @@ export interface PackedSplats {
   bounds?: { center: [number, number, number]; radius: number } | null;
 }
 
+export function halfToFloat(h: number) {
+  const e = (h >> 10) & 0x1f, m = h & 0x3ff, sign = h & 0x8000 ? -1 : 1;
+  if (e === 0) return sign * m * 2 ** -24;
+  if (e === 31) return m ? NaN : sign * Infinity;
+  return sign * (1 + m / 1024) * 2 ** (e - 15);
+}
+
 // The same implementation runs in the library and in self-contained blob workers.
 function createPacking(TEX_WIDTH: number, COV_SCALE: number) {
   const f32 = new Float32Array(1);
@@ -84,6 +91,41 @@ function createPacking(TEX_WIDTH: number, COV_SCALE: number) {
     return rank;
   }
 
+  // Also used when counting screen-space brush rules, with the same half precision.
+  function packCovariance(s: Pick<SplatData, 'rotations' | 'scales'>, i: number, data: Uint32Array, o: number) {
+    const w = s.rotations[i * 4 + 0];
+    const x = s.rotations[i * 4 + 1];
+    const y = s.rotations[i * 4 + 2];
+    const z = s.rotations[i * 4 + 3];
+    const sx = s.scales[i * 3 + 0];
+    const sy = s.scales[i * 3 + 1];
+    const sz = s.scales[i * 3 + 2];
+
+    // M = R * S
+    const m00 = (1 - 2 * (y * y + z * z)) * sx;
+    const m01 = 2 * (x * y - w * z) * sy;
+    const m02 = 2 * (x * z + w * y) * sz;
+    const m10 = 2 * (x * y + w * z) * sx;
+    const m11 = (1 - 2 * (x * x + z * z)) * sy;
+    const m12 = 2 * (y * z - w * x) * sz;
+    const m20 = 2 * (x * z - w * y) * sx;
+    const m21 = 2 * (y * z + w * x) * sy;
+    const m22 = (1 - 2 * (x * x + y * y)) * sz;
+
+    // Sigma = M M^T
+    const c = COV_SCALE;
+    const xx = (m00 * m00 + m01 * m01 + m02 * m02) * c;
+    const xy = (m00 * m10 + m01 * m11 + m02 * m12) * c;
+    const xz = (m00 * m20 + m01 * m21 + m02 * m22) * c;
+    const yy = (m10 * m10 + m11 * m11 + m12 * m12) * c;
+    const yz = (m10 * m20 + m11 * m21 + m12 * m22) * c;
+    const zz = (m20 * m20 + m21 * m21 + m22 * m22) * c;
+
+    data[o] = packHalf2(xx, xy);
+    data[o + 1] = packHalf2(xz, yy);
+    data[o + 2] = packHalf2(yz, zz);
+  }
+
   /**
    * Texel 0: position xyz (float bits), rgba8.
    * Texel 1: 3D covariance as 6 halves (xx, xy, xz, yy, yz, zz), then
@@ -112,38 +154,7 @@ function createPacking(TEX_WIDTH: number, COV_SCALE: number) {
           (s.colors[i * 4 + 2] << 16) |
           (s.colors[i * 4 + 3] << 24)) >>> 0;
 
-      const w = s.rotations[i * 4 + 0];
-      const x = s.rotations[i * 4 + 1];
-      const y = s.rotations[i * 4 + 2];
-      const z = s.rotations[i * 4 + 3];
-      const sx = s.scales[i * 3 + 0];
-      const sy = s.scales[i * 3 + 1];
-      const sz = s.scales[i * 3 + 2];
-
-      // M = R * S
-      const m00 = (1 - 2 * (y * y + z * z)) * sx;
-      const m01 = 2 * (x * y - w * z) * sy;
-      const m02 = 2 * (x * z + w * y) * sz;
-      const m10 = 2 * (x * y + w * z) * sx;
-      const m11 = (1 - 2 * (x * x + z * z)) * sy;
-      const m12 = 2 * (y * z - w * x) * sz;
-      const m20 = 2 * (x * z - w * y) * sx;
-      const m21 = 2 * (y * z + w * x) * sy;
-      const m22 = (1 - 2 * (x * x + y * y)) * sz;
-
-      // Sigma = M M^T
-      const c = COV_SCALE;
-      const xx = (m00 * m00 + m01 * m01 + m02 * m02) * c;
-      const xy = (m00 * m10 + m01 * m11 + m02 * m12) * c;
-      const xz = (m00 * m20 + m01 * m21 + m02 * m22) * c;
-      const yy = (m10 * m10 + m11 * m11 + m12 * m12) * c;
-      const yz = (m10 * m20 + m11 * m21 + m12 * m22) * c;
-      const zz = (m20 * m20 + m21 * m21 + m22 * m22) * c;
-
-      data[o + 4] = packHalf2(xx, xy);
-      data[o + 5] = packHalf2(xz, yy);
-      data[o + 6] = packHalf2(yz, zz);
-
+      packCovariance(s, i, data, o + 4);
     }
 
     const elong = elongations(s);
@@ -154,10 +165,10 @@ function createPacking(TEX_WIDTH: number, COV_SCALE: number) {
     const radius = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ) / 2;
     return { data, width, height, bounds: Number.isFinite(radius) ? { center, radius } : null };
   }
-  return { elongations, elongationRanks, packSplats };
+  return { elongations, elongationRanks, packSplats, packCovariance };
 }
 
-export const { elongations, elongationRanks, packSplats } = createPacking(TEX_WIDTH, COV_SCALE);
+export const { elongations, elongationRanks, packSplats, packCovariance } = createPacking(TEX_WIDTH, COV_SCALE);
 export const packingSource = () => `const { elongationRanks, packSplats } = (${createPacking.toString()})(${TEX_WIDTH}, ${COV_SCALE});`;
 
 export async function packAsync(data: SplatData, signal?: AbortSignal) {

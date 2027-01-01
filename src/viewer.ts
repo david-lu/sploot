@@ -7,7 +7,7 @@ import type { SimplifyOptions, SimplifyStats } from './simplify';
 import { decodeScene, loadSplatUrl, type SogOptions } from './loaders';
 import type { Vec3 } from './math';
 import { packAsync, packSplats, type PackedSplats } from './pack';
-import { MAX_RULES, ruleShares } from './rules';
+import { MAX_RULES, ruleShares, screenRule, type RuleView } from './rules';
 import { medianSphere, selectRank } from './sample';
 import RulesWorker from './rules-worker?worker&inline';
 import { runJob } from './job';
@@ -310,6 +310,9 @@ export class SplootViewer {
   castShadow: FrameParams['castShadow'] = null;
   /** Called after each frame is drawn (to count the frame rate, say). */
   onDraw?: (now: number) => void;
+  /** Called on draws where the camera or viewport changes. */
+  onViewChange?: () => void;
+  private previousView?: number[];
   /**
    * Called every animation frame before it's drawn (or not), with the time
    * since the last, seconds: the place to move layers (then call
@@ -533,25 +536,32 @@ export class SplootViewer {
     }
   }
 
-  /**
-   * The share of the shown splats each brush rule paints (earlier rules take
-   * theirs first), then the share left for the default brush; null before a
-   * scene is loaded.
-   */
+  private ruleCamera(): RuleView {
+    const { width, height, clientWidth } = this.canvas;
+    const css = Math.max(1, clientWidth) / width;
+    return { view: this.viewMatrix(true), proj: this.controls.projection(width / height), width: width * css, height: height * css };
+  }
+
+  /** First-match shares for each rule and the default brush, or null before
+   * loading. Screen rules count scene splats with centres in the view. */
   ruleShares(): number[] | null {
-    return this.data ? ruleShares(this.data, this.brush.rules.slice(0, MAX_RULES)) : null;
+    if (!this.data) return null;
+    const rules = this.brush.rules.slice(0, MAX_RULES);
+    return ruleShares(this.data, rules, rules.some(r => !r.off && screenRule(r)) ? this.ruleCamera() : undefined);
   }
 
   /** As ruleShares, counting large scenes off the UI thread. */
   async ruleSharesAsync(signal?: AbortSignal): Promise<number[] | null> {
     signal?.throwIfAborted();
     if (!this.data) return null;
-    const { count, scales, colors, elongationRank } = this.data;
+    const { count, scales, colors, elongationRank, positions, rotations } = this.data;
     const rules = this.brush.rules.slice(0, MAX_RULES);
-    if (count < 32768 || typeof Worker === 'undefined' || rules.every(r => r.off)) return ruleShares(this.data, rules);
-    // Exclude positions, rotations and custom brush textures from the clone.
+    if (count < 32768 || typeof Worker === 'undefined' || rules.every(r => r.off)) return this.ruleShares();
+    const camera = rules.some(r => !r.off && screenRule(r)) ? this.ruleCamera() : undefined;
+    // Only screen conditions need the extra geometry. Never copy brush textures.
     return runJob<number[]>(() => new RulesWorker(), {
-      scene: { count, scales, colors, elongationRank },
+      scene: { count, scales, colors, elongationRank, ...(camera && { positions, rotations }) },
+      camera,
       rules: rules.map(({ brush, when, off }) => ({ brush, when, off })),
     }, signal);
   }
@@ -713,8 +723,9 @@ export class SplootViewer {
   /** Every animation frame, before it's drawn (or not): `dt` seconds since the last (at most a quarter second). */
   protected step(_dt: number, _now: number) {}
 
-  /** The view the picture is drawn (and sorted) from: the controls' camera. */
-  protected viewMatrix(): Float32Array {
+  /** The camera used for drawing and sorting. Read-only queries such as
+   * brush counts should not advance a subclass's animated camera. */
+  protected viewMatrix(_readOnly = false): Float32Array {
     return this.controls.view();
   }
 
@@ -1303,6 +1314,14 @@ export class SplootViewer {
     if (!this.renderer.needsSettling || still) this.settleUntil = -Infinity;
     else if (changed) this.settleUntil = now + 500;
     this.afterDraw(now);
+    if (this.onViewChange) {
+      const next = [...view, ...proj, width, height, cssPx];
+      const prev = this.previousView;
+      if (!prev || next.some((x, i) => x !== prev[i])) {
+        this.previousView = next;
+        this.onViewChange();
+      }
+    }
     this.onDraw?.(now);
     return true;
   }

@@ -202,11 +202,14 @@ uniform int uRuleCount;
 uniform int uRuleShape[16];
 uniform int uRuleSlot[16];      // its rule's tip slot (1-8)
 // (min, max) of the group's conditions on: ratio and opacity; rank and hue;
-// saturation and brightness; lightness (see rules.ts).
+// saturation and brightness; lightness and random; screen angle and size.
 uniform vec4 uRuleA[16];
 uniform vec4 uRuleB[16];
 uniform vec4 uRuleC[16];
 uniform vec4 uRuleD[16];
+uniform vec4 uRuleE[16];
+uniform float uRulePx; // render pixels per CSS pixel
+uniform bool uRuleAngle;
 uniform float uPencilWidth;
 uniform float uThin;
 // 1 while Smooth colour is on: colour jitter is keyed on each splat's
@@ -527,14 +530,39 @@ void main() {
   vec4 col = vec4(float(t0.w & 0xffu), float((t0.w >> 8) & 0xffu),
                   float((t0.w >> 16) & 0xffu), float(t0.w >> 24)) / 255.0;
   vec3 own = col.rgb;
-  // Pick this splat's brush: the first rule one of whose groups holds, else
-  // the default. The conditions (3D elongation and its rank in the scene,
-  // opacity, colour) are fixed per splat, so its brush never changes as the
-  // camera moves. (The elongation's sign bit flags the back layer.)
+  // Project the 3D covariance to a 2D one in pixels (EWA splatting).
+  vec2 c0 = unpackHalf2x16(t1.x);
+  vec2 c1 = unpackHalf2x16(t1.y);
+  vec2 c2 = unpackHalf2x16(t1.z);
+  mat3 Vrk = mat3(c0.x, c0.y, c1.x,
+                  c0.y, c1.y, c2.x,
+                  c1.x, c2.x, c2.y) * uCovScale;
+  float z = -cam.z;
+  mat3 J = mat3(uFocal.x / z, 0.0, 0.0,
+                0.0, uFocal.y / z, 0.0,
+                uFocal.x * cam.x / (z * z), uFocal.y * cam.y / (z * z), 0.0);
+  mat3 T = J * mat3(uView);
+  mat3 cov = T * Vrk * transpose(T);
+  float a = cov[0][0] + 0.3;
+  float b = cov[0][1];
+  float d = cov[1][1] + 0.3;
+
+${ellipseAxesGlsl}
+
+  // Test the original projected ellipse before the brush can change it.
+  // All other inputs, including the random slice, are fixed per splat.
   int style = uShape;
   if (style != 3 && uRuleCount > 0) {
     vec2 er = unpackHalf2x16(t1.w);
-    float ratio = abs(er.x);
+    float ratio = abs(er.x); // the sign flags the back layer
+    float draw = rnd(i, 60u);
+    float screenAngle = 0.0;
+    if (uRuleAngle) {
+      screenAngle = major.x == 0.0 ? 90.0 : degrees(atan(major.y, major.x));
+      if (screenAngle < 0.0) screenAngle += 180.0;
+    }
+    // Diameter at two standard deviations, without the pixel filter.
+    float screenSize = 4.0 * sqrt(max(l1 - 0.3, 0.0)) / uRulePx;
     // Colour as on a colour picker (HSV; hue in degrees, -1 for greys) and lightness (luma).
     float mx = max(max(col.r, col.g), col.b), mn = min(min(col.r, col.g), col.b), dl = mx - mn;
     float hue = -1.0;
@@ -546,14 +574,16 @@ void main() {
     float lum = dot(col.rgb, vec3(0.2126, 0.7152, 0.0722));
     for (int k = 0; k < 16; k++) {
       if (k >= uRuleCount) break;
-      vec4 A = uRuleA[k], B = uRuleB[k], C = uRuleC[k], D = uRuleD[k];
+      vec4 A = uRuleA[k], B = uRuleB[k], C = uRuleC[k], D = uRuleD[k], E = uRuleE[k];
       // Hue: no condition, or (not grey and) inside, wrapping past red if low > high.
       bool hueOk = (B.z < -1e8 && B.w > 1e8) ||
         (hue >= 0.0 && (B.z <= B.w ? hue > B.z && hue < B.w : hue > B.z || hue < B.w));
       if (ratio > A.x && ratio < A.y && col.a > A.z && col.a < A.w &&
           er.y > B.x && er.y < B.y && hueOk &&
           sat > C.x && sat < C.y && mx > C.z && mx < C.w &&
-          lum > D.x && lum < D.y) { style = uRuleShape[k]; slot = uRuleSlot[k]; break; }
+          lum > D.x && lum < D.y && draw > D.z && draw < D.w &&
+          screenAngle > E.x && screenAngle < E.y &&
+          screenSize > E.z && screenSize < E.w) { style = uRuleShape[k]; slot = uRuleSlot[k]; break; }
     }
   }
   // The 'none' brush: not painted at all.
@@ -582,28 +612,10 @@ void main() {
   float alpha = mix(min(pow(col.a, paint.y) * paint.x, 1.0), col.a, opacityMix) * fade;
   if (alpha < 1.0 / 255.0) { cull(); return; }
 
-  // Project the 3D covariance to a 2D one in pixels (EWA splatting).
-  vec2 c0 = unpackHalf2x16(t1.x);
-  vec2 c1 = unpackHalf2x16(t1.y);
-  vec2 c2 = unpackHalf2x16(t1.z);
-  mat3 Vrk = mat3(c0.x, c0.y, c1.x,
-                  c0.y, c1.y, c2.x,
-                  c1.x, c2.x, c2.y) * uCovScale;
   // (Reaching about two of its longest spreads: the trace is near its square.)
   float see = seeThrough(cam.xyz, 2.0 * sqrt(max(Vrk[0][0] + Vrk[1][1] + Vrk[2][2], 0.0)));
   alpha *= see;
   if (alpha < 1.0 / 255.0) { cull(); return; }
-  float z = -cam.z;
-  mat3 J = mat3(uFocal.x / z, 0.0, 0.0,
-                0.0, uFocal.y / z, 0.0,
-                uFocal.x * cam.x / (z * z), uFocal.y * cam.y / (z * z), 0.0);
-  mat3 T = J * mat3(uView);
-  mat3 cov = T * Vrk * transpose(T);
-  float a = cov[0][0] + 0.3;
-  float b = cov[0][1];
-  float d = cov[1][1] + 0.3;
-
-${ellipseAxesGlsl}
 
   // Colour from the Gaussian render. Overlapping transparent splats average
   // into one even colour in the Gaussian render, but painted one by one as

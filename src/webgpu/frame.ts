@@ -1,8 +1,7 @@
 import { animationUniforms } from '../animation';
 import { shadowMatrix } from './shadow';
 import type { BrushTips } from '../brushes/packing';
-import { SHAPES } from '../brushes/packing';
-import { ruleBoxes } from '../rules';
+import { ruleUniforms, SHAPES } from '../brushes/packing';
 import { COV_SCALE } from '../pack';
 import { CAST_SHADOW_BLENDS, type FrameParams } from '../renderer';
 import { VOLUMETRIC_MAX_BLUR } from '../volumetric';
@@ -45,7 +44,6 @@ export function common(f: FrameParams, detail: boolean): Uniforms {
 export function projection(f: FrameParams, t: BrushTips, jitterByColour: boolean): Uniforms {
   const b = f.brush,
     k = f.pxScale;
-  const boxes = ruleBoxes(t.rules);
   const sizes = b.brushSizes.slice(0, 8).map((x) => Math.max(x, 0.1) * k);
   return {
     uFocal: [(f.proj[0] * f.width) / 2, (f.proj[5] * f.height) / 2],
@@ -59,13 +57,8 @@ export function projection(f: FrameParams, t: BrushTips, jitterByColour: boolean
     uMinAspect: b.minAspect,
     uMaxLength: b.maxLength * k,
     uShape: SHAPES[b.shape] ?? 0,
-    uRuleCount: boxes.length,
-    uRuleShape: boxes.map((x) => SHAPES[t.rules[x.rule].brush]),
-    uRuleSlot: boxes.map((x) => x.rule + 1),
-    uRuleA: boxes.flatMap((x) => [...x.ratio, ...x.opacity]),
-    uRuleB: boxes.flatMap((x) => [...x.rank, ...x.hue]),
-    uRuleC: boxes.flatMap((x) => [...x.saturation, ...x.brightness]),
-    uRuleD: boxes.flatMap((x) => [...x.lightness, 0, 0]),
+    ...ruleUniforms(t.rules),
+    uRulePx: k,
     uPencilWidth: Math.max(b.pencilWidth, 0.3) * k,
     uTip: t.tip,
     uTint: t.tint,

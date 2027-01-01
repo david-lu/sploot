@@ -517,6 +517,35 @@ async function pencilHead(page, url) {
         ctx.drawImage(img, 0, 0);
         return ctx.getImageData(0, 0, 440, 600).data;
       }
+      // One stable draw per splat. Both comparisons must use the same
+      // number. The angle OR must stay inside the size and random tests.
+      const slice = { shape: 'none', rules: [{ brush: 'pencil', when: [
+        { on: 'group', when: [
+          { on: 'screenAngle', op: '<', value: 10 },
+          { on: 'screenAngle', op: '>', value: 170, or: true },
+        ] },
+        { on: 'screenSize', op: '>', value: 240 },
+        { on: 'random', op: '>', value: .7 },
+        { on: 'random', op: '<', value: .76 },
+      ] }] };
+      // At distance 1, each horizontal axis is 252 CSS pixels long.
+      for (const scale of [1, .5]) {
+        v.setRenderScale(scale);
+        v.setColorSampling(scale === .5);
+        const ink = await pixels(slice);
+        const picked = rows.filter(i => ink[4 * ((i * 60 + 30) * 440 + 220)] < 230);
+        if (picked.join() !== '0,3,5' || v.ruleShares()[0] !== .3)
+          throw Error(`Wrong random slice on ${v.backend} at ${scale}: ${picked} / ${v.ruleShares()}`);
+      }
+      v.setRenderScale(1);
+      v.setColorSampling(false);
+      for (const [distance, roll] of [[2, 0], [1, Math.PI / 2]]) {
+        v.controls.set({ distance, roll });
+        const ink = await pixels(slice);
+        if (ink.some(x => x < 245) || v.ruleShares()[0] !== 0)
+          throw Error(`Screen rule did not follow the camera on ${v.backend}: ${distance}, ${roll}`);
+      }
+      v.controls.set({ distance: 1, roll: 0 });
       const reference = await pixels({ shape: 'splat', tip: { opacityGamma: 1 } });
       const tip = { angle: 45, angleLock: 1, bend: 0.6, opacity: 3, opacityGamma: 0.5, sampleColor: 0 };
       const painted = await pixels({ shape: 'oil', rules: [{ brush: 'pencil', when: [{ on: 'ratio', op: '>', value: 2 }], tip }] });

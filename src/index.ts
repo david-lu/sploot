@@ -53,7 +53,7 @@ export { GpuSorter } from './gpusort';
 export { GpuTimer, type GpuTimes } from './gputimer';
 export { loadSky, parseHdr, defaultSky, type SkyImage, type SkyOptions } from './sky';
 export { packSplats, elongationRanks, TEX_WIDTH, COV_SCALE, type PackedSplats } from './pack';
-export { conditionGroups, ruleShares, COLOR_CHANNELS, MAX_RULES, MAX_RULE_GROUPS } from './rules';
+export { conditionGroups, ruleShares, type RuleView, COLOR_CHANNELS, MAX_RULES, MAX_RULE_GROUPS } from './rules';
 export { parsePly, parseSplat, parseSpz, parseSplatFile, parseSplatBuffer, loadSplatUrl, loadSogUrl, type SogOptions } from './loaders';
 export { createDemoScene } from './procedural';
 export { simplifySplats } from './processing';
@@ -72,6 +72,7 @@ export {
   type FillOptions,
   type BrushSettings,
   type BrushCondition,
+  type ConditionGroup,
   type ValueCondition,
   type ColorCondition,
   type ColorChannel,

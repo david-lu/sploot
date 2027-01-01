@@ -178,6 +178,20 @@ try {
       const shares = ruleShares(pair, [{ brush: 'dry', when: [{ on, op: '>', value }] }]);
       if (shares[0] !== .5 || shares[1] !== .5) throw Error('Incorrect brush shares for ' + on);
     }
+    const a = { on: 'ratio', op: '<', value: 2 };
+    const b = { on: 'ratio', op: '>', value: 2, or: true };
+    const c = { on: 'opacity', op: '>', value: .5 };
+    const group = (...when) => ({ on: 'group', when });
+    const share = (...when) => ruleShares(pair, [{ brush: 'dry', when }])[0];
+    if (share(a, b, c) !== 1 || share(group(a, b), c) !== .5 ||
+        share(group(a, b), group(c, { ...a, or: true })) !== 1 ||
+        share(a, { ...group(b, c), or: true }) !== 1 ||
+        share(group(a, group(b, c))) !== 0)
+      throw Error('Wrong precedence or nested parentheses');
+    const randomRule = { brush: 'dry', when: [{ on: 'random', op: '>', value: .7 }] };
+    const randomShares = ruleShares(tiles, [randomRule, randomRule]);
+    if (Math.abs(randomShares[0] - .3) > .025 || randomShares[1] !== 0)
+      throw Error('Random slice is biased or not shared by rules');
 
     // Two front rows straddle a long run behind the camera. Order must
     // still be stable on ties. Rotating 180 degrees selects the complement.
@@ -517,6 +531,11 @@ try {
       const actual = await viewer.ruleSharesAsync();
       if (JSON.stringify(actual) !== JSON.stringify(viewer.ruleShares())) throw Error('Inconsistent brush shares');
     };
+    await matchShares();
+    viewer.setBrush({ rules: [randomRule, { brush: 'oil', when: [
+      group({ on: 'screenAngle', op: '<', value: 45 }, { on: 'screenSize', op: '>', value: 8, or: true }),
+      { on: 'opacity', op: '>', value: .2 },
+    ] }] });
     await matchShares();
     viewer.setBrush({ rules: oldRules });
 

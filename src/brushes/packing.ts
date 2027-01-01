@@ -1,5 +1,5 @@
-import { MAX_RULES } from '../rules';
-import { tipDefaults, type BrushControl, type BrushSettings, type BrushTip, type BrushShape, type GaussianShapePart } from '../types';
+import { MAX_RULES, ruleBoxes } from '../rules';
+import { tipDefaults, type BrushControl, type BrushSettings, type BrushRule, type BrushTip, type BrushShape, type GaussianShapePart } from '../types';
 import { brushHeads, dynamicsGroups, maskModes, textures, textureModes, type BrushMask, type DynamicsGroup } from './catalog';
 import { validMask } from './masks';
 
@@ -29,6 +29,22 @@ function resolve(shape: BrushShape, tip?: BrushTip) {
 
 export function activeRules(b: BrushSettings) {
   return (b.rules ?? []).filter(r => Object.prototype.hasOwnProperty.call(brushHeads, r.brush)).slice(0, MAX_RULES);
+}
+
+/** Identical interval and slot layout for WebGL and WebGPU. */
+export function ruleUniforms(rules: BrushRule[]) {
+  const boxes = ruleBoxes(rules);
+  return {
+    uRuleCount: boxes.length,
+    uRuleAngle: +boxes.some(b => b.screenAngle[0] >= 0 || b.screenAngle[1] <= 180),
+    uRuleShape: boxes.map(b => SHAPES[rules[b.rule].brush]),
+    uRuleSlot: boxes.map(b => b.rule + 1),
+    uRuleA: boxes.flatMap(b => [...b.ratio, ...b.opacity]),
+    uRuleB: boxes.flatMap(b => [...b.rank, ...b.hue]),
+    uRuleC: boxes.flatMap(b => [...b.saturation, ...b.brightness]),
+    uRuleD: boxes.flatMap(b => [...b.lightness, ...b.random]),
+    uRuleE: boxes.flatMap(b => [...b.screenAngle, ...b.screenSize]),
+  };
 }
 
 /** Slot zero is the fallback brush. The remaining slots follow rule order.
