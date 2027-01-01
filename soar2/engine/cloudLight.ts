@@ -11,13 +11,15 @@ export const SCATTER_LIGHT_GLSL = /* glsl */ `
   uniform bool cityWideOn;
   uniform mat4 cityWideMatrix;
   uniform float cityWideBias;
-  float citySun(vec3 p, float d) {
-    vec3 q = (cityWideMatrix * vec4(p, 1.)).xyz;
+  float citySunAt(vec3 q, vec3 baked, float d) {
     float edge = max(abs(q.x - 0.5), abs(q.y - 0.5));
     float local = cityWideOn && q.z > 0. && q.z < 1. ? 1. - smoothstep(0.38, 0.49, edge) : 0.;
-    float sun = local < 1. ? 1. - bakedCover(p, d) : 1.;
+    float sun = local < 1. ? 1. - bakedCoverAt(baked, d) : 1.;
     if (local > 0.) sun = mix(sun, texture(tCityWide, vec3(q.xy, q.z + cityWideBias)), local);
     return sun;
+  }
+  float citySun(vec3 p, float d) {
+    return citySunAt((cityWideMatrix * vec4(p, 1.)).xyz, (cityBakedMatrix * vec4(p, 1.)).xyz, d);
   }
 `;
 
