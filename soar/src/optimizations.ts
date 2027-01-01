@@ -55,6 +55,14 @@ export const OPTIMIZATIONS = {
     label: 'Soar2: skip scenery behind dense clouds',
     tip: 'Skip hidden sky mist, the distant deck and the skyline at 99.5% cloud opacity. Keep the full background at building edges.',
   },
+  cloudMeshCulling: {
+    label: 'Soar2: draw only the cloud surface in view',
+    tip: 'Skip the kilometre blocks of cloud surface that are behind or beside the camera or past the draw distance. The same surface is drawn.',
+  },
+  cloudSparseRays: {
+    label: 'Soar2: fill smooth cloud between rays',
+    tip: 'March every fourth cloud ray each way, then every second, and fill in the rest where the cloud between them is smooth. Silhouettes, folds and shadow edges still get a ray for every pixel.',
+  },
   sunVolume: {
     label: 'Soar2: keep sunlight through low clouds',
     tip: 'Store how much sun the low clouds let through at each point. Walls, contact light and light shafts read it once instead of taking six samples toward the sun.',
