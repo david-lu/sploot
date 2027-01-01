@@ -122,7 +122,6 @@ class RunMesh extends THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial> {
   private groups: ReturnType<typeof groupSurface>['groups'] = [];
   private readonly frustum = new THREE.Frustum();
   private readonly view = new THREE.Matrix4();
-  private readonly eye = new THREE.Vector3();
 
   setGroups(groups: typeof this.groups) {
     this.groups = groups;
@@ -130,14 +129,14 @@ class RunMesh extends THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial> {
     this._multiDrawCounts = new Int32Array(groups.length);
   }
 
-  cull(viewInv: THREE.Matrix4, projInv: THREE.Matrix4, far: number, all: boolean) {
-    // The surface is clipped only at the sides. The march ends at `far`.
+  cull(viewInv: THREE.Matrix4, projInv: THREE.Matrix4, all: boolean) {
+    // Only the sides can hide a block. The far skin of a bank still tells
+    // the march where that bank ends, even past the draw distance.
     this.frustum.setFromProjectionMatrix(this.view.multiplyMatrices(viewInv, projInv).invert());
-    const planes = this.frustum.planes, eye = this.eye.setFromMatrixPosition(viewInv);
+    const planes = this.frustum.planes;
     let n = 0;
     for (const { box, start, count } of this.groups) {
       if (!all) {
-        if (box.distanceToPoint(eye) > far) continue;
         let out = false;
         for (let i = 0; i < 4 && !out; i++) {
           const { normal, constant } = planes[i];
@@ -232,7 +231,7 @@ export class CloudMesh {
       this.revision = puffs.version;
     }
     const c = this.clouds.uniforms;
-    this.mesh.cull(c.get('ccViewInv')!.value, c.get('ccProjInv')!.value, c.get('hazeFar')!.value, !optimized('cloudMeshCulling'));
+    this.mesh.cull(c.get('ccViewInv')!.value, c.get('ccProjInv')!.value, !optimized('cloudMeshCulling'));
     const alpha = r.getClearAlpha(), auto = r.autoClear, target = r.getRenderTarget();
     r.getClearColor(this.clear);
     try {
