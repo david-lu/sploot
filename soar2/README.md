@@ -152,6 +152,10 @@ The local slopes of the 3D noise steer the brush marks and shift where the [rend
 
 The **Cloud geometry** and **Cloud lighting** settings control ray resolution and sampling. Low traces at 31.25% of each cloud buffer dimension, Medium at 43.75%, and High and Ultra at 67%. The shared controls for painting individual mesh puffs are inactive on the volume. The optional final image filter still works.
 
+## Measure on your machine
+
+Run `npm run benchmark --prefix soar2` with Chrome installed. It flies the same route at native High, 3024 × 1964, and alternates Soar2's optimization switches off and on inside one page. It prints milliseconds per frame, the slowest 5% and the time spent in JavaScript. Add `-- --each` to time each switch alone, or `-- --size 1728x1117` for a 16-inch display. Plug the computer in, turn off Low Power Mode and close other GPU work. The result is throughput, so it can exceed the display's refresh rate.
+
 ## Verify
 
 Run `npm test --prefix soar2` with Chrome installed to exercise the city, actor mask, quality settings, movement and both versions of the park. The test checks the direction of low sunlight, sky probe, deck bounce, bloom order and separate moss and concrete height fields. It reads the cloud and air textures to check that thinner banks transmit more light and that shadows reduce light while preserving haze density. Set `CHROME_PATH` for another Chrome installation. Run `npm run typecheck --prefix soar` to check both renderers. The standalone build command is `npm run build --prefix soar2`. It writes to `soar2/dist/`.
