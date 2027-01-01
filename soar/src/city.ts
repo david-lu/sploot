@@ -32,7 +32,7 @@ import { CLEAR } from './looks';
 import { bindShelter, buildingShelter, cachedShelters, type Shelter } from './shelter';
 import { canCacheShadows, shadowKey } from './shadowCache';
 import type { CityShadowScene, CityShadowBatch } from './cityShadow';
-import { bindDissolve, dissolveRes } from './dissolve';
+import { bindDissolve, dissolveRes, skylineBand } from './dissolve';
 import { surfaceShadows } from './shadowColour';
 import { optimized } from './optimizations';
 import { uploadPrefix } from './uploads';
@@ -81,9 +81,10 @@ interface Batch {
   base?: THREE.Material | THREE.Material[];
 }
 /** Bounds (m) of the code each wall material leaves out. Nearer than the first plane of distantPaint there is no
- * frayed contour or skyline; past WALL_MID_FROM no relief, contact paint or kit texture; past WALL_FAR_FROM the
+ * frayed contour or skyline; past WALL_MID_FROM no relief, contact paint or kit texture; past skylineBand the
  * skyline alone. A storey crossing a bound keeps the complete material. */
-const WALL_MID_FROM = 65.5, WALL_FAR_FROM = 466, PAINT_SPAN = 145;
+const WALL_MID_FROM = 65.5, PAINT_SPAN = 145;
+const SKYLINE = [240, 465], SKYLINE_NEAR = [150, 260];
 const WALL_RANGES = ['', 'WALL_NEAR', 'WALL_MID', 'WALL_FAR'];
 interface Kind { size: THREE.Vector3; shelter: Shelter; seat: number; lods: Batch[]; ranged?: Batch[][]; edges?: ReturnType<City['makeEdges']> }
 interface Storey {
@@ -884,8 +885,9 @@ export class City {
     const tightBounds = this.concreteFinish && this.ruins;
     const ranges = optimized('wallRanges') && !this.inspecting && this.paint.paintConcrete.value
       && camera instanceof THREE.PerspectiveCamera && this.cityShadow?.uniforms.cityBakedOn.value;
+    skylineBand.value.fromArray(optimized('skylineNear') ? SKYLINE_NEAR : SKYLINE);
     const nearReach = camera ? Math.min(230, 0.98 * PAINT_SPAN / 2 * camera.projectionMatrix.elements[5]) : 0;
-    const rangeOf = (s: Storey, distance: number) => distance > WALL_FAR_FROM ? 3 : distance > WALL_MID_FROM ? 2
+    const rangeOf = (s: Storey, distance: number) => distance > skylineBand.value.y + 1 ? 3 : distance > WALL_MID_FROM ? 2
       : farthest(s.box, eye) < nearReach ? 1 : 0;
     let drawn = 0;
     const put = (s: Storey, lod: number, fade: number, distance = 0) => {
