@@ -49,7 +49,7 @@ export const OPTIMIZATIONS = {
   },
   airVolume: {
     label: 'Soar2: haze on a grid of distances',
-    tip: 'Light the haze at 24 distances on a grid of 96 by 64 view rays, then read it at each pixel\'s own depth. Walls and clouds keep their native edges. Used while haze takes the full sky colour.',
+    tip: 'Light the haze at 24 distances on a grid of 80 by 96 view rays, then read it at each pixel\'s own depth. Walls and clouds keep their native edges. Used while haze takes the full sky colour.',
   },
   coarseHorizon: {
     label: 'Soar2: ambient shade at half resolution',
