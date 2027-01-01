@@ -34,6 +34,12 @@ Follow [Soar’s installation instructions](../soar/README.md) once. Both render
 
 On the original Soar server, use [`?renderer=soar2`](http://localhost:5181/?renderer=soar2) to try the forward renderer with your current browser settings. Browsers keep local storage separate across ports. On the demo site, `/soar/` and `/soar2/` share an origin. Append `&renderer=soar2` to a link that already has a query string to compare an exact camera position.
 
+### Loading the city
+
+Run `npm run build --prefix soar2` from the repository root to bake the default city. Both the standalone and demo builds do this automatically. They reuse the version in `soar/.city-cache/` while the generator and its inputs stay the same. Restart the development server after building to use the same files locally. Without a matching bake, development builds generate the city in the browser.
+
+The current city adds about 350 MiB to the build. The game downloads about 47 MiB for distant walls, the skyline and shelter volumes while preparing the sky. It loads detailed walls around the starting point first, including when you open a saved view. As you fly, it fetches nearby models ahead of their detail transitions. If a wall is needed for physics before it arrives, the game generates the original collision triangles locally. The browser also keeps one starting sky per cloud grid in IndexedDB when storage is available.
+
 ### Distant scenery behind clouds
 
 The [standard High renderer](http://localhost:5182/?performance=high) uses a mesh of the blended cloud field on desktop to calculate opacity, light and colour. The atmosphere pass then skips the distant deck, skyline and background mist where the cloud blocks at least 99.5% of the background and no solid geometry covers the pixel. It keeps the mist when it colours the horizon on a visible cloud. Even a partly covered edge keeps the original calculation. The cutoff is the same while moving and standing still.

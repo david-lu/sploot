@@ -10,10 +10,14 @@ function bindRenderer<Device, Pipeline>(device: Device, Renderer: new (
     new Renderer(device, scene, camera, sun, import.meta.env.BASE_URL, clouds);
 }
 
+export function requestedRenderer(query: URLSearchParams) {
+  return query.get('renderer') ?? (import.meta.env.SOAR2 ? 'soar2' : 'webgpu');
+}
+
 /** Select the device and matching frame pipeline together. A renderer URL
  * override lets both builds open the same saved view with the same settings. */
 export async function renderBackend(query: URLSearchParams, parkCanvas?: HTMLCanvasElement) {
-  const requested = query.get('renderer') ?? (import.meta.env.SOAR2 ? 'soar2' : 'webgpu');
+  const requested = requestedRenderer(query);
   const gpuFailure = requested === 'soar2' ? null : takeGpuFailure();
   if (!gpuFailure && requested !== 'webgl' && requested !== 'soar2') {
     const gpu = await GpuRenderer.create();

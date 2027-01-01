@@ -8,7 +8,8 @@ export { CELL_STEPS };
 
 // In the building model's own coordinates, shared by all its instances and
 // levels of detail. The supplied models are roughly 15 m wide and up to 96 m tall.
-const WIDTH = 48, HEIGHT = 160, RADIUS = 3;
+export const WIDTH = 48, HEIGHT = 160;
+const RADIUS = 3;
 // Cells from a floor to the slab over it, a low storey of these models.
 const CEILING = 4;
 // Cover one radius inside a straight edge. A jamb changes by this much.
@@ -140,17 +141,27 @@ export function buildingShelter(mesh: THREE.Mesh, shadows = cityShadowUniforms()
   const geometry = mesh.geometry, position = geometry.getAttribute('position'), index = geometry.index;
   if (!geometry.boundingBox) geometry.computeBoundingBox();
   const box = geometry.boundingBox!.clone().applyMatrix4(mesh.matrixWorld);
-  const size = box.getSize(new THREE.Vector3());
-  const toUV = new THREE.Matrix4().makeScale(1 / size.x, 1 / size.y, 1 / size.z)
-    .multiply(new THREE.Matrix4().makeTranslation(-box.min.x, -box.min.y, -box.min.z));
   const top = saved ? new Float32Array(saved.buffer, saved.byteOffset, WIDTH * WIDTH) : new Float32Array(WIDTH * WIDTH);
   const data = saved ? saved.subarray(topBytes, topBytes + volumeBytes) : new Uint8Array(volumeBytes);
   const depths = saved ? new Float32Array(saved.buffer, saved.byteOffset + topBytes + volumeBytes, 4 * WIDTH * WIDTH)
     : new Float32Array(4 * WIDTH * WIDTH).fill(Infinity);
   if (!saved) {
+    const toUV = shelterTransform(box);
     const transform = new THREE.Matrix4().makeScale(WIDTH, HEIGHT, WIDTH).multiply(toUV).multiply(mesh.matrixWorld);
     projectShelter(position, index, transform, top, data, depths);
   }
+  return restoreShelter(box, shadows, model, top, data, depths);
+}
+
+function shelterTransform(box: THREE.Box3) {
+  const size = box.getSize(new THREE.Vector3());
+  return new THREE.Matrix4().makeScale(1 / size.x, 1 / size.y, 1 / size.z)
+    .multiply(new THREE.Matrix4().makeTranslation(-box.min.x, -box.min.y, -box.min.z));
+}
+
+export function restoreShelter(box: THREE.Box3, shadows: Shelter['shadows'], model: number, top: Float32Array,
+                               data: Uint8Array, depths: Float32Array): Shelter {
+  const toUV = shelterTransform(box);
   const texture = new THREE.Data3DTexture(data, WIDTH, HEIGHT, WIDTH);
   texture.format = THREE.RGBAFormat;
   texture.minFilter = texture.magFilter = THREE.LinearFilter;
