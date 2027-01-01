@@ -53,11 +53,12 @@ export class FrameTargets {
     for (const target of [this.world, this.snapshot, this.a, this.b]) target.setSize(width, height);
   }
 
-  drawWorld(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
+  drawWorld(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, before?: () => void) {
     const world = this.world;
     world.resolveDepthBuffer = true;
     renderer.setRenderTarget(world);
     renderer.clear(true, true, true);
+    before?.();
     renderer.render(scene, camera);
     if (world.depthTexture !== this.depth) {
       // Three's copyTextureToTexture copies only depth. Blit both aspects

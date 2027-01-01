@@ -296,7 +296,8 @@ export class ContactLight extends Effect {
           // A blocked beam cannot be further screened by actors or clouds.
           if (visibility > 0. && playerOn > 0.5 && mask.g < 0.5) visibility = min(visibility, softActors(world));
           if (visibility > 0.) visibility *= cloudSun(world, sunWorld, 0.7).y;
-          visibility = mix(1., visibility, shadowStrength);
+          // The materials return the rest of a weak shadow as skylight.
+          visibility = mix(1., visibility, shadowStrength * (2. - shadowStrength));
         }
         // The contact ray only attenuates the remaining beam. Trace it
         // under Fey's boots, but keep her face free of depth creases.

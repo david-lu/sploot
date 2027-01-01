@@ -103,23 +103,27 @@ export const skyline = /* glsl */ `
         vec3 beam = directionalLights[0].color;
         float high = smoothstep(0., 0.32, luminance(beam)) * mix(0.73, 1., smoothstep(0.39, 0.74, sun.y));
         float plane = roof ? 0. : high * (1. - smoothstep(1600., 3500., wallRange));
-        sky *= 1. - vec3(0.70, 0.61, 0.44) * plane;
+        sky *= wallShade(plane, roof ? 0. : smoothstep(0., 0.32, luminance(beam)));
         float lit = 0.;
         if (nl > 0.) {
           float shade = max(0., towerCover);
           float through = shade < 1. ? (1. - shade) * sunTransmission(p) : 0.;
-          lit = mix(1., through, castStrength) * nl * smoothstep(0., 0.085, nl);
+          // Return a weak shadow's remaining light in the colour of the
+          // sky, like the near material in shadowColour.ts.
+          float blocked = (1. - through) * castStrength;
+          float turn = nl * smoothstep(0., 0.085, nl);
+          sky *= 1. + blocked * (1. - castStrength) * turn * luminance(directionalLights[0].color) / max(luminance(sky), 1e-5);
+          lit = (1. - blocked * (2. - castStrength)) * turn;
           lit *= 0.78 * (1. + 0.55 * plane);
         }
-        // A continuous wash across the stacked storeys. Keep the
-        // reflected blue in shade and let the sun carry the warmer
-        // colour. Drive both from world height to avoid a seam
+        // A continuous wash across the stacked storeys. Lower only the
+        // value of the shade and let the sun carry the warmer colour. Drive both from world height to avoid a seam
         // where two differently turned storeys meet.
         float wash = min(1., 1.45 * brushwork) * plane;
         float cap = smoothstep(85., 585., p.y);
-        vec3 shade = mix(vec3(0.56, 0.72, 1.12), vec3(0.79, 0.92, 1.32), cap);
+        float shade = mix(0.72, 0.92, cap);
         vec3 sunWash = mix(vec3(1.12, 1.02, 1.03), vec3(1.46, 1.37, 1.18), cap);
-        sky *= mix(vec3(1.), shade, wash);
+        sky *= mix(1., shade, wash);
         beam *= mix(vec3(1.), sunWash, wash);
         float gloss = 0.039 * buildingSpecular * surfaceSpecularity * (1. + surfaceWetness);
         skylineLight = ((pigment + gloss) * sky + pigment * beam * lit) * RECIPROCAL_PI + emissive;

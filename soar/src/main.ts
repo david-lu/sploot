@@ -359,6 +359,7 @@ const walrus = new WalrusView();
 scene.add(fish, whale, walrus);
 const city = new City([sun, sunNear], picture.cityShadow, 'concrete' in picture ? picture.concrete.bind : undefined);
 if (native) native.buildings = city.paint;
+if ('walls' in picture) picture.walls = city.nearWalls;
 const MID_GREY = new THREE.Color(0.5, 0.5, 0.5), midGreyScene = new THREE.Color();
 const EDGE_RED = new THREE.Color(0.85, 0.01, 0.01), edgeScene = new THREE.Color();
 scene.add(city.group);
