@@ -36,7 +36,7 @@ export class SunVolume {
   private readonly sun = new THREE.Vector3();
   private readonly layer = new THREE.Uniform(0);
   private readonly quad: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
-  private readonly camera = new THREE.Camera();
+  private readonly camera = new THREE.OrthographicCamera();
   readonly uniforms = {
     tSunVolume: new THREE.Uniform<THREE.Texture | null>(null),
     sunVolumeMin: new THREE.Uniform(new THREE.Vector3()),
