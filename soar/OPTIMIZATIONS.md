@@ -87,18 +87,19 @@ These switches aim at 60 FPS at native High with the same picture. They were
 built without a Mac. **Gains below are software renderer times (SwiftShader),
 so read them as less shader work, not as FPS.** SwiftShader doesn't show
 tile memory traffic, which is what `singleSampleEffects` and `freshTargets`
-save. With every switch on, the whole frame took 26–39% less time in three
-views at 1512×982, but unchanged frames also varied by up to 40%. Measure on your machine with `npm run benchmark --prefix soar2`, and
-add `-- --passes` to rank the passes.
+save. With every switch on, a whole frame at 1512×982 took 15–32% less time in
+five views. Close to walls the walls themselves take two thirds of the frame,
+and nothing here makes them clearly cheaper. Measure on your machine with `npm run benchmark --prefix soar2`, and
+add `-- --passes` to rank the passes or `-- --each` to time each switch.
 
 | Switch | What it does | Gain | Picture |
 | --- | --- | --- | --- |
-| `cloudSparseRays` | Marches every fourth cloud ray each way, then every second, and fills in the rest where the cloud is smooth. Rays that are still needed are packed together, because scattered ones shade whole 2×2 blocks. Silhouettes, folds and shadow edges keep a ray per pixel. | Cloud march 34–35% less | 0.03–0.06% |
-| `cloudMeshCulling` | Draws only the kilometre blocks of cloud surface within the sides of the view. Blocks past the draw distance stay, because the march needs the far side of each bank. | Fewer of the 3.9 M triangles per peel | Same surface |
-| `wallRanges`, `wallOrder` | A short program for the skyline, and near walls first. | WALL_PENDING | ≤0.011% |
+| `cloudSparseRays` | Marches every fourth cloud ray each way, then every second, and fills in the rest where the cloud is smooth. Rays that are still needed are packed together, because scattered ones shade whole 2×2 blocks. Silhouettes, folds and shadow edges keep a ray per pixel. | Cloud march 34–35% less. On a Mac the packing adds about 30 small passes of unknown cost. | 0.01–0.06% |
+| `cloudMeshCulling` | Draws only the kilometre blocks of cloud surface within the sides of the view. Blocks past the draw distance stay, because the march needs the far side of each bank. | 3.9 M → 0.9 M triangles per peel close to walls | Same surface |
+| `wallRanges`, `wallOrder` | A short program for the skyline, and near walls first. | Not shown on their own yet | ≤0.011% |
 | `idleCity` | Takes buildings out of view out of the scene every pass walks through. | Script per frame 23.5 → 18.3 ms on a slow core | Same |
-| `airTable`, `skyRays`, `airVolume` | Physical air, open sky and lit haze from coarse grids, read at each pixel's own distance. | Atmosphere 50–60% less | 0.015–0.063% |
-| `sunVolume` | Stores the sun through low clouds. Walls, contact light, wisps and shafts read it once instead of walking six steps. | Shafts about 60% less | 0.1–0.2 of full light can differ at cloud shadow edges 60–200 m up |
+| `airTable`, `skyRays`, `airVolume` | Physical air, open sky and lit haze from coarse grids, read at each pixel's own distance. | Atmosphere about 28% less at spawn | 0.015–0.063% |
+| `sunVolume` | Stores the sun through low clouds. Walls, contact light, wisps and shafts read it once instead of walking six steps. | Shafts about 50% less at spawn | 0.1–0.2 of full light can differ at cloud shadow edges 60–200 m up |
 | `singleSampleEffects`, `freshTargets` | Air, wisps and rain at one sample per pixel. Targets are cleared before they are covered. | Not visible in software | ≤0.02% |
 | `tightWisps` | Trims updraft ribbons to their strokes. | Wisps 39–61% less | At the noise |
 | `leanKuwahara`, `foldedSmaa`, `strokesTogether` | Fewer samples in the paint filter, edge smoothing in the paint pass, both stroke sizes in one visit. | Three fewer full-screen passes | 0.01–0.06% together |
