@@ -89,6 +89,8 @@ Look from the flipper towards the eye. The [shadow strokes](../soar/src/charcoal
 
 The walrus uses the wet brush from its hide wash. [Fey](engine/feyPaint.ts) uses her own pigment, with a single continuous turn around the shawl and a lighter touch on skin. The portrait keeps its painted features. Pull back from a side view to check that the fine marks fade before the broader wash. Turn Brushwork to zero to see the same lighting without the strokes.
 
+In **Apricot sky**, circle the walrus and watch the shade under Fey’s knee and boot. The [contact pass](engine/contact.ts) measures the distance from the hide to her [posed legs and palms](engine/feyDetail.ts). The shade spreads softly across the curved back and fades as she lifts away. The walrus’s own folds still use screen-space occlusion. The cast shadow follows the sun as the camera turns.
+
 ### Painting the figure and the station in the same light
 
 In the front view, compare the ridge of the shawl with the turned edges of the cabinet behind it. Both receive the sky. The cloth takes a broad, quiet stroke along the upward fold. The painted metal picks up a broken accent at the lip and a wider patch of light from the deck below. On the pipes, the same transition follows the bend. The pressure comes from the panel brush already used for the worn edges.

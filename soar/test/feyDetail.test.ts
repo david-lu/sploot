@@ -7,6 +7,35 @@ import { useCharacter } from './character';
 
 const fey = useCharacter();
 
+it('follows both bent legs and hands in world space and clears stale rider contact', () => {
+  const detail = new FeyDetail(fey.root, new ArrayBuffer(0)), points = new Float32Array(40);
+  const shown = fey.root.visible, position = fey.root.position.clone();
+  try {
+    fey.root.visible = true;
+    for (const height of [0, 650]) {
+      fey.root.position.set(-118, height, -170);
+      fey.root.updateMatrixWorld(true);
+      detail.writeRider(points);
+      let i = 0;
+      for (const side of ['L', 'R']) for (const part of ['upperLeg', 'lowerLeg', 'foot', 'toe', 'hand']) {
+        const m = fey.root.getObjectByName(part + side)!.matrixWorld.elements;
+        for (const value of m.slice(12, 15)) expect(points[i++]).toBe(Math.fround(value));
+        expect(points[i++]).toBeGreaterThan(0);
+      }
+    }
+    fey.root.visible = false;
+    detail.writeRider(points);
+    expect(points[3]).toBe(0);
+    points[3] = 1;
+    new FeyDetail(new Group(), new ArrayBuffer(0)).writeRider(points);
+    expect(points[3]).toBe(0);
+  } finally {
+    fey.root.position.copy(position);
+    fey.root.visible = shown;
+    fey.root.updateMatrixWorld(true);
+  }
+});
+
 it('tracks each posed heel and toe and removes contact for a hidden or incomplete rig', () => {
   const detail = new FeyDetail(fey.root, new ArrayBuffer(0)), lines = new Matrix4();
   const bone = (name: string) => fey.root.getObjectByName(name)!;

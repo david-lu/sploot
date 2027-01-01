@@ -5,6 +5,9 @@ import detailUrl from './fey-distance.bin?url&inline';
 
 type Part = { geometry: THREE.BufferGeometry, full: THREE.BufferAttribute, chase: THREE.BufferAttribute };
 
+// Centres and approximate radii in metres for the two folded legs and palms.
+const rider = [['upperLeg', 0.115], ['lowerLeg', 0.076], ['foot', 0.06], ['toe', 0.045], ['hand', 0.055]] as const;
+
 // Bundle the small bake with this renderer. Its indices must be ready
 // before the shadow skin is merged, even on a cold start.
 function bakedIndices() {
@@ -19,11 +22,14 @@ function bakedIndices() {
 export class FeyDetail {
   private readonly parts: Part[] = [];
   private readonly feet: (THREE.Object3D | undefined)[];
+  private readonly supports: { joint: THREE.Object3D | undefined, radius: number }[];
   private readonly centre = new THREE.Vector3();
   private chase = false;
 
   constructor(private readonly root: THREE.Object3D, data: ArrayBuffer = bakedIndices()) {
     this.feet = ['footL', 'toeL', 'footR', 'toeR'].map(name => root.getObjectByName(name));
+    this.supports = ['L', 'R'].flatMap(side => rider.map(([name, radius]) =>
+      ({ joint: root.getObjectByName(name + side), radius })));
     // Only the hair and two densely tessellated accessories are eligible.
     // Reuse the exact skinned vertices, UVs and normals at both distances.
     const offsets = new Map<number, { full: number, indices: Uint16Array }>();
@@ -74,6 +80,22 @@ export class FeyDetail {
       a[k + 7] = 1 / Math.max(0.001, dx * dx + dz * dz);
     }
     a[3] = 1;
+  }
+
+  /** The curved hide can meet the side of a boot or knee. Keep the
+   * actual joint centres here, independent of the floor clearances. */
+  writeRider(points: Float32Array) {
+    points[3] = 0;
+    if (!this.root.visible) return;
+    for (let i = 0; i < this.supports.length; i++) {
+      const { joint, radius } = this.supports[i];
+      if (!joint) { points[3] = 0; return; }
+      const m = joint.matrixWorld.elements;
+      points[4 * i] = m[12];
+      points[4 * i + 1] = m[13];
+      points[4 * i + 2] = m[14];
+      points[4 * i + 3] = radius;
+    }
   }
 
   update(camera: THREE.PerspectiveCamera, height: number, detailed: boolean) {

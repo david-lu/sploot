@@ -553,9 +553,9 @@ try {
       const depth = renderer.state.buffers.depth, reversed = depth.getReversed();
       const buffers = Array.from({ length: 4 }, () => targets.history.clone());
       const [source, result, blank, wall] = buffers;
-      const fill = (target, x, rgba) => {
+      const fill = (target, x, rgba, rows = 64) => {
         target.scissorTest = true;
-        target.scissor.set(x, 0, 96 - x, 64);
+        target.scissor.set(x, 0, 96 - x, rows);
         renderer.setRenderTarget(target);
         gl.clearBufferfv(gl.COLOR, 0, new Float32Array(rgba));
         renderer.setRenderTarget(null);
@@ -590,19 +590,66 @@ try {
         if (mean(49) - mean(46) < 0.36 || Math.max(...rim) - Math.min(...rim) < 0.01)
           throw Error('Lost the narrow, broken edge of a distant building');
 
-        // Isolate pencil colour from antialiasing on both figure masks.
-        // Include a shadowed flipper against sky. Tints of equal
-        // lightness alone cannot detect a dark rim on that boundary.
         // Put the resolved depth in red. Hold the coarse guide in blue
         // fixed so only the figure's own distance can change its width.
         u.tOpaque.value = wall.texture;
-        const placeFigure = distance => {
+        const placeFigure = (distance, x = 0, rows = 64) => {
           const p = camera.projectionMatrix.elements;
           const z = renderer.capabilities.logarithmicDepthBuffer
             ? Math.log2(1 + distance) / u.logFar.value
             : 0.5 * (1 - p[10] + p[14] / distance);
-          fill(wall, 0, [depth.getReversed() ? 1 - z : z, 0, 0.5, 0]);
+          fill(wall, x, [depth.getReversed() ? 1 - z : z, 0, 0.5, 0], rows);
         };
+        // Put a leg 10 cm in front of the hide. Reuse the shared actor
+        // mask and draw the lighting shader without rebuilding the stencil.
+        const light = picture.illumination, material = light.fullscreenMaterial;
+        const input = material.uniforms.inputBuffer.value, opaque = material.depthBuffer;
+        const joints = picture.contact.uniforms.get('riderJoints'), savedJoints = joints.value;
+        try {
+          joints.value = new Float32Array(savedJoints.length);
+          placeFigure(2);
+          placeFigure(1.9, 48, 32);
+          fill(source, 0, [0.25, 0.25, 0.25, 1]);
+          material.setSize(96, 64);
+          material.depthBuffer = wall.texture;
+          material.inputBuffer = source.texture;
+          const shade = (receiver, blocker) => {
+            fill(blank, 0, receiver);
+            fill(blank, 48, blocker, 32);
+            renderer.setRenderTarget(result);
+            renderer.render(light.scene, light.camera);
+            return read(result, 0);
+          };
+          const hide = [1, 1, 1, 1], rider = [0, 1, 1, 1], prop = [0, 1, 0, 1];
+          const ground = shade(prop, rider), mounted = shade(hide, rider), fold = shade(hide, hide);
+          // Neither a wide tap nor the nearest diagonal at the corner
+          // should copy the rider's silhouette. Keep folds in the hide.
+          for (const [x, y] of [[45, 24], [46, 24], [47, 32]]) {
+            const i = 4 * (y * 96 + x);
+            if (mounted[i] !== ground[i] || mounted[i] === fold[i])
+              throw Error('Rider outline or missing self-shading on the walrus');
+          }
+          // Hold the same silhouette and bring a posed joint to the hide.
+          // Its contact should fade gradually and retain the local colour.
+          const centre = camera.position.clone().set(0, 0, -1.92).applyMatrix4(camera.matrixWorld);
+          const point = [...centre.toArray(), 0.08];
+          for (let i = 0; i < savedJoints.length; i += 4) joints.value.set(point, i);
+          const contact = shade(hide, rider);
+          const lightAt = x => {
+            const i = 4 * (32 * 96 + x);
+            return half(contact[i]) / half(mounted[i]);
+          };
+          if (!(0.3 < lightAt(47) && lightAt(47) < lightAt(45) && lightAt(45) < lightAt(43)
+              && lightAt(43) < 1 && lightAt(37) === 1)) throw Error('Lost the soft rider contact');
+        } finally {
+          joints.value = savedJoints;
+          material.setSize(width, height);
+          material.depthBuffer = opaque;
+          material.inputBuffer = input;
+        }
+        // Isolate pencil colour from antialiasing on both figure masks.
+        // Include a shadowed flipper against sky. Tints of equal
+        // lightness alone cannot detect a dark rim on that boundary.
         placeFigure(0.5);
         for (const npc of [0, 1]) {
           // The tusk tip is one pixel wide, exposed on both sides.
