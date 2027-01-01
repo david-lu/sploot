@@ -1,0 +1,487 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Draw profile · Soar2</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 44 33'%3E%3Cpath fill='%23ffae81' d='M1 9Q14 9 20 15L42 1 26 21 16 30 18 20Z'/%3E%3C/svg%3E">
+<style>
+:root {
+  --bg:#101119; --panel:#191b26; --raised:#222534; --line:#323544;
+  --text:#f4f4fb; --dim:#acafc3; --peach:#ffae81; --iris:#b6a7ff; --mint:#79dac5;
+  font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  background:var(--bg); color:var(--text); font-variant-numeric:tabular-nums;
+}
+* { box-sizing:border-box }
+body,h1,h2,h3,p,figure,dl,dd { margin:0 }
+button,a,summary,input { -webkit-tap-highlight-color:transparent; cursor:pointer }
+button,a { color:inherit; font:inherit; text-decoration:none }
+button { padding:0; border:0; background:none }
+:focus-visible { outline:2px solid var(--mint); outline-offset:3px }
+small,.note,dt { color:var(--dim); font-size:13px }
+svg { display:block; max-width:100% }
+.wrap { width:min(1232px,92%); margin:auto }
+.flex,header,.brand,.action,.title,.switch,.scenes,footer { display:flex; align-items:center }
+header,footer,.title { justify-content:space-between; gap:16px }
+header { min-height:80px }
+.brand { gap:10px }
+.brand strong { font-weight:850; font-style:italic; font-size:21px; letter-spacing:-.8px }
+.brand svg { width:36px; color:var(--peach) }
+h1 { font-size:17px; font-weight:500; padding-left:18px; border-left:1px solid #484958; margin-left:8px; color:#cdcede }
+h2 { font-size:19px; font-weight:640; letter-spacing:-.4px }
+.action { gap:8px; background:var(--raised); border:1px solid #383c50; border-radius:9px; font-size:13px; font-weight:600; padding:8px 13px }
+.action:hover,.switch button:hover { background:#303347; color:white }
+header .flex { gap:22px }
+.action svg { width:15px }
+.hero,.panel { border:1px solid var(--line); border-radius:17px; overflow:hidden; background:var(--panel) }
+.scene { position:relative; isolation:isolate; background:#161926; padding:30px 35px; min-height:248px }
+.scene img,.scene:before { position:absolute; inset:0; height:100%; width:100%; z-index:-1 }
+.scene img { left:auto; object-fit:cover; object-position:50% 60%; width:68%; z-index:-2 }
+.scene:before { content:""; background:linear-gradient(90deg,#171926 0% 32%,rgba(23,25,38,.96) 36%,rgba(23,25,38,.56) 50%,transparent 72%) }
+.label,th { font-size:11px; text-transform:uppercase; letter-spacing:1.15px; font-weight:650; color:var(--dim) }
+.scene .label { color:#d0c8ff; font-size:12px; letter-spacing:1.6px }
+.speed { display:flex; align-items:baseline; gap:12px; line-height:1; margin:13px 0 20px }
+.speed b { font-size:clamp(60px,6vw,84px); font-weight:600; letter-spacing:-.06em }
+.speed span { font-weight:530; font-size:23px; color:#d8d9e7 }
+dl { display:flex; gap:24px }
+dl div+div { padding-left:24px; border-left:1px solid #494955 }
+dd { font-size:20px; font-weight:570; margin-top:2px; letter-spacing:-.4px }
+.expand { position:absolute; right:18px; bottom:18px; padding:9px; background:#111320a8; border-radius:9px }
+.expand:hover { background:var(--bg) }
+.scenes { display:grid; grid-template-columns:repeat(4,1fr); border-top:1px solid var(--line); background:#1b1d29 }
+.scenes button { position:relative; display:flex; gap:12px; font-weight:530; padding:15px; justify-content:center; align-items:center; color:#bfc2d5; font-size:14px; border-right:1px solid var(--line) }
+.scenes img { width:49px; height:31px; border-radius:6px; object-fit:cover; opacity:.7 }
+.scenes button:last-child { border:0 }
+.scenes button:hover,.scenes button[aria-pressed=true] { background:#292b40; color:white }
+.scenes button[aria-pressed=true]:after { height:3px; background:var(--iris); content:""; position:absolute; inset:auto 0 0 }
+.scenes button[aria-pressed=true] img { opacity:1 }
+.scenes button:focus-visible { outline-offset:-4px }
+.grid { display:grid; grid-template-columns:minmax(0,1.78fr) minmax(338px,1fr); gap:20px; margin-block:20px; align-items:start }
+aside { display:grid; gap:20px; min-width:0 }
+.panel { padding:24px; min-width:0 }
+.title { margin-bottom:6px }
+.tag { font-size:13px; font-weight:550; color:var(--dim) }
+.topcost { margin:16px 0 10px; color:#c5c7d8; font-size:14px; line-height:1.5 }
+.topcost b { color:var(--text) }
+.stack { display:flex; gap:1px; height:14px; overflow:hidden; border-radius:4px }
+.stack span { min-width:0 }
+table { border-collapse:collapse; width:100%; font-size:14px; text-align:right; white-space:nowrap }
+th,td { padding:10px 7px; border-bottom:1px solid #ffffff12; font-variant-numeric:tabular-nums }
+th { padding-top:19px; padding-bottom:9px; font-size:10.5px; letter-spacing:.9px; border-color:var(--line) }
+td:first-child,th:first-child { padding-left:0; text-align:left }
+td:last-child,th:last-child { padding-right:0 }
+tr:last-child td { border-bottom:0 }
+td:not(:nth-child(-n+2)) { color:#c1c3d3 }
+td:nth-child(2) { font-weight:560 }
+.dot { width:9px; height:9px; display:inline-block; margin-right:10px; border-radius:3px; flex:none }
+.passes + .note { margin-top:14px }
+.pass { display:flex; align-items:center; text-align:left; font-size:14px; width:100% }
+.pass:after { content:""; border-bottom:1px solid #9095ac; border-right:1px solid #9095ac; width:5px; height:5px; transform:rotate(45deg) translateY(-2px); margin-left:7px }
+.pass[aria-expanded=true]:after { transform:rotate(225deg) }
+.pass:hover,.pass[aria-expanded=true] { color:var(--iris) }
+.explanation td { padding:12px 15px!important; background:#212435; white-space:normal; font-size:13.5px; color:#dedfee; line-height:1.6 }
+.projection { position:relative; display:flex; height:10px; margin-top:18px; background:#38394e; border-radius:3px }
+.projection i { background:var(--peach) }
+.projection i+i { background:var(--iris) }
+.projection i:last-child { background:#81baa9 }
+.projection:before { content:""; position:absolute; left:var(--target); inset-block:-4px; width:2px; background:white; box-shadow:0 0 1px #000 }
+.topcost b { white-space:nowrap }
+.note code { color:var(--text) }
+.switch { background:#10121c; padding:3px; border:1px solid var(--line); border-radius:8px; flex-shrink:0 }
+.switch button { padding:4px 7px; font-size:12px; border-radius:5px; color:var(--dim) }
+.switch button[aria-pressed=true] { color:var(--text); background:#36384d }
+#trace { width:100%; margin-block:12px 4px; touch-action:pan-y; cursor:crosshair }
+#trace text { fill:#abafc5; font-size:11px }
+#readout { font-size:13px; color:var(--dim) }
+#readout strong { color:var(--iris); font-weight:600 }
+.budget { margin-top:16px; font-size:14px; color:var(--dim); line-height:1.5 }
+.budget b { color:var(--peach) }
+.slide { display:grid; grid-template-columns:1fr auto; gap:7px 10px; font-size:14px; margin-top:18px }
+.slide output { color:var(--accent); font-weight:600 }
+input { accent-color:var(--accent,var(--iris)); width:100%; grid-column:1/-1; margin:0 }
+.estimate { display:flex; justify-content:space-between; gap:10px; border-top:1px solid var(--line); margin-top:20px; padding-top:15px; font-size:13px; color:var(--dim) }
+.estimate b { display:block; margin-top:3px; font-size:22px; color:white; font-weight:550 }
+.estimate div:last-child { text-align:right }
+.compare { margin-bottom:20px }
+.compare table { margin-top:6px }
+.compare td { padding-block:11px }
+.scroll { overflow:auto }
+.learn { display:grid; grid-template-columns:1fr 1.3fr; align-items:center; gap:34px }
+.learn p { margin-top:10px; color:#c2c5d7; line-height:1.6; font-size:14px }
+.diagram { padding:12px 20px 18px; background:#121522; border-radius:12px }
+.diagram svg { width:100%; font-size:14px; fill:#c5c7dc }
+.diagram label { display:block; margin-bottom:8px; color:#d6d9ec; font-size:13px }
+footer { padding:24px 0 40px; flex-wrap:wrap; font-size:13px; color:var(--dim) }
+footer button { color:#dad7ff; text-decoration:underline; text-underline-offset:4px }
+details { margin-top:20px }
+summary { font-size:15px; font-weight:570 }
+details p { max-width:90ch; margin-top:12px; color:#c5c7d8; font-size:14px }
+code { color:#d1caff }
+dialog { max-width:min(1100px,94vw); padding:0; border:1px solid var(--line); border-radius:14px; background:var(--panel); color:var(--text) }
+dialog::backdrop { background:#06080fd9 }
+dialog img { display:block; width:100%; max-height:78vh; object-fit:contain }
+dialog .title { padding:12px 16px; margin:0 }
+@media(max-width:1070px) {
+  .grid { grid-template-columns:minmax(0,1.6fr) minmax(310px,1fr); gap:14px }
+  .panel { padding:18px }
+  .scene { padding:28px; display:flex; flex-direction:column; justify-content:center }
+  td,th { padding-inline:5px }
+  .pass,table { font-size:13px }
+  .dot { margin-right:6px }
+  .title { gap:6px }
+}
+@media(max-width:920px) {
+  .grid { grid-template-columns:1fr }
+  aside { display:grid; grid-template-columns:1fr 1fr; gap:14px }
+  .learn { grid-template-columns:1fr; gap:15px }
+  .scene:before { background:linear-gradient(90deg,#171926 0% 32%,#171926e6 40%,transparent 75%) }
+  .scenes button { padding:12px 5px; gap:8px }
+}
+@media(max-width:700px) {
+  .wrap { width:94% }
+  header { min-height:66px }
+  .brand { gap:6px }
+  h1 { font-size:15px; margin-left:4px; padding-left:11px }
+  .brand strong { font-size:17px }
+  .brand svg { width:27px }
+  header small { display:none }
+  .action { padding:7px 10px; font-size:12px }
+  aside { grid-template-columns:1fr }
+  .scene img { width:100%; object-position:50% 58%; height:205px }
+  .scene:before { background:linear-gradient(0deg,#171926 0 calc(100% - 205px),transparent calc(100% - 95px)) }
+  .scene { padding:174px 18px 18px }
+  .scene .label { font-size:10px; letter-spacing:1px }
+  .speed { margin:8px 0 15px }
+  .speed b { font-size:54px }
+  .speed span { font-size:18px }
+  .expand { bottom:auto; top:12px; right:12px }
+  dl { gap:15px }
+  dl div+div { padding-left:15px }
+  dd { font-size:17px }
+  dt { font-size:12px }
+  .scenes button { flex-direction:column; height:100%; text-align:center; font-size:11.5px; padding:11px 2px; line-height:1.25; justify-content:start }
+  .scenes img { width:54px; height:32px }
+  .panel { padding:16px }
+  h2 { font-size:17px }
+  .tag { font-size:12px }
+  .grid { margin-block:14px }
+  .pass { min-width:125px; white-space:normal; font-size:12.5px }
+  .pass:after { flex:none }
+  .passes :is(th,td):nth-child(n+4) { display:none }
+  .passes td { padding-block:11px }
+  .topcost { font-size:13px }
+  .diagram { padding-inline:10px }
+  .compare table { min-width:520px }
+  footer { gap:14px }
+}
+</style>
+</head>
+<body>
+<header class="wrap">
+  <div class="brand">
+    <svg viewBox="0 0 44 33" aria-hidden="true"><path fill="currentColor" d="M1 9Q14 9 20 15L42 1 26 21 16 30 18 20Z"/><path fill="#b7a7fe" d="M25 24 37 19 31 27 19 32Z"/><path fill="#171824" d="M20 18 34 8 19 22Z"/></svg>
+    <strong>SOAR 2</strong><h1>Draw profile</h1>
+  </div>
+  <div class="flex"><small id="device"></small>
+    <a class="action" href="./?performance=high" target="_blank" rel="noopener">Open game
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path stroke="currentColor" stroke-width="1.6" fill="none" d="M3 13 13 3M4 3h9v9"/></svg>
+    </a>
+  </div>
+</header>
+<main class="wrap">
+  <section class="hero" aria-label="Measured frame rate">
+    <div class="scene">
+      <img id="view" alt="">
+      <div class="label">Native High &nbsp; · &nbsp; 3024 × 1964 &nbsp; · &nbsp; 4× MSAA</div>
+      <div class="speed" aria-live="polite"><b id="fps"></b><span>FPS</span></div>
+      <dl>
+        <div><dt>Mean frame</dt><dd id="mean"></dd></div>
+        <div><dt>95th percentile</dt><dd id="p95"></dd></div>
+        <div><dt>Frames</dt><dd id="count"></dd></div>
+      </dl>
+      <button class="expand" aria-label="Enlarge scene" id="enlarge">
+        <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M2 8V2H8M12 2H18V8M2 12V18H8M12 18H18V12" stroke="white" stroke-width="1.8" fill="none"/></svg>
+      </button>
+    </div>
+    <nav class="scenes" aria-label="Camera view" id="views"></nav>
+  </section>
+  <div class="grid">
+    <section class="panel">
+      <div class="title"><h2>GPU time by pass</h2><span class="tag" id="sum"></span></div>
+      <p class="topcost" id="summary"></p>
+      <div class="stack" id="stack" aria-hidden="true"></div>
+      <table class="passes" aria-label="Isolated GPU passes, sorted by cost">
+        <thead><tr><th>Render pass</th><th>GPU ms</th><th>Share</th><th>Calls</th><th>Triangles</th></tr></thead>
+        <tbody id="passes"></tbody>
+      </table>
+      <p class="note">Select a pass to see what it draws. Each GPU time is the median of 15 isolated draws.</p>
+    </section>
+    <aside>
+      <section class="panel">
+        <div class="title"><h2>Frame timing</h2>
+          <div class="switch" role="group" aria-label="Target frame rate" id="target">
+            <button aria-pressed="true">50 FPS</button><button aria-pressed="false">60 FPS</button>
+          </div>
+        </div>
+        <p class="note">Time between frames in milliseconds</p>
+        <svg id="trace" viewBox="0 0 360 152" role="slider" aria-label="Inspect a measured frame" aria-valuemin="1" tabindex="0"></svg>
+        <p id="readout"></p>
+        <p class="budget" id="budget"></p>
+      </section>
+      <section class="panel">
+        <div class="title"><h2>What if draws were faster?</h2><button id="reset" class="tag">Reset</button></div>
+        <p class="note">Model savings on the GPU. The white line marks the target frame time.</p>
+        <label class="slide" style="--accent:var(--peach)">Atmosphere cost reduction<output id="airAmount"></output>
+          <input id="air" type="range" min="0" max="100" step="5" value="0" aria-label="Atmosphere cost reduction in percent">
+        </label>
+        <label class="slide" style="--accent:var(--iris)">Cloud march cost reduction<output id="cloudAmount"></output>
+          <input id="cloud" type="range" min="0" max="100" step="5" value="0" aria-label="Cloud march cost reduction in percent">
+        </label>
+        <div class="estimate" aria-live="polite"><div>Estimated GPU sum<b id="estimate"></b></div><div>Time saved<b id="saved"></b></div></div>
+        <div class="projection" id="projection" aria-hidden="true"><i></i><i></i><i></i></div>
+        <p id="estimateNote" class="budget"></p>
+      </section>
+    </aside>
+  </div>
+  <section class="panel compare">
+    <div class="title"><h2>Gameplay measurements</h2><span class="tag">Native High</span></div>
+    <p class="note">These runs use normal frame scheduling. The GPU profiler runs separately.</p>
+    <div class="scroll">
+      <table aria-label="End-to-end gameplay timing"><thead><tr><th>Scene</th><th>FPS</th><th>Mean ms</th><th>P95 ms</th><th>Peak ms</th><th>Frames</th></tr></thead>
+        <tbody id="compare"></tbody>
+      </table>
+    </div>
+  </section>
+  <section class="panel learn" aria-labelledby="march">
+    <div>
+      <h2 id="march">What does the cloud march do?</h2>
+      <p>Each frame, the GPU traces 2,667,532 rays through a 3D cloud field. It takes long steps through clear air. Where it finds droplets, it samples light and shadow, then blends the cloud color into the view.</p>
+      <p>Move the slider to see how nearby droplets block light from the background. The example illustrates one ray.</p>
+    </div>
+    <figure class="diagram">
+      <svg viewBox="0 0 500 120" role="img" aria-label="A camera ray passes through clear air, then samples a cloud at shorter intervals.">
+        <defs><radialGradient id="mist"><stop stop-color="#fed4a9" stop-opacity=".74"/><stop offset="1" stop-color="#b6a7ff" stop-opacity=".12"/></radialGradient></defs>
+        <g fill="url(#mist)"><ellipse cx="255" cy="67" rx="100" ry="43"/><ellipse cx="318" cy="53" rx="77" ry="48"/><ellipse cx="365" cy="64" rx="57" ry="38"/></g>
+        <text x="3" y="36">Camera</text><text x="91" y="36">Air</text><text x="270" y="32">Cloud</text><text x="462" y="36">Sky</text>
+        <path d="M5 59h17v14H5zM22 66l11-7v14z" fill="#e9e5ff"/>
+        <path d="M35 66H495" stroke="#e9e5ff" stroke-dasharray="3 4"/>
+        <g id="dots"></g>
+      </svg>
+      <label id="sample" for="progress"></label>
+      <input id="progress" type="range" min="1" max="15" value="8">
+    </figure>
+  </section>
+  <details class="panel">
+    <summary>How these measurements were taken</summary>
+    <p id="captureInfo"></p>
+    <p>The game draws the world at 3024 × 1964 with four MSAA samples. The standard High preset traces a 2027 × 1316 cloud grid and uses a 378 × 246 sunlight grid. The benchmark checks these sizes every frame.</p>
+    <p>FPS and mean frame time include the final GPU wait. The timing trace, 95th percentile and peak use the individual intervals between animation callbacks. A few intervals may be short while the GPU queue fills.</p>
+    <p>The GPU run measures one pass at a time with WebGL timer queries. Synchronizing between passes changes scheduling. The sum of those medians can differ from a complete frame. Call and triangle counts come from the median draw of each pass. Flight follows the same launch in both runs, but the camera can travel different distances.</p>
+    <p>The sliders subtract the chosen percentages from those two GPU medians, holding the other costs fixed. They do not predict delivered FPS.</p>
+    <p>Run <code>npm run profile --prefix soar2</code> from the repository root to capture a new report.</p>
+  </details>
+</main>
+<footer class="wrap"><span id="when"></span><button id="export">Download measurements ↓</button></footer>
+<dialog id="preview"><div class="title"><b id="caption"></b><button class="action" id="close">Close</button></div><img id="full" alt=""></dialog>
+<script type="application/json" id="capture">/* CAPTURE */</script>
+<script>
+const { gpu, frames, pictures } = JSON.parse(document.getElementById('capture').textContent);
+const $ = id => document.getElementById(id);
+const names = {
+  spawn:'Rooftop', 'above clouds':'Above clouds', 'in clouds':'Inside clouds',
+  flight:'Flight', 'Walrus call':'Walrus call', 'missile and explosion':'Mounted effects'
+};
+const costs = {
+  'Combined atmosphere':['#ffae81','Lights the sky, mist, distant ridges and cloud layers. It also blends surfaces with haze and resolves building edges against the clouds. These operations run together in one full-screen shader.'],
+  'Cloud march':['#b6a7ff','Walks through the cloud field along each camera ray. At points with droplets it evaluates sunlight, shadows, bounce and pigment. One full-screen triangle starts millions of rays.'],
+  'Opaque MSAA world':['#79dac5','Draws solid geometry, including buildings, plants and characters, with four coverage samples per pixel. The triangle count includes any shadow refresh during this pass.'],
+  'Contact and aerial light':['#86b5ff','Uses surface normals, shadow maps, depth and atmospheric scattering to light the city and shade contact points.'],
+  'Sun shafts and tone':['#f1ce7d','Samples light shafts and applies the tone curve that brings the scene into display range.'],
+  'Stroke field':['#ef98c2','Finds brush directions, lays down painted strokes and stabilizes the result during motion.'],
+  'Cloud brush':['#dba8eb','Adds cloud-specific strokes and color changes after the march. The earlier cloud march also evaluates pigment.'],
+  'Brush finish':['#acbded','Applies the final paint filter using the brush guide and the surface underneath.'],
+  'Translucency':['#8dd5ec','Draws translucent objects such as wisps against the world depth and the cloud layers.'],
+  'Skyline':['#a8d690','Draws a separate depth and shading guide for distant towers and banks.'],
+  'SMAA':['#dfaf9b','Finds image edges, computes blend weights and smooths stair steps in the final image.'],
+  'Actor shadows':['#bad1e1','Draws a shadow map for moving characters. Their silhouettes affect how much light reaches the city.'],
+  'Plant capture':['#93c989','Records visible plant geometry for the brush pass. A view can have no eligible plant batches.']
+};
+const device = gpu.hardware.gpu?.match(/Metal Renderer: ([^,]+)/)?.[1] || gpu.hardware.gpu || 'WebGL 2';
+const time = date => new Date(date).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'});
+const fmt = value => value.toFixed(1);
+const ms = value => fmt(value) + ' ms';
+const sky = 'Combined atmosphere', march = 'Cloud march';
+let scene = 'spawn', goal = 50, total = 0, current = 0;
+const trace = $('trace');
+$('device').textContent = device + '  ·  Chrome ' + gpu.chrome.split('.')[0];
+$('when').textContent = 'Gameplay capture · ' + time(frames.measured);
+$('captureInfo').textContent = `${device} · Chrome ${gpu.chrome} · ${gpu.build.split('/').pop()}. GPU passes captured ${time(gpu.measured)}. Gameplay captured ${time(frames.measured)}. Scene images were taken after each GPU sample.`;
+
+function showPasses() {
+  const passes = gpu.samples[scene];
+  const sorted = Object.entries(passes).sort((a,b) => b[1].gpuMs - a[1].gpuMs);
+  total = sorted.reduce((n,[,p]) => n + p.gpuMs,0);
+  const top = passes[sky].gpuMs + passes[march].gpuMs;
+  $('sum').textContent = ms(total) + ' total';
+  $('summary').innerHTML = `Atmosphere and cloud marching account for <b>${fmt(100*top/total)}%</b> of measured GPU time. Dedicated brush passes take <b>${ms(passes['Cloud brush'].gpuMs + passes['Stroke field'].gpuMs + passes['Brush finish'].gpuMs)}</b>.`;
+  const expanded = $('passes').querySelector('[aria-expanded=true]')?.textContent;
+  $('passes').replaceChildren();
+  $('stack').replaceChildren();
+  for (const [name,{gpuMs,calls,triangles}] of sorted) {
+    const [color,info] = costs[name];
+    const pct = 100*gpuMs/total;
+    if (gpuMs>0) {
+      const part = document.createElement('span');
+      part.style.background = color;
+      part.style.flex = gpuMs;
+      part.title = name + ' · ' + gpuMs.toFixed(2) + ' ms';
+      $('stack').append(part);
+    }
+    const row = $('passes').insertRow();
+    const extra = $('passes').insertRow();
+    const id = 'detail-' + row.rowIndex;
+    const open = name === expanded;
+    row.innerHTML = `<td><button class="pass" aria-controls="${id}" aria-expanded="${open}"><span class="dot" style="background:${color}"></span>${name}</button></td>
+      <td>${gpuMs.toFixed(2)}</td><td>${pct>0 && pct<.1?'&lt;0.1':fmt(pct)}%</td><td>${calls}</td><td>${triangles.toLocaleString()}</td>`;
+    extra.className = 'explanation';
+    extra.id = id;
+    extra.hidden = !open;
+    const explanation = extra.insertCell();
+    explanation.colSpan = 5;
+    explanation.textContent = `${info} ${calls} draw ${calls===1?'call':'calls'} · ${triangles.toLocaleString()} ${triangles===1?'triangle':'triangles'}.`;
+    const button = row.querySelector('button');
+    button.onclick = () => {
+      extra.hidden = !extra.hidden;
+      button.setAttribute('aria-expanded',String(!extra.hidden));
+    };
+  }
+}
+
+function estimate() {
+  const passes = gpu.samples[scene];
+  const air = passes[sky].gpuMs, cloud = passes[march].gpuMs;
+  const saveAir = air * $('air').value / 100, saveCloud = cloud * $('cloud').value / 100;
+  const saved = saveAir + saveCloud;
+  const widths = [air - saveAir, cloud - saveCloud, total - air - cloud];
+  $('projection').style.setProperty('--target', 100 * (1000/goal) / total + '%');
+  widths.forEach((n,i) => { $('projection').children[i].style.width = 100 * n / total + '%'; });
+  const diff = total - saved - 1000/goal;
+  $('airAmount').textContent = $('air').value + '%';
+  $('cloudAmount').textContent = $('cloud').value + '%';
+  $('estimate').textContent = ms(total - saved);
+  $('saved').textContent = ms(saved);
+  $('estimateNote').textContent = `${ms(Math.abs(diff))} ${diff>0?'over':'under'} the ${goal} FPS budget, assuming every other pass costs the same.`;
+}
+for (const id of ['air','cloud']) $(id).oninput = estimate;
+$('reset').onclick = () => { $('air').value = $('cloud').value = 0; estimate(); };
+
+const x = i => 31 + i / (frames.samples[scene].frames-1)*322;
+const y = t => 138 - t / (Math.ceil(frames.samples[scene].peakMs/20)*20)*124;
+function inspect(i) {
+  const {intervals,frames:n} = frames.samples[scene];
+  current = Math.min(n-1,Math.max(0,i));
+  const t = intervals[current];
+  $('cursor').setAttribute('transform',`translate(${x(current)},0)`);
+  $('marker').setAttribute('cy',y(t));
+  $('readout').innerHTML = `Frame ${current+1} of ${n} &nbsp;·&nbsp; <strong>${ms(t)}</strong>`;
+  trace.setAttribute('aria-valuenow',current+1);
+  trace.setAttribute('aria-valuetext',$('readout').textContent);
+}
+function plot() {
+  const {intervals,peakMs,fps} = frames.samples[scene];
+  const ceiling = Math.ceil(peakMs/20)*20;
+  const line = intervals.map((t,i) => x(i).toFixed(1)+','+y(t).toFixed(1)).join(' ');
+  const budget = 1000/goal;
+  const gap = 1000/fps - budget;
+  $('budget').innerHTML = `The ${goal} FPS target allows <b>${ms(budget)}</b> per frame. The mean is ${ms(Math.abs(gap))} ${gap>0?'over':'under'} budget.`;
+  trace.setAttribute('aria-valuemax',intervals.length);
+  trace.innerHTML = `<defs><linearGradient id="fade" x2="0%" y2="100%"><stop stop-color="#ac99ff" stop-opacity=".42"/><stop offset="1" stop-color="#ac99ff" stop-opacity="0"/></linearGradient></defs>
+    ${[0,ceiling/2,ceiling].map(t=>`<text x="0" y="${y(t)+4}">${t}</text><path d="M31 ${y(t)}h322" stroke="#393b50"/>`).join('')}
+    <polygon points="31,138 ${line} 353,138" fill="url(#fade)"/>
+    <polyline points="${line}" stroke="#baabff" fill="none" stroke-width="1.6" stroke-linejoin="round"/>
+    <path d="M31 ${y(budget)}h322" stroke="#ffae81" stroke-width="1.3" stroke-dasharray="4 4"/>
+    <text x="351" text-anchor="end" y="${y(budget)-5}" style="fill:#ffbd96;stroke:#191b26;stroke-width:3px;paint-order:stroke">${ms(budget)} target</text>
+    <g id="cursor"><path d="M0 9V138" stroke="#d0c5ff" opacity=".42"/><circle id="marker" r="3.7" fill="#f0ebff" stroke="#9076fa"/></g>`;
+  inspect(current);
+}
+trace.onpointermove = trace.onpointerdown = event => {
+  const pos = new DOMPoint(event.clientX,event.clientY).matrixTransform(trace.getScreenCTM().inverse());
+  inspect(Math.round((pos.x-31)/322*(frames.samples[scene].frames-1)));
+};
+trace.onkeydown = event => {
+  const i = {ArrowLeft:current-1,ArrowRight:current+1,Home:0,End:frames.samples[scene].frames-1}[event.key];
+  if (i!==undefined) { event.preventDefault(); inspect(i); }
+};
+for (const button of $('target').children) button.onclick = () => {
+  goal = parseInt(button.textContent);
+  for (const b of $('target').children) b.setAttribute('aria-pressed',String(b===button));
+  plot(); estimate();
+};
+
+function select(key) {
+  scene = key;
+  for (const b of $('views').children) b.setAttribute('aria-pressed',String(b.dataset.key===scene));
+  const s = frames.samples[scene];
+  $('view').src = pictures[scene];
+  $('view').alt = 'Soar2 · ' + names[scene];
+  $('fps').textContent = s.fps.toFixed(2);
+  $('mean').textContent = ms(1000/s.fps);
+  $('p95').textContent = ms(s.p95ms);
+  $('count').textContent = s.frames;
+  current = s.intervals.indexOf(s.peakMs);
+  showPasses(); plot(); estimate();
+}
+for (const name of Object.keys(gpu.samples)) {
+  const button = document.createElement('button');
+  button.dataset.key = name;
+  const img = document.createElement('img');
+  img.src = pictures[name]; img.alt = '';
+  button.append(img,names[name]);
+  button.onclick = () => {
+    select(name);
+    const url = new URL(location.href);
+    url.searchParams.set('view',name);
+    url.hash = '';
+    history.replaceState(null,'',url);
+  };
+  $('views').append(button);
+}
+for (const [name,s] of Object.entries(frames.samples)) {
+  const row = $('compare').insertRow();
+  for (const value of [names[name],s.fps.toFixed(2),fmt(1000/s.fps),fmt(s.p95ms),fmt(s.peakMs),s.frames]) {
+    row.insertCell().textContent = value;
+  }
+}
+$('enlarge').onclick = () => {
+  $('caption').textContent = names[scene];
+  $('full').src = pictures[scene];
+  $('full').alt = $('view').alt;
+  $('preview').showModal();
+};
+$('close').onclick = () => $('preview').close();
+$('export').onclick = () => {
+  const url = URL.createObjectURL(new Blob([JSON.stringify({gpu,frames},null,2)],{type:'application/json'}));
+  const link = document.createElement('a');
+  link.download = 'soar2-native-high.json';
+  link.href = url; link.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+};
+$('progress').oninput = () => {
+  const distances = [51,97,143,184,204,220,235,250,265,280,295,310,325,340,355];
+  const opacity = [0,0,0,.03,.09,.15,.2,.28,.34,.4,.46,.54,.56,.59,.66];
+  const n = Number($('progress').value);
+  let through = 1;
+  $('dots').innerHTML = distances.map((d,i) => {
+    if (i<n) through *= 1-opacity[i];
+    const fill = i>=n ? '#24243a' : opacity[i] ? '#ffae81' : '#79dac5';
+    return `<circle cx="${d}" cy="66" r="${i===n-1?6:4}" stroke="#f5f1ff" fill="${fill}"/>`;
+  }).join('');
+  $('sample').textContent = `Step ${n} of 15 · ${fmt(100*through)}% of background light gets through`;
+};
+$('progress').oninput();
+const requested = new URL(location.href).searchParams.get('view');
+select(Object.hasOwn(gpu.samples,requested) ? requested : 'spawn');
+</script>
+</body>
+</html>
