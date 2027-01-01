@@ -7,9 +7,9 @@ export type OutpostFinish = 'panel' | 'case' | 'dish';
 
 // Shared by WebGL and the native material uniforms.
 export const OUTPOST_FINISHES = {
-  panel: { tint: new THREE.Vector3(0.89, 0.98, 1.05), grey: 0.19, brush: 1 },
-  dish: { tint: new THREE.Vector3(0.57, 0.59, 0.52), grey: 1, brush: 0.54 },
-  case: { tint: new THREE.Vector3(0.56, 0.64, 0.57), grey: 0.29, brush: 0.76 },
+  panel: { tint: new THREE.Vector3(0.89, 0.98, 1.05), grey: 0.19, brush: 1, roughness: 0.48 },
+  dish: { tint: new THREE.Vector3(0.57, 0.59, 0.52), grey: 1, brush: 0.54, roughness: 0.62 },
+  case: { tint: new THREE.Vector3(0.56, 0.64, 0.57), grey: 0.29, brush: 0.76, roughness: 0.56 },
 };
 
 // Project Soar's brush field in local metres so curved tanks and the
@@ -50,6 +50,9 @@ const pigment = /* glsl */ `
   #endif
   uniform vec3 panelTint;
   uniform float panelGrey, panelBrush;
+  #ifdef SOAR_PANEL
+    uniform float panelRoughness;
+  #endif
   vec2 outpostBrush(vec3 p, vec3 w, mat2 turn) {
     return texture2D(tActorBrush, turn * p.zy).rg * w.x
          + texture2D(tActorBrush, turn * p.xz).rg * w.y
@@ -62,6 +65,7 @@ const pigment = /* glsl */ `
 const finish = /* glsl */ `
 #ifdef SOAR_PANEL
   vec2 panelPressure;
+  float panelPolish;
   #ifdef OUTPOST_EDGES
     float panelReach, panelUpright, panelLevel, panelDrag;
     vec2 panelMetal = vec2(0.);
@@ -150,7 +154,9 @@ const finish = /* glsl */ `
   paint = mix(paint, body * 1.24 + vec3(0.061, 0.061, 0.045), 0.80 * smoothstep(0.051, 0.146, load));
   paint *= 1.0 + vec3(0.19, 0.02, -0.19) * smoothstep(-0.16, 0.18, warm)
                + vec3(-0.15, 0.0, 0.18) * smoothstep(0.04, 0.18, -warm);
-  #ifndef SOAR_PANEL
+  #ifdef SOAR_PANEL
+    panelPolish = amount * (0.34 * load - 0.08 * foot);
+  #else
     // Stains run down the panels in broken brush strokes.
     vec2 run = outpostBrush(q * vec3(2.6, 1.4, 2.6), w, mat2(0.03, 1.0, -1.0, 0.03));
     float stain = run.g * (1.0 - w.y) - 0.42 * load + 0.12 * foot;
@@ -167,6 +173,9 @@ const finish = /* glsl */ `
     float line = 1.0 - smoothstep(0.0, width, dist);
     float dry = smoothstep(0.02, 0.19, fleck.g + 0.5 * broad.r);
     float steel = smoothstep(0.044, 0.18, value);
+    #ifdef SOAR_PANEL
+      panelPolish += 0.16 * amount * line * dry * steel;
+    #endif
     paint *= mix(0.73, 1.0, smoothstep(0.0, width * 2.6, dist));
     paint = mix(paint, vec3(0.54, 0.49, 0.35), line * dry * (0.19 + 0.42 * steel));
   #endif
@@ -191,6 +200,8 @@ const finish = /* glsl */ `
         float age = vOxidation + 0.09 * (vOffset.x - 0.5);
         panelMetal = weatherSteel(diffuseColor.rgb, wear, metalPaint,
           age, max(join, 0.52 * foot), 1. - w.y, panelReach);
+        // Match the exposed steel and oxide on service pipes.
+        panelPolish += 0.09 * panelMetal.y - 0.39 * panelMetal.x;
       }
     #endif
   #endif

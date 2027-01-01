@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { charcoalSurfaces } from '../../soar/src/charcoal';
+import { OUTPOST_FINISHES } from '../../soar/src/outpostFinish';
 import { CHARCOAL_STENCIL, NPC_STENCIL } from '../../soar/src/actorShadows';
 import { pigment } from './pigment';
 import { weatherMap } from './concreteMaps';
@@ -16,6 +17,7 @@ function paint(material: THREE.Material) {
       charcoal.call(this, shader, renderer);
       shader.uniforms.tActorBrush.value = pigment();
       if (kind.edges) shader.uniforms.tWeather = { value: weatherMap() };
+      shader.uniforms.panelRoughness = { value: OUTPOST_FINISHES[kind.paint].roughness };
     };
     material.needsUpdate = true;
     return;

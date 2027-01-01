@@ -214,19 +214,22 @@ try {
       const gl = renderer.getContext();
       const types = new Set([gl.SAMPLER_2D, gl.SAMPLER_2D_ARRAY, gl.SAMPLER_3D, gl.SAMPLER_CUBE,
         gl.SAMPLER_2D_SHADOW, gl.SAMPLER_2D_ARRAY_SHADOW, gl.SAMPLER_CUBE_SHADOW]);
-      const counts = { city: [], fey: [], metal: [] };
+      const counts = { city: [], fey: [], metal: [], props: [], garden: [] };
       for (const { program } of renderer.info.programs) {
         if (!program) continue;
-        const city = gl.getUniformLocation(program, 'tCast') !== null;
-        const metal = !city && gl.getUniformLocation(program, 'tWeather') !== null;
-        if (!city && !metal && gl.getUniformLocation(program, 'tFeyPaint') === null) continue;
+        const active = name => gl.getUniformLocation(program, name) !== null;
+        const surface = active('tCast') ? 'city' : active('tFeyPaint') ? 'fey'
+          : active('tWeather') ? 'metal' : active('panelRoughness') ? 'props' : active('leafStroke') ? 'garden' : null;
+        if (!surface) continue;
+        if (surface === 'metal' && !active('panelRoughness')) throw Error('Missing roughness on weathered steel');
+        if (surface === 'fey' && !active('feyRoughness')) throw Error('Missing roughness on a figure material');
         let count = 0;
         const n = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS);
         for (let i = 0; i < n; i++) {
           const u = gl.getActiveUniform(program, i);
           if (types.has(u.type)) count += u.size;
         }
-        (city ? counts.city : metal ? counts.metal : counts.fey).push(count);
+        counts[surface].push(count);
       }
       return counts;
     });

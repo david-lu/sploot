@@ -339,7 +339,7 @@ export function bindRubble(shader: THREE.WebGLProgramParametersWithUniforms) {
     shader.fragmentShader.replace('#include <color_fragment>', `
       #if defined(USE_MAP) && !defined(CITY_EDGE)
         vec2 dxR = dFdx(vRubble.zw), dyR = dFdy(vRubble.zw);
-        vec2 weightsR = vec2(0.);
+        vec2 weightsR = vec2(0.), marks = vec2(0.);
         float scaleR = 1.;
         if (vRubble.x + vRubble.y > 1.01) {
           // Same strength and distance field as gpu/mesh.wgsl.
@@ -347,7 +347,7 @@ export function bindRubble(shader: THREE.WebGLProgramParametersWithUniforms) {
           float d = scar.y * 32.0;
           if (d < 7.0) {
             scaleR = .74;
-            vec2 marks = textureGrad(mossDabs, vRubble.zw * scaleR, dxR * scaleR, dyR * scaleR).ba;
+            marks = textureGrad(mossDabs, vRubble.zw * scaleR, dxR * scaleR, dyR * scaleR).ba;
             float flake = 1.0 - smoothstep(.12, 1.78, d + 2.1 * (marks.x - .47));
             float cracks = 1.0 - smoothstep(.7, 6.9, d);
             weightsR = scar.x * vec2(.48 * flake, cracks * (1.0 - .48 * flake));
@@ -357,9 +357,15 @@ export function bindRubble(shader: THREE.WebGLProgramParametersWithUniforms) {
           }
         } else if (vRubble.x + vRubble.y > 0.0) {
           weightsR = vRubble.xy;
-          vec2 grit = textureGrad(mossDabs, vRubble.zw, dxR, dyR).ba;
-          diffuseColor.rgb *= max(0.08, 1.0 + dot(weightsR, (grit - vec2(0.43, 0.52)) * vec2(1.68, 1.86)));
+          marks = textureGrad(mossDabs, vRubble.zw, dxR, dyR).ba;
+          diffuseColor.rgb *= max(0.08, 1.0 + dot(weightsR, (marks - vec2(0.43, 0.52)) * vec2(1.68, 1.86)));
         }
+        #ifdef CONCRETE_RELIEF
+          // Both scarred and broken faces share the gravel and fracture
+          // masks. Keep the matte nap where moss covers a broken edge.
+          float grit = dot(weightsR, marks - vec2(0.43, 0.52));
+          stone.roughness = mappedRoughness(stone.roughness, 0.33 * grit * bareConcrete);
+        #endif
       #endif
       #include <color_fragment>`);
 }

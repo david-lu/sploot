@@ -112,6 +112,21 @@ With one palette and six linear haze stops, the atmosphere shader can locate the
 
 Soar2 skips the old surface shadow tints, painted light overrides, pencil outlines and separate Away settings. Original Soar can still read them from a shared save. You can still pin a sky colour at a chosen elevation or switch on **Single colour**. Clear pinned stops with **Reset** and turn off **Single colour** to see the atmosphere.
 
+## Roughness maps
+
+Smoother patches catch a narrower, brighter reflection. Rougher patches spread the same light over a wider area. Soar2 reads roughness from [existing texture channels](engine/surfaceLight.ts) in the material shaders, so the pattern moves with each surface and needs no extra texture units.
+
+| Surface | What varies the finish |
+| --- | --- |
+| Concrete and pipes | The blue channel of the concrete weather map smooths damp patches and picks out pores. Pipes use the steel layer for scratches and rust |
+| Broken slabs and exposed steel | The gravel and fracture masks, rust colour, and the wear and gloss channels of the plaster map |
+| Panels, cases and dishes | Enamel wear at seams, stains and rust. Each finish has its own starting roughness |
+| Armour, equipment and animals | Broad charcoal marks in the model’s rest pose |
+| [Fey](engine/feyPaint.ts) | Brush pressure along hair and cloth, with smoother brass and turquoise and a matte finish on skin |
+| Rooftop gardens | Moss height and nap, folds along leaves and the brush marks on each petal |
+
+Try **Clear day** and **Sunshower** from the same roof. Under **Style → General → Weather**, **Surface wetness** adds the rain film and **Specularity** controls the strength of the highlights. **Picture → Brushwork** controls how much of the painted texture comes through.
+
 ## Concrete and moss
 
 ![Climbing wall, rooftop garden and concrete in raking light before and after the change](surfaces.jpg)

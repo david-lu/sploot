@@ -39,18 +39,35 @@ export const SURFACE_LIGHT_GLSL = /* glsl */ `
   float skyTransmissionAt(vec3 p) {
     return cloudSky(p, beamDirection.y);
   }
+
+  // The material supplies a signed polish map in its own coordinates.
+  // Neutral paint returns to the dry finish as the texture mips out.
+  float mappedRoughness(float base, float polish) {
+    return clamp(base - polish, 0.32, 0.96);
+  }
+
+  // A broad Blinn lobe for painted surfaces. Normalise relative to
+  // roughness 0.5 (power 10) so a wider highlight also has a lower peak.
+  float paintedHighlight(vec3 n, vec3 v, vec3 l, float roughness) {
+    vec3 h = v + l;
+    float nh = dot(n, h) * inversesqrt(max(1.e-6, dot(h, h)));
+    float power = 2.5 / (roughness * roughness);
+    return (power + 2.) / 12. * pow(clamp(nh, 0., 1.), power);
+  }
+
   #if defined(CHARCOAL_PLAYER) || defined(GARDEN_SURFACE)
     #define SOAR_FIBRES
     // Thin surfaces scatter light through the back as well as
     // reflecting it. Return a rough sheen and a forward lobe in
     // inverse steradians. The caller supplies the fibre colour.
-    vec2 fibreResponse(vec3 n, vec3 v, vec3 l) {
+    vec2 fibreResponse(vec3 n, vec3 v, vec3 l, float roughness) {
       vec3 h = v + l;
       float nh = dot(n, h) * inversesqrt(max(0.0001, dot(h, h)));
       float nl = max(0., dot(n, l));
       float nv = clamp(abs(dot(n, v)), 0., 1.);
-      // Charlie distribution with inverse roughness 2.
-      float d = 0.63662 * max(0., 1. - nh * nh);
+      // Charlie sheen. The transmitted light is independent of the nap.
+      float inv = 1. / roughness;
+      float d = (2. + inv) * 0.159155 * pow(max(0., 1. - nh * nh), 0.5 * inv);
       // The normal-incidence reflectance is low for dyed cloth. Keep
       // the underlying pigment visible in front light.
       float hv = clamp(0.5 * length(h), 0., 1.);
