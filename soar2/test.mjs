@@ -118,6 +118,17 @@ try {
         && effects.filter(effect => effect === air).length === 1;
     }, on));
   }
+  // The material and the later light pass must see the same cached depth,
+  // including the first frame after flying past the live shadow maps.
+  assert.ok(await page.evaluate(() => {
+    const { cityShadow, contact, cloudShadows, camera, shadowDir } = window.soar.picture;
+    const { uniforms } = cityShadow;
+    if (!uniforms.cityBakedOn.value || !uniforms.tCityBaked.value) return false;
+    if (!Object.entries(uniforms).every(([name, u]) => contact.uniforms.get(name) === u)) return false;
+    if (contact.uniforms.get('cityWideNormalBias').value !== cloudShadows.cityWide.shadow.normalBias) return false;
+    const eye = camera.position.clone().set(6400, 500, 0);
+    return !cityShadow.update(shadowDir, true, eye) && !cityShadow.update(shadowDir, true, camera.position);
+  }), 'The skyline shadow map is complete and reusable across camera jumps');
   // Check the live material bindings. A missing array layer can leave
   // every roof black even though the WebGL shader still compiles.
   const building = await page.evaluate(() => {
@@ -1140,8 +1151,7 @@ try {
     return Math.hypot(p[0] - x, p[2] - z) > 0.25;
   }, start);
   await page.keyboard.up('KeyW');
-  // Move the shadow cache between the upper skyline and the low deck.
-  // Let the renderer transfer several tiles before jumping again.
+  // Jump between the upper skyline and the low deck with the same sun.
   for (const pos of [[-640, 530, -490], [-235, 265, -246], [-697, 265, -600]]) {
     await page.evaluate(async pos => {
       window.soar.goTo({ pos, heading: 41, noclip: true, vel: [0, 0, 0], camera: { orbit: [41, 4, 1] } });

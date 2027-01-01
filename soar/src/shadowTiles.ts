@@ -8,6 +8,8 @@ const PREFETCH = SHADOW_END + 500;
 const READ_AHEAD = 3;
 const CACHE_WAIT_MS = 500;
 
+export type ShadowLayout = 'tiled' | 'single';
+
 export interface ShadowCaster {
   mesh: THREE.InstancedMesh;
   matrix: THREE.Matrix4;
@@ -49,7 +51,7 @@ export class ShadowTiles {
   private failed = false;
   private disposed = false;
 
-  constructor(casters: readonly ShadowCaster[], sun: THREE.Vector3, readonly size: number, backend?: string) {
+  constructor(casters: readonly ShadowCaster[], sun: THREE.Vector3, readonly size: number, backend?: string, layout: ShadowLayout = 'tiled') {
     const camera = this.camera;
     this.direction = sun.clone();
     camera.position.copy(sun);
@@ -67,7 +69,7 @@ export class ShadowTiles {
     const { min, max } = bounds.expandByScalar(12);
     // Keep small standalone scenes on one page. Quantise the large
     // projection so a small edit at the perimeter needn't move every ray.
-    const large = size % 8 === 0 && Math.max(max.x - min.x, max.y - min.y) > 4096;
+    const large = layout === 'tiled' && size % 8 === 0 && Math.max(max.x - min.x, max.y - min.y) > 4096;
     if (large) {
       min.divideScalar(256).floor().multiplyScalar(256);
       max.divideScalar(256).ceil().multiplyScalar(256);

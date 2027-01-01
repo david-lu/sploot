@@ -17,7 +17,7 @@ export function simplifyWall({ positions, indices }: WallSurface) {
   if (indices.length < 240) return;
   // The kit splits hard normals and UV seams at nearly every corner.
   // Allow collapses across those seams without welding or moving vertices.
-  // Only the camera batch beyond 1.8 km uses this index. Group small
+  // The skyline and its cached shadows share this index. Group small
   // channels there, retrying at the original tolerance if a corner,
   // roof or supporting slab would be lost.
   const source = new Uint32Array(indices);

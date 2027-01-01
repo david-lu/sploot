@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { skyline } from './skyline';
+import { skyline, TOWER_SHADOW_GLSL } from './skyline';
 import { FOOTING_LIGHT, RoofFootings } from './roofFootings';
 import type { Quality } from '../../soar/src/quality';
 import { BED_HEIGHT, BED_WIDTH, CAST_DEPTH, CAST_HEIGHT, CAST_WIDTH, castMap, weatherMap } from './concreteMaps';
@@ -8,6 +8,7 @@ const surface = /* glsl */ `
   uniform highp sampler2DArray tCast, tWeather;
   uniform bool deepRelief;
   ${FOOTING_LIGHT}
+  ${TOWER_SHADOW_GLSL}
 
   #if defined(USE_SHADOWMAP) && defined(SHADOWMAP_TYPE_PCF) && NUM_DIR_LIGHT_SHADOWS > 1
     // Pair adjacent weights of a sliding 1,2,1 tent. Four hardware

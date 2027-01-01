@@ -459,6 +459,7 @@ export class City {
     if (!this.storeys.length) throw new Error('No buildings fit the world');
     const reduced = await simplifying;
     const staticBatches: CityShadowBatch[] = [];
+    const simpleShadows = farWalls.length > 0;
     made.forEach((k, i) => {
       const shelter = shelters[i];
       // A tower far up the sun ray can shade a nearby bank even behind
@@ -481,9 +482,7 @@ export class City {
           if (lod === 1 && p === 'building') this.rayModels.push({
             mesh, transforms: casters.map(s => new THREE.Matrix4().multiplyMatrices(s.matrix, mesh.matrixWorld)),
           });
-          // Even a distant wall needs the full slabs and reveals as casters.
-          // Simplifying those openings lets sunlight leak through whole floors.
-          if (lod === 0 && this.cityShadow) {
+          if (!simpleShadows && lod === 0 && this.cityShadow) {
             const key = keys && (p === 'building' ? keys[i] : shadowKey(mesh.geometry.getAttribute('position').array as Float32Array));
             staticBatches.push({ mesh, storeys: casters, key });
           }
@@ -521,10 +520,16 @@ export class City {
       const edges = counts[i] ? this.makeEdges(k.parts.building0!, counts[i], shelter) : undefined;
       const lods = [set(0), set(1), set(2)];
       const indices = reduced[i];
-      if (indices) lods.push(set(2, distantGeometry(farWalls[i], indices)));
+      const skyline = indices && distantGeometry(farWalls[i], indices);
+      if (skyline) lods.push(set(2, skyline));
+      // Share the distant wall buffers across the whole sun view. Never
+      // bake camera-dependent LODs, dissolves or subpixel rebar into it.
+      if (simpleShadows && casters.length) {
+        staticBatches.push({ mesh: k.parts.building2!, geometry: skyline ?? farWalls[i], storeys: casters });
+      }
       this.kinds.push({ size: k.size, shelter, seat: k.seat, lods, edges });
     });
-    this.cityShadow?.setCasters(staticBatches);
+    this.cityShadow?.setCasters(staticBatches, simpleShadows ? 'single' : 'tiled');
     this.ready = true;
   }
 

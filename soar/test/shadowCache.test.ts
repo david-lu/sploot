@@ -82,6 +82,35 @@ describe('saved shadows', () => {
     return { mesh: batch, matrix, box, key: shadowKey(new Float32Array(matrix.elements)) };
   }
 
+  it('keeps one complete skyline projection across camera jumps, with no disk transfers', async () => {
+    const city = new CityShadowScene(), eye = new THREE.Vector3();
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry()), geometry = new THREE.TetrahedronGeometry();
+    const storeys = [block(-10000, -5000), block(10000, 5000), block(0, 0, 9000), block(0, 0)];
+    const setup = () => city.setCasters([{ mesh, geometry, storeys, key: 'tower' }], 'single');
+    setup();
+    await city.preload(alongZ, 4096, 'webgl', eye);
+    const first = city.prepare(alongZ, true, eye, 4096)!;
+    expect(first.tile?.size).toBe(4096);
+    expect(first.tile?.key).toBeUndefined();
+    expect(first.save).toBeUndefined();
+    const [caster] = city.scene.children as THREE.InstancedMesh[];
+    expect(caster.geometry).toBe(geometry);
+    expect(caster.count).toBe(storeys.length);
+    expect(city.uniforms.cityBakedRange.value).toBe(SHADOW_END);
+    const view = city.uniforms.cityBakedMatrix.value.clone();
+    eye.set(10000, 5000, 0);
+    expect(city.prepare(alongZ, true, eye, 4096)).toBeUndefined();
+    expect(city.uniforms.cityBakedMatrix.value).toEqual(view);
+    expect(city.prepare(alongZ, false, eye, 4096)).toBeUndefined();
+    expect(city.uniforms.cityBakedOn.value).toBe(false);
+    expect(city.prepare(alongZ, true, eye, 4096)).toBeUndefined();
+    expect(city.uniforms.cityBakedOn.value).toBe(true);
+    expect(city.prepare(alongZ.clone().negate(), true, eye, 4096)?.clear).toBe(true);
+    expect(city.prepare(alongZ, true, eye, 2048)?.tile?.size).toBe(2048);
+    setup();
+    expect(city.prepare(alongZ, true, eye, 2048)?.clear).toBe(true);
+  });
+
   it('streams only nearby tiles and keeps the full sun ray through a four-way seam', () => {
     const eye = new THREE.Vector3(), blocker = block(0, 0, 9000);
     const city = [block(-10000, -5000), block(10000, 5000), blocker, block(0, 0)];
