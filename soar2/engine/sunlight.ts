@@ -314,6 +314,9 @@ export class Sunlight extends Effect {
       else delete material.defines.SUN_VOLUME;
       material.needsUpdate = true;
     }
+    // A clear spares a tile GPU from loading last frame's columns.
+    renderer.setRenderTarget(this.shafts);
+    renderer.clear(true, false, false);
     this.pass.render(renderer, null, this.shafts);
   }
 
