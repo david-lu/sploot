@@ -61,14 +61,13 @@ export type BrushShape =
 
 /**
  * One entry of `BrushSettings.rules`: a brush, and the splats it is for.
- * What the conditions test is fixed per splat, so a splat's brush never
- * changes as the camera moves.
+ * Only screen angle and screen size change with the camera.
  */
 export interface BrushRule {
   brush: BrushShape;
   /**
    * Conditions; none = every splat. Read in order, with `and` binding
-   * tighter than `or` (a condition with `or: true` starts a new group):
+   * tighter than `or`. Use `{ on: 'group', when: [...] }` for parentheses.
    * `a, b, or c` means (a and b) or c.
    */
   when?: BrushCondition[];
@@ -346,9 +345,14 @@ export function tipDefaults(shape: BrushShape) {
  * - `rank`: elongation as a 0-1 rank within the scene (0.7 = longer than 70%
  *   of the scene's splats). Captures differ a lot in how elongated their
  *   splats are, so this picks the same share of any scene.
+ * - `screenAngle`: projected long axis in degrees counter-clockwise from
+ *   the right, modulo 180. Horizontal is 0, vertical is 90.
+ * - `screenSize`: length of the projected long axis (−2σ to +2σ) in CSS
+ *   pixels, before brush settings, jitter or size limits.
+ * - `random`: a repeatable number in [0, 1) per splat, shared by all rules.
  */
 export interface ValueCondition {
-  on: 'ratio' | 'opacity' | 'rank';
+  on: 'ratio' | 'opacity' | 'rank' | 'screenAngle' | 'screenSize' | 'random';
   op: '>' | '<';
   value: number;
   /** Joined to the condition before it by `or` instead of `and`. */
@@ -375,7 +379,14 @@ export interface ChannelRange {
  */
 export type ColorCondition = { on: 'color'; or?: boolean } & Partial<Record<ColorChannel, ChannelRange>>;
 
-export type BrushCondition = ValueCondition | ColorCondition;
+/** Parentheses. The group's own `or` joins it to the preceding condition outside it. */
+export interface ConditionGroup {
+  on: 'group';
+  when: BrushCondition[];
+  or?: boolean;
+}
+
+export type BrushCondition = ValueCondition | ColorCondition | ConditionGroup;
 
 /**
  * How each splat is turned into a stroke. Lengths in px are screen pixels
@@ -386,7 +397,8 @@ export interface BrushSettings {
   shape: BrushShape;
   /**
    * Brush rules, checked first to last; the first whose conditions hold
-   * gives the splat its brush. At most 8, with at most 16 `or` groups in all.
+   * gives the splat its brush. At most 8 rules and 16 alternatives in all
+   * after distributing `and` over parenthesised `or` groups.
    */
   rules: BrushRule[];
 

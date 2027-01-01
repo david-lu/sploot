@@ -324,6 +324,42 @@ try {
     assert.ok(await dialog.evaluate(d => d.scrollWidth <= d.clientWidth && d.querySelector('.brush-fields').scrollWidth <= d.querySelector('.brush-fields').clientWidth), section);
   }
   await dialog.locator('.studio-close').click();
+  // Build (random AND (angle OR angle) AND size), then move the size
+  // block in and out and check that the enclosing rule keeps its tip.
+  const editedTip = (await state()).rules[0].tip;
+  const stack = page.locator('.rule > .cond-stack').first();
+  const when = async () => (await state()).rules[0].when;
+  await stack.locator('select').first().selectOption('random');
+  await stack.locator(':scope > .cond-add .add-group').click();
+  await stack.locator(':scope > .cond-add .add-test').click();
+  await stack.locator('select').last().selectOption('screenSize');
+  assert.equal(await stack.getByLabel('screen size').inputValue(), '20px');
+  assert.equal(await stack.locator('.cond-group').getByLabel('screen angle').first().inputValue(), '15°');
+  await stack.getByText('OR', { exact: true }).click();
+  assert.ok(!(await when())[1].when[1].or);
+  await stack.locator('.cond-group .cond button.cond-join').click();
+  assert.equal((await when())[1].when[1].or, true);
+  await stack.locator(':scope > .cond-add .wrap-group').click();
+  const grouped = await when();
+  assert.deepEqual(grouped[0].when.map(c => c.on), ['random', 'group', 'screenSize']);
+  assert.ok(await stack.evaluate(s => [...s.querySelectorAll('.cond-block')].every(b => b.scrollWidth <= b.clientWidth)));
+  const groupExport = page.waitForEvent('download');
+  await page.getByText('Export settings', { exact: true }).click();
+  const groupPath = await (await groupExport).path();
+  await stack.locator('.ungroup').first().click();
+  await stack.scrollIntoViewIfNeeded();
+  await stack.locator('.block-grip').last().dragTo(stack.locator('.cond-group .cond-add'));
+  assert.equal((await when())[1].when[2].on, 'screenSize');
+  await stack.locator('.block-grip').last().press('ArrowLeft');
+  assert.deepEqual(await when(), grouped[0].when);
+  await page.evaluate(() => viewer.controls.set({ target: [0,0,0], yaw: 0, pitch: 0, distance: 1 }));
+  await page.waitForFunction(() => document.querySelector('.rule-share').textContent === '100%');
+  await page.evaluate(() => viewer.controls.set({ distance: 100 }));
+  await page.waitForFunction(() => document.querySelector('.rule-share').textContent === '0%');
+  assert.deepEqual((await state()).rules[0].tip, editedTip);
+  await page.locator('.settings-file input[type=file]').first().setInputFiles(groupPath);
+  await page.waitForFunction(() => viewer.brush.rules[0]?.when?.[0].on === 'group');
+  assert.deepEqual(await when(), JSON.parse(JSON.stringify(grouped)));
   await page.locator('.settings-file input[type=file]').first().setInputFiles(path);
   await page.waitForFunction(() => window.viewer.brush.tip?.brushName === 'Test brush');
   assert.deepEqual(await state(), saved);

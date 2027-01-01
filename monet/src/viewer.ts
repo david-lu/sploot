@@ -484,7 +484,8 @@ export class MonetViewer extends SplootViewer {
     return t.length ? t.reduce((a, s) => a + s.ms, 0) / t.length : null;
   }
 
-  protected viewMatrix(): Float32Array {
+  protected viewMatrix(readOnly = false): Float32Array {
+    if (readOnly && this.viewMode === 'third') return this.lastView ?? this.controls.view();
     if (this.viewMode === 'third') return (this.lastView = this.thirdPerson());
     const view = this.controls.view(), drop = this.physics.crouchDrop;
     if (drop) {
