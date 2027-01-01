@@ -211,6 +211,8 @@ The wider impressions carry one colour farther around the shoulder of a cloud. T
 
 The [composite](../soar/src/cloudvol.ts) shapes partial coverage at the final display resolution. The curl and firmness integrated along the ray steer the edge. Premultiplied light follows the new coverage. The depth of each bank and the foreground share used to place buildings remain unchanged.
 
+Follow the lit rim in Apricot sky. A dry tip can now hold its colour right up to the sky while the next stretch bleeds into it. The wet end keeps its original width. On the driest strokes the transition narrows from 0.48 to as little as 0.13 in coverage, with a wider transition where coverage changes rapidly across a pixel. At least a tenth of the original wash remains. The brush and haze share the same lower coverage cutoff so a thin line of untouched paint cannot sit outside the rim.
+
 A sunlit crest sometimes turns into shadow just inside the visible rim. The [final brush](engine/settle.ts) follows the local direction of that change in light and keeps the strongest accents on the existing oil strokes. It draws from the colours on either side of the turn. The broader interior stays wet.
 
 In the Ghibli-inspired [Summer Cycle sunset](https://github.com/StarKnightt/summer-cycle/blob/master/media/03-sunset-paddies.jpg), follow the warm crescents on the upper clouds until the light tapers into the cooler mass. The [Three.js sky study](https://github.com/nicksonthc/ghibli-threejs/blob/main/skills/threejs-ghibli-sky-clouds/SKILL.md) places light just inside a broken silhouette. Both are independent studies. The mix of oil and watercolour here is an interpretation for Soar2.

@@ -3853,17 +3853,22 @@ const COMPOSITE_GLSL = /* glsl */ `
     cl.rgb = max(vec3(0.), cl.rgb + change.rgb);
     data.z = clamp(data.z + change.a, 0., data.a);
     vec4 front = textureLod(tCloudNear, uv, 0.);
-    // Finish a billow on the display grid, after filtering.
-    if (cl.a > 0.01 && cl.a < 0.995) {
+    // Finish a billow on the display grid, after filtering. Use the same
+    // cutoff as hazeCloud so the thin outer wash can't leave a second rim.
+    float footprint = fwidth(cl.a);
+    if (cl.a > 0.001 && cl.a < 1.) {
       float press = min(1., skyBrushwork * 1.5) * min(1., textureStrength);
-      vec2 mark = front.ba / max(data.a, 0.01);
+      vec2 mark = front.ba / max(data.a, 0.001);
       float dry = smoothstep(0.05, 0.55, mark.y);
-      float distanceM = data.x / max(data.a, 0.01);
+      float distanceM = data.x / max(data.a, 0.001);
       dry *= smoothstep(45., 160., distanceM) * (1. - smoothstep(2600., 4700., distanceM));
       float curl = cl.a + cl.a * (1. - cl.a) * clamp(0.78 * mark.x, -0.58, 0.58);
-      // Retain part of the wash so a dry edge never cuts holes in thin cloud.
-      float cut = smoothstep(0.20, 0.68, curl);
-      cl *= mix(1., cut / cl.a, 0.67 * press * dry);
+      // Tighten only the driest strokes. Keep a pixel of transition on
+      // steep edges and carry the tip a little farther into thin cloud.
+      float firm = smoothstep(0.24, 0.68, mark.y);
+      float width = mix(0.24, clamp(0.56 * footprint, 0.065, 0.24), firm);
+      float cut = smoothstep(0.44 - width, 0.44 + width, curl + 0.045 * firm);
+      cl *= mix(1., cut / cl.a, mix(0.67, 0.90, firm) * press * dry);
     }
     vec4 layers = splitCloud(data, front.rg);
     #else
