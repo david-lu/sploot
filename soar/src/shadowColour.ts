@@ -453,6 +453,8 @@ export function castShadows(shader: THREE.WebGLProgramParametersWithUniforms) {
           // Use Fey's skinned normals for the walrus and other moving
           // casters. Her own tile would shadow the hair against her face.
           float actorCast = 1.0 - pastSoldiers(castPoint);
+        #elif defined(SOAR_SKY_ACCESS)
+          float actorCast = 1.0 - softActors(castPoint);
         #else
           float actorCast = 1.0 - pastActors(castPoint);
         #endif

@@ -187,7 +187,9 @@ export class ForwardRenderer extends RasterScene {
     this.paint.uniforms.get('paintTravel')!.value = this.dabs.travel;
     this.aerial.defines.set('SOAR_SUN_COVERAGE', '1');
     this.tone.defines.set('SOFT_GAMUT', '1');
-    bindSunFilter({ glsl: SURFACE_LIGHT_GLSL, uniforms: this.canopy.visibility });
+    bindSunFilter({ glsl: SURFACE_LIGHT_GLSL, uniforms: {
+      ...this.canopy.visibility, soleLines: this.contact.uniforms.get('soleLines')!,
+    } });
     this.clouds.uniforms.set('surfaceShadowLift', this.surfaceShadowLift);
     this.clouds.uniforms.set('shadowSkyRange', this.shadowSkyRange);
     this.clouds.uniforms.set('tSkyView', this.environment.texture);
@@ -297,13 +299,14 @@ export class ForwardRenderer extends RasterScene {
   protected draw(dt: number) {
     const r = this.renderer, { a, b, world } = this.targets;
     this.figure?.update(this.camera, world.height, this.dabs.detailed);
+    // The atlas, surface material and contact pass share this frame's pose.
+    this.figure?.writeSoles(this.contact.soles);
     const region = this.roofShadowBounds, sun = this.clouds.shadowLight;
     this.roofShadowBounds = undefined;
     const camera = this.worldCamera ?? this.camera;
     if (region && sun?.castShadow && r.shadowMap.enabled && r.shadowMap.type !== THREE.VSMShadowMap) {
       drawRoofShadow(sun.shadow, region, () => this.targets.drawWorld(r, this.scene, camera));
     } else this.targets.drawWorld(r, this.scene, camera);
-    this.figure?.writeSoles(this.contact.soles);
 
     // Read the opaque plant batches now. Drawing wisps later reuses
     // the same scene and replaces its render list with another layer.

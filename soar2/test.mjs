@@ -192,6 +192,13 @@ try {
     if (!tile?.isDataArrayTexture || tile.image.depth !== 3 || !tile.generateMipmaps || !material.naturalLight.value) return false;
     if (material.tCanopy !== picture.canopy.uniforms.tCanopy
       || material.tPuff !== picture.clouds.uniforms.get('tPuff')) return false;
+    // The contact pass must widen the same shadow as the roof, even
+    // when a saved look changes the brush or the player moves.
+    const contact = picture.contact.uniforms;
+    for (const key of ['castCentre', 'soleLines', 'shadowBrushAmount', 'shadowBrushSoft']) {
+      if (!material[key] || material[key] !== contact.get(key)) throw Error('Shadow mismatch for ' + key);
+    }
+    if (material.castCentre !== picture.clouds.uniforms.get('cloudHazePlayer')) return false;
     const { data, width, height } = tile.image;
     const stride = 4 * width * height;
     const bed = data.subarray(2 * stride);

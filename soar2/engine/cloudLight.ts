@@ -279,6 +279,7 @@ export class CloudLight {
     const u = clouds.uniforms;
     this.visibility = {
       keyShape: directionality,
+      castCentre: u.get('cloudHazePlayer')!,
       lightFrame: this.uniforms.lightFrame, tCanopy: this.uniforms.tCanopy,
       tPuff: u.get('tPuff')!, densityScale: u.get('densityScale')!,
       puffMin: u.get('puffMin')!, puffMax: u.get('puffMax')!,

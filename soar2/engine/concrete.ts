@@ -42,7 +42,7 @@ const surface = /* glsl */ `
   // Take the shadow ray down the receiving plane. The long axis of
   // the pigment tile points away from the caster on both roof and wall.
   float stoneCast(float cover, float boundary, vec3 n, float range) {
-    float load = 2.02 * brushwork * shadowBrushAmount * smoothstep(0., 0.105, boundary)
+    float load = 2.02 * brushwork * shadowBrushAmount * castPressure(cover, boundary)
       * (1. - smoothstep(13., 54., range));
     vec3 dx = dFdx(vConcrete.xyz), dy = dFdy(vConcrete.xyz);
     float edgeWidth = fwidth(cover);
@@ -53,10 +53,12 @@ const surface = /* glsl */ `
     load *= smoothstep(0.001, 0.025, span);
     along *= inversesqrt(max(0.001, span));
     mat2x3 axes = mat2x3(along / 1.94, cross(n, along) / 0.92) / max(0.25, shadowBrushSize);
-    vec2 uv = vConcrete.xyz * axes;
-    vec4 daub = textureGrad(tWeather, vec3(uv, 1.), dx * axes, dy * axes) - 0.502;
-    float paint = dot(daub.rba, vec3(1.19, 0.83, 0.53));
-    return pressCast(cover, paint, edgeWidth, load);
+    vec2 uv = vConcrete.xyz * axes, sx = dx * axes, sy = dy * axes;
+    // Let the wider stroke carry the contour. Soften its bristles even
+    // up close, keeping the finer marks in the second impression.
+    vec2 pool = textureGrad(tWeather, vec3(uv * 0.29, 1.), sx * 0.5, sy * 0.5).rb - 0.502;
+    vec2 tip = textureGrad(tWeather, vec3(uv * 0.79, 1.), sx, sy).rb - 0.502;
+    return washCast(cover, dot(pool, vec2(0.92, 0.61)), tip.r + 0.75 * tip.g, edgeWidth, load);
   }
 
   struct ConcreteSample {

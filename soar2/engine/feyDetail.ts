@@ -54,7 +54,7 @@ export class FeyDetail {
     this.chase = chase;
   }
 
-  /** The colour pass just updated these four joints. Pack the start and
+  /** RasterScene updated the joints before drawing the atlas. Pack the start and
    * slope of each contact line in metres, plus its inverse squared run.
    * Use the standing clearances from Character.bootClearance. */
   writeSoles(lines: THREE.Matrix4) {
