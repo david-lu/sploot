@@ -154,7 +154,7 @@ The **Cloud geometry** and **Cloud lighting** settings control ray resolution an
 
 ## Measure on your machine
 
-Run `npm run benchmark --prefix soar2` with Chrome installed. It flies the same route at native High, 3024 × 1964, and alternates Soar2's optimization switches off and on inside one page. It prints milliseconds per frame, the slowest 5% and the time spent in JavaScript. Add `-- --each` to time each switch alone, or `-- --size 1728x1117` for a 16-inch display. Plug the computer in, turn off Low Power Mode and close other GPU work. The result is throughput, so it can exceed the display's refresh rate.
+Run `npm run benchmark --prefix soar2` with Chrome installed. It flies the same route at native High, 3024 × 1964, and alternates Soar2's optimization switches off and on inside one page. It prints milliseconds per frame, the slowest 5% and the time spent in JavaScript. Add `-- --each` to time each switch alone, `-- --passes` to see which pass takes the time, or `-- --size 1728x1117` for a 16-inch display. Plug the computer in, turn off Low Power Mode and close other GPU work. The result is throughput, so it can exceed the display's refresh rate.
 
 ## Verify
 
