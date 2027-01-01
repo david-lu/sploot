@@ -6,6 +6,7 @@ import { TOWER_SHADOW_GLSL } from './skyline';
 import { ACTOR_SHADOW_GLSL } from '../../soar/src/actorShadows';
 import type { CloudsEffect, CloudShadowEffect } from '../../soar/src/cloudvol';
 import type { OcclusionEffect } from '../../soar/src/takram';
+import { optimized } from '../../soar/src/optimizations';
 import { CLOUD_SUN_GLSL, type CloudLight } from './cloudLight';
 
 /** Horizon-based occlusion on the indirect light. Keep one horizon per
@@ -29,6 +30,8 @@ export class ContactLight extends Effect {
       uniform float shadowStrength;
       uniform float aoIntensity, aoRadius;
       uniform float brushwork;
+      uniform highp sampler2D tCloudDist, tCloudNear;
+      uniform float hazeFar;
       uniform bool luminous;
       // Every horizon and contact tap uses the same perspective camera.
       // Only x and y scale with screen position. Keep the off-axis offsets
@@ -175,6 +178,18 @@ export class ContactLight extends Effect {
         vec3 p = surfaceViewAt(uv, depth, clipToView);
         float distanceM = length(p);
         if (distanceM >= 4200.) return;
+        #ifdef SKIP_HIDDEN
+          // The composite covers this wall once every layer of a dense
+          // bank lies in front of it. Use the farthest one and its depth.
+          vec4 bank = textureLod(tCloudDist, uv, 0.);
+          if (bank.a > 0.995) {
+            vec2 close = textureLod(tCloudNear, uv, 0.).rg;
+            float other = bank.a - close.y;
+            float back = other > 0.001 ? (bank.x - close.x) / other : close.x / close.y;
+            float span = max(1., bank.y / bank.a);
+            if (distanceM - back > max(span, clamp(0.09 * distanceM, 1., 4. * span)) + 2. && back < 0.5 * hazeFar) return;
+          }
+        #endif
         float metres = max(0.001, -p.z * clipToView[1][1] * 2.0 * texelSize.y);
         float radius = min(aoRadius / metres, 0.1 * resolution.y);
         vec3 mask = texelFetch(tActorMask, ivec2(gl_FragCoord.xy), 0).rgb;
@@ -406,6 +421,7 @@ export class ContactLight extends Effect {
         ...baked.map(name => [name, clouds.uniforms.get(name)!] as const),
         ...Object.entries(canopy.visibility),
         ['sunWorld', clouds.uniforms.get('sunWorld')!],
+        ...['tCloudDist', 'tCloudNear', 'hazeFar'].map(name => [name, clouds.uniforms.get(name)!] as const),
         ['brushwork', clouds.uniforms.get('skyBrushwork')!],
         ['shadowStrength', clouds.uniforms.get('hazeShadowStrength')!],
         ['clipToView', new THREE.Uniform(camera.projectionMatrixInverse)],
@@ -424,5 +440,17 @@ export class ContactLight extends Effect {
   }
 
   override setDepthTexture(depth: THREE.Texture | null) { this.shadows.setDepthTexture(depth); }
-  override update(renderer: THREE.WebGLRenderer) { this.shadows.update(renderer); }
+  override update(renderer: THREE.WebGLRenderer) {
+    this.shadows.update(renderer);
+    let changed = false;
+    const define = (name: string, on: boolean) => {
+      if (on === this.defines.has(name)) return;
+      changed = true;
+      if (on) this.defines.set(name, '1');
+      else this.defines.delete(name);
+    };
+    define('SUN_VOLUME', optimized('sunVolume'));
+    define('SKIP_HIDDEN', optimized('skipHiddenContact'));
+    if (changed) this.setChanged();
+  }
 }

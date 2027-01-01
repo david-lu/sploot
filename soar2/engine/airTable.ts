@@ -16,9 +16,6 @@ class Table extends Effect {
     const shader = source as unknown as { getFragmentShader(): string; getVertexShader(): string };
     const aerial = shader.getFragmentShader();
     super('AirTable', aerial.slice(0, aerial.indexOf('void mainImage(')) + /* glsl */ `
-      layout(location = 1) out highp vec4 airLoss;
-      layout(location = 2) out highp vec4 airLinear;
-      layout(location = 3) out highp vec4 airSquare;
       vec3 airAt(vec3 ray, float metres, out vec3 tau) {
         vec3 through;
         vec3 light = GetSkyRadianceToPoint(vCameraPosition, vCameraPosition + ray * (metres * METER_TO_LENGTH_UNIT),
@@ -29,7 +26,9 @@ class Table extends Effect {
       void mainImage(const vec4 inputColor, const vec2 uv, out vec4 outputColor) {
         // The outer texel centres lie on the edges of the picture.
         vec2 grid = vec2(${WIDTH}., ${HEIGHT}.);
-        vec2 at = (uv * grid - 0.5) / (grid - 1.);
+        // Four tables share one texture, side by side.
+        vec2 tile = floor(uv * 2.);
+        vec2 at = ((uv * 2. - tile) * grid - 0.5) / (grid - 1.);
         vec4 view = inverseProjectionMatrix * vec4(at * 2. - 1., 1., 1.);
         vec3 ray = normalize(mat3(worldToECEFMatrix) * (mat3(inverseViewMatrix) * view.xyz));
         vec3 halfTau, tau;
@@ -41,10 +40,9 @@ class Table extends Effect {
         GetSkyRadiance(vCameraPosition, ray, 0., sunDirection, through);
         vec3 sun = through * GetSolarRadiance();
         sun *= 24. / (24. + max(max(sun.r, sun.g), sun.b));
-        airLoss = vec4(tau, bend);
-        airLinear = vec4(4. * middle - end, sun.r);
-        airSquare = vec4(2. * end - 4. * middle, sun.g);
-        outputColor = vec4(soarSky(ray, 0., 0., false), sun.b / 24.);
+        outputColor = tile.y < 0.5
+          ? (tile.x < 0.5 ? vec4(soarSky(ray, 0., 0., false), sun.b / 24.) : vec4(tau, 0.5 + 0.25 * bend))
+          : (tile.x < 0.5 ? vec4(4. * middle - end, sun.r / 24.) : vec4(2. * end - 4. * middle, sun.g / 24.));
       }`, {
       blendFunction: BlendFunction.SRC,
       vertexShader: shader.getVertexShader(),
@@ -66,15 +64,16 @@ export class AirTable extends Effect {
   private readonly pass: EffectPass;
 
   constructor(private readonly aerial: AerialPerspectiveEffect, private readonly camera: THREE.PerspectiveCamera, sunWorld: THREE.Uniform) {
-    const target = new THREE.WebGLRenderTarget(WIDTH, HEIGHT, { count: 4, type: THREE.HalfFloatType, depthBuffer: false });
+    const target = new THREE.WebGLRenderTarget(2 * WIDTH, 2 * HEIGHT, { type: THREE.HalfFloatType, depthBuffer: false });
     const shared = aerial.uniforms as unknown as Map<string, THREE.Uniform>;
     super('AirTableLight', /* glsl */ `
-      uniform sampler2D tAirSky, tAirLoss, tAirLinear, tAirSquare;
+      uniform sampler2D tAir;
       uniform mat4 airProjInv, airViewInv;
       uniform vec3 sunWorld;
       uniform vec2 paintSunShape;
       uniform float soarFadeFrom, soarFadeTo;
       ${SURFACE_DEPTH_GLSL}
+      vec4 airTile(vec2 at, float x, float y) { return textureLod(tAir, 0.5 * (at + vec2(x, y)), 0.); }
       void mainImage(const in vec4 resolved, const in vec2 uv, const in float depth, out vec4 result) {
         result = resolved;
         vec4 view = airProjInv * vec4(uv * 2. - 1., depth * 2. - 1., 1.);
@@ -83,12 +82,12 @@ export class AirTable extends Effect {
         // ContactLight shares alpha between coverage and direct light.
         float coverage = min(1., 2. * resolved.a);
         if (coverage == 0.) {
-          vec4 sky = textureLod(tAirSky, at, 0.);
+          vec4 sky = airTile(at, 0., 0.);
           vec3 ray = mat3(airViewInv) * normalize(view.xyz / view.w);
           float span = max(0.00001, 0.52 * length(dFdx(ray) + dFdy(ray)));
           float r = length(ray - sunWorld);
           if (paintSunShape.x > 0. && ray.y > 0. && r < paintSunShape.x + span) {
-            vec3 sun = vec3(textureLod(tAirLinear, at, 0.).a, textureLod(tAirSquare, at, 0.).a, 24. * sky.a);
+            vec3 sun = 24. * vec3(airTile(at, 0., 1.).a, airTile(at, 1., 1.).a, sky.a);
             sky.rgb += sun * (1. - smoothstep(paintSunShape.x - span, paintSunShape.x + span, r));
           }
           result = vec4(sky.rgb + resolved.rgb, 0.);
@@ -102,16 +101,17 @@ export class AirTable extends Effect {
           view = airProjInv * vec4(uv * 2. - 1., d * 2. - 1., 1.);
         }
         float metres = length(view.xyz / view.w), x = min(1., metres / soarFadeTo);
-        vec4 loss = textureLod(tAirLoss, at, 0.);
-        result.rgb = result.rgb * exp(-loss.rgb * (x * (1. + loss.a * (x - 1.))))
-          + max(vec3(0.), x * (textureLod(tAirLinear, at, 0.).rgb + x * textureLod(tAirSquare, at, 0.).rgb));
+        vec4 loss = airTile(at, 1., 0.);
+        float bend = 4. * loss.a - 2.;
+        result.rgb = result.rgb * exp(-loss.rgb * (x * (1. + bend * (x - 1.))))
+          + max(vec3(0.), x * (airTile(at, 0., 1.).rgb + x * airTile(at, 1., 1.).rgb));
         // Keep the actual sky at the draw limit.
         if (metres > soarFadeFrom)
-          result.rgb = mix(result.rgb, textureLod(tAirSky, at, 0.).rgb, smoothstep(soarFadeFrom, soarFadeTo, metres));
+          result.rgb = mix(result.rgb, airTile(at, 0., 0.).rgb, smoothstep(soarFadeFrom, soarFadeTo, metres));
       }`, {
       blendFunction: BlendFunction.SRC, attributes: EffectAttribute.DEPTH,
       uniforms: new Map<string, THREE.Uniform>([
-        ...['tAirSky', 'tAirLoss', 'tAirLinear', 'tAirSquare'].map((name, i) => [name, new THREE.Uniform(target.textures[i])] as const),
+        ['tAir', new THREE.Uniform(target.texture)],
         ['airProjInv', new THREE.Uniform(camera.projectionMatrixInverse)],
         ['airViewInv', new THREE.Uniform(camera.matrixWorld)],
         ['sunWorld', sunWorld],
@@ -126,7 +126,7 @@ export class AirTable extends Effect {
     super.initialize(renderer, alpha, type as never);
     this.pass.initialize(renderer, alpha, type);
     conventionalDepth(this.pass);
-    this.pass.setSize(WIDTH, HEIGHT);
+    this.pass.setSize(2 * WIDTH, 2 * HEIGHT);
   }
 
   /** The moon and the stars' full sky stay with the general shader. */

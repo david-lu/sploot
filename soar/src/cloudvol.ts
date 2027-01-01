@@ -639,15 +639,18 @@ export class CloudsEffect extends Effect {
       && ramps.x === 0 && ramps.y === 0 && h.hazeCount.value === 6 && h.hazeBlend.value === 0
       && h.hazeAwayCount.value < 0 && !h.hazeHasBlur.value && h.hazeHeightRate.value === 0
       && h.upperHaze.value.y === 0;
-    const rays = optimized('skyRays') && this.uniforms.has('tRaySky');
-    if (sharedAir === this.defines.has('SHARED_AIR') && sixStops === this.defines.has('SIX_STOP_HAZE')
-      && rays === this.defines.has('SKY_RAYS')) return;
-    if (rays) this.defines.set('SKY_RAYS', '1');
-    else this.defines.delete('SKY_RAYS');
-    if (sharedAir) this.defines.set('SHARED_AIR', '1');
-    else this.defines.delete('SHARED_AIR');
-    if (sixStops) this.defines.set('SIX_STOP_HAZE', '1');
-    else this.defines.delete('SIX_STOP_HAZE');
+    let changed = false;
+    const define = (name: string, on: boolean) => {
+      if (on === this.defines.has(name)) return;
+      changed = true;
+      if (on) this.defines.set(name, '1');
+      else this.defines.delete(name);
+    };
+    define('SHARED_AIR', sharedAir);
+    define('SIX_STOP_HAZE', sixStops);
+    define('SKY_RAYS', optimized('skyRays') && this.uniforms.has('tRaySky'));
+    define('MERGE_CLOUD_AIR', optimized('mergeCloudAir'));
+    if (!changed) return;
     this.setChanged();
   }
 
@@ -4082,6 +4085,13 @@ export const COMPOSITE_GLSL = /* glsl */ `
         #ifdef NEAR_LAYERS
           if (depths.x != depths.y) nearCloud = hazeCloud(cl, data, depths.x, nearWeight, ray, v, horizon);
         #endif
+      #elif defined(MERGE_CLOUD_AIR)
+        // Two folds of one bank share a column of air. Its light is close
+        // to linear over the gap, so the weighted distance stands for both.
+        bool apart = layers.z > 0.0 && layers.y - layers.x > 0.12 * layers.x;
+        vec4 paint = hazeCloud(cl, data, apart ? layers.y : mix(layers.y, layers.x, layers.z), 1.0, ray, v, horizon);
+        farCloud = paint * farWeight;
+        nearCloud = apart ? hazeCloud(cl, data, layers.x, nearWeight, ray, v, horizon) : paint * nearWeight;
       #else
         farCloud = hazeCloud(cl, data, layers.y, farWeight, ray, v, horizon);
         nearCloud = layers.z > 0.0 ? hazeCloud(cl, data, layers.x, nearWeight, ray, v, horizon) : farCloud;
