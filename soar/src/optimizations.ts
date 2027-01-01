@@ -50,6 +50,7 @@ export const OPTIMIZATIONS = {
   cloudsFirst: {
     label: 'Soar2: dense clouds hide the city',
     tip: 'Mark the depth of fully opaque cloud before drawing the city instead of erasing the walls behind it afterwards. Hidden walls fail the depth test and are never shaded.',
+  },
   sunVolume: {
     label: 'Soar2: keep sunlight through low clouds',
     tip: 'Store how much sun the low clouds let through at each point. Walls, contact light and light shafts read it once instead of taking six samples toward the sun.',
