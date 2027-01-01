@@ -3581,7 +3581,9 @@ const COMPOSITE_GLSL = /* glsl */ `
     vec3 wall = (fill + 0.29 * beam) * skylineTone * wallValue;
     vec3 colour = mix(wall, cloud, bank);
     float contrast = mix(1.0, cloudContrastAt(d), bank);
-    colour = litHaze(mix(v.sky, colour, contrast), ray, d, v, (1.0 - sun) * contrast, bank < 0.5, 0.0);
+    float sunShare = bank * cloudSunShare(cloud, v.sky, sun, contrast, d);
+    colour = mix(v.sky, colour, mix(contrast, 1.0, sunShare));
+    vec4 hazed = litHaze(colour, ray, d, v, (1.0 - sun) * contrast, bank < 0.5, 0.0);
     // The last editable haze key can be well inside the playable city.
     // Keep losing contrast beyond it, through to the last visible ridge.
     float air = smoothstep(3000.0, ${SKYLINE_END}.0, d);
@@ -3589,8 +3591,9 @@ const COMPOSITE_GLSL = /* glsl */ `
     // for the entire face, including the gaps in the concrete, so even
     // grazing sunlight stays brighter than shade after the final grade.
     float ridge = smoothstep(2300.0, 5100.0, d) * (1.0 - bank) * directionalBuildings * away;
-    colour = mix(horizon.rgb, colour, 1.0 / (1.0 + 8.0 * ridge));
-    colour = mix(cloudAtHorizon(colour, horizon, d, contrast), horizon.rgb, air);
+    hazed.rgb = mix(horizon.rgb, hazed.rgb, 1.0 / (1.0 + 8.0 * ridge));
+    hazed.a = mix(1.0, hazed.a, bank);
+    colour = mix(cloudAtHorizon(hazed, horizon, d, contrast, sunShare), horizon.rgb, air);
     opacity *= 1.0 - smoothstep(13500.0, ${SKYLINE_END}.0, d);
     return vec4(colour, opacity);
   }
@@ -4008,7 +4011,12 @@ const COMPOSITE_GLSL = /* glsl */ `
     // if a distant cloud needs the horizon colour for its own paint.
     bool hidesHorizon = coverage == 0.0 && opaqueSky && overlap.z <= 0.001
       && max(layers.x, layers.y) <= horizonStart && distantCloudContrast >= 0.35;
-    if ((background && opacity < seaCutoff) || (band > 0.0 && !hidesHorizon && (background || here > horizonStart)))
+    bool needsHorizon = band > 0.0;
+    #ifdef CLOUD_VOLUME
+      // A distant bank can disappear in mist even above the horizon band.
+      needsHorizon = needsHorizon || (opacity > 0.0 && max(layers.x, layers.y) > horizonStart);
+    #endif
+    if ((background && opacity < seaCutoff) || (needsHorizon && !hidesHorizon && (background || here > horizonStart)))
       mist = skyMist(v, ray);
     vec4 horizon = vec4(mix(skyCol, mist.rgb, mist.a), band);
     vec4 farCloud = vec4(0.0), nearCloud = vec4(0.0);
@@ -4057,7 +4065,7 @@ const COMPOSITE_GLSL = /* glsl */ `
       // A wall between the layers receives just the foreground share.
       vec4 cover = nearCloud * min(visible, layers.z) + farCloud * max(0.0, visible - layers.z);
       if (cover.a < 1.0) {
-        scene = litHaze(scene, ray, here, v, surfaceShade, true, fade);
+        scene = litHaze(scene, ray, here, v, surfaceShade, true, fade).rgb;
         scene = mix(horizonPaint(scene, horizon, here), horizon.rgb, fade * band);
         scene = mix(scene, sea.rgb, sea.a * fade);
       }

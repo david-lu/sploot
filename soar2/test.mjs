@@ -1037,6 +1037,43 @@ try {
       target.setSize(64, 32);
       change.setSize(target.width, target.height);
       skyBrushwork.value = textureStrength.value = colourWidth.value = 1;
+      // Hold the cloud colour and coverage fixed on a ray near the
+      // horizon. Only the fraction of sunlight reaching the fold varies.
+      const output = change.clone();
+      const contrast = picture.clouds.uniforms.get('distantCloudContrast'), savedContrast = contrast.value;
+      const upper = picture.clouds.uniforms.get('upperHaze').value, savedUpper = upper.clone();
+      try {
+        renderer.setRenderTarget(change);
+        gl.clearBufferfv(gl.COLOR, 0, new Float32Array(4));
+        const brightness = (metres, shade, value = 1) => {
+          fill(0, metres, value, 1, 0);
+          gl.clearBufferfv(gl.COLOR, 1, new Float32Array([metres, 21, shade, 1]));
+          picture.sky.render(renderer, change, output, 0);
+          const pixel = new Uint16Array(4);
+          renderer.readRenderTargetPixels(output, 32, 23, 1, 1, pixel);
+          const [r, g, b] = new Float16Array(pixel.buffer);
+          return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        };
+        const shade = brightness(3300, 1), partial = brightness(3300, 0.875), lit = brightness(3300, 0);
+        if (!(shade < partial && partial < lit && lit < brightness(100, 0)))
+          throw Error(`Unexpected cloud brightness at the horizon: ${shade}, ${partial}, ${lit}`);
+        // Thicken the actual air column without moving the draw limit.
+        // The lit ridge should recede and finally match the open sky.
+        picture.clouds.haze.setUpperAtmosphere(0.75, 0);
+        const mist = brightness(3300, 0) - brightness(3300, 1);
+        picture.clouds.haze.setUpperAtmosphere(1, 0);
+        const fog = brightness(3300, 0), sky = brightness(7000, 0);
+        if (!(mist > 0 && mist < lit - shade && Math.abs(fog - sky) < 0.02 * sky &&
+            Math.abs(brightness(3300, 1, 0.02) - sky) < 0.02 * sky))
+          throw Error(`Cloud did not fade into the atmosphere: ${mist}, ${fog}, ${sky}`);
+        upper.copy(savedUpper);
+        contrast.value = 0;
+        if (brightness(3300, 0) !== brightness(3300, 1)) throw Error('Sunlight survived full cloud fade');
+      } finally {
+        upper.copy(savedUpper);
+        contrast.value = savedContrast;
+        output.dispose();
+      }
       // An unbroken plane with no colour boundary still carries a wet
       // wash up close. At a distance it must return to the base colour.
       for (const depth of [105, 850]) {
@@ -1203,12 +1240,14 @@ try {
   // Swap the shaft pigment under the same light. With far depth and
   // zero cloud coverage, both inputs should leave the same clear sky.
   assert.ok(await page.evaluate(() => {
-    const { renderer, picture: { targets, shafts, air, worldCamera } } = window.soar;
+    const { renderer, picture: { targets, shafts, air, clouds, worldCamera } } = window.soar;
     const paint = air.uniforms.get('tShaftPaint'), cloud = air.uniforms.get('tCloudDist');
+    const upper = clouds.uniforms.get('upperHaze').value, savedUpper = upper.clone();
     const depth = renderer.state.buffers.depth, reversed = depth.getReversed();
     const pigment = paint.value, layers = cloud.value;
     const priorDepth = shafts.getDepthTexture(), target = renderer.getRenderTarget();
     const input = targets.a.clone(), empty = targets.a.clone(), output = targets.a.clone();
+    const bank = targets.a.clone();
     const gl = renderer.getContext();
     const fill = (target, rgba) => {
       renderer.setRenderTarget(target);
@@ -1229,8 +1268,19 @@ try {
       shafts.setDepthTexture(empty.texture);
       cloud.value = empty.texture;
       const a = read(input.texture), b = read(empty.texture);
+      // The upper rows look through kilometres of opaque mist. The
+      // shaft pass must not redraw the silhouette hidden by the sky pass.
+      clouds.haze.setUpperAtmosphere(1, 0);
+      bank.setSize(1, 1);
+      fill(bank, [3300, 21, 0, 1]);
+      cloud.value = bank.texture;
+      const fog = read(empty.texture);
+      for (let i = 24 * 32 * 4; i < fog.length; i++)
+        if (Math.abs(fog[i] - b[i]) > 1) throw Error('Shafts outlined a cloud lost in mist');
       return a.some(v => v !== 0) && a.every((v, i) => v === b[i]);
     } finally {
+      upper.copy(savedUpper);
+      bank.dispose();
       paint.value = pigment;
       cloud.value = layers;
       shafts.setDepthTexture(priorDepth);

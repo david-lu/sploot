@@ -63,10 +63,8 @@ export const CLOUD_LIGHTING_GLSL = /* glsl */ `
   }
 `;
 
-// Fade the whole range of values towards one target at each depth. Two
-// folds on the same sightline contract by the same factor, so even a very
-// bright sky cannot lift a darker fold past its neighbour. The ordinary
-// haze and cloud-top mist still act on the result together.
+// The same distance curve covers every fold. Soar2 lets exposed crests
+// keep more of their light through the sky tint and the horizon rolloff.
 export const CLOUD_DISTANCE_GLSL = /* glsl */ `
   uniform float distantCloudContrast, cloudFadeDistance;
   float cloudContrastAt(float metres) {
@@ -75,17 +73,38 @@ export const CLOUD_DISTANCE_GLSL = /* glsl */ `
     float nearContrast = 1.0 - loss * smoothstep(0.15, 1.0, t);
     return nearContrast * (1.0 - loss * smoothstep(1.0, 2.5, t));
   }
+  float cloudSunShare(vec3 colour, vec3 sky, float sun, float contrast, float metres) {
+    #ifdef CLOUD_VOLUME
+      // Below the sky value, keeping more pigment could darken a lit
+      // fold below its shadow. Ease in only on the bright side of the sky.
+      float skyY = max(dot(sky, hazeLuma), 1e-6);
+      float crest = smoothstep(skyY, 2.0 * skyY, dot(colour, hazeLuma));
+      // A lit shoulder shares the ray with darker droplets behind it.
+      // Let partial sun through softly and lose it with the last banks.
+      float beam = clamp(2.0 * sun, 0.0, 1.0) * (1.0 - distanceFade(metres));
+      return 0.75 * contrast * crest * sqrt(beam) * cloudIllumination(hazeBeam);
+    #else
+      return 0.0;
+    #endif
+  }
   // At zero contrast the user has already dissolved the cloud. Rolling
   // its value below the sky again would bring back a solid silhouette.
-  vec3 cloudAtHorizon(vec3 paint, vec4 horizon, float metres, float contrast) {
-    vec3 limited = horizonPaint(paint, horizon, metres);
+  vec3 cloudAtHorizon(vec4 hazed, vec4 horizon, float metres, float contrast, float sunShare) {
+    vec3 limited = horizonPaint(hazed.rgb, horizon, metres);
     float dissolved = horizon.a * (1.0 - smoothstep(0.0, 0.12, contrast));
-    return mix(limited, horizon.rgb, dissolved);
+    #ifdef CLOUD_VOLUME
+      // Only the part transmitted through the air can retain a silhouette.
+      // Otherwise the horizon curve paints a dark bank even in opaque mist.
+      float fog = horizonFade(metres) * (1.0 - hazed.a);
+      dissolved = max(dissolved, fog);
+    #endif
+    return mix(mix(limited, hazed.rgb, sunShare), horizon.rgb, dissolved);
   }
   vec3 cloudInAir(vec3 colour, vec3 ray, float metres, HazeView v, vec4 horizon, float shade) {
     float contrast = cloudContrastAt(metres);
-    vec3 paint = mix(v.sky, colour, contrast);
-    paint = litHaze(paint, ray, metres, v, shade * contrast, false, 0.0);
-    return cloudAtHorizon(paint, horizon, metres, contrast);
+    float sunShare = cloudSunShare(colour, v.sky, 1.0 - shade, contrast, metres);
+    vec3 paint = mix(v.sky, colour, mix(contrast, 1.0, sunShare));
+    vec4 hazed = litHaze(paint, ray, metres, v, shade * contrast, false, 0.0);
+    return cloudAtHorizon(hazed, horizon, metres, contrast, sunShare);
   }
 `;

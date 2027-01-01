@@ -189,7 +189,9 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
     }
   #endif
 
-  vec3 litHaze(vec3 colour, vec3 ray, float metres, HazeView v, float shade, bool world, float fade) {
+  // RGB carries the lit air and surface. Alpha is the transmission through
+  // that same column, before the brightness-dependent highlight rolloff.
+  vec4 litHaze(vec3 colour, vec3 ray, float metres, HazeView v, float shade, bool world, float fade) {
     // A surface dissolves into the actual sky at the draw limit. Match
     // the open-sky column there, including its complete bank crossing.
     vec3 span = hazeSpan(metres, false);
@@ -229,7 +231,7 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
           surfaceShadowMix(metres) * (1. - fade));
       }
     #endif
-    if (depth < 1e-6) return colour;
+    if (depth < 1e-6) return vec4(colour, 1.0);
     float centre = (0.5 * metres * air + mist.y + upper.y) / depth;
     vec3 light = hazeLight(ray, max(metres, end), centre, mist.x / depth, v);
     // A tower and a cloud on the same sightline see the same sunward
@@ -290,7 +292,7 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
     // air value (or in clear air) this leaves transmission unchanged.
     float excess = max(value - sourceValue, 0.0) * hazeExposure;
     float visible = through / (1.0 + hazeHighlightFade * (1.0 - through) * excess);
-    return mix(source, colour + lift, visible);
+    return vec4(mix(source, colour + lift, visible), through);
   }
 
   // A single full mist crossing for open sky and every silhouette on this
@@ -318,10 +320,13 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
   }
 
   const float horizonStart = 1900.0;
+  float horizonFade(float metres) {
+    return smoothstep(horizonStart, 3100.0, metres);
+  }
   // horizon.rgb is the sky through the complete mist column. Its alpha
   // selects the band around eye level, independently of the surface depth.
   vec3 horizonPaint(vec3 colour, vec4 horizon, float metres) {
-    float weight = horizon.a * smoothstep(horizonStart, 3100.0, metres);
+    float weight = horizon.a * horizonFade(metres);
     if (weight <= 0.0) return colour;
     float skyY = max(dot(horizon.rgb, hazeLuma), 1e-6);
     float y = max(dot(colour, hazeLuma), 1e-6);
