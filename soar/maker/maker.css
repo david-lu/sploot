@@ -35,10 +35,18 @@ button.inactive { opacity: 0.45; pointer-events: none; }
 button:disabled { opacity: 0.48; cursor: default; }
 .subtitle { color: var(--dim); margin: -6px 0 14px; }
 input[type="checkbox"] { accent-color: var(--blocks); }
-#add-block, #add-cut { flex: 1; }
+#add-block, #add-cut, #impact { flex: 1; white-space: nowrap; padding-inline: 6px; }
 #add-block { color: var(--blocks); }
 #add-cut { color: #ff958b; }
 #selected h2 { color: var(--pick); }
 #panel { scrollbar-width: thin; }
 #points.inactive, #block-style.inactive { display: none; }
 #offset label { white-space: nowrap; }
+#finish { margin: 6px 0 0; padding: 0; border: 0; min-width: 0; }
+#finish:disabled { opacity: 0.5; }
+#finish input[type="number"] { width: 54px; }
+#destruction input[type="range"] { margin: 0; accent-color: #ff958b; }
+#impact { color: #ff958b; }
+#impact[aria-pressed="true"] { background: #ff958b; color: #171b21; }
+#impact-noise { accent-color: #ff958b; }
+#reshape { width: 100%; margin-bottom: 6px; }

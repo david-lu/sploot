@@ -1,13 +1,13 @@
 /** Boundary surfaces of a convex pour minus the union of the cutters.
  * Clip faces rather than splitting the volume into hollow storeys. */
 import { clip3, hullFaces, type Plane } from './ruins';
+import { cross, delta as sub, dot, length } from './ruinVectors';
 import type { Vec3 as V } from './world';
 
 type Face = { pts: V[]; n: V };
+export type CutFace = Face & { broken: boolean };
 type Blade = Plane & { reverse: Plane; points: V[] };
 const eps = 1e-7;
-const sub = (a: V, b: V): V => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const dot = (a: V, b: V) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const distance = (p: V, plane: Plane) => dot(p, plane.n) - plane.d;
 const flip = (p: Plane): Plane => ({ n: [-p.n[0], -p.n[1], -p.n[2]], d: -p.d });
 
@@ -94,9 +94,9 @@ function triangulate<T extends Face>(f: T): T[] {
 
 /** The outward normals of the cutter point into the remaining concrete.
  * Keep the reverse side of each exposed cutter face as a solid end cap. */
-export function cutPour(solid: Face[], cutters: Blade[][]) {
+export function cutPour(solid: Face[], cutters: Blade[][], panel = false) {
   const walls = solid.map(f => ({ n: f.n, d: dot(f.pts[0], f.n) }));
-  const result: (Face & { broken: boolean })[] = [];
+  const result: CutFace[] = [];
   const emit = (points: V[], n: V, source: number) => {
     let parts = [points];
     for (let i = 0; i < cutters.length && parts.length; i++) {
@@ -118,5 +118,38 @@ export function cutPour(solid: Face[], cutters: Blade[][]) {
     if (poly.length >= 3) emit(poly.reverse(), pl.reverse.n, i);
   }
   stitch(result);
-  return result.flatMap(triangulate);
+  const faces = result.flatMap(triangulate);
+  if (!panel) return faces;
+  // The first side of a cladding pour is its fixing to the wall. A cut
+  // can isolate a slice of its outer skin. Keep only the components
+  // connected by whole edges to a surviving patch of that fixing.
+  const edges = new Map<V, Map<V, CutFace>>();
+  for (const f of faces) f.pts.forEach((a, i) => {
+    if (!edges.has(a)) edges.set(a, new Map());
+    edges.get(a)!.set(f.pts[(i + 1) % f.pts.length], f);
+  });
+  const seen = new Set<CutFace>(), supported = new Set<CutFace>();
+  for (const root of faces) {
+    if (root.n !== solid[0].n || seen.has(root)) continue;
+    const group = new Set([root]);
+    let closed = true, volume = 0, area = 0;
+    for (const f of group) {
+      seen.add(f);
+      const p = f.pts;
+      for (let i = 0; i < p.length; i++) {
+        const neighbor = edges.get(p[(i + 1) % p.length])?.get(p[i]);
+        if (neighbor) group.add(neighbor);
+        else closed = false;
+      }
+      for (let i = 2; i < p.length; i++) {
+        const n = cross(sub(p[i - 1], p[0]), sub(p[i], p[0]));
+        volume += dot(sub(p[0], root.pts[0]), n) / 6;
+        area += length(n) / 2;
+      }
+    }
+    // 2V/A approaches the thickness of a broad sheet. Discard an
+    // entire shaved remnant, never an individual face of a solid.
+    if (closed && 2 * volume > 0.025 * area) for (const f of group) supported.add(f);
+  }
+  return faces.filter(f => supported.has(f));
 }

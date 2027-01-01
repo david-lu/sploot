@@ -13,7 +13,7 @@ import { OUTPOST_FINISHES } from '../outpostFinish';
 import { brushTexture } from '../brushstroke';
 import { leafBrush } from '../garden';
 import { instanceRanges } from '../uploads';
-import { plasterTexture, stippleTexture, washField } from '../plaster';
+import { plasterTexture, rubbleReliefTexture, stippleTexture, washField } from '../plaster';
 import { isShaderOptimization, onOptimization, optimized, shaderOverrideKey, shaderOverrides } from '../optimizations';
 
 const uniformStride = 256;
@@ -434,15 +434,17 @@ export class SceneDraw {
     const outpost = typeof surface === 'object';
     const pencil = item.kind === Kind.Pencil;
     const stroke = pencil ? this.textures.sampler(EDGE_UNIFORMS.strokeMap.value) : undefined;
+    // Only baked facades use an alpha mask. Procedural walls reuse
+    // that binding for the two height gradients on damaged concrete.
+    const wall = wallSurfaces.get(material);
     const mask = this.textures.view(
       item.kind === Kind.Particle
         ? material.uniforms?.tBillows.value
         : pencil
           ? EDGE_UNIFORMS.strokeMap.value
-          : (leafBrush.get(material) ?? material.alphaMap)
+          : (leafBrush.get(material) ?? material.alphaMap ?? (wall && material.normalMap ? rubbleReliefTexture() : undefined))
     );
     const bump = this.textures.view(wisp?.uBristles.value ?? (charcoal ? paper.value : material.normalMap));
-    const wall = wallSurfaces.get(material);
     const projections = this.projectionBuffer(outpost ? surface.moss?.gardenMap.value : wall?.shelter.garden.atlas);
     const relief = this.textures.view(outpost ? material.normalMap : (wall || rebarSurfaces.has(material)) ? plasterTexture() : undefined);
     let cache = this.bindings.get(material);

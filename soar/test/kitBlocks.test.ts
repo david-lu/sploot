@@ -1,10 +1,14 @@
 import { type BufferGeometry, DoubleSide, Mesh, MeshBasicMaterial, Raycaster, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
 import { detailBlock, supportOf } from '../src/blockDetail';
+import { cutterFaces, cutPour } from '../src/blockCuts';
+import { bayCost, brokenBays, slabBreak, type Wall } from '../src/ruinBays';
+import { damageRuns } from '../src/ruinEdges';
+import { DebrisBed } from '../src/debrisBed';
 import { designKit, type KitBlock } from '../src/kitBlocks';
 import { buildMap, parseMap, sampleMap, type RuinMap } from '../src/ruinMap';
 import { indexedRuin, kindGeometry } from '../src/ruinMeshes';
-import { inCut3, RuinCity, type RuinPrism } from '../src/ruins';
+import { DEFAULT_DESTRUCTION, inCut3, RuinCity, type Plane, type RuinPrism } from '../src/ruins';
 
 const map: RuinMap = {
   seed: 7, blocks: [{ min: [-20, 0, -24], max: [20, 164, 24] }],
@@ -39,14 +43,198 @@ function checkClosed(g: BufferGeometry, from: number, to: number) {
     a.fromBufferAttribute(p, i);
     b.fromBufferAttribute(p, i + 1).sub(a);
     c.fromBufferAttribute(p, i + 2).sub(a);
-    normal.fromBufferAttribute(n, i);
-    if (!(b.cross(c).normalize().dot(normal) > 0.999)) invalid++;
+    const face = b.cross(c).normalize();
+    // Flat concrete must match its winding exactly. At a rounded rubble
+    // corner all three shading normals must still face outwards.
+    const smooth = i >= g.userData.structureVertices && g.hasAttribute('rubble')
+      && (n.getX(i) !== n.getX(i + 1) || n.getY(i) !== n.getY(i + 1) || n.getZ(i) !== n.getZ(i + 1)
+       || n.getX(i) !== n.getX(i + 2) || n.getY(i) !== n.getY(i + 2) || n.getZ(i) !== n.getZ(i + 2));
+    for (let j = 0; j < 3; j++) {
+      normal.fromBufferAttribute(n, i + j);
+      if (!(Math.abs(normal.lengthSq() - 1) < 1e-5 && face.dot(normal) > (smooth ? 0.72 : 0.999))) invalid++;
+    }
   }
   expect(invalid, 'collapsed or inverted triangles').toBe(0);
   expect(edges.size, 'unpaired edges').toBe(0);
 }
 
 describe('sci-fi brutalist blocks', () => {
+  it('drops a severed strip of cladding but keeps both sides of a structural tunnel', () => {
+    const boxPlanes = (r: number, z0: number, z1: number): Plane[] => [
+      { n: [0, 0, -1], d: -z0 }, { n: [0, 0, 1], d: z1 },
+      { n: [1, 0, 0], d: r }, { n: [-1, 0, 0], d: r },
+      { n: [0, 1, 0], d: r }, { n: [0, -1, 0], d: r },
+    ];
+    const solid = cutterFaces(boxPlanes(2, 0, 3)).map(f => ({ pts: f.points, n: f.n }));
+    const blade = cutterFaces(boxPlanes(4, 1, 2));
+    const zs = (panel: boolean) => cutPour(solid, [blade], panel).flatMap(f => f.pts.map(p => p[2]));
+    expect(new Set(zs(false))).toEqual(new Set([0, 1, 2, 3]));
+    expect(new Set(zs(true))).toEqual(new Set([0, 1]));
+  });
+
+  it('settles successively smaller debris on the highest supporting triangle', () => {
+    const bed = new DebrisBed(40);
+    bed.add([0, 40, 0], [4, 44, 0], [0, 40, 4]);
+    expect(bed.height(1, 1)).toBeCloseTo(41);
+    expect(bed.height(3, 3)).toBe(40);
+    bed.reserve([1, 40, 1], 0.6);
+    expect(bed.free([1.5, 40, 1], 0.2)).toBe(false);
+    expect(bed.free([2, 40, 1], 0.2)).toBe(true);
+    bed.add([0, 42, 0], [0, 42, 3], [3, 42, 0]);
+    bed.beginLayer();
+    expect(bed.free([1, 40, 1], 0.2)).toBe(true);
+    expect(bed.height(1, 1)).toBe(42);
+    expect(bed.height(2.5, 0)).toBe(42.5);
+  });
+
+  it('carries loose pieces downhill, relaxes neighbours and supports only completed layers', () => {
+    const bed = new DebrisBed(0);
+    bed.add([0, 0, 0], [6, 6, 0], [0, 0, 6]);
+    bed.beginLayer();
+    const a: [number, number, number] = [2, 0, 1], b: typeof a = [2, 0, 1.1];
+    bed.flow([{ p: a, radius: 0.4 }, { p: b, radius: 0.4 }], 0.4);
+    expect(a[0]).toBeCloseTo(1.4);
+    expect(b[2] - a[2]).toBeGreaterThanOrEqual(0.8);
+    expect((b[2] + a[2]) / 2).toBeCloseTo(1.05);
+    bed.add([0, 3, 0], [6, 3, 0], [0, 3, 6]);
+    expect(bed.height(1, 1)).toBe(1);
+    bed.beginLayer();
+    expect(bed.height(1, 1)).toBe(3);
+  });
+
+  it('separates tapered damage runs with intact stretches along an edge', () => {
+    const runs = damageRuns(41, 36);
+    expect(runs.length).toBeGreaterThan(1);
+    expect(runs).toEqual(damageRuns(41, 36));
+    expect(runs).not.toEqual(damageRuns(41, 37));
+    for (const [i, [from, to]] of runs.entries()) {
+      expect(from).toBeGreaterThanOrEqual(0);
+      expect(to).toBeGreaterThan(from);
+      expect(to).toBeLessThanOrEqual(41);
+      if (i) expect(from).toBeGreaterThan(runs[i - 1][1]);
+    }
+  });
+
+  it('collapses the Blender bays in place and accounts for progressively more missing wall', () => {
+    const wall: Wall = {
+      seed: 9, poly: [[-10, 0, 0], [10, 0, 0], [10, 34, 0], [-10, 34, 0]],
+      n: [0, 0, 1], out: [0, 0, 1], side: [1, 0, 0], lo: 0, hi: 34, area: 680, planes: [],
+    };
+    for (let seed = 0; seed < 10; seed++) {
+      const at = (level: number) => brokenBays({ ...wall, seed }, level, bayCost * 2, () => 3);
+      const intact = at(0);
+      expect(intact.length).toBe(2);
+      let lost = 0;
+      for (const level of [0.25, 0.5, 0.75, 1]) {
+        const bays = at(level);
+        expect(bays.map(b => b.y)).toEqual(intact.map(b => b.y));
+        expect(bays.every(b => b.vertices.every(([x, , z]) => Math.abs(x) < 10 && z <= 2.2))).toBe(true);
+        const next = bays.reduce((s, b) => s + b.lost, 0);
+        expect(next).toBeGreaterThan(lost);
+        lost = next;
+      }
+    }
+    expect(brokenBays(wall, 0.5, bayCost, () => 0.9)).toEqual([]);
+  });
+
+  it('cuts a noisy curved impact from the same cage at every detail level', () => {
+    const impact: RuinPrism = { poly: [[-14, 7], [14, 7], [14, 35], [-14, 35]],
+      y0: 54, y1: 82, impact: { seed: 3, noise: 0.85 } };
+    const k = kind({ ...map, cuts: [impact] });
+    const c = k.cuts![0];
+    expect(c.planes).toHaveLength(26);
+    const x = (c.x0 + c.x1) / 2, z = (c.z0 + c.z1) / 2;
+    expect(inCut3(c, x, 68, z)).toBe(true);
+    expect(inCut3(c, c.x1 - 1, 55, c.z1 - 1)).toBe(false);
+    for (const lod of [0, 1, 2]) {
+      const g = kindGeometry(k, lod).building;
+      checkClosed(g, 0, g.userData.structureVertices);
+      checkClosed(g, g.userData.structureVertices, g.userData.solidVertices);
+      checkClosed(g, g.userData.solidVertices, g.attributes.position.count);
+    }
+    const next = kind({ ...map, cuts: [{ ...impact, impact: { seed: 3, noise: 0 } }] });
+    expect(next.cuts![0].planes).not.toEqual(c.planes);
+    expect(next.blocks).toEqual(k.blocks);
+  });
+
+  it('keeps an exposed sill under all eight impact shapes and weathers only the cut skin', () => {
+    const impact: RuinPrism = { poly: [[-14, 0], [14, 0], [14, 28], [-14, 28]], y0: 54, y1: 82 };
+    for (let seed = 0; seed < 8; seed++) {
+      const k = kind({ ...map, cuts: [{ ...impact, impact: { seed, noise: 1 } }] });
+      const g = kindGeometry(k, 0).building;
+      const { position, rubble } = g.attributes, { structureVertices, solidVertices } = g.userData;
+      let feet = 0, scars = 0;
+      for (let i = structureVertices; i < solidVertices; i++) {
+        if (Math.abs(position.getY(i) - (impact.y0 - .012)) < .001) feet++;
+      }
+      for (let i = 0; i < position.count; i += 3) {
+        const weathered = (j: number) => rubble.getX(j) + rubble.getY(j) > 1.01;
+        if (!weathered(i) && !weathered(i + 1) && !weathered(i + 2)) continue;
+        expect(i).toBeLessThan(structureVertices);
+        expect(weathered(i) && weathered(i + 1) && weathered(i + 2)).toBe(true);
+        scars++;
+      }
+      expect(feet).toBeGreaterThan(0);
+      expect(scars).toBeGreaterThan(0);
+    }
+  });
+
+  it('holds a torn slab at its back edge, limits its reach and omits it in a narrow cut', () => {
+    const wall: Wall = {
+      seed: 14, poly: [[-10, 0, 0], [10, 0, 0], [10, 20, -4], [-10, 20, -4]],
+      n: [0, 0.2, 1], out: [0, 0, 1], side: [1, 0, 0], lo: 0, hi: 20, area: 400, planes: [],
+    };
+    expect(slabBreak(wall, 8, () => 1.5)).toBeUndefined();
+    expect(slabBreak(wall, 4, () => 4)).toBeUndefined();
+    const ribs = slabBreak(wall, 8, () => 3)!;
+    expect(ribs.length).toBeGreaterThan(4);
+    for (const { back, toe, chip } of ribs) {
+      expect(back[1]).toBe(8);
+      expect(back[2] + back[1] * .2).toBeLessThan(0);
+      expect(toe[2] + toe[1] * .2).toBeLessThanOrEqual(3);
+      expect(toe[1]).toBeLessThan(back[1]);
+      expect(chip[1]).toBeLessThan(toe[1]);
+    }
+  });
+
+  it('carves the rim in the solid and keeps rebar entirely out of collision', () => {
+    const k = kind({ ...map, cuts: [cut] });
+    const build = (edges: number, rebar: number, debris = 0, lod = 0) =>
+      kindGeometry({ ...k, destruction: { seed: 15, edges, rebar, debris } }, lod).building;
+    const plain = build(0, 0), worn = build(1, 0), steel = build(1, 1);
+    expect(worn.userData.structureVertices).toBeGreaterThan(plain.userData.structureVertices);
+    expect(worn.userData.solidVertices).toBe(worn.attributes.position.count);
+    expect(steel.userData.solidVertices).toBe(worn.userData.solidVertices);
+    const rods = steel.attributes.position.count - worn.attributes.position.count;
+    expect(rods).toBeGreaterThan(0);
+    expect(rods % (14 * 3)).toBe(0);
+    checkClosed(worn, 0, worn.userData.structureVertices);
+    checkClosed(steel, steel.userData.solidVertices, steel.attributes.position.count);
+    const full = build(1, 1, 1), stones = build(1, 0, 1);
+    expect(stones.userData.solidVertices).toBeGreaterThan(worn.userData.solidVertices);
+    expect(stones.attributes.position.count).toBeGreaterThan(stones.userData.solidVertices);
+    expect(full.attributes.position.count).toBe(stones.attributes.position.count + rods);
+    for (const name of ['position', 'normal', 'color', 'rubble']) {
+      const concrete = stones.attributes[name].array;
+      expect(full.attributes[name].array.slice(0, concrete.length)).toEqual(concrete);
+    }
+    for (const lod of [1, 2]) {
+      expect(build(1, 0, 1, lod).attributes.position.array).toEqual(build(1, 1, 1, lod).attributes.position.array);
+    }
+  });
+
+  it('rerolls the fracture without changing the design, cutters, or landing plan', () => {
+    const make = (seed: number) => buildMap({ ...map, cuts: [cut], destruction: { ...DEFAULT_DESTRUCTION, seed } });
+    const a = make(5), b = make(87);
+    const first = a.plan.kinds[a.plan.sections[0].kind], next = b.plan.kinds[b.plan.sections[0].kind];
+    expect(first.cuts).toEqual(next.cuts);
+    expect(first.blocks).toEqual(next.blocks);
+    expect(a.blocks).toEqual(b.blocks);
+    const mesh = (k: typeof first) => kindGeometry(k, 0).building.attributes.position.array;
+    expect(mesh(first)).not.toEqual(mesh(next));
+    expect(mesh(first)).toEqual(mesh(first));
+  });
+
   it('reuses render corners without changing a single triangle, crease or paint value', () => {
     const k = kind({ ...map, cuts: [cut] });
     for (const lod of [0, 1, 2]) {
@@ -430,7 +618,7 @@ describe('sci-fi brutalist blocks', () => {
         checkClosed(g, structureVertices, solidVertices);
         checkClosed(g, solidVertices, count);
         const clean = kindGeometry(k, lod, false).building.getAttribute('position').count;
-        expect((count - clean) / 3).toBeLessThanOrEqual([3400, 480, 12][lod]);
+        expect((count - clean) / 3).toBeLessThanOrEqual([10000, 880, 12][lod]);
         expect(g.groups.length).toBe(0);
         const [w, h, d] = k.size;
         const { min, max } = g.boundingBox!;
@@ -480,6 +668,14 @@ describe('sci-fi brutalist blocks', () => {
     expect(weights.itemSize).toBe(2);
     expect(weights.array.some((v, i) => i % 2 === 0 && v > 204)).toBe(true);
     expect(weights.array.some((v, i) => i % 2 === 1 && v > 204)).toBe(true);
+    const normals = g.getAttribute('normal'), n = new Vector3(), m = new Vector3();
+    let rounded = 0, flat = 0;
+    for (let i = structureVertices; i < count; i += 3) {
+      if (n.fromBufferAttribute(normals, i).dot(m.fromBufferAttribute(normals, i + 1)) < 0.999) rounded++;
+      else flat++;
+    }
+    expect(rounded).toBeGreaterThan(50);
+    expect(flat).toBeGreaterThan(rounded);
     const clean = kindGeometry(k, 0, false).building;
     expect(clean.hasAttribute('rubble')).toBe(false);
     expect(clean.userData.solidVertices).toBeUndefined();

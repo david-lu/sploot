@@ -6,7 +6,7 @@ type Tint = [number, number, number];
  * solid. Lower and upper rings have corresponding vertices and planar sides.
  * A panel can lap its neighbour at the start (−) or end (+) of the first edge
  * in the exterior draw. The solid itself keeps its original dimensions. */
-export type Pour = (lower: Point[], y0: number, y1: number, tint: Tint, upper?: Point[], lap?: number) => void;
+export type Pour = (lower: Point[], y0: number, y1: number, tint: Tint, upper?: Point[], lap?: number, panel?: boolean) => void;
 export interface ServicePipe {
   port: Point;
   normal: Point;
@@ -244,7 +244,7 @@ export function detailBlock(b: KitBlock, seed: number, lod: number, pour: Pour, 
     const panel = (u: number, v: number, left: number, right: number, n: number, tint: Tint, back = -0.025, topN = n, lap = 0) => {
       if (v <= u || right <= left) return;
       const ring = (out: number) => [point(left, back), point(right, back), point(right, out), point(left, out)];
-      pour(ring(n), low + height * u, low + height * v, tint, topN === n ? undefined : ring(topN), lap);
+      pour(ring(n), low + height * u, low + height * v, tint, topN === n ? undefined : ring(topN), lap, true);
     };
     if (dx && dz) {
       // Folded corner guards with a narrow joint down the middle.

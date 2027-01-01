@@ -11,7 +11,7 @@
  */
 import * as THREE from 'three';
 import {
-  BODY_HEIGHT, BRIDGE, BROKEN_FLOORS, BUNKER, CAP, CHAMFER, CREST, CROWN, FLOOR, FRAME, HALO, HEAD, JENGA, LOBBY, LOUVRE, PODS,
+  BODY_HEIGHT, BRIDGE, BROKEN_FLOORS, BUNKER, CAP, CHAMFER, CREST, CROWN, DEFAULT_DESTRUCTION, FLOOR, FRAME, HALO, HEAD, JENGA, LOBBY, LOUVRE, PODS,
   JOINT, JUTTING, COLONNADE, COLONNADED, HAT, BEVEL, BEVELLED, inset, inwards, bodyOutline, LAUNCH, launchHead, PRONGS, RING, MITRE, HORNS, FLARE, mitreInset, hornsOf, SAUCER, SLAB, SLOT, SPAN, SPIRE, STEPS, TAPER, WEDGE, BUTTRESS, spanSolids, cutPoly, inCut3, clip3, bayCell, bayTop, bodySolids, cutBy, headSize, jengaSlab, octagon,
   outline, podsOf, saucerRadius, wingOf, type Cut as Chunk, type KindSpec, type Plane, type Rect,
 } from './ruins';
@@ -19,6 +19,9 @@ import { cutPour, cutterFaces } from './blockCuts';
 import { detailBlock, type ServicePipe } from './blockDetail';
 import { rng } from './kitBlocks';
 import { RuinDebris } from './ruinDebris';
+import { rubbleUV } from './rubblePaint';
+import { RuinEdges, type Surface } from './ruinEdges';
+import { seedAt } from './ruinVectors';
 
 type V3 = [number, number, number];
 type P2 = [number, number];
@@ -37,7 +40,7 @@ class Geo {
   hulls?: { lower: P2[]; y0: number; upper: P2[]; y1: number }[];
 
   /** A flat convex polygon, turned to face `out`. Its UVs follow its own plane: level ones by x and z, the rest by height and the run along them. */
-  face(pts: V3[], out?: V3) {
+  face(pts: V3[], out?: V3, corners?: V3[]) {
     let nx = 0, ny = 0, nz = 0;
     for (let i = 0; i < pts.length; i++) {
       const a = pts[i], b = pts[(i + 1) % pts.length];
@@ -55,6 +58,7 @@ class Geo {
     for (let i = 1; i < pts.length - 1; i++) {
       if (pts.length > 3 && Math.abs(dot(cross(sub(pts[i], pts[0]), sub(pts[i + 1], pts[0])), [nx, ny, nz])) < this.minArea * 0.1) continue;
       for (const q of [pts[0], pts[i], pts[i + 1]]) {
+        corners?.push(q);
         this.p.push(q[0], q[1], q[2]);
         this.n.push(nx, ny, nz);
         this.uv.push(...uvOf(q));
@@ -1479,7 +1483,8 @@ function broken(g: Geo, bars: Geo, k: KindSpec, lod: number) {
     const posts = cell.map(([x, z]) => [x + (ccx - x) * 0.1, z + (ccz - z) * 0.1] as P2);
     for (let j = solid + 1; j <= f; j++) {
       const y1 = bayTop(j), y0 = j - 1 > 0 ? bayTop(j - 1) : SLAB;
-      for (const [px, pz] of posts) if (frame() > 0.15) g.box(px - 0.6, y0, pz - 0.6, px + 0.6, y1 - 0.5, pz + 0.6, false);
+      // A ragged floor can expose the underside of the next support.
+      for (const [px, pz] of posts) if (frame() > 0.15) g.box(px - 0.6, y0, pz - 0.6, px + 0.6, y1 - 0.5, pz + 0.6);
       const plate = j < f && frame() < 0.4 ? ragged(slabPoly, frame, [0, 0]) : slabPoly;
       if (plate.length >= 3) g.stack([{ poly: plate, y0: y1 - 0.5, y1 }]);
     }
@@ -1512,7 +1517,7 @@ function broken(g: Geo, bars: Geo, k: KindSpec, lod: number) {
       const part = len * (0.25 + 0.4 * r()), t = (0.5 * part + r() * (len - part)) / len;
       const dir: V3 = [(b[0] - a[0]) / len, 0, (b[1] - a[1]) / len], into: V3 = [n[j][0], 0, n[j][1]];
       const tall = 1 + 2.5 * r();
-      g.obox([a[0] + (b[0] - a[0]) * t + into[0] * 0.5, top + tall / 2, a[1] + (b[1] - a[1]) * t + into[2] * 0.5], scale(dir, part / 2), [0, tall / 2, 0], scale(into, 0.5), false);
+      g.obox([a[0] + (b[0] - a[0]) * t + into[0] * 0.5, top + tall / 2, a[1] + (b[1] - a[1]) * t + into[2] * 0.5], scale(dir, part / 2), [0, tall / 2, 0], scale(into, 0.5));
     });
   });
   // Ramps of rubble from a lower bay up to its neighbour, against the wall between them.
@@ -1538,6 +1543,7 @@ function broken(g: Geo, bars: Geo, k: KindSpec, lod: number) {
     const into: V3 = sideways ? [dir, 0, 0] : [0, 0, dir];
     g.face([A0, A1, C1, C0], [into[0], 2, into[2]]);
     g.face([A0, A1, B1, B0], scale(into, -1));
+    g.face([B0, B1, C1, C0], [0, -1, 0]);
     g.face([A0, B0, C0], sideways ? [0, 0, -1] : [-1, 0, 0]);
     g.face([A1, B1, C1], sideways ? [0, 0, 1] : [1, 0, 0]);
     if (lod === 0) for (let q = 0; q < 2; q++) {
@@ -1766,6 +1772,51 @@ function servicePipe(g: Geo, run: ServicePipe, lod: number, cuts: Chunk[], paint
 
 type PanelLap = { start: number; end: number; axis: 0 | 2; edge: number; offset: number };
 
+/** Panels shear back past the core. Move the outside planes together
+ * across all pieces of a concave cutter, keeping partition planes fixed.
+ * Recompute bounds since a raked plane can move a long way at the tip. */
+function panelCutter(cut: Chunk, axis: 0 | 2, seed: number, amount: number) {
+  const faces = cutterFaces(planesOf(cut).map(({ n, d, internal }) => {
+    const r = rng(seedAt(seed, n));
+    // If a blade runs almost parallel to the skin it can leave a long
+    // unsupported needle. Break through the full thickness in that case.
+    const loss = 0.08 + r() * 0.34 + 5.6 * n[axis] ** 8;
+    return { n, d: internal ? d : d + amount * loss };
+  }));
+  const pts = faces.flatMap(f => f.points);
+  const min = (i: number) => Math.min(...pts.map(p => p[i]));
+  const max = (i: number) => Math.max(...pts.map(p => p[i]));
+  return { cut: { x0: min(0), x1: max(0), y0: min(1), y1: max(1), z0: min(2), z1: max(2) }, faces };
+}
+
+/** A shared point belongs to just one fragment, even where two pieces
+ * touch. Weight by corner angle so splitting a triangle doesn't bias the
+ * highlight. Fade the contribution to zero at a 53 degree crease. */
+function softenRubble(g: Geo, groups: Map<V3, number[]>) {
+  const normal = (i: number): V3 => [g.n[i], g.n[i + 1], g.n[i + 2]];
+  const position = (i: number): V3 => [g.p[i], g.p[i + 1], g.p[i + 2]];
+  for (const [point, corners] of groups) {
+    if (corners.length < 2) continue;
+    const faces = corners.map(i => {
+      const t = i - i % 9;
+      const a = sub(position(t + (i + 3) % 9), point), b = sub(position(t + (i + 6) % 9), point);
+      return { i, n: normal(i), angle: Math.atan2(Math.hypot(...cross(a, b)), dot(a, b)) };
+    });
+    for (const { i, n } of faces) {
+      const sum: V3 = [0, 0, 0];
+      for (const other of faces) {
+        const w = other.angle * Math.min(1, (dot(n, other.n) - 0.6) * 4);
+        if (w <= 0) continue;
+        for (let j = 0; j < 3; j++) sum[j] += w * other.n[j];
+      }
+      // Leave a little of the original plane even on a weathered edge.
+      const average = norm(sum);
+      const soft = norm([n[0] + 4 * average[0], n[1] + 4 * average[1], n[2] + 4 * average[2]]);
+      for (let j = 0; j < 3; j++) g.n[i + j] = soft[j];
+    }
+  }
+}
+
 /** Clip the structural parts and the architectural relief together. All
  * pieces use the same coordinate system and cutters, at every detail level. */
 function blockGeometry(k: KindSpec, lod: number, debris: boolean) {
@@ -1792,16 +1843,24 @@ function blockGeometry(k: KindSpec, lod: number, debris: boolean) {
   // One merged mesh. Record the painted ranges as they are emitted,
   // leaving uncut models and the distant LOD with no extra attribute.
   const marks: { from: number; to: number; amount: number; fade?: number }[] = [];
-  const brush = (pts: V3[], n: V3, tint: V3, wash?: (x: number, y: number, z: number) => V3, amount = -0.55, fade?: number) => {
+  const scars: { from: number; distance: number[] }[] = [];
+  const rounded = new Map<V3, number[]>();
+  const brush = (pts: V3[], n: V3, tint: V3, wash?: (x: number, y: number, z: number) => V3, amount = -0.55, fade?: number, smooth = false) => {
     const from = g.p.length / 3;
-    g.face(pts, n);
+    const corners: V3[] | undefined = smooth ? [] : undefined;
+    g.face(pts, n, corners);
+    corners?.forEach((q, i) => {
+      const group = rounded.get(q);
+      if (group) group.push((from + i) * 3);
+      else rounded.set(q, [(from + i) * 3]);
+    });
     if (lod < 2 && amount) {
       const last = marks[marks.length - 1];
       if (last?.to === from && last.amount === amount && last.fade === fade) last.to = g.p.length / 3;
       else marks.push({ from, to: g.p.length / 3, amount, fade });
     }
     const horizontal = Math.hypot(n[0], n[2]) || 1;
-    const tile = amount > 0 ? (Math.abs(n[1]) > 0.7 ? 3.65 : 5.2) : 8.7;
+    const tile = fade !== undefined ? undefined : amount > 0 ? 2.7 : 6.5;
     while (colors.length < g.p.length) {
       const i = colors.length, j = i / 3 * 2;
       const x = g.p[i], y = g.p[i + 1], z = g.p[i + 2];
@@ -1809,13 +1868,20 @@ function blockGeometry(k: KindSpec, lod: number, debris: boolean) {
       colors.push(red * colour[0], light * colour[1], blue * colour[2]);
       // Project a single continuous coat over the entire bank of fines.
       const level = Math.abs(n[1]) > 0.7;
-      const u = level ? x : (x * n[2] - z * n[0]) / horizontal, v = level ? z : y;
-      g.uv[j] = (u - 0.21 * v) / tile;
-      g.uv[j + 1] = (0.21 * u + v) / tile;
+      // Project adjacent bevels on the same axis, so a highlight
+      // crossing between them follows a single patch of aggregate.
+      const side = smooth ? (Math.abs(n[2]) > Math.abs(n[0]) ? x : z) : (x * n[2] - z * n[0]) / horizontal;
+      const u = level ? x : side, v = level ? z : y;
+      [g.uv[j], g.uv[j + 1]] = rubbleUV(u, v, tile);
     }
   };
+  const finish = k.destruction ?? DEFAULT_DESTRUCTION;
   const damage = debris && cuts.length ? new RuinDebris(k, lod, brush,
     (a, b, width, depth, tint) => { g.beam(a, b, width, depth); paint(tint); }, planesOf) : undefined;
+  const edges = damage && finish.edges && lod < 2 ? new RuinEdges(damage.seed, finish.edges, lod) : undefined;
+  const panels = (axis: 0 | 2) => damage && edges && !lod
+    ? cuts.map(c => panelCutter(c, axis, damage.seed, finish.edges)) : cutters;
+  const sides = panels(0), ends = panels(2);
   // Two pours can share an entire cap, as at the bend in a vent.
   // A sample on the dark side can catch the sunlit cap inside the
   // joint. Record both faces for the exterior draws only. Keep the
@@ -1823,9 +1889,10 @@ function blockGeometry(k: KindSpec, lod: number, debris: boolean) {
   const buried: number[] = [];
   const laps: PanelLap[] = [];
   let top: { ring: P2[]; y: number; start: number; end: number } | undefined;
-  const pour = (lower: P2[], y0: number, y1: number, tint: V3, upper = lower, lap = 0) => {
+  const pour = (lower: P2[], y0: number, y1: number, tint: V3, upper = lower, lap = 0, panel = false) => {
     if (y1 - y0 < 1e-5) return;
-    const active = cutters.filter(({ cut: c }) => c.y0 < y1 && c.y1 > y0 &&
+    const blades = !panel ? cutters : lower[0][0] === lower[1][0] ? sides : ends;
+    const active = blades.filter(({ cut: c }) => c.y0 < y1 && c.y1 > y0 &&
       ![0, 1].some(axis => {
         const l = axis ? c.z0 : c.x0, h = axis ? c.z1 : c.x1;
         return (lower.every(p => p[axis] <= l) && upper.every(p => p[axis] <= l))
@@ -1858,17 +1925,31 @@ function blockGeometry(k: KindSpec, lod: number, debris: boolean) {
     }
     top = undefined;
     const solid = frustumOf(lower, y0, upper, y1);
-    for (const { pts, n, broken } of cutPour(solid, active.map(c => c.faces))) {
-      if (damage && n[1] > 0.999999) damage.floor(pts);
-      if (broken && damage) {
-        if (n[1] > 0.999999) { brush(pts, n, fracture, undefined, 0.23); continue; }
-        damage.fracture(pts, n);
-        brush(pts, n, fracture, undefined, 0.68);
-        continue;
-      }
-      g.face(pts, n);
-      paint(broken ? fracture : tint);
+    const faces = cutPour(solid, active.map(c => c.faces), panel);
+    // Record whole spans before carving their edges. Subdividing an
+    // arris must not turn one broken storey into dozens of tiny bays.
+    if (damage && !panel) for (const { pts, n, broken } of faces) {
+      if (n[1] > 0.999999) damage.floor(pts);
+      else if (broken) damage.fracture(pts, n);
     }
+    const draw = ({ pts, n, broken, wear }: Surface) => {
+      if (broken && damage) {
+        if (wear === 'split') brush(pts, n, [0.082, 0.084, 0.087], undefined, -0.42);
+        else if (wear === 'chip') brush(pts, n, n[1] > 0.24 ? [0.69, 0.65, 0.57] : [0.35, 0.33, 0.31], undefined, 0.72);
+        else brush(pts, n, n[1] < -0.25 ? [0.23, 0.23, 0.24] : fracture, undefined, n[1] > 0.999999 ? 0.23 : 0.48);
+        return;
+      }
+      if (edges && !lod && pts.some(p => edges.distance(n, p) < 7)) {
+        // A reversed fan or skipped collinear triangle changes the
+        // corner order. Interpolate on the actual emitted triangles.
+        const from = g.p.length / 3, corners: V3[] = [];
+        g.face(pts, n, corners);
+        scars.push({ from, distance: corners.map(p => edges.distance(n, p)) });
+      } else g.face(pts, n);
+      paint(broken ? fracture : tint);
+    };
+    if (edges) edges.collect(faces, panel ? solid[2]?.n : undefined, draw);
+    else faces.forEach(draw);
   };
   // Keep pipes in the same draw and collision mesh. Mark their vertices
   // so surface shaders can keep the masonry off the elbows and collars.
@@ -1879,8 +1960,10 @@ function blockGeometry(k: KindSpec, lod: number, debris: boolean) {
     if (g.p.length / 3 > from) pipes.push([from, g.p.length / 3]);
   };
   k.blocks!.forEach((b, i) => detailBlock(b, k.seed + i * 7919, lod, pour, pipe));
+  edges?.finish();
   const structure = g.p.length / 3;
-  const solid = damage?.finish(() => g.p.length / 3);
+  const solid = damage?.finish(() => g.p.length / 3, edges?.triangles ?? 0);
+  softenRubble(g, rounded);
   const geometry = g.geometry();
   if (buried.length) geometry.userData.buriedCaps = buried;
   if (laps.length) geometry.userData.panelLaps = laps;
@@ -1889,7 +1972,7 @@ function blockGeometry(k: KindSpec, lod: number, debris: boolean) {
     for (const [from, to] of pipes) mask.fill(1, from, to);
     geometry.setAttribute('servicePipe', new THREE.BufferAttribute(mask, 1));
   }
-  if (marks.length) {
+  if (marks.length || scars.length) {
     const weights = new Uint8Array(g.p.length / 3 * 2);
     for (const { from, to, amount, fade } of marks) {
       for (let i = from; i < to; i++) {
@@ -1899,6 +1982,14 @@ function blockGeometry(k: KindSpec, lod: number, debris: boolean) {
         if (amount > 0 && fade === undefined && Math.abs(g.n[i * 3 + 1]) < 0.75) {
           weights[i * 2 + 1] = Math.round((1 - weight) * 210);
         }
+      }
+    }
+    // Rubble weights sum to at most one. On intact plaster near a cut
+    // the upper half of each byte instead carries strength and metres.
+    for (const { from, distance } of scars) {
+      for (let i = 0; i < distance.length; i++) {
+        weights[(from + i) * 2] = 130 + Math.round(125 * finish.edges);
+        weights[(from + i) * 2 + 1] = 130 + Math.round(125 * distance[i] / 32);
       }
     }
     geometry.setAttribute('rubble', new THREE.BufferAttribute(weights, 2, true));

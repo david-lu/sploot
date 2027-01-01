@@ -1,8 +1,8 @@
 /**
  * soar: the map maker. A map is blocks, cutters and a seed (src/ruinMap.ts); this page shows the blocks and the
  * cutters as wireframes over the buildings the ruin generator makes of them, and lets them be added, moved and
- * shaped, and the seed slid. A block is a box; a cutter is a polygon in plan between two heights, its corners
- * dragged about. Nothing of the game runs here: it's the generator alone, drawn plainly.
+ * shaped, and the seed slid. A block is a box. Cutters are editable prisms or noisy ellipsoids placed on
+ * the building surface. The editor renders the generator's output without the flight simulation.
  */
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
@@ -11,7 +11,7 @@ import { bindRubble, plasterTexture } from '../src/plaster';
 import { OUTPOST_MODELS, outpostMesh } from '../src/outpostMesh';
 import type { PropKind } from '../src/outpost';
 import { buildMap, districtMap, parseMap, sampleMap, type RuinMap } from '../src/ruinMap';
-import { cornerBite, type KindSpec, type RuinBox, type RuinPrism } from '../src/ruins';
+import { DEFAULT_DESTRUCTION, cornerBite, hullFaces, impactIndex, impactSides, type KindSpec, type RuinBox, type RuinPrism } from '../src/ruins';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const STORE = 'soar-map', SNAP = 2;
@@ -82,11 +82,11 @@ let concrete: THREE.Material | undefined;
 const detail = $<HTMLInputElement>('show-debris');
 const viewCut = $<HTMLButtonElement>('view-cut');
 let nextCut = 0;
-detail.addEventListener('change', generate);
+detail.addEventListener('change', () => { showOptions(); generate(); });
 const geometries = new Map<string, THREE.BufferGeometry>();
 const keyOf = (k: KindSpec) => [k.role, k.style, k.plan, k.system, k.family, k.crown, k.size, k.blocks && JSON.stringify(k.blocks), k.gap, k.seed, k.roofed, k.cuts ? JSON.stringify(k.cuts) : ''].join('|');
 function geometryOf(k: KindSpec, used: Set<string>) {
-  const key = keyOf(k) + (k.cuts && detail.checked ? '|debris' : '');
+  const key = keyOf(k) + (k.cuts && detail.checked ? '|' + JSON.stringify(k.destruction ?? DEFAULT_DESTRUCTION) : '');
   used.add(key);
   let g = geometries.get(key);
   if (!g) {
@@ -102,7 +102,13 @@ const boxPrism = (b: RuinBox): RuinPrism => ({ poly: [[b.min[0], b.min[2]], [b.m
 function wire(shape: RuinPrism, color: number, pick?: Pick) {
   const g = new THREE.Group(), n = shape.poly.length, line: number[] = [], solid: number[] = [];
   const [dx, dz] = shape.offset ?? [0, 0];
-  shape.poly.forEach(([x, z], i) => {
+  if (shape.impact) {
+    const faces = hullFaces([{ n: [0, -1, 0], d: -shape.y0 }, { n: [0, 1, 0], d: shape.y1 }, ...impactSides(shape)]);
+    for (const face of faces) {
+      face.forEach((p, i) => line.push(...p, ...face[(i + 1) % face.length]));
+      for (let i = 2; i < face.length; i++) solid.push(...face[0], ...face[i - 1], ...face[i]);
+    }
+  } else shape.poly.forEach(([x, z], i) => {
     const [nx, nz] = shape.poly[(i + 1) % n];
     line.push(x, shape.y0, z, nx, shape.y0, nz, x + dx, shape.y1, z + dz, nx + dx, shape.y1, nz + dz, x, shape.y0, z, x + dx, shape.y1, z + dz);
     solid.push(x, shape.y0, z, nx, shape.y0, nz, nx + dx, shape.y1, nz + dz, x, shape.y0, z, nx + dx, shape.y1, nz + dz, x + dx, shape.y1, z + dz);
@@ -112,7 +118,7 @@ function wire(shape: RuinPrism, color: number, pick?: Pick) {
   g.add(lines);
   if (pick) {
     // (Its sides, and its top and foot.)
-    for (const tri of THREE.ShapeUtils.triangulateShape(shape.poly.map(([x, z]) => new THREE.Vector2(x, z)), [])) for (const y of [shape.y0, shape.y1]) for (const i of tri) solid.push(shape.poly[i][0] + (y === shape.y1 ? dx : 0), y, shape.poly[i][1] + (y === shape.y1 ? dz : 0));
+    if (!shape.impact) for (const tri of THREE.ShapeUtils.triangulateShape(shape.poly.map(([x, z]) => new THREE.Vector2(x, z)), [])) for (const y of [shape.y0, shape.y1]) for (const i of tri) solid.push(shape.poly[i][0] + (y === shape.y1 ? dx : 0), y, shape.poly[i][1] + (y === shape.y1 ? dz : 0));
     const mesh = new THREE.Mesh(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(solid, 3)), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.05, depthWrite: false, side: THREE.DoubleSide }));
     mesh.userData.pick = pick;
     g.add(mesh);
@@ -134,6 +140,7 @@ function drawPoints() {
   points.clear();
   if (selected?.list !== 'cuts' || !cutWires.visible) return;
   const c = map.cuts[selected.index], index = selected.index, chosen = selected.point;
+  if (c.impact) return;
   c.poly.forEach(([x, z], point) => {
     const m = new THREE.Mesh(knob, new THREE.MeshBasicMaterial({ color: point === chosen ? COLOR.pick : COLOR.point, depthTest: false, transparent: true }));
     m.position.set(x + (c.offset?.[0] ?? 0), Math.max(c.y0, c.y1), z + (c.offset?.[1] ?? 0));
@@ -256,9 +263,14 @@ function showSelected() {
   $('offset').hidden = !cut;
   $<HTMLInputElement>('offset-x').value = String(cut?.offset?.[0] ?? 0);
   $<HTMLInputElement>('offset-z').value = String(cut?.offset?.[1] ?? 0);
-  $('points').classList.toggle('inactive', selected?.list !== 'cuts');
+  $('points').classList.toggle('inactive', !cut || !!cut.impact);
+  $('impact-options').hidden = !cut?.impact;
+  if (cut?.impact) {
+    $<HTMLInputElement>('impact-noise').value = String(cut.impact.noise);
+    $('impact-value').textContent = Math.round(cut.impact.noise * 100) + '%';
+  }
   $('selected-title').textContent = !selected ? 'Nothing selected' : selected.list === 'blocks' ? `Block ${selected.index + 1}`
-    : `Destruction ${selected.index + 1}${selected.point === undefined ? '' : `, corner ${selected.point + 1}`}`;
+    : cut?.impact ? `Impact ${selected.index + 1}` : `Destruction ${selected.index + 1}${selected.point === undefined ? '' : `, corner ${selected.point + 1}`}`;
   for (const f of FIELDS) $<HTMLInputElement>(`f-${f}`).value = b ? String(Math.round(b[f] * 10) / 10) : '';
 }
 function select(p?: Pick) {
@@ -297,7 +309,7 @@ $('plan').addEventListener('click', () => {
   $('undo').classList.remove('inactive');
   const next = districtMap(+planSeed.value, SIZES[$<HTMLSelectElement>('plan-size').value as keyof typeof SIZES]);
   // (The generator's own options stay as they were.)
-  replace({ ...next, seed: map.seed, bridges: map.bridges, style: map.style }, true);
+  replace({ ...next, seed: map.seed, bridges: map.bridges, style: map.style, destruction: map.destruction }, true);
 });
 $('undo').addEventListener('click', () => {
   if (!before) return;
@@ -335,14 +347,34 @@ viewCut.addEventListener('click', () => {
 
 // --- The generator's options. ---
 const seed = $<HTMLInputElement>('seed'), damage = $<HTMLInputElement>('damage');
+const breakSeed = $<HTMLInputElement>('break-seed');
+const amounts = ['level', 'edges', 'rebar', 'debris'] as const;
 function showOptions() {
   seed.value = String(map.seed);
   $('seed-value').textContent = String(map.seed);
   damage.value = String(map.damage);
   $('damage-value').textContent = `${Math.round(map.damage * 100)}%`;
+  $<HTMLFieldSetElement>('finish').disabled = !detail.checked;
+  const finish = { ...DEFAULT_DESTRUCTION, ...map.destruction };
+  breakSeed.value = String(finish.seed);
+  for (const key of amounts) {
+    $<HTMLInputElement>(key).value = String(finish[key]);
+    $(key + '-value').textContent = Math.round(100 * finish[key]) + '%';
+  }
   $<HTMLInputElement>('bridges').checked = map.bridges;
   $<HTMLSelectElement>('style').value = map.style;
 }
+function setFinish(key: keyof typeof DEFAULT_DESTRUCTION, value: number) {
+  map.destruction = { ...(map.destruction ?? DEFAULT_DESTRUCTION), [key]: value };
+  showOptions();
+  changed(false);
+}
+for (const key of amounts) {
+  const control = $<HTMLInputElement>(key);
+  control.addEventListener('input', () => setFinish(key, control.valueAsNumber));
+}
+breakSeed.addEventListener('change', () => setFinish('seed', Math.max(0, Math.min(999, Math.round(+breakSeed.value)))));
+$('reroll').addEventListener('click', () => setFinish('seed', (+breakSeed.value + 1 + Math.floor(Math.random() * 999)) % 1000));
 seed.addEventListener('input', () => { map.seed = +seed.value; showOptions(); changed(false); });
 $('random').addEventListener('click', () => { map.seed = 1 + Math.floor(Math.random() * 999); showOptions(); changed(false); });
 damage.addEventListener('input', () => { map.damage = +damage.value; showOptions(); changed(false); });
@@ -363,6 +395,29 @@ shown('show-cuts', cutWires);
 shown('show-building', buildings);
 shown('show-landing', landingWires);
 
+// The impact tool picks the concrete itself, even through a selected
+// wireframe. Stop after one placement so orbit and drag work as usual.
+let placing = false;
+function placeImpact(on: boolean) {
+  placing = on;
+  $('impact').setAttribute('aria-pressed', String(on));
+  $('impact-hint').hidden = !on;
+  canvas.style.cursor = on ? 'crosshair' : '';
+  if (on) buildings.visible = $<HTMLInputElement>('show-building').checked = true;
+}
+$('impact').addEventListener('click', () => placeImpact(!placing));
+window.addEventListener('keydown', e => { if (e.key === 'Escape') placeImpact(false); });
+function editImpact(reshape: boolean) {
+  const impact = selected?.list === 'cuts' && map.cuts[selected.index].impact;
+  if (!impact) return;
+  if (reshape) impact.seed = impactIndex(impact.seed + 1);
+  else impact.noise = $<HTMLInputElement>('impact-noise').valueAsNumber;
+  showSelected();
+  changed();
+}
+$('impact-noise').addEventListener('input', () => editImpact(false));
+$('reshape').addEventListener('click', () => editImpact(true));
+
 // --- Adding and removing. ---
 const snap = (v: number) => Math.round(v / SNAP) * SNAP;
 /** Keep the points in angular order and cut back two uneven notches. */
@@ -375,6 +430,7 @@ function chunk(x: number, z: number, r: number): [number, number][] {
   });
 }
 function add(list: Pick['list']) {
+  placeImpact(false);
   const x = snap(controls.target.x), z = snap(controls.target.z);
   const under = selected?.list === 'blocks' ? map.blocks[selected.index] : undefined;
   if (list === 'blocks' && under) {
@@ -438,6 +494,7 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
   if ((e.key === 'Delete' || e.key === 'Backspace') && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) remove();
 });
 function replace(next: RuinMap, reframe = false) {
+  placeImpact(false);
   map = next;
   nextCut = 0;
   selected = undefined;
@@ -466,6 +523,7 @@ canvas.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
   down = [e.clientX, e.clientY];
   aim(e);
+  if (placing) return;
   // A corner of the selected cutter first; then the one already selected, wherever it's seen; then the nearest.
   const corner = ray.intersectObjects(points.children, false)[0];
   const solids = [...(blockWires.visible ? blockWires.children : []), ...(cutWires.visible ? cutWires.children : [])].flatMap(g => g.children.filter(c => c.userData.pick));
@@ -501,7 +559,21 @@ canvas.addEventListener('pointerup', (e) => {
   else if (still && e.button === 0) {
     aim(e);
     const hit = buildings.visible && ray.intersectObjects(buildings.children, false).find(h => h.object.userData.pick);
-    if (hit) {
+    if (placing) {
+      if (hit) {
+        // Centre the bowl just behind the cladding, including on turned buildings.
+        const r = 14;
+        const normal = hit.face!.normal.clone().applyNormalMatrix(new THREE.Matrix3().getNormalMatrix(hit.object.matrixWorld));
+        const { x, y, z } = hit.point.clone().addScaledVector(normal, -0.14 * r);
+        const cut = boxPrism({ min: [x - r, y - r, z - r], max: [x + r, y + r, z + r] });
+        cut.impact = { noise: 0.85, seed: impactIndex(map.seed + map.cuts.length) };
+        map.cuts.push(cut);
+        placeImpact(false);
+        cutWires.visible = $<HTMLInputElement>('show-cuts').checked = true;
+        select({ list: 'cuts', index: map.cuts.length - 1 });
+        changed(false);
+      }
+    } else if (hit) {
       blockWires.visible = $<HTMLInputElement>('show-blocks').checked = true;
       select(hit.object.userData.pick);
     } else select();

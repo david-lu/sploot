@@ -6,7 +6,7 @@
  * draws and the blocks she lands on, with the ruin generator (ruins.ts).
  */
 import { planDistrict, type DistrictOptions } from './cityPlan';
-import { RuinCity, cutterBox, type RuinBox, type RuinPlan, type RuinPrism, type Style } from './ruins';
+import { DEFAULT_DESTRUCTION, RuinCity, cutterBox, type Destruction, type RuinBox, type RuinPlan, type RuinPrism, type Style } from './ruins';
 import type { Block } from './world';
 
 export interface RuinMap {
@@ -20,6 +20,8 @@ export interface RuinMap {
   /** How ruined the towers are besides the cutters (0 to 1): the chance of each body being blasted open, and of a
    * top being a broken one. None: whole towers, cut only where the cutters are. */
   damage: number;
+  /** Shared by automatic and drawn openings. Omitted in older maps. */
+  destruction?: Destruction;
   /** Bridges between towers close enough to one another. */
   bridges: boolean;
   style: 'mixed' | Style;
@@ -60,7 +62,11 @@ export function buildMap(map: RuinMap): { plan: RuinPlan; blocks: Block[] } {
       ...(map.style === 'mixed' ? {} : { style: map.style }),
     });
   }
-  return { plan: city.plan, blocks: city.blocks };
+  const plan = city.plan;
+  if (map.destruction) for (const k of plan.kinds) {
+    if (k.role === 'block' && k.cuts?.length) k.destruction = { ...map.destruction };
+  }
+  return { plan, blocks: city.blocks };
 }
 
 /** A map of a district laid out on purpose (see cityPlan.ts): its blocks and cutters, from a seed. */
@@ -130,6 +136,7 @@ export function parseMap(text: string): RuinMap | undefined {
     const m = JSON.parse(text) as Partial<RuinMap>;
     const isBox = (b: any): b is RuinBox => [b?.min, b?.max].every(p => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite));
     const isPrism = (c: any): c is RuinPrism => Array.isArray(c?.poly) && c.poly.length >= 3 && c.poly.every((q: unknown) => Array.isArray(q) && q.length === 2 && q.every(Number.isFinite)) && Number.isFinite(c.y0) && Number.isFinite(c.y1)
+      && (c.impact === undefined || (Number.isSafeInteger(c.impact?.seed) && c.impact.seed >= 0 && Number.isFinite(c.impact.noise)))
       && (c.offset === undefined || (Array.isArray(c.offset) && c.offset.length === 2 && c.offset.every(Number.isFinite)));
     if (!Number.isFinite(m.seed) || !Array.isArray(m.blocks) || !m.blocks.every(isBox) || !Array.isArray(m.cuts) || !(m.cuts as unknown[]).every(c => isBox(c) || isPrism(c))) return undefined;
     // (A cutter saved as a box, as they were at first: its four corners.)
@@ -138,10 +145,20 @@ export function parseMap(text: string): RuinMap | undefined {
         const { min: a, max: b } = c;
         return { poly: [[a[0], a[2]], [b[0], a[2]], [b[0], b[2]], [a[0], b[2]]], y0: a[1], y1: b[1] };
       }
-      return { poly: c.poly, y0: Math.min(c.y0, c.y1), y1: Math.max(c.y0, c.y1), ...(c.offset ? { offset: c.offset } : {}) };
+      const impact = c.impact && { seed: c.impact.seed, noise: Math.max(0, Math.min(1, c.impact.noise)) };
+      return { poly: c.poly, ...(impact ? { impact } : {}), y0: Math.min(c.y0, c.y1), y1: Math.max(c.y0, c.y1), ...(c.offset ? { offset: c.offset } : {}) };
     });
+    const finish = m.destruction;
+    if (finish !== undefined && (!finish || typeof finish !== 'object' || Array.isArray(finish))) return undefined;
+    const amount = (key: keyof Destruction, max = 1) => {
+      const value = finish?.[key];
+      return value !== undefined && Number.isFinite(value) ? Math.min(max, Math.max(0, value)) : DEFAULT_DESTRUCTION[key];
+    };
     return {
       seed: m.seed!, blocks: m.blocks.map(b => ({ min: [b.min[0], b.min[1], b.min[2]], max: [b.max[0], b.max[1], b.max[2]], ...(b.style === 'brutalist' || b.style === 'scifi' ? { style: b.style } : {}) })), cuts, bridges: m.bridges === true,
+      ...(finish ? { destruction: { seed: Math.round(amount('seed', 999)),
+        ...(finish.level === undefined ? {} : { level: Math.round(amount('level') * 4) / 4 }),
+        edges: amount('edges'), rebar: amount('rebar'), debris: amount('debris') } } : {}),
       damage: Number.isFinite(m.damage) ? Math.min(1, Math.max(0, m.damage!)) : 0.3,
       style: m.style === 'brutalist' || m.style === 'scifi' ? m.style : 'mixed',
     };

@@ -1,10 +1,10 @@
 import * as THREE from 'three';
-import { MOSS_SURFACE, GARDEN_FROM, MOSS_COORDS, MOSS_FOOTPRINT, MOSS_COLOUR, mossDabs } from './moss';
+import { MOSS_SURFACE, GARDEN_FROM, MOSS_COORDS, MOSS_FOOTPRINT, MOSS_COLOUR } from './moss';
 import { brushTexture } from './brushstroke';
 import { CLEAR } from './looks';
 import { random } from './world';
 import { WallAO, WALL_AO_GLSL } from './wallAO';
-import { rubblePaint } from './rubblePaint';
+import { rubbleTile } from './rubblePaint';
 
 /** How rich the buildings' colours are drawn (1 keeps the full palette). */
 export const SATURATION = { value: 0.35 };
@@ -22,6 +22,7 @@ export class BuildingPaint {
 }
 
 let plaster: THREE.DataTexture | undefined, stipple: THREE.DataTexture | undefined;
+let rubbleSlopes: THREE.DataTexture | undefined;
 
 function paintTexture(data: Uint8Array, size: number, format: THREE.PixelFormat) {
   const texture = new THREE.DataTexture(data, size, size, format);
@@ -115,10 +116,18 @@ export const washField = new THREE.Uniform(washTexture());
 
 export function stippleTexture() {
   if (!stipple) {
-    const { data, size } = mossDabs();
-    stipple = paintTexture(rubblePaint(size, data), size, THREE.RGBAFormat);
+    const { colour, size } = rubbleTile();
+    stipple = paintTexture(colour, size, THREE.RGBAFormat);
   }
   return stipple;
+}
+
+export function rubbleReliefTexture() {
+  if (!rubbleSlopes) {
+    const { slopes, size } = rubbleTile();
+    rubbleSlopes = paintTexture(slopes, size, THREE.RGBAFormat);
+  }
+  return rubbleSlopes;
 }
 
 export type MossPaint = Pick<BuildingPaint, 'gardens' | 'gardenMap'>;
@@ -278,6 +287,9 @@ export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, p
         #ifdef CONCRETE_RELIEF
           normal = normalize(normal + mat3(viewMatrix) * stone.slope);
         #endif
+        #if defined(USE_NORMALMAP) || defined(CONCRETE_RELIEF)
+          ${RUBBLE_NORMAL}
+        #endif
         if (dot(mossTilt, mossTilt) > 0.) {
           vec3 tilt = mat3(viewMatrix) * mossTilt;
           normal = normalize(normal + tilt - normal * dot(normal, tilt));
@@ -288,22 +300,65 @@ export function bindConcrete(shader: THREE.WebGLProgramParametersWithUniforms, p
   bindRubble(shader);
 }
 
+// Use the fragment's own projection, including mirrored faces. The
+// gradient points uphill, so tilt the normal in the opposite direction.
+const RUBBLE_NORMAL = /* glsl */ `
+  #if defined(USE_MAP) && !defined(CITY_EDGE)
+    vec3 rx = cross(dFdy(-vViewPosition), nonPerturbedNormal);
+    vec3 ry = cross(nonPerturbedNormal, dFdx(-vViewPosition));
+    float strengthR = 0.62 * (1.0 - smoothstep(6.0, 32.0, length(vViewPosition)));
+    #ifdef CONCRETE_RELIEF
+      if (!deepRelief) strengthR = 0.0;
+    #endif
+    if (strengthR > 0.0 && weightsR.x + weightsR.y > 0.0) {
+      vec4 slopes = (textureGrad(rubbleRelief, vRubble.zw * scaleR, dxR * scaleR, dyR * scaleR) * 255.0 - 128.0) / 127.0;
+      vec2 tiltR = (slopes.rg * weightsR.x + slopes.ba * weightsR.y) * strengthR;
+      vec3 tu = rx * dxR.x + ry * dyR.x, tv = rx * dxR.y + ry * dyR.y;
+      float inv = inversesqrt(max(1e-20, max(dot(tu, tu), dot(tv, tv))));
+      normal = normalize(mix(normal, nonPerturbedNormal, 0.85 * (weightsR.x + weightsR.y))
+        - (tu * tiltR.x + tv * tiltR.y) * inv);
+    }
+  #endif
+`;
+
 /** The preview and game share the dry aggregate and split concrete.
  * Missing rubble weights on intact meshes default to zero in WebGL. */
 export function bindRubble(shader: THREE.WebGLProgramParametersWithUniforms) {
   const preview = !shader.uniforms.mossDabs;
-  if (preview) shader.uniforms.mossDabs = { value: stippleTexture() };
-  const vary = 'varying vec2 vRubble;\n';
+  if (preview) {
+    shader.uniforms.mossDabs = { value: stippleTexture() };
+    shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_maps>',
+      '#include <normal_fragment_maps>\n' + RUBBLE_NORMAL);
+  }
+  shader.uniforms.rubbleRelief = { value: rubbleReliefTexture() };
+  const vary = 'varying vec4 vRubble;\n';
   shader.vertexShader = 'attribute vec2 rubble;\n' + vary + shader.vertexShader.replace('#include <begin_vertex>', `
     #include <begin_vertex>
-    vRubble = rubble;`);
-  shader.fragmentShader = vary + (preview ? 'uniform sampler2D mossDabs;\n' : '') +
+    vRubble = vec4(rubble, uv);`);
+  shader.fragmentShader = vary + 'uniform sampler2D rubbleRelief;\n' + (preview ? 'uniform sampler2D mossDabs;\n' : '') +
     shader.fragmentShader.replace('#include <color_fragment>', `
       #if defined(USE_MAP) && !defined(CITY_EDGE)
-        vec2 dxR = dFdx(vMapUv), dyR = dFdy(vMapUv);
-        if (vRubble.x + vRubble.y > 0.0) {
-          vec2 grit = textureGrad(mossDabs, vMapUv, dxR, dyR).ba;
-          diffuseColor.rgb *= max(0.08, 1.0 + dot(vRubble, (grit - vec2(0.43, 0.52)) * vec2(2.45, 2.05)));
+        vec2 dxR = dFdx(vRubble.zw), dyR = dFdy(vRubble.zw);
+        vec2 weightsR = vec2(0.);
+        float scaleR = 1.;
+        if (vRubble.x + vRubble.y > 1.01) {
+          // Same strength and distance field as gpu/mesh.wgsl.
+          vec2 scar = (vRubble.xy * 255.0 - 130.0) / 125.0;
+          float d = scar.y * 32.0;
+          if (d < 7.0) {
+            scaleR = .74;
+            vec2 marks = textureGrad(mossDabs, vRubble.zw * scaleR, dxR * scaleR, dyR * scaleR).ba;
+            float flake = 1.0 - smoothstep(.12, 1.78, d + 2.1 * (marks.x - .47));
+            float cracks = 1.0 - smoothstep(.7, 6.9, d);
+            weightsR = scar.x * vec2(.48 * flake, cracks * (1.0 - .48 * flake));
+            float value = clamp(1.0 + cracks * (3.05 * (marks.y - .52) - .095)
+              + flake * (0.78 * (marks.x - .43) - .38), .055, 1.4);
+            diffuseColor.rgb *= mix(1.0, value, scar.x);
+          }
+        } else if (vRubble.x + vRubble.y > 0.0) {
+          weightsR = vRubble.xy;
+          vec2 grit = textureGrad(mossDabs, vRubble.zw, dxR, dyR).ba;
+          diffuseColor.rgb *= max(0.08, 1.0 + dot(weightsR, (grit - vec2(0.43, 0.52)) * vec2(1.68, 1.86)));
         }
       #endif
       #include <color_fragment>`);

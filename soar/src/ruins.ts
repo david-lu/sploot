@@ -25,6 +25,7 @@ import { supportOf } from './blockDetail';
 import { fittingBounds, keepInstallations, roofClearance, serviceRoof } from './roofLayout';
 import { addRoofConcrete, type RoofPart } from './roofConcrete';
 import { composeTowers } from './towerProfiles';
+import impactSamples from './impactSamples.json';
 export { rng };
 
 export type Style = 'brutalist' | 'scifi';
@@ -466,6 +467,18 @@ export interface Bays {
   core: { hx: number; hz: number; top: number };
 }
 
+/** The finish of an opening is independent of the architecture and the
+ * chance of a building being hit. Amounts are fractions from 0 to 1. */
+export interface Destruction {
+  seed: number;
+  /** How far the exposed walls have collapsed, in quarter steps. */
+  level?: number;
+  edges: number;
+  rebar: number;
+  debris: number;
+}
+export const DEFAULT_DESTRUCTION: Readonly<Required<Destruction>> = { seed: 0, level: 0.75, edges: 0.85, rebar: 0.65, debris: 0.8 };
+
 export interface KindSpec {
   /** Names its meshes, b<id>_building_lod<k>. Above the baked pack's numbers so none of its façades are taken. */
   id: number;
@@ -485,6 +498,7 @@ export interface KindSpec {
   bays?: Bays;
   /** A breach's chunks taken out. */
   cuts?: Cut[];
+  destruction?: Destruction;
   /** A cut body that was a tower's top: it has a roof. */
   roofed?: boolean;
   /** A broken ring: which of its eight sides (a flat, as octagon() numbers them) is lost, with the corners beside it. */
@@ -1170,6 +1184,8 @@ export interface RuinPrism {
   poly: [number, number][];
   y0: number;
   y1: number;
+  /** An impact uses the polygon's bounds as an ellipsoid cage. */
+  impact?: { seed: number; noise: number };
   /** Horizontal translation of the upper ring relative to the lower. */
   offset?: [number, number];
 }
@@ -1188,8 +1204,43 @@ function inPoly(poly: readonly (readonly [number, number])[], x: number, z: numb
   }
   return r;
 }
+/** Cycle through the spheres evaluated in Blender, including for signed map seeds. */
+export function impactIndex(seed: number) {
+  const count = impactSamples.length;
+  return (Math.trunc(seed) % count + count) % count;
+}
+
+/** A faceted sphere with its support distances sampled from the add-on's
+ * noise modifier. Keep the bounding planes fixed as the noise changes.
+ * The top and bottom are the same horizontal blades as for a prism. */
+export function impactSides(c: RuinPrism): Plane[] {
+  if (!c.impact) return [];
+  const { min, max } = cutterBox({ ...c, offset: undefined });
+  const [x, y, z] = min.map((v, i) => (v + max[i]) / 2);
+  const [rx, ry, rz] = max.map((v, i) => Math.max(0.001, (v - min[i]) / 2));
+  const [dx, dz] = c.offset ?? [0, 0];
+  const { seed, noise } = c.impact;
+  return impactSamples[impactIndex(seed)].map(([u, v, w, displacement]) => {
+    const nx = u / rx, nz = w / rz, lean = (nx * dx + nz * dz) / (2 * ry);
+    const ny = v / ry - lean, l = Math.hypot(nx, ny, nz);
+    // The bottom plane represents the last surviving floor. Keep a
+    // shoulder around it even for the deepest negative noise sample,
+    // so debris has a real surface to fall onto in a round breach.
+    const radius = v < 0 ? 1.158 + noise * Math.max(-0.105, Math.min(0.15, displacement))
+      : Math.abs(u) === 1 || Math.abs(w) === 1 ? 1
+      : 1 + noise * Math.max(-0.18, Math.min(0.2, displacement));
+    const d = radius + nx * x + nz * z + v * y / ry - lean * min[1];
+    return { n: [nx / l, ny / l, nz / l], d: d / l };
+  });
+}
+
 const takenOf = (c: RuinCutter): Taken => {
   const b = cutterBox(c), box = { x0: b.min[0], z0: b.min[2], x1: b.max[0], z1: b.max[2] };
+  if (isPrism(c) && c.impact) {
+    const sides = impactSides(c);
+    return { y0: b.min[1], y1: b.max[1], box, inside: (x, y, z) =>
+      y >= b.min[1] && y <= b.max[1] && sides.every(({ n, d }) => x * n[0] + y * n[1] + z * n[2] <= d) };
+  }
   return isPrism(c)
     ? { y0: b.min[1], y1: b.max[1], box, inside: (x, y, z) => {
         const t = (y - b.min[1]) / (b.max[1] - b.min[1]);
@@ -1677,6 +1728,7 @@ export class RuinCity {
         return Math.hypot(p[0] - next[0], p[1] - next[1]) > 1e-6;
       });
       if (h < 1e-6) return [];
+      if (b.impact) return [{ poly, sides: impactSides(b) }];
       return convexParts(poly).map(part => {
         const sides: Plane[] = [];
         part.forEach((p, i) => {
@@ -1717,7 +1769,7 @@ export class RuinCity {
         if (isPrism(b)) {
           for (const piece of pieces[bi]) {
             // (Only what reaches the body.)
-            const bounds = b.offset ? [[bb.min[0], bb.min[2]], [bb.min[0], bb.max[2]], [bb.max[0], bb.max[2]], [bb.max[0], bb.min[2]]] : piece.poly;
+            const bounds = b.offset || b.impact ? [[bb.min[0], bb.min[2]], [bb.min[0], bb.max[2]], [bb.max[0], bb.max[2]], [bb.max[0], bb.min[2]]] : piece.poly;
             let inside = bounds.map(([wx, wz]) => local(wx, wz));
             for (const [axis, v, above] of [[0, -w * reach, true], [0, w * reach, false], [1, -d * reach, true], [1, d * reach, false]] as [0 | 1, number, boolean][]) inside = cutBy(inside, axis, v, above);
             if (inside.length < 3) continue;

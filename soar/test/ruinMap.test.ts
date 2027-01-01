@@ -208,4 +208,21 @@ describe('ruin map', () => {
     expect(parseMap('{"seed":1}')).toBeUndefined();
     expect(parseMap('not json')).toBeUndefined();
   });
+
+  it('keeps independently shaped impacts and wall collapse on export', () => {
+    const m = sampleMap();
+    m.cuts[0].impact = { seed: 3, noise: 0.95 };
+    m.destruction = { seed: 5, level: 0.75, edges: 1, rebar: 0.5, debris: 0.25 };
+    expect(parseMap(JSON.stringify(m))).toEqual(m);
+    m.cuts[0].impact.seed = -2;
+    expect(parseMap(JSON.stringify(m))).toBeUndefined();
+  });
+
+  it('round-trips destruction controls and bounds values from imported maps', () => {
+    const m = { ...sampleMap(), destruction: { seed: 90, edges: 1, rebar: 0, debris: 0.25 } };
+    expect(parseMap(JSON.stringify(m))).toEqual(m);
+    expect(parseMap(JSON.stringify({ ...m, destruction: { seed: 1.6, edges: 2, rebar: -4 } }))?.destruction)
+      .toEqual({ seed: 2, edges: 1, rebar: 0, debris: 0.8 });
+    expect(parseMap(JSON.stringify({ ...m, destruction: null }))).toBeUndefined();
+  });
 });

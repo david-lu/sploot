@@ -36,7 +36,9 @@ struct Vertex {
   @builtin(instance_index) instance: u32,
 }
 struct Surface {
-  @builtin(position) clip: vec4f,
+  // Chipped faces must project to identical depth in the building
+  // prepass and every variant of the colour pass.
+  @builtin(position) @invariant clip: vec4f,
   @location(0) p: vec3f,
   @location(1) normal: vec3f,
   @location(2) uv: vec2f,
@@ -297,6 +299,8 @@ fn wallScale(v: Vertex) -> vec3f {
     extent = vec3f(length(x),length(y),length(z));
     axis = normalize(x.xz);
     let facadeScale = unpack2x16float(bitcast<u32>(v.m0.w));
+    // The wall finish changes the albedo repeat, never the rubble scale.
+    rootInfo = vec3f(v.uv,0);
     paper = wallScale(v);
     projection = vec3f((p.xz-v.data.yw)*facadeScale,abs(normal.y));
     face = normalize((t*vec4f(v.normal,0)).xyz);
@@ -496,25 +500,58 @@ fn figureDraw() -> bool { if shading != 0u { return shading == figureShade; } re
 fn plantDraw() -> bool { if shading != 0u { return shading == plantShade; } return i32(draw.flags.x) == 2; }
 // The whale and the walrus are always drawn with every path.
 fn animalDraw() -> bool { return shading == 0u && draw.features.x == 2.; }
-fn reliefOffset(v: Surface, relief: vec2f) -> vec3f {
+fn reliefOffset(v: Surface, relief: vec2f, minArea: f32) -> vec3f {
   let uvx = dpdx(v.uv);
   let uvy = dpdy(v.uv);
   let dx = cross(dpdy(v.p),v.normal);
   let dy = cross(v.normal,dpdx(v.p));
   let tangent = dx*uvx.x+dy*uvy.x;
   let binormal = dx*uvx.y+dy*uvy.y;
-  let size = sqrt(max(.00000001,max(dot(tangent,tangent),dot(binormal,binormal))));
+  let size = sqrt(max(minArea,max(dot(tangent,tangent),dot(binormal,binormal))));
   return (tangent*relief.x+binormal*relief.y)/size;
 }
 // Procedural walls have no baked facade. Their unused second UV slot
 // carries the weights of gravel and cracked stone in the stipple tile.
-fn rubblePaint(v: Surface, paint: vec3f) -> vec3f {
-  let dx = dpdx(v.uv);
-  let dy = dpdy(v.uv);
-  if draw.uv0.w > 0. || v.uv1.x+v.uv1.y <= 0. { return paint; }
-  let grit = textureSampleGrad(mossDabs,repeatLinear,v.uv,dx,dy).ba;
-  let grain = max(.08,1.+dot(v.uv1,(grit-vec2f(.43,.52))*vec2f(2.45,2.05)));
-  return grain*paint;
+struct Rubble {
+  paint: vec3f,
+  slope: vec2f,
+  cover: f32,
+}
+fn rubblePaint(v: Surface, paint: vec3f, range: f32) -> Rubble {
+  let uv = v.root.xy;
+  let dx = dpdx(uv);
+  let dy = dpdy(uv);
+  var result = Rubble(paint, vec2f(0), 0.);
+  if draw.uv0.w > 0. || v.uv1.x+v.uv1.y <= 0. { return result; }
+  var scale = 1.;
+  var weights = v.uv1;
+  // A chipped face continues onto the plaster as a widening wash of
+  // aggregate. Longer splits reach past the last flakes that peeled off.
+  if v.uv1.x + v.uv1.y > 1.01 {
+    let scar = (v.uv1 * 255. - 130.) / 125.;
+    let d = scar.y * 32.;
+    if d > 7. { return result; }
+    scale = .74;
+    let marks = textureSampleGrad(mossDabs, repeatLinear, uv * scale, dx * scale, dy * scale).ba;
+    let flake = 1. - smoothstep(.12, 1.78, d + 2.1 * (marks.x - .47));
+    let cracks = 1. - smoothstep(.7, 6.9, d);
+    weights = scar.x * vec2f(.48 * flake, cracks * (1. - .48 * flake));
+    let value = clamp(1. + cracks * (3.05 * (marks.y - .52) - .095)
+      + flake * (0.78 * (marks.x - .43) - .38), .055, 1.4);
+    result.paint = paint * mix(1., value, scar.x);
+  } else {
+    let grit = textureSampleGrad(mossDabs,repeatLinear,uv,dx,dy).ba;
+    let grain = max(.08,1.+dot(weights,(grit-vec2f(.43,.52))*vec2f(1.68,1.86)));
+    result.paint = grain*paint;
+  }
+  if draw.fx.x > 0. && range < 32. {
+    let slopes = (textureSampleGrad(mask,repeatLinear,uv*scale,dx*scale,dy*scale)*255.-128.)/127.;
+    // Screen Y increases downwards here, reversing the basis relative
+    // to WebGL. Positive slopes tilt downhill with reliefOffset.
+    result.slope = (slopes.rg*weights.x+slopes.ba*weights.y)*.62*(1.-smoothstep(6.,32.,range));
+    result.cover = .85 * (weights.x + weights.y);
+  }
+  return result;
 }
 // Apply the distant wash after lighting, before the haze. Keep the paint
 // and coverage calculation together at the end of both lighting paths.
@@ -581,7 +618,13 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
       paint = mix(paint,mossGreen(growth-.67),cover);
       keep = mix(keep,keepHueMoss,cover);
     }
-    paint = rubblePaint(v,paint);
+    let rubble = rubblePaint(v,paint,d);
+    paint = rubble.paint;
+    var litNormal = n;
+    if draw.fx.x > 0. {
+      let surface = v.normal + reliefOffset(v,rubble.slope,1e-20);
+      litNormal = normalize(select(-surface,surface,front));
+    }
     paint = max(vec3f(0),mix(vec3f(dot(paint,luma)),paint,f.wall.y));
     let visibility = paintedCast(v.p,n,false,footprint);
     var sun = visibility;
@@ -589,18 +632,14 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
       sun *= mix(1.,cover,f.shadowStyle.w);
     }
     let blocked = (1.-sun)*smoothstep(0.,.1,dot(n,f.sun.xyz));
-    let colour = paintedSurface(v,n,n,paint,d,ray,blocked,recess,vec3f(1),.5,1.,wallStroke(v),keep);
+    let colour = paintedSurface(v,litNormal,n,paint,d,ray,blocked,recess,vec3f(1),.5,1.,wallStroke(v),keep);
     return finishMesh(v,colour,base.a);
   }
   var stroke = 0.;
   if wallDraw() {
     stroke = wallStroke(v);
     joint = wallJoint(v,d);
-    if draw.fx.x > 0 {
-      let relief = textureSample(bump,filtering,v.uv).xy*2.-1.;
-      let weight = draw.fx.x*(1.-smoothstep(4.,26.,d));
-      surfaceNormal += reliefOffset(v,relief)*weight;
-    }
+    var mossAmount = 0.;
     let face = normalize(select(-v.normal,v.normal,front));
     recess = skyCover(v.volume,face);
     var paint = base.rgb;
@@ -614,15 +653,22 @@ fn shadeMesh(v: Surface, front: bool, cover: f32) -> vec4f {
       let moss = mossPaint(v,recess);
       paint = mix(paint,moss.rgb,moss.a);
       keep = mix(keep,keepHueMoss,moss.a);
-      surfaceNormal = mix(surfaceNormal,v.normal,moss.a);
+      mossAmount = moss.a;
       bare = 1.-smoothstep(0.,.18,moss.a);
     }
-    paint = rubblePaint(v,paint);
+    let rubble = rubblePaint(v,paint,d);
+    paint = rubble.paint;
+    if draw.fx.x > 0. {
+      let relief = textureSample(bump,filtering,v.uv).xy*2.-1.;
+      let weight = draw.fx.x*(1.-smoothstep(4.,26.,d))*(1.-rubble.cover);
+      let tilt = relief*weight+rubble.slope;
+      surfaceNormal += reliefOffset(v,tilt,select(1e-8,1e-20,rubble.cover>0.))*(1.-mossAmount);
+    }
     base = vec4f(max(vec3f(0),mix(vec3f(dot(paint,luma)),paint,f.wall.y)),base.a);
   }
   if figureDraw() && draw.charcoal.w==3. && draw.params.w>0. {
     let relief = textureSample(plaster,filtering,v.uv).xyz*2.-1.;
-    surfaceNormal = v.normal*relief.z+reliefOffset(v,relief.xy)*draw.params.w;
+    surfaceNormal = v.normal*relief.z+reliefOffset(v,relief.xy,1e-8)*draw.params.w;
   }
   if plantDraw() {
     base = plantPaint(v);

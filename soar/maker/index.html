@@ -42,7 +42,9 @@
       <div class="row">
         <button id="add-block" type="button" title="A new block. With a block selected: a narrower one stood on top of it">Block</button>
         <button id="add-cut" type="button" title="A polygon that takes a chunk out of the buildings where it is">Cut volume</button>
+        <button id="impact" type="button" aria-pressed="false" title="Click a wall to cut a fractured sphere">Impact</button>
       </div>
+      <p id="impact-hint" class="hint" hidden>Click a wall to cut an impact hole. Escape cancels.</p>
     </section>
 
     <section id="selected" class="inactive">
@@ -55,12 +57,17 @@
         <label>Bottom <input id="f-y0" type="number" step="2" /></label>
         <label>Top <input id="f-y1" type="number" step="2" /></label>
       </div>
+      <div id="impact-options" hidden>
+        <label class="row" for="impact-noise">Impact noise <output id="impact-value"></output></label>
+        <input id="impact-noise" type="range" min="0" max="1" step="0.05" />
+        <button id="reshape" type="button">Reshape impact</button>
+      </div>
       <div id="offset" hidden>
         <div class="grid">
           <label>Top ΔX <input id="offset-x" type="number" step="2" /></label>
           <label>Top ΔZ <input id="offset-z" type="number" step="2" /></label>
         </div>
-        <p class="hint">Shift the upper polygon in metres to cut at an angle.</p>
+        <p class="hint">Shift the top in metres to cut at an angle.</p>
       </div>
       <label id="block-style" class="row">Style
         <select id="f-style">
@@ -80,10 +87,30 @@
       <p class="hint">Stack blocks to shape the silhouette. Drag to move. Shift-drag to raise or lower the top. Drag a destruction polygon's corners to reshape it.</p>
     </section>
 
-    <section>
-      <h2>Generator options</h2>
+    <section id="destruction">
+      <h2>Destruction</h2>
       <label class="row" for="damage">Random damage <output id="damage-value">30%</output></label>
       <input id="damage" type="range" min="0" max="1" step="0.05" value="0.3" />
+      <fieldset id="finish">
+        <div class="row">
+          <label for="break-seed">Fracture seed</label>
+          <input id="break-seed" type="number" min="0" max="999" step="1" />
+          <button id="reroll" type="button" title="Change the fractures without moving the cuts">Reroll</button>
+        </div>
+        <label class="row" for="level">Wall collapse <output id="level-value"></output></label>
+        <input id="level" type="range" min="0" max="1" step="0.25" />
+        <label class="row" for="edges">Edge damage <output id="edges-value"></output></label>
+        <input id="edges" type="range" min="0" max="1" step="0.05" />
+        <label class="row" for="rebar">Exposed rebar <output id="rebar-value"></output></label>
+        <input id="rebar" type="range" min="0" max="1" step="0.05" />
+        <label class="row" for="debris">Loose rubble <output id="debris-value"></output></label>
+        <input id="debris" type="range" min="0" max="1" step="0.05" />
+      </fieldset>
+      <p class="hint">Wall collapse breaks down exposed rooms. Set random damage to zero to keep only your cuts.</p>
+    </section>
+
+    <section>
+      <h2>Generator options</h2>
       <label><input id="bridges" type="checkbox" /> Bridges</label>
       <label class="row">Style
         <select id="style">

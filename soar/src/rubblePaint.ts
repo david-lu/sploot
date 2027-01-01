@@ -1,10 +1,37 @@
 import { rng } from './kitBlocks';
+import { mossDabs } from './moss';
+
+let tile: ReturnType<typeof makeTile> | undefined;
+export function rubbleTile() {
+  return tile ??= makeTile();
+}
+
+export function rubbleUV(u: number, v: number, scale = 3.65): [number, number] {
+  return [(u - 0.21 * v) / scale, (0.21 * u + v) / scale];
+}
+
+/** Sample texel centres as the repeat sampler does, including across seams.
+ * Positive values lift loose aggregate. The rim stays on the supporting slab. */
+export function gravelHeight(x: number, z: number) {
+  const { heights, size } = rubbleTile(), mask = size - 1;
+  const [u, v] = rubbleUV(x, z);
+  const s = u * size - 0.5, t = v * size - 0.5, i = Math.floor(s), j = Math.floor(t);
+  const row = (y: number) => {
+    const offset = (y & mask) * size;
+    const a = heights[2 * (offset + (i & mask))], b = heights[2 * (offset + ((i + 1) & mask))];
+    return a + (b - a) * (s - i);
+  };
+  const a = row(j);
+  return (a + (row(j + 1) - a) * (t - j) - 128) / 128;
+}
 
 /** Paint the small scales of a collapse once. The two spare channels of
  * the existing stipple map carry loose aggregate and split concrete.
  * They share the building sampler and its full chain of mip levels. */
-export function rubblePaint(size: number, moss: Uint8Array) {
+function makeTile() {
+  const { size, data: moss } = mossDabs();
   const out = new Uint8ClampedArray(size * size * 4), mask = size - 1;
+  const heights = new Uint8ClampedArray(size * size * 2).fill(128);
   const r = rng(43782);
   const at = (x: number, y: number) => ((x & mask) + (y & mask) * size) * 4;
   for (let i = 0; i < size * size; i++) {
@@ -32,11 +59,16 @@ export function rubblePaint(size: number, moss: Uint8Array) {
         if (d > 1.29) continue;
         const p = at(x + l + size, y + j + size) + channel;
         const rim = d + (r() - 0.5) * 0.12;
-        const plane = v < k * u + split ? 26 : -21;
-        const bevel = rim > 0.76 ? (j + l * 0.42 < 0 ? 46 : -48) : 0;
+        const plane = v < k * u + split ? 16 : -13;
+        const bevel = rim > 0.76 ? (j + l * 0.42 < 0 ? 21 : -22) : 0;
         const paint = rim > 1 ? 23 : value + plane + bevel + 20 * (r() - 0.5);
         const opacity = strength * Math.min(1, (1.29 - d) * 4);
         out[p] += opacity * (paint - out[p]);
+        // Height comes from the cut of each stone, independent of pigment.
+        const q = (p >> 2) * 2 + channel - 2;
+        const crown = Math.max(0, Math.min(1, (1 - rim) * 2.1));
+        const height = 112 + Math.min(124, 23 + 7 * w) * crown;
+        heights[q] += opacity * (height - heights[q]);
       }
     }
   }
@@ -59,13 +91,30 @@ export function rubblePaint(size: number, moss: Uint8Array) {
       for (let v = -reach; v <= reach; v++) for (let u = -reach; u <= reach; u++) {
         const d = u * u + v * v;
         const p = at(x + u + size, y + v + size) + 3;
-        if (d <= w * w) out[p] = 26 + r() * 32;
-        else if (d < (w + 1.2) ** 2 && v + u < 0 && out[p] > 86) out[p] = 175 + 39 * r();
+        const q = (p >> 2) * 2 + 1;
+        if (d <= w * w) {
+          out[p] = 26 + r() * 32;
+          heights[q] = Math.min(heights[q], 90 - 60 * Math.min(1, w - Math.sqrt(d)));
+        } else if (d < (w + 1.2) ** 2 && v + u < 0 && out[p] > 86) {
+          out[p] = 175 + 39 * r();
+          heights[q] = 149;
+        }
       }
       x += Math.cos(dir) + (r() - 0.5) * 0.74;
       y += Math.sin(dir) + (r() - 0.5) * 0.74;
     }
   }
   for (let i = 0; i < 27; i++) fissure(r() * size, r() * size, r() * Math.PI * 2, 39 + r() * 142, 0.9 + 1.68 * r());
-  return new Uint8Array(out.buffer);
+  // Slopes stay linear through mip filtering. RG is loose aggregate, BA
+  // is split concrete. Average a narrow and a broad central difference.
+  const slopes = new Uint8ClampedArray(out.length);
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const p = at(x, y);
+    for (let c = 0; c < 2; c++) {
+      const h = (u: number, v: number) => heights[(at(u, v) >> 1) + c];
+      slopes[p + 2 * c] = 128 + 0.7 * (h(x + 1, y) - h(x - 1, y)) + 0.3 * (h(x + 2, y) - h(x - 2, y));
+      slopes[p + 2 * c + 1] = 128 + 0.7 * (h(x, y + 1) - h(x, y - 1)) + 0.3 * (h(x, y + 2) - h(x, y - 2));
+    }
+  }
+  return { size, colour: new Uint8Array(out.buffer), heights, slopes: new Uint8Array(slopes.buffer) };
 }
