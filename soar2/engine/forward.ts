@@ -157,6 +157,7 @@ export class ForwardRenderer extends RasterScene {
   private readonly contact = new ContactLight(this.camera, this.ao, this.clouds, this.highlights, this.cloudShadows, this.canopy);
   private readonly illumination = new EffectPass(this.camera, this.contact, this.aerial);
   private readonly sky = new EffectPass(this.camera, this.clouds);
+  private readonly distantViewCutoff = new THREE.Uniform(1);
   private readonly horizontal = new EffectPass(this.camera, new HazeBlur(true, this.hazeRatio));
   private readonly vertical = new EffectPass(this.camera, new HazeBlur(false, this.hazeRatio));
   private readonly air = new Sunlight(this.clouds, this.highlights, this.canopy);
@@ -191,6 +192,7 @@ export class ForwardRenderer extends RasterScene {
     this.clouds.uniforms.set('shadowSkyRange', this.shadowSkyRange);
     this.clouds.uniforms.set('tSkyView', this.environment.texture);
     this.clouds.uniforms.set('skyAzimuth', this.environment.azimuth);
+    this.clouds.uniforms.set('distantViewCutoff', this.distantViewCutoff);
     this.clouds.setVolume(this.volume);
     this.clouds.uniforms.set('tAirLight', this.air.uniforms.get('tSunlight')!);
     this.clouds.uniforms.set('tAirLoss', this.air.uniforms.get('tExtinction')!);
@@ -312,6 +314,7 @@ export class ForwardRenderer extends RasterScene {
     this.illumination.render(r, world, a, dt);
     let input = this.multisampleEffects ? world : b;
     this.clouds.setSharedAir(optimized('sharedAir'));
+    this.distantViewCutoff.value = optimized('skipHiddenScenery') ? 0.995 : 1;
     this.air.prepare(r);
     this.sky.render(r, a, input, dt);
     if (this.wisps.enabled) this.wisps.render(r, input);

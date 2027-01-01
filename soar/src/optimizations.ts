@@ -31,6 +31,10 @@ export const OPTIMIZATIONS = {
     label: 'Soar2: reuse sunlight for the atmosphere',
     tip: 'Share the sunlight calculated for light shafts with the atmosphere. Keep the original cloud, mist and brush passes.',
   },
+  skipHiddenScenery: {
+    label: 'Soar2: skip scenery behind dense clouds',
+    tip: 'Skip the distant cloud deck and skyline behind at least 99.5% cloud opacity. Keep the full background at building edges.',
+  },
   cloudIndexOrder: {
     label: 'Cloud triangles in cache order',
     tip: 'Draw each cloud puff mesh\'s triangles in an order that reuses recently lit vertices, so the per-vertex cloud lighting runs fewer times. The same triangles, so the same picture.',

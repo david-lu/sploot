@@ -2912,6 +2912,7 @@ const COMPOSITE_GLSL = /* glsl */ `
   #ifdef CLOUD_VOLUME
     uniform sampler2D tSkyView;
     uniform float skyAzimuth;
+    uniform float distantViewCutoff;
     uniform vec3 atmosphereTint;
     uniform vec3 skyScatter;
   #endif
@@ -4030,7 +4031,13 @@ const COMPOSITE_GLSL = /* glsl */ `
     // MSAA coverage is independent of which sample won the depth resolve. The uncovered samples always
     // see the cloud. For the covered samples, fade the cloud into the surface over the puff's own scale.
     float seaDist = 0.0;
-    vec4 sea = cl.a < 1.0 && (coverage < 1.0 || fade > 0.0) ? distantView(uv, ray, v, horizon, seaDist) : vec4(0.0);
+    float seaCutoff = 1.0;
+    #ifdef CLOUD_VOLUME
+      // Only open sky attenuates the entire distant view by 1 - cl.a.
+      // Even one covered MSAA sample can show a wall between cloud layers.
+      if (coverage == 0.0) seaCutoff = distantViewCutoff;
+    #endif
+    vec4 sea = cl.a < seaCutoff && background ? distantView(uv, ray, v, horizon, seaDist) : vec4(0.0);
     vec3 scene = inputColor.rgb;
     vec3 fogInk = v.fog;
     if (coverage > 0.0) {

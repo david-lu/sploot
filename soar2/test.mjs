@@ -105,6 +105,23 @@ try {
     return !!(gunners && mechs && spiders && fey && world.blocks.length > 5000 && flyer.mode === 'ground');
   }));
   await checkFrame();
+  // Compare the two distant-view thresholds in the running atmosphere pass.
+  // The switch must update the bound uniform without changing optical rays.
+  assert.deepEqual(await page.evaluate(async () => {
+    const { picture, optimizations } = window.soar;
+    const cutoff = picture.clouds.uniforms.get('distantViewCutoff');
+    const { width, height } = picture.volume.target;
+    const thresholds = [cutoff.value];
+    for (const enabled of [false, true]) {
+      optimizations.set('skipHiddenScenery', enabled);
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+      if (!Object.values(picture.sky.fullscreenMaterial.uniforms).includes(cutoff)) throw Error('Missing distant view cutoff');
+      if (picture.volume.target.width !== width || picture.volume.target.height !== height) throw Error('Cloud grid changed');
+      thresholds.push(cutoff.value);
+    }
+    return thresholds;
+  }), [0.995, 1, 0.995]);
   // Both paths must present one complete frame. The normal path fuses
   // scattering and tone mapping, while bloom needs the HDR light first.
   const initialBloom = await page.evaluate(() => window.soar.picture.glow.enabled);
