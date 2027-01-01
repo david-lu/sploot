@@ -51,6 +51,10 @@ export const OPTIMIZATIONS = {
     label: 'Soar2: compact Kuwahara filter',
     tip: 'Read the brush disc with 13 filtered samples instead of 29 overlapping ones, and keep four running sums per sector instead of six.',
   },
+  foldedSmaa: {
+    label: 'Soar2: smooth edges in the paint pass',
+    tip: 'Follow each edge in the paint filter itself and draw straight to the screen, instead of three more full-screen passes through two more targets.',
+  },
   cloudIndexOrder: {
     label: 'Cloud triangles in cache order',
     tip: 'Draw each cloud puff mesh\'s triangles in an order that reuses recently lit vertices, so the per-vertex cloud lighting runs fewer times. The same triangles, so the same picture.',

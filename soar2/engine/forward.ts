@@ -12,6 +12,7 @@ import { CloudVolume } from './clouds';
 import { cloudDabs } from './cloudDabs';
 import { Concrete } from './concrete';
 import { SkyEnvironment } from './sky';
+import { EDGE_BLEND_GLSL } from './edgeBlend';
 import { EnvironmentLighting } from './lighting';
 import type { Look } from '../../soar/src/looks';
 import { Sunlight } from './sunlight';
@@ -152,7 +153,7 @@ export class ForwardRenderer extends RasterScene {
 
   private readonly canopy = new CloudLight(this.clouds, this.lighting.directionality);
   private readonly volume = new CloudVolume(this.clouds, this.canopy);
-  readonly paint = new PaintEffect(this.clouds, true);
+  readonly paint = new PaintEffect(this.clouds, true, EDGE_BLEND_GLSL);
   private readonly smaa = new SMAAEffect();
   private readonly contact = new ContactLight(this.camera, this.ao, this.clouds, this.highlights, this.cloudShadows, this.canopy);
   private readonly illumination = new EffectPass(this.camera, this.contact, this.aerial);
@@ -330,9 +331,11 @@ export class ForwardRenderer extends RasterScene {
     // Only the final enabled pass converts to display colour. Once the
     // particles are drawn, no fullscreen pass needs multisampling.
     this.horizontal.enabled = this.vertical.enabled = this.clouds.haze.uniforms.hazeHasBlur.value;
-    const last = this.smooth.enabled ? this.smooth : this.brush.enabled ? this.brush : this.glow.enabled ? this.glow : this.grade;
+    const folded = this.brush.enabled && this.smooth.enabled && optimized('foldedSmaa');
+    this.paint.setEdgeBlend(folded ? this.smaa.blendMode.opacity.value : 0);
+    const last = this.smooth.enabled && !folded ? this.smooth : this.brush.enabled ? this.brush : this.glow.enabled ? this.glow : this.grade;
     for (const pass of this.postEffects) {
-      if (!pass.enabled) continue;
+      if (!pass.enabled || folded && pass === this.smooth) continue;
       // Both tone paths have resolved to a single-sample target by now.
       if (pass === this.brush) {
         const paint = input === a ? b : a;

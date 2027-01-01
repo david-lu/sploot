@@ -1287,7 +1287,7 @@ export class PaintEffect extends Effect {
     this.setChanged();
   }
 
-  constructor(clouds: CloudsEffect, selective = false) {
+  constructor(clouds: CloudsEffect, selective = false, edgeBlend = '') {
     super('PaintEffect', /* glsl */ `
       uniform float paintRadius, paintFrom;
       #ifdef SELECTIVE_PAINT
@@ -1323,7 +1323,18 @@ export class PaintEffect extends Effect {
       uniform sampler2D tClouds, tBasePigment;
       uniform vec3 edgeWash;
       uniform float textureStrength, olRatio, foldWash;
-      void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth, out vec4 outputColor) {
+      #ifdef EDGE_BLEND
+        ${edgeBlend}
+        uniform float edgeStrength;
+        void paintOver(const in vec4 inputColor, const in vec2 uv, const in float depth, out vec4 outputColor);
+        void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth, out vec4 outputColor) {
+          paintOver(inputColor, uv, depth, outputColor);
+          outputColor.rgb = max(vec3(0.), outputColor.rgb + edgeStrength * edgeBlend(uv, inputColor.rgb));
+        }
+        void paintOver(const in vec4 inputColor, const in vec2 uv, const in float depth, out vec4 outputColor) {
+      #else
+        void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth, out vec4 outputColor) {
+      #endif
         // (How far off this is: the sky and the clouds, with no depth, as far as can be.)
         float far = depth >= 1.0 ? 1e6 : -getViewZ(depth);
         float radius = paintRadius * smoothstep(0.2 * paintFrom, paintFrom, far);
@@ -1426,9 +1437,18 @@ export class PaintEffect extends Effect {
       this.defines.set('SELECTIVE_PAINT', '1');
       this.uniforms.set('paintGuide', new THREE.Uniform(null));
       this.uniforms.set('paintTravel', new THREE.Uniform(new THREE.Vector2()));
+      this.uniforms.set('edgeStrength', new THREE.Uniform(0));
       this.setLean(optimized('leanKuwahara'));
       onOptimization(key => { if (key === 'leanKuwahara') this.setLean(optimized(key)); });
     }
+  }
+  /** Smooth the picture's edges by this much in the same pass (0: leave them to a later one). */
+  setEdgeBlend(strength: number) {
+    this.uniforms.get('edgeStrength')!.value = strength;
+    if ((strength > 0) === this.defines.has('EDGE_BLEND')) return;
+    if (strength > 0) this.defines.set('EDGE_BLEND', '1');
+    else this.defines.delete('EDGE_BLEND');
+    this.setChanged();
   }
   /** Its breadth (the screen's own pixels) and from how far off it's at that (m). */
   set(radius: number, from: number) { this.uniforms.get('paintRadius')!.value = Math.max(radius, 0); this.uniforms.get('paintFrom')!.value = Math.max(from, 1); }
