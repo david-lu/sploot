@@ -45,6 +45,13 @@ export class WorldView {
       tube?.layers.set(layer);
     }
   }
+  /** Draw only the part of each ribbon that its moving strokes can cover. */
+  setTightWisps(on: boolean) {
+    if (on === ('TIGHT_WISPS' in this.wispMat.defines)) return;
+    if (on) this.wispMat.defines.TIGHT_WISPS = '';
+    else delete this.wispMat.defines.TIGHT_WISPS;
+    this.wispMat.needsUpdate = true;
+  }
   private beacons?: THREE.InstancedMesh;
   private beaconOf: number[] = [];
   private landedShown = 0;
@@ -304,6 +311,15 @@ function wispGeometry(u: Updraft): THREE.InstancedBufferGeometry {
   geo.setAttribute('aTan', new THREE.Float32BufferAttribute(tangents, 4));
   geo.setAttribute('aNormal', new THREE.Float32BufferAttribute(normals, 3));
   geo.setAttribute('aFlow', new THREE.Float32BufferAttribute(flow, 4));
+  // The longest step in travel time to a neighbour at any level of detail.
+  // The shader widens its search for a passing stroke by this much.
+  const rows = flow.length / 4 / WISP_ROW, farthest = WISP_LODS.at(-1)!.step;
+  const when = (row: number) => flow[4 * WISP_ROW * THREE.MathUtils.clamp(row, 0, rows - 1)];
+  const spans = new Float32Array(rows * WISP_ROW);
+  for (let i = 0; i < rows; i++) {
+    spans.fill(Math.max(when(i + farthest) - when(i), when(i) - when(i - farthest)), i * WISP_ROW, (i + 1) * WISP_ROW);
+  }
+  geo.setAttribute('aSpan', new THREE.BufferAttribute(spans, 1));
   // The average length of a travelling stroke stays similar on fast jets and slow thermals.
   const meanSpeed = u.points.reduce((sum, p) => sum + p.directionIntensity, 0) / u.points.length;
   const extent = addWispStrands(geo, meanSpeed, rnd);
@@ -400,6 +416,21 @@ function wispMaterial(): THREE.ShaderMaterial {
       varying vec3 vWorld, vRadial;
       varying vec3 vFlow, vTravel;
       flat varying vec2 vStrand;
+      #ifdef TIGHT_WISPS
+        attribute float aSpan; // most travel time to the next row
+        uniform vec2 uRes;
+        // The widest half-stroke between two points along one period. The
+        // same length, taper and thickness as in the fragment shader.
+        float reach(float period, vec2 between) {
+          vec3 shape = fract(period * vec3(0.618034, 0.414214, 0.754878) + aTiming.y * vec3(7.0, 11.0, 17.0));
+          vec2 phase = (between - period) / mix(0.34, 0.64, shape.x);
+          if (phase.y < 0.0 || phase.x >= 1.0) return 0.0;
+          float peak = mix(0.45, 0.79, shape.y);
+          float at = clamp(peak, phase.x, phase.y);
+          float pulse = smoothstep(0.0, peak - 0.10, at) * (1.0 - smoothstep(peak + 0.10, 1.0, at));
+          return 1.34 * mix(0.035, 0.145, pulse) * mix(0.62, 1.0, shape.z);
+        }
+      #endif
       void main() {
         float x = ${WISP_HALF_WIDTH} * float(gl_VertexID % ${WISP_ROW} - 1);
         float angle = aFlow.y + aProfile.x;
@@ -418,6 +449,19 @@ function wispMaterial(): THREE.ShaderMaterial {
         // Narrow smoothly when looking straight down the strand.
         across *= inversesqrt(max(0.08, dot(across, across)));
         float width = aRadius * radius * aProfile.y * mix(0.55, 1.0, facing * facing);
+        #ifdef TIGHT_WISPS
+          // Most of a ribbon is a gap between strokes. Pinch it shut there and
+          // trim the rest to the stroke, with room for its soft edge.
+          float middle = (aFlow.x - uTime * aTiming.z) * aTiming.x + aTiming.y;
+          vec2 between = middle + aSpan * aTiming.x * vec2(-1.0, 1.0);
+          if (between.y - between.x < 0.9) {
+            float widest = max(reach(floor(between.x), between), reach(floor(between.y), between));
+            // (One and a half pixels across the ribbon, as a share of its width.)
+            float texel = 3.0 * length(cameraPosition - centre)
+              / (projectionMatrix[1][1] * uRes.y * max(1e-5, width * length(across)));
+            if (!isOrthographic) x *= widest > 0.0 ? min(1.0, (widest + texel) / ${WISP_HALF_WIDTH}) : 0.0;
+          }
+        #endif
         vWorld = centre + across * (x * width);
         gl_Position = projectionMatrix * viewMatrix * vec4(vWorld, 1.0);
         vFlow = vec3(x, aFlow.z, facing);

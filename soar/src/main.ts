@@ -71,7 +71,7 @@ import { Spiders } from './spider';
 import { SpiderHealth, SpidersView, spiderPartLabel } from './spiderView';
 import { fallback } from '../engine/device';
 import { renderBackend } from './renderBackend';
-import { OPTIMIZATIONS, OPTIMIZATION_KEYS, optimizationControls, optimized, setOptimized } from './optimizations';
+import { OPTIMIZATIONS, OPTIMIZATION_KEYS, onOptimization, optimizationControls, optimized, setOptimized } from './optimizations';
 import { EDGE_LAYER, SEE_THROUGH_LAYER, RasterScene } from './takram';
 import { ActionSounds } from './actionSounds';
 import { AMBIENT_SOUNDS, Sound, validAmbientSound } from './sound';
@@ -358,6 +358,10 @@ view.drawWispsAfterClouds(SEE_THROUGH_LAYER, {
   puffMax: picture.clouds.uniforms.get('puffMax')!,
   densityScale: picture.clouds.uniforms.get('densityScale')!,
 });
+if (picture.naturalLight) {
+  view.setTightWisps(optimized('tightWisps'));
+  onOptimization(key => { if (key === 'tightWisps') view.setTightWisps(optimized(key)); });
+}
 scene.add(view.group);
 const fish = new SkyFish(world, picture.cloudShadows);
 picture.schoolLight = fish.lighting;
