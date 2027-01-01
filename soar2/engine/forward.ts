@@ -7,6 +7,7 @@ import { HazeBlur } from '../../soar/src/haze';
 import { conventionalDepth, PaintEffect, RasterScene } from '../../soar/src/takram';
 import { ContactLight } from './contact';
 import { CloudLight } from './cloudLight';
+import { optimized } from '../../soar/src/optimizations';
 import { CloudVolume } from './clouds';
 import { cloudDabs } from './cloudDabs';
 import { Concrete } from './concrete';
@@ -191,6 +192,8 @@ export class ForwardRenderer extends RasterScene {
     this.clouds.uniforms.set('tSkyView', this.environment.texture);
     this.clouds.uniforms.set('skyAzimuth', this.environment.azimuth);
     this.clouds.setVolume(this.volume);
+    this.clouds.uniforms.set('tAirLight', this.air.uniforms.get('tSunlight')!);
+    this.clouds.uniforms.set('tAirLoss', this.air.uniforms.get('tExtinction')!);
     this.renderer.autoClear = false;
     this.smaa.blendMode.blendFunction = BlendFunction.NORMAL;
     this.setBloom(false);
@@ -308,6 +311,8 @@ export class ForwardRenderer extends RasterScene {
     // the lit scene, then translucent geometry tests both cloud and world depth.
     this.illumination.render(r, world, a, dt);
     let input = this.multisampleEffects ? world : b;
+    this.clouds.setSharedAir(optimized('sharedAir'));
+    this.air.prepare(r);
     this.sky.render(r, a, input, dt);
     if (this.wisps.enabled) this.wisps.render(r, input);
 

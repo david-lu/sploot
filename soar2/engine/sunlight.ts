@@ -3,6 +3,7 @@ import { BlendFunction, Effect, EffectAttribute, ShaderPass } from 'postprocessi
 import type { CloudsEffect } from '../../soar/src/cloudvol';
 import { CLOUD_SUN_GLSL, PHASE_GLSL, SCATTER_LIGHT_GLSL, type CloudLight } from './cloudLight';
 import { CITY_SHADOW_GLSL } from '../../soar/src/cityShadow';
+import { AIR_COLUMN_GLSL } from '../../soar/src/hazeLighting';
 import { HAZE_GLSL } from '../../soar/src/haze';
 import { SEA_BASE, SEA_SIZE } from '../../soar/src/world';
 import { SEA_RELIEF } from '../../soar/src/puffs';
@@ -13,7 +14,7 @@ import { pigment } from './pigment';
 // the samples independent of screen depth so light can be reconstructed
 // on either side of a moving silhouette without temporal reprojection.
 const ranges = /* glsl */ `
-  const vec4 ends = vec4(160., 580., 1580., 4600.);
+  ${AIR_COLUMN_GLSL}
   uniform mat4 ccProjInv, ccViewInv;
   uniform vec3 sunWorld;
 `;
@@ -63,7 +64,7 @@ const scatter = /* glsl */ `
     int samples = 4 + hazeSamples;
     vec4 light, loss, broad;
     for (int i = 0; i < 4; ++i) {
-      float end = ends[i];
+      float end = airEnds[i];
       float ds = (end - start) / float(samples);
       // The projected length of one step determines the footprint on
       // the shadow map. Keep fine splits when looking along a shaft.
@@ -110,12 +111,6 @@ const resolve = /* glsl */ `
   uniform vec3 lowSky, skyTint, sunTint, highSky;
   const vec3 luma = vec3(0.2126, 0.7152, 0.0722);
 
-  vec4 column(float d) {
-    vec4 starts = vec4(0., ends.xyz);
-    vec4 w = clamp((d - starts) / (ends - starts), 0., 1.);
-    return w - vec4(w.yzw, 0.);
-  }
-
   ${PHASE_GLSL}
 
   // Fan the long side of the brush away from the sun. Its angle is
@@ -144,7 +139,7 @@ const resolve = /* glsl */ `
     float front = cloud.x / max(cloud.w, 0.001);
     float cover = cloud.w * smoothstep(-max(1., cloud.y), max(1., cloud.y), wall - front);
     vec3 c = inputColor.rgb;
-    vec4 w = mix(column(wall), column(min(wall, front)), cover);
+    vec4 w = mix(airWeights(wall), airWeights(min(wall, front)), cover);
     float loss = dot(w, textureLod(tExtinction, uv, 0.));
     float light = dot(w, textureLod(tSunlight, uv, 0.));
     float broad = dot(w, textureLod(tScattered, uv, 0.));
@@ -302,7 +297,9 @@ export class Sunlight extends Effect {
     this.shafts.setSize(Math.ceil(width / stride), Math.ceil(height / stride));
   }
 
-  override update(renderer: THREE.WebGLRenderer) {
+  // The atmosphere and the later shaft resolve consume the same columns.
+  // Fill them before either pass, once per draw, even during fast turns.
+  prepare(renderer: THREE.WebGLRenderer) {
     this.pass.render(renderer, null, this.shafts);
   }
 

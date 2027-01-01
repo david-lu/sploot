@@ -625,6 +625,13 @@ export interface VolumeRenderer {
 export class CloudsEffect extends Effect {
   private volume?: VolumeRenderer;
 
+  setSharedAir(enabled: boolean) {
+    if (enabled === this.defines.has('SHARED_AIR')) return;
+    if (enabled) this.defines.set('SHARED_AIR', '1');
+    else this.defines.delete('SHARED_AIR');
+    this.setChanged();
+  }
+
   /** An alternate source for the cloud layers. Keep the same world mask,
    * atmosphere, distant skyline and transparent-object depth bindings. */
   setVolume(volume: VolumeRenderer) {

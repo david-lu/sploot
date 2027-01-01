@@ -54,7 +54,8 @@ try {
   await open('?debug=1', 'soar2');
   assert.equal(await page.locator('#renderer-name').textContent(), 'Soar2');
   assert.equal(await page.locator('#view-toward, #view-away, .away-only').count(), 0);
-  assert.equal(await page.locator('[aria-label="Even shadows"], [aria-label="Watercolour shadows"], [aria-label="Facade contrast"]').count(), 0);
+  assert.equal(await page.locator('[aria-label="Even shadows"], [aria-label="Facade contrast"]').count(), 0);
+  assert.equal(await page.locator('[aria-label="Watercolour shadows"]').count(), 1);
   assert.ok(await page.evaluate(() => window.soar.picture.naturalLight));
   // Surface shadow controls must reach the forward composite without
   // moving the existing direct-light strength control.
@@ -322,6 +323,14 @@ try {
       renderer.readRenderTargetPixels(target, 0, 0, target.width, target.height, data, undefined, attachment);
       return data;
     };
+    // A bound but empty near layer silently disables the cloud wash
+    // and bristles. Check for a dense, paintable face on Apricot sky.
+    // The positive half-float range 0x3bd7–0x3c00 spans 98–100% opacity.
+    const front = read(volume.target, 2);
+    if (!front.some((coverage, i) => i % 4 === 1 && coverage >= 0x3bd7 && coverage <= 0x3c00
+        && front[i - 1] > 0 && front[i + 2] > 0)) throw Error('Missing cloud brush coverage');
+    if (clouds.uniforms.get('tAirLight') !== air.uniforms.get('tSunlight') ||
+        clouds.uniforms.get('tAirLoss') !== air.uniforms.get('tExtinction')) return false;
     const field = read(dabs.map);
     const reference = read(dabs.map, 1);
     // The wisps draw reuses the opaque scene's render list. Catch a
@@ -1071,7 +1080,13 @@ try {
           const pixel = new Uint16Array(4);
           renderer.readRenderTargetPixels(change, x, 10, 1, 1, pixel);
           const expected = depth === 100 && alpha === 1 && x === (pull > 0 ? 31 : 32) ? pull : 0;
-          const signs = Array.from(pixel, v => !(v & 0x7fff) ? 0 : v & 0x8000 ? -1 : 1);
+          // At a bright endpoint, Metal can round the RGB correction to
+          // the smallest binary16 subnormal (2^-24). It must not count as
+          // a stroke in either direction. Shadow transfer stays exact.
+          const signs = Array.from(pixel, (v, channel) => {
+            if ((v & 0x7fff) <= (channel === 3 ? 0 : 1)) return 0;
+            return v & 0x8000 ? -1 : 1;
+          });
           rows.push({ expected, signs, depth, alpha, pull, x });
         }
       }
@@ -1213,7 +1228,9 @@ try {
     const air = picture.air;
     const target = air.uniforms.get('tSunlight').value.renderTarget;
     const { width, height } = target;
-    const stride = 4 * Math.max(1, renderer.getPixelRatio());
+    // The default can start on adaptive Low or Medium. High is checked
+    // independently after switching presets below.
+    const stride = (picture.adaptiveShafts ? 6 : 4) * Math.max(1, renderer.getPixelRatio());
     if (width !== Math.ceil(renderer.domElement.width / stride)
         || height !== Math.ceil(renderer.domElement.height / stride)) throw Error('Unexpected shaft grid');
     const read = attachment => {
@@ -1227,7 +1244,7 @@ try {
     const strength = shadows.value;
     try {
       shadows.value = 0;
-      air.update(renderer);
+      air.prepare(renderer);
       const clear = read(0), clearLoss = read(1), clearScattered = read(2);
       return {
         integrated: valid(light) && valid(loss) && valid(scattered) && loss.some(x => x > 0x3400),
@@ -1239,7 +1256,7 @@ try {
       };
     } finally {
       shadows.value = strength;
-      air.update(renderer);
+      air.prepare(renderer);
     }
   });
   assert.deepEqual(volume, { integrated: true, occluded: true, transported: true, clear: true, sameDensity: true });
@@ -1274,6 +1291,13 @@ try {
     }, quality);
     await checkFrame();
     await checkSurfaceSamplers();
+    if (quality === 'High') assert.ok(await page.evaluate(() => {
+      const { renderer, picture } = window.soar;
+      const grid = picture.air.uniforms.get('tSunlight').value.renderTarget;
+      const stride = 4 * Math.max(1, renderer.getPixelRatio());
+      return !picture.adaptiveShafts && grid.width === Math.ceil(renderer.domElement.width / stride)
+        && grid.height === Math.ceil(renderer.domElement.height / stride);
+    }), 'High retains the original sunlight grid');
     assert.equal(await page.locator('[aria-label="Wall relief"]').inputValue(), i ? 'Detailed' : 'Standard');
   }
   // The style panel captures keystrokes while a tab or editor has focus.

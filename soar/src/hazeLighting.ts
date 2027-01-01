@@ -1,6 +1,17 @@
 import { CITY_SHADOW_GLSL } from './cityShadow';
 import { CLOUD_SHADOW_GLSL } from './cloudLighting';
 
+// The shaft pass stores cumulative light and extinction at four depths.
+// Use the same interpolation for the atmosphere and the shaft resolve.
+export const AIR_COLUMN_GLSL = /* glsl */ `
+  const vec4 airEnds = vec4(160., 580., 1580., 4600.);
+  vec4 airWeights(float d) {
+    vec4 starts = vec4(0., airEnds.xyz);
+    vec4 w = clamp((d - starts) / (airEnds - starts), 0., 1.);
+    return w - vec4(w.yzw, 0.);
+  }
+`;
+
 // Shared by opaque paint, the cloud fronts, the distant banks and open sky.
 // All colours here are scene-linear, before bloom or display mapping.
 export const HAZE_LIGHTING_GLSL = /* glsl */ `
@@ -81,7 +92,21 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
     return HazeView(cityRay(ray), sky, fog, bank, upper, away, side, phase, weight);
   }
 
+  #ifdef SHARED_AIR
+  uniform sampler2D tAirLight, tAirLoss;
+  ${AIR_COLUMN_GLSL}
+  #endif
+
   vec3 hazeLight(vec3 ray, float metres, float centre, float bankShare, HazeView v) {
+    #ifdef SHARED_AIR
+    // Normalize the accumulated light by the amount of scattering.
+    // The full-resolution mist still determines the optical depth.
+    vec4 w = airWeights(metres);
+    vec2 uv = gl_FragCoord.xy * texelSize;
+    float loss = dot(w, textureLod(tAirLoss, uv, 0.));
+    float lit = dot(w, textureLod(tAirLight, uv, 0.));
+    float sun = loss > 1e-5 ? clamp(lit / loss, 0., 1.) : 1.;
+    #else
     float sun = 1.0;
     if (hazeShadowStrength > 0.0 && any(greaterThan(hazeBeam, vec3(0.0)))) {
       vec3 p = ccViewInv[3].xyz + ray * centre;
@@ -90,6 +115,7 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
       float cloud = cloudShade > 0.0 ? mix(1.0, puffTransmission(p, csSun), cloudShade) : 1.0;
       sun = mix(1.0, citySun(v.city, centre, reach) * cloud, hazeShadowStrength);
     }
+    #endif
     // A broad glow toward the sun. A cast shadow removes the beam but
     // skylight continues to illuminate the air. Compress around the metered
     // daylight so the artist's palette still reads at low sun.
