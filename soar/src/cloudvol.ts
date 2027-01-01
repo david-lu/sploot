@@ -1353,10 +1353,10 @@ export class CloudsEffect extends Effect {
    * resolves they have a single depth and full coverage. Clear just the samples behind opaque cloud
    * while the hardware can still test each one, leaving depth alone for the other effects.
    */
-  makeOccluder(logDepth: boolean, view = this.cam) {
+  makeOccluder(logDepth: boolean, view = this.cam, nearer = false) {
     const mesh = new THREE.Mesh(this.quad.geometry, new THREE.RawShaderMaterial({
       glslVersion: THREE.GLSL3, vertexShader: QUAD_VERT, fragmentShader: OCCLUDER_FRAG,
-      defines: logDepth ? { USE_LOGARITHMIC_DEPTH_BUFFER: 1 } : view.reversedDepth ? { USE_REVERSED_DEPTH_BUFFER: 1 } : {},
+      defines: { ...(logDepth ? { USE_LOGARITHMIC_DEPTH_BUFFER: 1 } : view.reversedDepth ? { USE_REVERSED_DEPTH_BUFFER: 1 } : {}), ...(nearer ? { NEARER: 1 } : {}) },
       depthWrite: false, blending: THREE.NoBlending,
       uniforms: {
         tCloudDist: this.u('tCloudDist'), tCloudNear: this.u('tCloudNear'), nearPuffs: this.u('nearPuffs'), ccProjInv: this.u('ccProjInv'),
@@ -2902,6 +2902,10 @@ const OCCLUDER_FRAG = /* glsl */ `
     float back;
     cloudContact(vUv, data, contactLayers(vUv, data), 0.0, 1.0, back);
     if (back <= 0.0) discard;
+    #ifdef NEARER
+      // Two compilations of this shader can round the depth differently.
+      back *= 0.999;
+    #endif
     vec3 ray = normalize((ccProjInv * vec4(vUv * 2.0 - 1.0, 1.0, 1.0)).xyz);
     vec4 clip = proj * vec4(ray * back, 1.0);
     #ifdef USE_LOGARITHMIC_DEPTH_BUFFER
