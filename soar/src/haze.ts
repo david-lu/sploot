@@ -130,6 +130,31 @@ export class DistanceHaze {
   }
 }
 
+export const UPPER_HAZE_GLSL = /* glsl */ `
+  uniform vec2 upperHaze; // start altitude and extinction per metre
+  // Optical depth and its first moment. Clip the ray to the linear rise
+  // and the constant density above it, in either direction of travel.
+  vec2 upperHazePath(float eyeY, float rayY, float metres) {
+    if (upperHaze.y <= 0.0) return vec2(0.0);
+    const float rise = ${UPPER_RISE.toFixed(1)};
+    float h = eyeY - upperHaze.x;
+    float change = rayY * metres;
+    if (max(h, h + change) <= 0.0) return vec2(0.0);
+    if (abs(change) < 0.001) {
+      float density = clamp((h + change * 0.5) / rise, 0.0, 1.0);
+      return upperHaze.y * density * metres * vec2(1.0, 0.5 * metres);
+    }
+    vec2 bounds = clamp((vec2(0.0, rise) - h) / rayY, 0.0, metres);
+    float start = min(bounds.x, bounds.y), span = abs(bounds.x - bounds.y);
+    float a = clamp(h / rise, 0.0, 1.0), b = clamp((h + change) / rise, 0.0, 1.0);
+    float mass = span * (a + b) * 0.5;
+    float moment = start * mass + span * span * (a + 2.0 * b) / 6.0;
+    float full = rayY > 0.0 ? metres - bounds.y : bounds.y;
+    float centre = rayY > 0.0 ? metres - 0.5 * full : 0.5 * full;
+    return upperHaze.y * vec2(mass + full, moment + full * centre);
+  }
+`;
+
 export const HAZE_GLSL = /* glsl */ `
   uniform vec4 hazePoints[${2 * MAX_HAZE_POINTS}];
   uniform vec3 hazeColours[${2 * MAX_HAZE_POINTS}];
@@ -143,7 +168,7 @@ export const HAZE_GLSL = /* glsl */ `
     return mix(0.5, smoothstep(-1.0, 1.0, -x), smoothstep(0.0, 0.45, span));
   }
   uniform float hazeExposure, hazeHeightRate, awayHeightRate;
-  uniform vec2 upperHaze; // start altitude and extinction per metre
+  ${UPPER_HAZE_GLSL}
   uniform vec2 groundHaze; // ceiling and full vertical optical depth
   uniform bool hazeHasBlur;
   const vec3 hazeLuma = vec3(0.2126, 0.7152, 0.0722);
@@ -198,27 +223,6 @@ export const HAZE_GLSL = /* glsl */ `
     return groundHaze.y * fraction * fraction * vec2(1.0, centre);
   }
 
-  // Optical depth and its first moment. Clip the ray to the linear rise
-  // and the constant density above it, in either direction of travel.
-  vec2 upperHazePath(float eyeY, float rayY, float metres) {
-    if (upperHaze.y <= 0.0) return vec2(0.0);
-    const float rise = ${UPPER_RISE.toFixed(1)};
-    float h = eyeY - upperHaze.x;
-    float change = rayY * metres;
-    if (max(h, h + change) <= 0.0) return vec2(0.0);
-    if (abs(change) < 0.001) {
-      float density = clamp((h + change * 0.5) / rise, 0.0, 1.0);
-      return upperHaze.y * density * metres * vec2(1.0, 0.5 * metres);
-    }
-    vec2 bounds = clamp((vec2(0.0, rise) - h) / rayY, 0.0, metres);
-    float start = min(bounds.x, bounds.y), span = abs(bounds.x - bounds.y);
-    float a = clamp(h / rise, 0.0, 1.0), b = clamp((h + change) / rise, 0.0, 1.0);
-    float mass = span * (a + b) * 0.5;
-    float moment = start * mass + span * span * (a + 2.0 * b) / 6.0;
-    float full = rayY > 0.0 ? metres - bounds.y : bounds.y;
-    float centre = rayY > 0.0 ? metres - 0.5 * full : 0.5 * full;
-    return upperHaze.y * vec2(mass + full, moment + full * centre);
-  }
   float opticalDepth(float opacity) {
     return -log(max(1.0 - opacity, 1e-8));
   }

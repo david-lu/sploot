@@ -725,12 +725,14 @@ building sun colour for direct light. Reduce the contrast of the whole
 opposite facade against the sky together. A brightness-dependent fade here
 can reverse the order of two sunlit surfaces after colour grading.
 
-**Distant cloud contrast** contracts each fold towards the directional sky without
-the sun disc. At a given depth, light and shade retain the same fraction of their
-difference. Contract the shaded fraction too, so the extra haze lift cannot separate
-colours that have already merged. Keep the first 15% of **Cloud fade distance**
-clear of this adjustment. By the selected distance, the remaining contrast equals
-the slider value. By 2.5 times that distance it equals the square of that value.
+**Distant cloud contrast** contracts each fold towards the directional sky
+without the sun disc. In original Soar, light and shade at a given depth retain
+the same fraction of their difference. Contract the shaded fraction too, so the
+extra haze lift cannot separate colours that have already merged. Keep the first
+15% of **Cloud fade distance** clear of this adjustment. By the selected distance,
+the remaining contrast equals the slider value in original Soar. By 2.5 times
+that distance it equals the square of that value. Soar2 uses the square root of
+the slider value for this curve because its volume already absorbs light.
 The two haze layers and the final skyline fade still apply. Test the same bank
 at 260, 920, 1,700 and 3,300 m, then compare fully faded paint against open sky.
 
@@ -745,6 +747,15 @@ Around eye level, ease distant highlights below this sky value from 1.9 to
 haze layers. Fade the remaining silhouettes into the same sky. The
 [cloud checks](test/cloud-edges.html) compare the final graded pixels in
 each preset toward, across and away from the sun.
+
+In Soar2, [sunlit cloud crests](src/cloudLighting.ts) brighter than the local
+sky retain more colour through the distance tint and horizon curve. The sunlight
+reaching each fold determines how much. Shaded folds take the full tint. Both
+lose contrast according to transmission through the distance haze, cloud-top
+mist and upper atmosphere. In opaque air, the distant bank should merge with
+the sky without leaving a dark outline. Check the tall bank from the starting
+roof in **Clear day** at 144° yaw and −9° pitch. Set **Start altitude** to 0 m
+and increase **Upper atmosphere** while keeping **Draw distance** fixed.
 
 **Highlight fade** reduces the contrast of a reflection or cloud crest above
 the local air value. For a fixed path, the positive excess in exposure-adjusted

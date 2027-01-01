@@ -4,7 +4,7 @@ import type { CloudsEffect } from '../../soar/src/cloudvol';
 import { CLOUD_SUN_GLSL, PHASE_GLSL, SCATTER_LIGHT_GLSL, type CloudLight } from './cloudLight';
 import { CITY_SHADOW_GLSL } from '../../soar/src/cityShadow';
 import { AIR_COLUMN_GLSL } from '../../soar/src/hazeLighting';
-import { HAZE_GLSL } from '../../soar/src/haze';
+import { HAZE_GLSL, UPPER_HAZE_GLSL } from '../../soar/src/haze';
 import { SEA_BASE, SEA_SIZE } from '../../soar/src/world';
 import { SEA_RELIEF } from '../../soar/src/puffs';
 import type { Look } from '../../soar/src/looks';
@@ -98,6 +98,7 @@ const scatter = /* glsl */ `
 
 const resolve = /* glsl */ `
   ${ranges}
+  ${UPPER_HAZE_GLSL}
   uniform vec3 hazeBeam, hazeFill, hazeBelow;
   uniform vec4 paintAmount;
   uniform vec2 paintSunShape;
@@ -139,14 +140,20 @@ const resolve = /* glsl */ `
     float front = cloud.x / max(cloud.w, 0.001);
     float cover = cloud.w * smoothstep(-max(1., cloud.y), max(1., cloud.y), wall - front);
     vec3 c = inputColor.rgb;
-    vec4 w = mix(airWeights(wall), airWeights(min(wall, front)), cover);
+    // The shaft grid omits upper mist. As it hides a bank, approach
+    // the open-sky column without revealing walls behind the cloud.
+    float mist = 0.;
+    if (cover > 0. && upperHaze.y > 0.)
+      mist = 1. - exp(-upperHazePath(ccViewInv[3].y, ray.y, front).x);
+    vec4 bank = mix(airWeights(min(wall, front)), airWeights(airEnds.w), mist);
+    vec4 w = mix(airWeights(wall), bank, cover);
     float loss = dot(w, textureLod(tExtinction, uv, 0.));
     float light = dot(w, textureLod(tSunlight, uv, 0.));
     float broad = dot(w, textureLod(tScattered, uv, 0.));
     float mu = clamp(dot(ray, sunWorld), -1., 1.);
     // The cloud integral already includes forward scattering. Only the
     // unscattered light from the solar disc reaches the clear fraction.
-    float aperture = depth >= 1. ? 1. - cover : 0.;
+    float aperture = (depth >= 1. ? 1. - cover : 0.) + mist * cover;
     float halo = aperture * smoothstep(0., 0.01, paintSunShape.x) * paintAmount.w * paintSunShape.y;
     float scatter = 0.59 * phase(mu, 0.68) + 0.16 * phase(mu, 0.87)
       + 0.065 * phase(mu, 0.946) * halo;
@@ -267,7 +274,7 @@ export class Sunlight extends Effect {
         ...view,
         skyBrushwork: clouds.uniforms.get('skyBrushwork')!, tShaftPaint: new THREE.Uniform(pigment()),
         ...use('paintAmount', 'paintSunShape', 'paintSingle', 'hazeBeam', 'hazeFill', 'hazeBelow', 'hazeExposure',
-          'inCloud', 'tCloudDist'),
+          'inCloud', 'tCloudDist', 'upperHaze'),
         lowSky: new THREE.Uniform(new THREE.Color()), highSky: new THREE.Uniform(new THREE.Color()),
         skyTint: new THREE.Uniform(new THREE.Color()), sunTint: new THREE.Uniform(new THREE.Color()),
         keyShape: canopy.uniforms.keyShape, lightFrame: canopy.uniforms.lightFrame,
