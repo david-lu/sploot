@@ -335,7 +335,10 @@ export class ContactLight extends Effect {
             nearbyBank(world, normal) * (1. - smoothstep(0.05, 0.95, normal.y)) : 0.;
           vec3 under = skyAt(vec3(0., -1., 0.));
           vec3 upper = skyAt(vec3(0., 1., 0.));
-          vec3 bounce = mix(under, upper, 0.32) * (0.06 * bank);
+          // Nearby clouds add to the deck light already in the probe.
+          // Limit the return by the surface colour so dark paint and
+          // contact shadows can't pick up a flat patch of cloud radiance.
+          vec3 bounce = bank * min(0.06 * mix(under, upper, 0.32), 0.15 * max(result.rgb, 0.));
           vec3 glint = edge * (0.078 * rounded) + reflectedSky * (0.016 * rim + 0.008 * rounded);
           result.rgb += ((fey ? vec3(0.) : glint) + bounce) * fade;
         }

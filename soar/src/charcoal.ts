@@ -205,7 +205,14 @@ const shade = /* glsl */ `
   // Catch the sky just inside the outline on upward-facing curves.
   float up = dot(normal, viewMatrix[1].xyz);
   float below = 0.5 - 0.5 * up;
-  float bounce = (0.30 + 0.16 * deep) * (0.55 + below);
+  #if defined(SOAR_SKY_ACCESS) && defined(CHARCOAL_WALRUS)
+    // The forward probe already lights the pale belly from the cloud deck.
+    // Fade the extra wash and overhead fill as the hide turns down.
+    float skyWeight = smoothstep(-0.85, 0.2, up);
+  #else
+    const float skyWeight = 1.0;
+  #endif
+  float bounce = (0.30 + 0.16 * deep) * (0.55 + below) * skyWeight;
   float reflected = 0.22 + 0.24 * plane + bounce * (1.0 - lit) * (1.0 - plane);
   float skyEdge = (1.0 - smoothstep(0.02, 0.55, facing)) * smoothstep(-0.32, 0.63, up);
   outgoingLight += reflectedLight.indirectDiffuse * (reflected
@@ -236,7 +243,7 @@ const shade = /* glsl */ `
     #endif
     // Lift only the missing light, keeping the two shadow tones distinct.
     vec3 shadedPaint = diffuseColor.rgb * shadow * fill * (1.5 * RECIPROCAL_PI);
-    outgoingLight += 0.46 * max(shadedPaint - outgoingLight, 0.0);
+    outgoingLight += 0.46 * skyWeight * max(shadedPaint - outgoingLight, 0.0);
     #if defined(SOAR_PANEL) && defined(OUTPOST_EDGES)
       // Block the reflected sky into two broad strokes over a curved
       // shoulder. On upright plates draw it down from the top instead.
