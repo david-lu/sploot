@@ -52,7 +52,7 @@ export const skyline = /* glsl */ `
       vec3 n = normalize(vNormal) * mat3(viewMatrix);
       bool roof = abs(n.y) > 0.72;
       vec3 sx = dFdx(vShelter), sy = dFdy(vShelter);
-      skylineMix = smoothstep(skylineBand.x, skylineBand.y, wallRange);
+      skylineMix = smoothstep(240., 465., wallRange);
       if (skylineMix > 0.) {
         // At range, a row of window returns can alternate between
         // sun and shade every pixel. Limit their diffuse response to

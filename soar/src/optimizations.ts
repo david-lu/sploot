@@ -80,10 +80,6 @@ export const OPTIMIZATIONS = {
     label: 'Soar2: near walls first',
     tip: 'Draw the nearest storeys first so that depth testing rejects the walls behind them before they are shaded. Distance is grouped in steps, so the order seldom changes in flight.',
   },
-  skylineNear: {
-    label: 'Soar2: simpler concrete from 260 m',
-    tip: 'Change distant walls to the small skyline shader between 150 and 260 m instead of 240 and 465 m.',
-  },
   idleCity: {
     label: 'Soar2: set aside buildings out of view',
     tip: 'Take the draws of buildings that are out of view, and the shadow casters between shadow updates, out of the scene that every pass walks through. The same picture with less work on the main thread.',
