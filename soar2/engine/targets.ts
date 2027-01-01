@@ -24,12 +24,17 @@ export class FrameTargets {
   a = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
   b = this.a.clone();
   history = this.a.clone();
+  // The scene's own pair while it is drawn smaller than the canvas.
+  private small?: [THREE.WebGLRenderTarget, THREE.WebGLRenderTarget];
+  get scene() { return this.small ?? [this.a, this.b]; }
 
   // Rotate a completed paint target out of the post chain for one frame.
   // Reusing the prior history as scratch avoids a full-resolution copy.
   remember(target: THREE.WebGLRenderTarget) {
     this.history.setSize(target.width, target.height);
-    if (target === this.a) this.a = this.history;
+    const at = this.small?.indexOf(target) ?? -1;
+    if (at >= 0) this.small![at] = this.history;
+    else if (target === this.a) this.a = this.history;
     else this.b = this.history;
     this.history = target;
   }
@@ -52,14 +57,23 @@ export class FrameTargets {
 
   get depth() { return this.snapshot.depthTexture!; }
 
-  resize(width: number, height: number) {
+  /** The canvas size, then the size the scene is drawn at. */
+  resize(canvasWidth: number, canvasHeight: number, width = canvasWidth, height = canvasHeight) {
     // Actor shader warmup binds the 1×1 world before the mask has ever
     // been drawn. Its owner then has no GPU disposal hook on the first
     // resize. Release the old immutable storage even in that order.
     if (this.world.depthTexture === this.depth && (this.world.width !== width || this.world.height !== height)) {
       this.depth.dispose();
     }
-    for (const target of [this.world, this.snapshot, this.a, this.b]) target.setSize(width, height);
+    for (const target of [this.a, this.b]) target.setSize(canvasWidth, canvasHeight);
+    for (const target of [this.world, this.snapshot]) target.setSize(width, height);
+    if (width === canvasWidth && height === canvasHeight) {
+      this.small?.forEach(target => target.dispose());
+      this.small = undefined;
+    } else {
+      this.small ??= [this.a.clone(), this.a.clone()];
+      for (const target of this.small) target.setSize(width, height);
+    }
   }
 
   drawWorld(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, before?: () => void) {

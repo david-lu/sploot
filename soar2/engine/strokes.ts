@@ -392,7 +392,7 @@ const deposit = /* glsl */ `
       // Only the wet middle of a stroke can leave a small broken edge.
       // A foreground mark may project over a deeper surface, never the
       // reverse. A full-resolution stencil test protects narrow locks.
-      if (texelFetch(tActors, ivec2(gl_FragCoord.xy), 0).g > 0.5) discard;
+      if (textureLod(tActors, gl_FragCoord.xy * invSize, 0.).g > 0.5) discard;
       float behind = here.z < 0. || here.z > layer.x ? 1. : 0.;
       float tip = 1. - smoothstep(0.11, 0.30, abs(stamp.x - 0.5));
       float curl = smoothstep(0.3, 0.9, paint) * tip * near;
@@ -576,7 +576,7 @@ export class StrokeField {
     this.strip.frustumCulled = false;
   }
 
-  capturePlants(renderer: THREE.WebGLRenderer, scene: THREE.Scene, target: THREE.WebGLRenderTarget) {
+  capturePlants(renderer: THREE.WebGLRenderer, scene: THREE.Scene, target: { width: number; height: number }) {
     if (this.strength * this.brush.value <= 0 || this.growthWeight.value <= 0 || this.closePaint.value <= 0) {
       this.plants.active.value = false;
       return;

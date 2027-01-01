@@ -103,6 +103,10 @@ export const OPTIMIZATIONS = {
     label: 'Soar2: depth of nearby walls first',
     tip: 'Draw the depth of nearby walls before their paint and light, so the sides hidden behind them skip the concrete shader. The same picture.',
   },
+  sceneScale: {
+    label: 'Soar2: draw the scene smaller than the paint',
+    tip: 'Draw the world, air, clouds and wisps at 0.6 of the canvas each way, rebuild their edges at full size, then lay the strokes and the paint filter over that. Away from sharp displays the scene keeps every pixel.',
+  },
   cloudIndexOrder: {
     label: 'Cloud triangles in cache order',
     tip: 'Draw each cloud puff mesh\'s triangles in an order that reuses recently lit vertices, so the per-vertex cloud lighting runs fewer times. The same triangles, so the same picture.',
