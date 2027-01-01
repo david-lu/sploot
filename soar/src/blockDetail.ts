@@ -1,4 +1,5 @@
 import { footprint, rng, type Foot, type KitBlock } from './kitBlocks';
+import { coilHeight, fitGrille, fitPanel, isDeckPart, rearClearance, rearSocket, type Equipment, type PanelPart } from './blockEquipment';
 
 type Point = [number, number];
 type Tint = [number, number, number];
@@ -24,7 +25,8 @@ const slate: Tint = [0.78, 0.79, 0.8], well: Tint = [0.84, 0.83, 0.81], charcoal
 /** Full plate on top, recessed body below. Set the depth from the shorter
  * dimension so narrow annexes and shallow bridges still have a solid core. */
 function setback(b: KitBlock) {
-  if (b.face === 'spine' || b.face === 'ascent') return 0;
+  if (b.face === 'spine' || b.face === 'ascent' || b.face === 'cowl' || isDeckPart(b.face) || b.face === 'conduit') return 0;
+  if (b.face === 'access') return Math.max(0.51, Math.min(b.w, b.d) * 0.105);
   const width = Math.min(b.w, b.d);
   return Math.min((b.y1 - b.y0) * 0.36, width * (b.face === 'stilts' ? 0.24 : b.face === 'plinth' ? 0.06 : 0.105));
 }
@@ -98,19 +100,90 @@ function vessel(b: KitBlock, lod: number, cast: Tint, pour: Pour) {
   }
 }
 
-export function detailBlock(b: KitBlock, seed: number, lod: number, pour: Pour, pipe?: (run: ServicePipe) => void) {
+export function detailBlock(b: KitBlock, seed: number, lod: number, pour: Pour, pipe?: (run: ServicePipe) => void,
+    install?: (unit: Equipment) => void) {
   const { face, y0, y1, w, d, x, z } = b, h = y1 - y0, width = Math.min(w, d);
   const r = rng(seed), near = lod === 0, mid = lod < 2;
   const edge = coreOf(b, 0), core = coreOf(b), depth = setback(b);
   const plate = (a: number, end: number, t: number, tint: Tint) => pour(coreOf(b, t), a, end, tint);
   const ribs = face === 'fins', head = face === 'head', base = face === 'plinth';
   const cast = r() < 0.52 ? bone : r() < 0.48 ? ash : chalk;
+  if (face === 'access') {
+    // The lift opens onto the cleared service apron. Its shutter sits
+    // on the common base and retreats under a projecting lintel.
+    const wall = z + d / 2 - depth;
+    pour(core, y0, y1, slate);
+    pour(edge, y1 - 0.15 * h, y1, cast);
+    for (const side of [-1, 1]) {
+      pour(footprint({ x: x + side * w * 0.36, z, w: w * 0.28, d }, 0.35), y0, y1 - 0.15 * h, ash);
+    }
+    const door = near && fitPanel('shutter', { mount: [x, y0, wall], normal: [0, 1],
+      width: 0.43 * w, height: 0.84 * h, depth }, 1.7);
+    if (door) install?.(door);
+    return;
+  }
+  if (face === 'conduit') {
+    // Octagonal horizontal runs. At a distance keep only the centre band.
+    const section = (scale: number) => footprint({ x, z, w: w < d ? w * scale : w, d: d < w ? d * scale : d }, 0);
+    const tint: Tint = [0.48, 0.51, 0.53];
+    if (!near) pour(edge, y0, y1, tint);
+    else {
+      const cap = section(0.414);
+      pour(cap, y0, y0 + h * 0.293, tint, edge);
+      pour(edge, y0 + h * 0.293, y1 - h * 0.293, tint);
+      pour(edge, y1 - h * 0.293, y1, tint, cap);
+    }
+    return;
+  }
   if (b.round) {
     vessel(b, lod, cast, pour);
     return;
   }
+  function rearPorts() {
+    if (!near || !install || !b.ports) return;
+    const back = z - d / 2;
+    // The exchanger sits between two supply/return pairs. Both
+    // pairs start on the same curb and turn into the rear wall.
+    install({ kind: 'exchanger', mount: [x, y0 + (h - w * coilHeight) / 2, back], normal: [0, -1],
+      width: w * 0.4, height: w * coilHeight, depth: w * rearClearance });
+    for (const side of [-1, 1]) {
+      const port = rearSocket(b, side);
+      install({ kind: 'pair', mount: [port.x, y0, port.z], normal: [0, -1],
+        width: w * 0.17, height: h * 0.78, depth: port.depth });
+    }
+  }
+  if (face === 'cowl' || isDeckPart(face)) {
+    // Mount on the stack or curb. Keep the larger housings through
+    // middle distance, then retain the rake facing the access apron.
+    if (install && (face === 'cowl' ? near : mid)) {
+      const back = z - d / 2;
+      install({ kind: face, mount: [x, y0, back], normal: [0, 1], width: w, height: h, depth: d });
+      rearPorts();
+    } else if (face === 'aerial') {
+      // Preserve the thin silhouette and its base in the skyline.
+      pour(edge, y0, y0 + h * 0.14, slate);
+      pour(footprint({ x, z, w: w * 0.09, d: d * 0.13 }, 0), y0 + h * 0.14, y1, charcoal);
+      pour(footprint({ x, z, w: w * 0.3, d: d * 0.08 }, 0), y0 + h * 0.48, y0 + h * 0.9, ash);
+    } else if (face === 'cowl' || face === 'rack' || face === 'vessel' || face === 'terminal') pour(edge, y0, y1, ash);
+    else {
+      const rake = d * (face === 'cooler' ? 0.29 : 0.42);
+      pour(edge, y0, y1, [0.44, 0.49, 0.52], footprint({ x, z: z - rake / 2, w, d: d - rake }, b.corner));
+    }
+    return;
+  }
   if (face === 'spine') {
     pour(core, y0, y1, slate);
+    if (b.sill && mid && install) {
+      const inlet = fitGrille({ mount: [x, y0, z + d / 2], normal: [0, 1],
+        width: w - 2 * b.corner, height: h, depth: b.sill }, { sill: b.sill });
+      if (inlet) {
+        install(inlet);
+        const low = y0 + inlet.height;
+        const coil = near && fitPanel('exchanger', { ...inlet, mount: [x, low, z + d / 2], height: y1 - low });
+        if (coil) install(coil);
+      }
+    }
+    rearPorts();
     return;
   }
   if (face === 'ascent') {
@@ -168,12 +241,38 @@ export function detailBlock(b: KitBlock, seed: number, lod: number, pour: Pour, 
     return;
   }
 
-  if (face === 'plant') {
+  if (face === 'plant' || face === 'plenum') {
+    // The intake and exhaust houses face the service aisle (+Z). Feed
+    // the louvres from the side, below the stacks and above the plinth.
+    // The relay platform has the same service space under its aerials.
+    const relay = face === 'plant';
+    const bottom = y0 + h * (relay ? 0.09 : 0.1), top = y0 + h * (relay ? 0.21 : 0.88);
+    plate(y0, bottom, 0, ash);
+    plate(bottom, top, 1, charcoal);
+    plate(top, relay ? y0 + h * 0.26 : y1, relay ? 0.25 : 0, well);
+    if (near) {
+      const span = (w - 2 * depth - 2 * Math.max(0, b.corner - depth * 0.586)) * 0.92;
+      const rise = Math.min((top - bottom) * 0.86, span * 0.19, depth * 3);
+      const foot = (top + bottom - rise) / 2, reach = Math.min(depth * 0.94, rise * 0.44);
+      const wall = z + d / 2 - depth;
+      // The projecting top of the bottom plate is the bearing surface.
+      const vent = fitGrille({ mount: [x, bottom, wall], normal: [0, 1],
+        width: span * 0.4, height: rise, depth: depth * 0.94 }, { sill: depth });
+      const run = vent ? span - vent.width - rise * 0.12 : span;
+      if (rise > 0.42 && run < 24 * rise) {
+        if (vent) {
+          vent.mount[0] += (span - vent.width) / 2;
+          install?.(vent);
+        }
+        install?.({ kind: 'header', mount: [x - (span - run) / 2, foot, wall], normal: [0, 1],
+          width: run, height: rise, depth: reach });
+        install?.({ kind: 'duct', mount: [x, foot, z - d / 2 + depth], normal: [0, -1],
+          width: Math.min(span, rise * 6), height: rise, depth: reach });
+      }
+    }
+    if (!relay) return;
     const stem = (u: number, v: number, diameter: number, low: number, high: number, tint: Tint) =>
       pour(footprint({ x: x + w * u, z: z + d * v, w: width * diameter, d: width * diameter }, width * diameter * 0.26), y0 + h * low, y0 + h * high, tint);
-    plate(y0, y0 + h * 0.09, 0, ash);
-    plate(y0 + h * 0.09, y0 + h * 0.21, 1, charcoal);
-    plate(y0 + h * 0.21, y0 + h * 0.26, 0.25, cast);
     // One tall relay and two shorter receivers.
     const side = r() > 0.5 ? 1 : -1;
     for (const [u, v, height] of [[-0.17 * side, 0, 1], [0.23 * side, -0.18, 0.54 + r() * 0.28], [0.23 * side, 0.2, 0.53]]) {
@@ -241,8 +340,10 @@ export function detailBlock(b: KitBlock, seed: number, lod: number, pour: Pour, 
     const [ax, az] = core[i], [bx, bz] = core[(i + 1) % core.length];
     const dx = bx - ax, dz = bz - az, L = Math.hypot(dx, dz);
     const point = (u: number, n: number): Point => [ax + dx * u - dz / L * n * depth, az + dz * u + dx / L * n * depth];
+    const panels: { left: number; right: number; bottom: number; top: number; back: number; front: number }[] = [];
     const panel = (u: number, v: number, left: number, right: number, n: number, tint: Tint, back = -0.025, topN = n, lap = 0) => {
       if (v <= u || right <= left) return;
+      if (near) panels.push({ left, right, bottom: u, top: v, back, front: Math.min(n, topN) });
       const ring = (out: number) => [point(left, back), point(right, back), point(right, out), point(left, out)];
       pour(ring(n), low + height * u, low + height * v, tint, topN === n ? undefined : ring(topN), lap, true);
     };
@@ -257,6 +358,74 @@ export function detailBlock(b: KitBlock, seed: number, lod: number, pour: Pour, 
     const primary = (dx === 0 ? 0 : 1) === side;
     const joint = Math.min(0.019, band / height);
     const gap = Math.min(0.018, 0.09 / L);
+    // A separate stream per face keeps the architecture and the opposite
+    // wall fixed if a small bay cannot take a fitting. Work in metres so
+    // a long slab never stretches a grille across the whole building.
+    const fittings = rng(seed ^ Math.imul(i + 1, 0x51b37));
+    const mount = (kind: Exclude<Equipment['kind'], 'grille'>, centre: number, bottom: number, front: number,
+        width: number, height: number, depth: number): Equipment => {
+      const [mx, mz] = point(centre, front);
+      return { kind, mount: [mx, bottom, mz], normal: [-dz / L, dx / L], width, height, depth };
+    };
+    const casting = (kind: PanelPart, left: number, right: number, u: number, v: number, front: number, limit = 0.99) => {
+      if (!near) return;
+      const [mx, mz] = point((left + right) / 2, front);
+      return fitPanel(kind, { mount: [mx, low + u * height, mz], normal: [-dz / L, dx / L],
+        width: (right - left) * L, height: (v - u) * height, depth: (limit - front) * depth });
+    };
+    // Find concave edges in the actual panel layout. An adjoining pier
+    // must reach the backing plane and continue the full height of the
+    // opening. Seams, shoulders and partial returns cannot carry a vent.
+    const intake = (left: number, right: number, u: number, v: number, front: number) => {
+      if (!near) return;
+      let backed = front === 0, l = 0, r = 0, sill = 0;
+      const eps = 1e-6;
+      for (const p of panels) {
+        const tall = p.bottom <= u + eps && p.top >= v - eps;
+        const wide = p.left <= left + eps && p.right >= right - eps;
+        if (tall && wide && Math.abs(p.front - front) < eps) backed = true;
+        if (p.front <= front + eps) continue;
+        if (p.left < right - eps && p.right > left + eps && p.bottom < v - eps && p.top > u + eps) return;
+        if (p.back > front + eps) continue;
+        const reach = (p.front - front) * depth;
+        if (tall && Math.abs(p.right - left) < eps) l = Math.max(l, reach);
+        if (tall && Math.abs(p.left - right) < eps) r = Math.max(r, reach);
+        if (wide && Math.abs(p.top - u) < eps) sill = Math.max(sill, reach);
+      }
+      if (!backed) return;
+      const [mx, mz] = point((left + right) / 2, front);
+      return fitGrille({ mount: [mx, low + u * height, mz], normal: [-dz / L, dx / L],
+        width: (right - left) * L, height: (v - u) * height, depth: (0.99 - front) * depth },
+        { left: l, right: r, sill });
+    };
+    // Use the full distance between the two ports. Size the collector
+    // and pipe bores to the narrower dimension and available wall depth.
+    const lines = (kind: 'bank' | 'header', left: number, right: number, u: number, v: number, front: number) => {
+      if (!near) return;
+      const across = kind === 'header', room = height * (v - u), run = L * (right - left);
+      const length = across ? run : room, reach = depth * (0.99 - front);
+      const span = Math.min(across ? room : run, reach * 3.4, length * 0.38, 12);
+      if (span < 2.4 || length > 24 * span) return;
+      return mount(kind, (left + right) / 2, low + height * u + (across ? (room - span) / 2 : 0),
+        front, across ? length : span, across ? span : length, Math.min(reach, span * 0.44));
+    };
+    const fit = (left: number, right: number, u: number, v: number, front: number, duct = false): Equipment | undefined => {
+      if (!near) return;
+      const room = (v - u) * height, reach = depth * (0.99 - front);
+      const width = (right - left) * L;
+      if (!duct && width > room * 1.45) {
+        const header = lines('header', left, right, u, v, front);
+        if (header) return header;
+      }
+      const run = !duct && room >= 7 && room > width * 0.95 && fittings() < 0.88;
+      const span = Math.min(width, reach * (run ? 5 : 7), room / (run ? 1.75 : 0.2), 17);
+      if (span < 4) return;
+      const size = run ? Math.min(room, span * 6) : span * 0.2;
+      // Anchor the equipment at a floor joint or just below a lintel.
+      const bottom = low + height * u + (room - size) * (fittings() < 0.35 ? 0 : 1);
+      const kind = !run ? 'duct' : fittings() < 0.7 ? 'pair' : 'single';
+      return mount(kind, (left + right) / 2, bottom, front, span, size, Math.min(reach, span * 0.3));
+    };
     const racks = (a: number, b: number, u: number, v: number, n: number) => {
       if (!mid) return;
       const count = Math.max(3, Math.min(near ? 18 : 5, Math.round((v - u) * height / 1.3)));
@@ -273,18 +442,25 @@ export function detailBlock(b: KitBlock, seed: number, lod: number, pour: Pour, 
         panel(0.31, 0.965, a, b, 1, cast);
       }
       panel(0.04, 0.26, 0.18, 0.82, 0.46, slate);
-      panel(0.31, 0.69, 0.18, 0.82, 0.78, cast);
+      const feed = primary ? lines('header', 0.24, 0.76, 0.34, 0.66, 0.58)
+        : casting('exchanger', 0.24, 0.76, 0.34, 0.66, 0.58);
+      panel(0.31, 0.69, 0.18, 0.82, feed ? 0.58 : 0.78, cast);
       panel(0.882, 0.965, 0.18, 0.82, 0.82, ash);
       if (mid) {
         racks(0.225, 0.775, 0.7, 0.875, 0.6);
         for (const a of [0.19, 0.77]) panel(0.37, 0.84, a, a + 0.04, 0.89, ash);
+        const unit = feed || (primary && fit(0.25, 0.75, 0.34, 0.65, 0.78, true));
+        if (unit) install?.(unit);
       }
       continue;
     }
     if (head || face === 'bridge') {
       // Deep horizontal vision slit under a projecting command deck.
+      // Carry services across the long side, entirely above the glazing.
+      const header = (w >= d ? dx : dz) && lines('header', 0.09, 0.91, 0.43, 0.87, 0.61);
       panel(0, 0.18, 0, 1, 0.74, ash);
-      panel(0.37, 0.93, 0.01, 0.99, 0.98, cast);
+      panel(0.37, 0.93, 0.01, 0.99, header ? 0.61 : 0.98, cast);
+      if (header) install?.(header);
       for (const u of [0, 0.88]) panel(0.13, 0.38, u, u + 0.12, 0.9, cast);
       if (mid) {
         const n = Math.min(16, Math.max(4, Math.round(L / 2.5)));
@@ -294,16 +470,28 @@ export function detailBlock(b: KitBlock, seed: number, lod: number, pour: Pour, 
       continue;
     }
     if (base) {
-      // Battered feet. Leave a tall, dark intake between paired buttresses.
+      // A vertical feed between the feet, or a distribution channel
+      // tucked under the projecting sill on the other two faces.
       const n = Math.min(8, Math.max(2, Math.round(L / (width * 0.34))));
       const a = primary ? 0.18 : 0;
+      const unit = primary ? lines('bank', 0.02, a - 0.01, 0.06, 0.92, 0)
+        : lines('header', 0.05, 0.95, 0.67, 0.86, 0.28);
+      const shoulder = unit?.kind === 'header' ? 0.65 : 0.81;
       for (let j = 0; j < n; j++) {
         const left = a + (1 - a) * j / n, right = left + (1 - a) / n;
-        panel(0, mid ? 0.81 : 0.985, left + gap, right - gap, 1, cast, -0.02, 0.38);
+        // Set one buttress back vertically to open a loading bay. The
+        // shoes must stand wholly on the projecting base plate (N=.82).
+        const door = primary && j === Math.floor(n / 2) &&
+          casting('shutter', left + 2 * gap, right - 2 * gap, 0, 0.65, 0.14, 0.81);
+        if (door) {
+          panel(0, shoulder, left + gap, right - gap, 0.14, charcoal);
+          install?.(door);
+        } else panel(0, mid ? shoulder : 0.985, left + gap, right - gap, 1, cast, -0.02, 0.38);
         if (mid) panel(0.885, 0.985, left + gap, right - gap, 0.9, ash);
-        if (near) panel(0.81, 0.87, left + gap * 1.4, right - gap * 1.4, 0.28, charcoal);
+        if (near) panel(shoulder, 0.87, left + gap * 1.4, right - gap * 1.4, 0.28, charcoal);
       }
-      if (primary) racks(0.02, a - 0.01, 0.08, 0.91, 0.28);
+      if (unit) install?.(unit);
+      else if (primary) racks(0.02, a - 0.01, 0.08, 0.91, 0.28);
       continue;
     }
 
@@ -315,14 +503,22 @@ export function detailBlock(b: KitBlock, seed: number, lod: number, pour: Pour, 
       // An armoured run with a battered underside and framed vents near
       // the top, opposite the narrow vertical trenches.
       const n = Math.min(4, Math.max(1, Math.round(height / width)));
+      const machine = Math.floor(fittings() * n);
       for (let j = 0; j < n; j++) {
         const y = (v: number) => (j + v) / n;
-        panel(y(0.014), y(0.16), 0.03, 0.97, 0.26, ash, -0.02, 0.93);
-        panel(y(0.16), y(0.81), 0.03, 0.97, 0.93, cast);
+        const unit = j === machine ? fit(0.21, 0.79, y(0.19), y(0.79), 0.63)
+          : j === (machine + 1) % n && casting('exchanger', 0.21, 0.79, y(0.56), y(0.79), 0.63);
+        const front = unit ? 0.63 : 0.93;
+        panel(y(0.014), y(0.16), 0.03, 0.97, 0.26, ash, -0.02, front);
+        panel(y(0.16), y(0.81), 0.03, 0.97, front, cast);
         panel(y(0.92), y(0.985), 0.03, 0.97, 0.93, cast);
         if (mid) {
           for (const u of [0.1, 0.84]) panel(y(0.12), y(0.955), u, u + 0.06, 1, ash, 0.61);
           racks(0.17, 0.83, y(0.814), y(0.918), 0.57);
+        }
+        if (unit) {
+          const vent = unit.kind === 'duct' && intake(0.16, 0.84, y(0.19), y(0.79), front);
+          install?.(vent || unit);
         }
       }
       continue;
@@ -331,32 +527,71 @@ export function detailBlock(b: KitBlock, seed: number, lod: number, pour: Pour, 
     const a = 0.5 + bias - slot / 2, b = a + slot;
     const screen = face === 'riser' ? !primary : ribs && primary;
     if (!bay && screen) {
-      // Deep full-height fins run past the floor joints in one piece.
+      // Bridge the upper expansion joint with a hydraulic brace. Split
+      // just the two fins that terminate against its end plates.
       const n = Math.min(13, Math.max(4, Math.round(L / (width * 0.095))));
-      for (let j = 0; j < n; j++) panel(0, 0.991, (j + 0.04) / n, (j + 0.65) / n, 1, j % 4 ? ash : bone);
+      const first = Math.floor(n / 2) - 1, left = (first + 0.04) / n, right = (first + 1.65) / n;
+      const candidate = casting('brace', left, right, 0.79, 0.97, 0.4);
+      const brace = candidate && candidate.width > 1.17 * L / n ? candidate : undefined;
+      const half = brace ? 0.5 * brace.height / height : 0;
+      for (let j = 0; j < n; j++) {
+        const a = (j + 0.04) / n, b = (j + 0.65) / n, tint = j % 4 ? ash : bone;
+        if (brace && (j === first || j === first + 1)) {
+          panel(0, 0.88 - half, a, b, 1, tint);
+          panel(0.88 + half, 0.991, a, b, 1, tint);
+        } else panel(0, 0.991, a, b, 1, tint);
+      }
       if (mid) {
         panel(0.045, 0.075, 0, 1, 0.63, slate);
-        panel(0.87, 0.89, 0, 1, 0.65, slate);
+        if (brace) {
+          panel(0.87, 0.89, 0, left, 0.65, slate);
+          panel(0.87, 0.89, right, 1, 0.65, slate);
+          panel(0.88 - half, 0.88 + half, left, right, 0.4, slate);
+          install?.(brace);
+        } else panel(0.87, 0.89, 0, 1, 0.65, slate);
       }
       continue;
     }
 
+    // Replace the shallow trunking in deep shafts with a supported bank
+    // rising to the cooling vent. Don't double up beside a full pipe bay.
+    const bank = !bay && height > L * 0.85 && lines('bank', a + slot * 0.07, b - slot * 0.07, 0.035, 0.8, 0);
+    // Only the broader cheek carries machinery. Leave the other as a
+    // continuous wash and keep the seam and the raised spine clear.
+    const machineLeft = a > 1 - b;
     for (const [left, right] of [[0, a], [b, 1]]) {
       const n = primary ? levels : Math.ceil(levels * 0.5);
+      const machine = near && !bank && (left === 0) === machineLeft && (bay || primary || fittings() < 0.68);
+      const storey = Math.floor(fittings() * n);
+      const s = left + (right - left) * (left === 0 ? 0.21 : 0.79);
+      const start = left === 0 ? s + gap + 0.01 : left + 0.07, end = left === 0 ? right - 0.07 : s - 0.01;
+      // A filter stack beside a vertical bank shares its collector level.
+      // Stop at the first floor joint, leaving the upper intake clear.
+      const filter = bank && (left === 0) === machineLeft &&
+        casting('filter', start, end, 0.035, 0.8 / n - joint, 0.49);
+      // On a long run, centre the heat exchanger over the filters at
+      // the upper outlet. Keep its entire case within a single panel.
+      const outlet = Math.ceil(0.8 * n) - 1;
+      const cooler = filter && height > 4 * filter.height && casting('exchanger', start, end,
+        Math.max(0.7, outlet / n + joint), Math.min(0.8, (outlet + 1) / n - joint), 0.49);
+      const unit = machine && fit(start, end, (storey + 0.04) / n, (storey + 0.96) / n - joint, 0.64);
       for (let j = 0; j < n; j++) {
         const y = j / n, top = (j + 1) / n - joint;
-        const ext = bay ? 0.64 : left === 0 ? 0.84 : 0.95;
+        const cooling = (filter && j === 0) || (cooler && j === outlet);
+        const ext = cooling ? 0.49 : bay || (unit && j === storey) ? 0.64 : left === 0 ? 0.84 : 0.95;
         panel(y, top, left, right, ext, (j + i) % 4 === 1 ? bone : cast);
         if (near) {
           // A narrow seam between the formwork panels.
-          const s = left + (right - left) * (left === 0 ? 0.21 : 0.79);
           panel(y, top, s, s + gap, ext + 0.013, ash, ext - 0.05);
         }
       }
+      if (filter) install?.(filter);
+      if (cooler) install?.(cooler);
+      if (unit) install?.(unit);
       // Spines kick out at the foot, then die back into the mass.
       if (mid) {
         const u = left === 0 ? a - 0.056 : b;
-        const rim = bay ? 0.78 : 1, back = bay ? 0.55 : 0.76;
+        const rim = bay ? 0.78 : 1, back = filter ? 0.4 : bay || unit ? 0.55 : 0.76;
         // On a single panel the spine and the side of the panel end
         // in the same plane. Let the spine cover the sunlit joint.
         // Leave the pipe bay and the joints between levels open.
@@ -364,6 +599,14 @@ export function detailBlock(b: KitBlock, seed: number, lod: number, pour: Pour, 
         panel(0.015, 0.78, u, u + 0.056, rim, chalk, back, rim, lap);
         panel(0.78, 0.85, u, u + 0.056, rim, chalk, back, back + 0.02, lap);
       }
+    }
+    if (bank) {
+      install?.(bank);
+      const n = primary ? levels : Math.ceil(levels * 0.5);
+      const vent = intake(a, b, Math.max(0.82, 1 - 1 / n), 0.98, 0);
+      if (vent) install?.(vent);
+      else racks(a + slot * 0.09, b - slot * 0.09, 0.82, 0.98, 0.42);
+      continue;
     }
     if (bay) {
       if (!mid) continue;

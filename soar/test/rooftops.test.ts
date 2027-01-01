@@ -8,6 +8,9 @@ import { capacity, outpost, perimeter, SIZE } from '../src/outpost';
 import { OUTPOST_MODELS, outpostMesh } from '../src/outpostMesh';
 import { QUALITY_PRESETS } from '../src/quality';
 import { RoofProps, ROOF_REACH } from '../src/roofProps';
+import { addRoofConcrete } from '../src/roofConcrete';
+import { serviceRoof } from '../src/roofLayout';
+import { ruinKinds, type RuinPlan } from '../src/ruins';
 import { Rooftops, type Prop } from '../src/rooftops';
 import { CitySolid } from '../src/solid';
 import { instanceRanges } from '../src/uploads';
@@ -67,6 +70,38 @@ function render(npcs: Gunners, city?: City) {
 
 describe('robot rooftops', () => {
   beforeAll(async () => { await CitySolid.ready; });
+
+  it('retains machines on their shared beds when a crew guards the roof', () => {
+    const plant = serviceRoof([500, 80, 0], 60, 60, 0, 1, false);
+    const ruins: RuinPlan = { kinds: ruinKinds().slice(0, 1), buildings: [], sections: [], roofSites: [plant] };
+    addRoofConcrete(ruins, plant.concrete.map(part => ({ building: 0, part })));
+    const block: Block = { kind: 'rock', min: [470, 0, -30], max: [530, 80, 30] };
+    const npcs = new Gunners({ ...town, blocks: [block], ruins, spawn: { pos: [0, 600, 0], yaw: 0 } });
+    const sites = new Rooftops(npcs);
+    sites.update(500, 90, 0, 100);
+    const camp = sites.active.find(r => r.crew.length)!;
+    expect(sites.active.find(r => r.decor)?.props.map(p => p.foot)).toEqual(plant.props.map(p => p.foot));
+    expect(camp.props.some(p => p.kind === 'chest')).toBe(true);
+    for (const p of camp.props) {
+      expect(['chest', 'supplies']).toContain(p.kind);
+      const [x, , z] = p.foot;
+      expect(camp.reserved!.every(o => Math.abs(o.x - x) > o.w / 2 || Math.abs(o.z - z) > o.d / 2)).toBe(true);
+    }
+  });
+
+  it('prefers the walking ring to the top of the radio station', () => {
+    const ruins: RuinPlan = { kinds: ruinKinds().slice(0, 1), buildings: [], sections: [] };
+    addRoofConcrete(ruins, [{ building: 0, part: { form: 'uplink', foot: [500, 80, 0], size: [18, 12, 12], yaw: 0 } }]);
+    const block: Block = { kind: 'rock', min: [480, 0, -20], max: [520, 80, 20] };
+    const npcs = new Gunners({ ...town, blocks: [block], ruins, spawn: { pos: [0, 600, 0], yaw: 0 }, solid: {
+      floorBelow: (x, _, z) => Math.abs(x - 500) < 9 && Math.abs(z) < 6 ? 92 : 80,
+      touches: () => false, canStand: () => true, sweep: () => null, pushOut: () => null, blocked: () => false,
+    } });
+    npcs.onWalls = true;
+    npcs.prepareRoof(npcs.gunners);
+    expect(npcs.gunners.length).toBeGreaterThan(0);
+    for (const g of npcs.gunners) expect(g.roofStart[1]).toBe(80);
+  });
 
   it('varies the compound and its crew even on identical slabs, retaining a central yard', () => {
     const blocks = Array.from({ length: 32 }, (_, i): Block => ({
