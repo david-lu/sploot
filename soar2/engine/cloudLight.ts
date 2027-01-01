@@ -30,16 +30,18 @@ export const DROPLETS_GLSL = /* glsl */ `
     q.x -= lean * q.y;
     vec4 rise = textureLod(tShape,
       q / mix(vec3(584., 461., 692.), vec3(437., 921., 476.), lowDeck), 0.) - vec4(0.465, vec3(128. / 255.));
+    // The upper bank needs a broader second impression to read through
+    // its longer scattering path. The low deck keeps its fine curls.
     vec4 tip = textureLod(tShape,
-      q.zxy / mix(vec3(171., 201., 159.), vec3(201., 209., 174.), lowDeck)
+      q.zxy / mix(vec3(263., 290., 249.), vec3(201., 209., 174.), lowDeck)
       + 0.084 * drift.gba, 0.) - vec4(0.465, vec3(128. / 255.));
     float split = smoothstep(-0.18, 0.16, 0.22 * rise.r + drift.r - 0.5);
     float bite = mix(0.52, 1.0, split);
     vec4 dab;
-    dab.r = (0.24 * rise.r + 0.128 * bite * tip.r + 0.24 * (drift.r - 0.50)) * growth;
+    dab.r = (0.24 * rise.r + mix(0.16, 0.128, lowDeck) * bite * tip.r + 0.24 * (drift.r - 0.50)) * growth;
     // The dab slopes point outwards and the drift gradient points in.
     // Undo the zxy permutation and the shear before lighting the lip.
-    dab.gba = (rise.gba + 0.64 * bite * tip.bag - 0.52 * (drift.bag - 0.5)) * growth;
+    dab.gba = (rise.gba + mix(0.94, 0.64, lowDeck) * bite * tip.bag - 0.52 * (drift.bag - 0.5)) * growth;
     dab.b -= lean * dab.g;
     pull = 3.4 * (drift.r - 0.5) - 1.1 * rise.r;
     return dab;

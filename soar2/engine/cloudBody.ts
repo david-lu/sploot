@@ -243,7 +243,12 @@ export const cloudBody = /* glsl */ `
       * (1. - cityCover) * (0.77 + 0.23 * coherence);
     vec3 wetMix = mix(lowEnd.rgb, highEnd.rgb, 0.5 + 0.11 * drag);
     wetMix *= middle * (1. - cityCover) * pigment * (0.31 + 0.24 * wash);
-    vec3 relief = range * (cutAt - turnAt) * pressureAt * contour + wetMix;
+    // Inside a firm upper fold, shorten the wash through the half-tone.
+    // Keep both ends fixed and let soft or distant rolls blend as before.
+    float fold = high * (1. - smoothstep(1450., 3800., d)) * firmness * (1. - contour) * (1. - split);
+    float foldTurn = smoothstep(0.25, 0.75, turnAt);
+    float change = (cutAt - turnAt) * contour + (foldTurn - turnAt) * fold;
+    vec3 relief = range * pressureAt * change + wetMix * (1. - 0.7 * fold);
     vec3 lo = max(-0.28 * centre.rgb, dark.rgb - 0.072 * range);
     vec3 hi = min(0.36 * centre.rgb, light.rgb + 0.072 * range);
     vec3 shift = clamp((0.76 * load) * dye.rgb + relief, lo, hi);

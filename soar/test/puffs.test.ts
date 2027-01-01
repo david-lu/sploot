@@ -58,6 +58,21 @@ describe('puffs', () => {
     const both = puffsOf([nearby, bank], 11, undefined, meta, true);
     expect(both.filter((_, i) => meta.cloud[i] === 1)).toEqual(full);
   });
+  test('a broad high heap grows connected heads above its original crown', () => {
+    const bank: Cloud = { min: [-263, 1600, -214], max: [263, 1814, 214], seed: 7919, shape: 'heap' };
+    const rolls = puffsOf([bank]);
+    const full = puffsOf([bank], 11, undefined, undefined, true);
+    const top = Math.max(...rolls.map(p => p.y + p.ry));
+    expect(full.slice(0, rolls.length)).toEqual(rolls);
+    // Look for a group of folds at least two field cells above the old top.
+    const high = full.filter(p => p.y + p.ry > top + 76);
+    expect(high.length).toBeGreaterThan(1);
+    for (const [i, p] of full.entries()) {
+      if (p.y + p.ry <= top) continue;
+      expect(p.y - p.ry).toBeGreaterThanOrEqual(bank.min[1]);
+      expect(full.slice(0, i).some(q => joined(q, p))).toBe(true);
+    }
+  });
   test('shallow heaps vary between low banks and connected high crowns', () => {
     const height = 270;
     const tops = Array.from({ length: 48 }, (_, i) => {
