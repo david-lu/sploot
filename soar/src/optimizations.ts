@@ -40,8 +40,8 @@ export const OPTIMIZATIONS = {
     tip: 'Skip hidden sky mist, the distant deck and the skyline at 99.5% cloud opacity. Keep the full background at building edges.',
   },
   wallRanges: {
-    label: 'Soar2: concrete shader by distance',
-    tip: 'Draw near, middle and far walls with their own smaller shaders. Each leaves out only the code that never runs at its distance. Near walls also stop using discard and alpha coverage, so hidden walls are never shaded.',
+    label: 'Soar2: separate skyline shader',
+    tip: 'Draw walls past 465 m with a program that holds only the skyline shading, instead of leaving the complete concrete shader early at every pixel.',
   },
   wallOrder: {
     label: 'Soar2: near walls first',

@@ -7,13 +7,6 @@ import { WEATHERED_METAL } from '../../soar/src/weatheredMetal';
 import { BED_HEIGHT, BED_WIDTH, CAST_DEPTH, CAST_HEIGHT, CAST_WIDTH, castMap, weatherMap } from './concreteMaps';
 
 const surface = /* glsl */ `
-  // City picks a material by the bounds of each storey (wallRanges). Name
-  // the detail that fades out before 65 m, so the far side compiles without.
-  #ifdef WALL_MID
-    #define WALL_CLOSE false
-  #else
-    #define WALL_CLOSE true
-  #endif
   uniform highp sampler2DArray tCast, tWeather;
   uniform bool deepRelief;
   ${FOOTING_LIGHT}
@@ -51,7 +44,6 @@ const surface = /* glsl */ `
   // Take the shadow ray down the receiving plane. The long axis of
   // the pigment tile points away from the caster on both roof and wall.
   float stoneCast(float cover, float boundary, vec3 n, float range) {
-    if (!WALL_CLOSE) return cover;
     float load = 2.02 * brushwork * shadowBrushAmount * smoothstep(0., 0.105, boundary)
       * (1. - smoothstep(13., 54., range));
     vec3 dx = dFdx(vConcrete.xyz), dy = dFdy(vConcrete.xyz);
@@ -100,7 +92,6 @@ const surface = /* glsl */ `
   // the relief of the cement paste even on presets without parallax.
   void finishCast(inout ConcreteSample s, vec2 pos, vec3 u, vec3 v, vec2 uv,
                   vec2 dx, vec2 dy, vec2 span, float layer, float range, vec4 pour, vec4 skin) {
-    if (!WALL_CLOSE) return;
     float local = 1. - smoothstep(9., 36., range);
     if (local <= 0. || !paintConcrete) return;
     bool roof = layer > 0.5;
@@ -237,7 +228,7 @@ const surface = /* glsl */ `
     float cosine = clamp(dot(n, eye), 0., 1.);
     // On the fast presets keep the colour, pores and normal response
     // but skip both height-field ray walks, including their self shadows.
-    float relief = WALL_CLOSE && deepRelief ? (1. - smoothstep(4., 21., range)) * smoothstep(0.035, 0.22, cosine) : 0.;
+    float relief = deepRelief ? (1. - smoothstep(4., 21., range)) * smoothstep(0.035, 0.22, cosine) : 0.;
     // Different physical scales break up the small repeating cast.
     // Water travels down walls and pools in the low spots on a roof.
     vec2 scale = span / (roof ? vec2(8.3) : vec2(9.7, 10.3));
@@ -257,16 +248,16 @@ const surface = /* glsl */ `
     // the pour. The fine cast follows a continuous surface across faces.
     uv += 0.053 * (vec2(pour.g, pour.b) - 0.5);
     vec2 depth = ${CAST_DEPTH} / span;
-    if (WALL_CLOSE && relief > 0.) {
+    if (relief > 0.) {
       vec2 ray = -vec2(dot(eye, u), dot(eye, v)) * depth / max(0.16, cosine);
       uv = concreteHit(uv, ray * relief, dx, dy, cosine, layer);
     }
     vec4 skin = vec4(0.);
-    if (WALL_CLOSE && range < 21.) skin = textureGrad(tCast, vec3(uv, layer), dx, dy);
+    if (range < 21.) skin = textureGrad(tCast, vec3(uv, layer), dx, dy);
     // Trace up out of a recess toward the light. The city shadow maps
     // still supply all occlusion by other objects, including the flyer.
     float light = dot(n, shadowSun);
-    if (WALL_CLOSE && relief > 0. && light > 0. && skin.a > 0.26) {
+    if (relief > 0. && light > 0. && skin.a > 0.26) {
       vec2 ray = vec2(dot(shadowSun, u), dot(shadowSun, v)) * depth / max(0.08, light);
       float occlusion = 0.;
       for (int i = 1; i <= 4; i++) {
@@ -351,7 +342,7 @@ const surface = /* glsl */ `
   // warm stroke in the roof frame. Only sample the patch boundary.
   void mossMargin(inout ConcreteSample s, inout vec3 colour, inout float cover,
                   vec3 p, vec3 n, vec3 px, vec3 py, float growth, vec3 drift) {
-    if (!WALL_CLOSE || !paintConcrete || brushwork <= 0. || n.y <= 0.86 || growth <= 0.026 || growth >= 0.79
+    if (!paintConcrete || brushwork <= 0. || n.y <= 0.86 || growth <= 0.026 || growth >= 0.79
         || vServicePipe > 0.5 || vRubble.x + vRubble.y > 0.) return;
     float amount = min(1., 1.45 * brushwork) * smoothstep(0.86, 0.985, n.y)
       * (1. - smoothstep(7., 24., length(vViewPosition)));
@@ -445,7 +436,7 @@ const surface = /* glsl */ `
   // across the instance, so tall storeys can skip even the derivatives.
   void fittingLight(vec3 n, vec3 sun, float facing, float wall, float distanceM,
                     float shelter, vec3 bounce, inout vec3 direct, inout vec3 indirect) {
-    if (!WALL_CLOSE || !paintConcrete || brushwork <= 0. || vWallExtent.y >= 8.) return;
+    if (!paintConcrete || brushwork <= 0. || vWallExtent.y >= 8.) return;
     vec3 dx = dFdx(vShelter), dy = dFdy(vShelter);
     float load = min(1., 1.45 * brushwork) * wall * (1. - smoothstep(8., 24., distanceM))
       * (1. - smoothstep(4., 8., vWallExtent.y));
@@ -557,7 +548,7 @@ const lighting = /* glsl */ `
       float fresnel = 0.043 + (0.957 - rough * 0.88) * edge;
       vec3 reflected = reflect(-eye, n);
       vec3 env = max(shGetIrradianceAt(reflected, lightProbe), 0.) * skyAccess;
-      if (WALL_CLOSE && paintConcrete && brushwork > 0. && planeNormal.y > 0.76 && distanceM < 36.
+      if (paintConcrete && brushwork > 0. && planeNormal.y > 0.76 && distanceM < 36.
           && vServicePipe < 0.5 && vRubble.x + vRubble.y == 0.) {
         // Collect small reflections into the raised side of a brush mark.
         // The sky and the film of rain still reflect off the original bump.
@@ -599,7 +590,7 @@ const lighting = /* glsl */ `
     spec *= 1. - 0.60 * plane;
     fittingLight(planeNormal, sun, facing, wall * bareConcrete, distanceM, shelter,
       below * RECIPROCAL_PI * occlusion, direct, indirect);
-    if (WALL_CLOSE) footingLight(vConcrete.xyz, planeNormal, distanceM, diffuseColor.rgb * beam * (RECIPROCAL_PI * nl),
+    footingLight(vConcrete.xyz, planeNormal, distanceM, diffuseColor.rgb * beam * (RECIPROCAL_PI * nl),
       direct, indirect, spec);
     outgoingLight = (direct + indirect) * (1. - 0.035 * min(1., gain)) + spec + totalEmissiveRadiance;
   #endif
@@ -611,8 +602,7 @@ const lighting = /* glsl */ `
 // The painted concrete shader in plaster.ts finishes fading the kit
 // texture at 36 m. Keep alpha-tested and unpainted materials intact.
 const wallMap = /* glsl */ `
-  #if defined(WALL_MID)
-  #elif defined(USE_MAP) && defined(OPAQUE) && !defined(USE_ALPHATEST) && !defined(USE_ALPHAMAP)
+  #if defined(USE_MAP) && defined(OPAQUE) && !defined(USE_ALPHATEST) && !defined(USE_ALPHAMAP)
     vec2 kitX = dFdx(vMapUv), kitY = dFdy(vMapUv);
     if (!paintConcrete || wallRange < 36.) diffuseColor *= textureGrad(map, vMapUv, kitX, kitY);
   #else
@@ -650,7 +640,6 @@ export class Concrete {
     const pipe = 'varying float vServicePipe;\n';
     shader.vertexShader = 'attribute float servicePipe;\n' + pipe + shader.vertexShader
       .replace('#include <begin_vertex>', '#include <begin_vertex>\n    vServicePipe = servicePipe;');
-    shader.uniforms.skylineBand = skylineBand;
     if (shader.defines && 'WALL_FAR' in shader.defines) {
       // Past the crossfade only the skyline remains. End the program
       // there, without compiling the surface it would return ahead of.
@@ -659,6 +648,7 @@ export class Concrete {
         + skyline.replace('smoothstep(skylineBand.x, skylineBand.y, wallRange)', '1.') + '\n}';
       return;
     }
+    shader.uniforms.skylineBand = skylineBand;
     shader.fragmentShader = '#define CONCRETE_RELIEF\n' + pipe + shader.fragmentShader
       .replace('#include <map_fragment>', skyline + wallMap)
       .replace('#include <opaque_fragment>', lighting)
