@@ -114,6 +114,7 @@ describe('nearby city occlusion', () => {
       for (const lod of lods) {
         expect(lod.meshes[0].count).toBe(lod.count);
         expect(lod.meshes[0].visible).toBe(lod.count > 0);
+        expect(lod.meshes[0].parent === city.group).toBe(lod.count > 0);
       }
       expect(lines.geometry.instanceCount).toBe(edges.count);
       expect(lines.visible).toBe(city.hasEdges);
