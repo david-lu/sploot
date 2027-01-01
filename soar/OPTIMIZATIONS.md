@@ -120,3 +120,27 @@ Tried, with no gain:
 - Check that the faster picture still looks painted, using the sheets in
   [Review a change](RENDERING.md#review-a-change). Smoother clouds, harder
   rims, missing washes or strokes that swim make it a quality setting.
+
+## Soar2 mesh prototype
+
+Use `?performance=high&clouds=mesh` to try the blended mesh. Remove
+`clouds=mesh` to return to the regular march. Both use the same resolution,
+brush passes and scenery cutoff throughout a flight.
+
+Surface nets extract a mesh from the baked puff field once per layout.
+Three draws collect front and back depths. The last layer reaches the
+farthest exit so an extra thin fold cannot hide the rest of the bank.
+Within each interval, four density samples share a lighting evaluation
+at their absorption-weighted position. Sampling the density and brush
+fields still costs time. Changes in lighting across a group of samples
+can shift a shadow edge or the brightness of a thin curl.
+
+A native High comparison against the default path at 3752e83 used
+3024 × 1964, 4× MSAA, Chrome on an M5 Pro on battery in Low Power Mode.
+Two 90-frame flights per method averaged 7.94 FPS with the regular march
+and 10.35 FPS with the mesh. This excludes building the mesh on load.
+In a fixed flight view the median cloud draw over 11 trials went from
+57.43 to 32.11 ms including mesh rasterization. The separate brush and
+atmosphere passes are included in game FPS. Over 18 matched flight
+positions, mean absolute RGB change was 0.30 levels per channel out
+of 255. The largest single-channel change was 97.

@@ -1,3 +1,4 @@
+import { CloudMesh } from './cloudMesh';
 import { CloudChords } from './cloudChords';
 import * as THREE from 'three';
 import { ShaderPass } from 'postprocessing';
@@ -18,6 +19,9 @@ const march = /* glsl */ `
   varying vec2 vUv;
   #ifdef CHORDS
   uniform sampler2D tChords;
+  #endif
+  #ifdef CLOUD_MESH
+  uniform sampler2D tBank0, tBank1, tBank2;
   #endif
   uniform mat4 ccProjInv, ccViewInv;
   uniform vec3 sunWorld, hazeBeam, hazeFill, hazeBelow;
@@ -163,7 +167,46 @@ const march = /* glsl */ `
     vec3 planes = vec3(0.);
     float castSum = 0., drySum = 0., fibres = 0.;
     vec3 colour = vec3(0.);
-    #ifdef PUFF_SHELLS
+    #ifdef CLOUD_MESH
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    vec2 entryExit[3] = vec2[3](texelFetch(tBank0, pixel, 0).rg,
+      texelFetch(tBank1, pixel, 0).rg, texelFetch(tBank2, pixel, 0).rg);
+    // The peeled surfaces give actual interval lengths. Split the visible
+    // skin more finely than the interior. Each band gets one lighting solve
+    // at the centre of absorption of four fixed quadrature points.
+    const int bands = 12;
+    const float edges[bands + 1] = float[bands + 1](
+      0., 16., 32., 48., 68., 94., 130., 182., 263., 420., 700., 1100., 1e5);
+    for (int i = 0; i < 3 * bands; ++i) {
+      if (through < 0.004) break;
+      int layer = i / bands;
+      vec2 pair = entryExit[layer];
+      if (max(pair.x, pair.y) == 0.) break;
+      // The third back face stores ordinary depth to include all
+      // remaining folds. A back face before the next front means the
+      // camera or the previous peel ended inside the bank.
+      float nearD = layer == 0 ? t : max(t, 32. / max(entryExit[layer - 1].y, 1e-6));
+      float backD = layer == 2 && pair.y > 0. ? pair.y : 32. / max(pair.y, 1e-6);
+      float frontD = 32. / max(pair.x, 1e-6);
+      frontD = frontD > backD ? nearD : max(nearD, frontD);
+      backD = min(end, backD);
+      if (frontD >= end) break;
+      float upper = smoothstep(850., 1520., eye.y + ray.y * frontD);
+      float reach = mix(1., 2.5, upper);
+      int band = i - layer * bands;
+      float startD = frontD + reach * edges[band];
+      float stopD = min(backD, frontD + reach * edges[band + 1]);
+      if (stopD <= startD) continue;
+      float ds = (stopD - startD) * 0.25;
+      vec4 density = vec4(0.), pigment = vec4(0.), slopes = vec4(0.);
+      vec2 veilSum = vec2(0.);
+      float bandWeight = 0.;
+      for (int k = 0; k < 4; ++k) {
+        float d = startD + (float(k) + 0.5) * ds;
+        vec3 p = eye + ray * d;
+        float base = field(p, 0.);
+        if (base <= emptyField) continue;
+    #elif defined(PUFF_SHELLS)
     vec4 hits = texelFetch(tChords, ivec2(gl_FragCoord.xy), 0);
     if (hits.x == 0.) return;
     vec4 hit = min(vec4(end), 1. / max(hits, vec4(1e-8)));
@@ -269,6 +312,27 @@ const march = /* glsl */ `
       float loss = 1. - exp(-sigma * rho * ds);
       float weight = through * loss;
       through *= 1. - loss;
+    #ifdef CLOUD_MESH
+        bandWeight += weight;
+        density += weight * vec4(d, base, rho, pocket);
+        slopes += weight * dab;
+        pigment += weight * vec4(mark, soft, interior);
+        veilSum += weight * vec2(baseVeil, moisture);
+      }
+      float weight = bandWeight;
+      if (weight < 1e-6) continue;
+      density /= weight;
+      pigment /= weight;
+      vec4 dab = slopes / weight;
+      vec2 mark = pigment.xy;
+      float pull = mark.x, soft = pigment.z, interior = pigment.w;
+      float baseVeil = veilSum.x / weight, moisture = veilSum.y / weight;
+      float d = density.x, base = density.y, rho = density.z, pocket = density.w;
+      vec3 p = eye + ray * d;
+      float detail = 1. - smoothstep(700., 2350., d);
+      float high = smoothstep(850., 1520., p.y);
+      float altitude = smoothstep(385., 1060., p.y);
+    #endif
       vec2 lip = vec2(dab.r, dot(dab.gba, sunWorld));
       vec3 depth = sunDepth(p, high, lip);
       // The first part of the beam crosses the same thin layer.
@@ -615,6 +679,9 @@ export class CloudVolume implements VolumeRenderer {
   private readonly pass: ShaderPass;
   private readonly chords?: CloudChords;
   private readonly analytic?: ShaderPass;
+  private readonly mesh?: CloudMesh;
+  private readonly surface?: ShaderPass;
+  useMesh = false;
   useChords = false;
   private readonly body: ShaderPass;
   private readonly paint = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
@@ -659,7 +726,15 @@ export class CloudVolume implements VolumeRenderer {
     });
     this.pass = new ShaderPass(original);
     const mode = new URLSearchParams(location.search).get('clouds');
-    if (mode === 'chords' || mode === 'shells') {
+    if (mode === 'mesh') {
+      this.useMesh = true;
+      this.mesh = new CloudMesh(clouds);
+      const [a, b, c] = this.mesh.textures;
+      this.surface = new ShaderPass(new THREE.ShaderMaterial({
+        depthWrite: false, depthTest: false, vertexShader, fragmentShader: march, defines: { CLOUD_MESH: 1 },
+        uniforms: { ...original.uniforms, tBank0: { value: a }, tBank1: { value: b }, tBank2: { value: c } },
+      }));
+    } else if (mode === 'chords' || mode === 'shells') {
       this.useChords = true;
       const shells = mode === 'shells';
       this.chords = new CloudChords(clouds, shells);
@@ -689,7 +764,10 @@ export class CloudVolume implements VolumeRenderer {
     }
     this.canopy.update(renderer);
     this.target.setSize(Math.ceil(width * this.scale), Math.ceil(height * this.scale));
-    if (this.useChords && this.chords && this.analytic) {
+    if (this.useMesh && this.mesh && this.surface) {
+      this.mesh.draw(renderer, this.target.width, this.target.height);
+      this.surface.render(renderer, null, this.target);
+    } else if (this.useChords && this.chords && this.analytic) {
       this.chords.draw(renderer, this.target.width, this.target.height);
       this.analytic.render(renderer, null, this.target);
     } else this.pass.render(renderer, null, this.target);
@@ -702,6 +780,8 @@ export class CloudVolume implements VolumeRenderer {
 
   dispose() {
     this.canopy.dispose();
+    this.mesh?.dispose();
+    this.surface?.dispose();
     this.chords?.dispose();
     this.analytic?.dispose();
     this.pass.dispose();

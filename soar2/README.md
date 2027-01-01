@@ -42,8 +42,9 @@ The [standard High renderer](http://localhost:5182/?performance=high) marches th
 
 ### Experimental cloud intersections
 
-These two optional experiments change how the renderer samples the cloud field. Both keep the High cloud grid, lighting and brush passes.
+These optional experiments use the High cloud grid, lighting model and paint passes. Opening the game without a `clouds` parameter uses the regular march.
 
+- [Blended mesh](http://localhost:5182/?performance=high&clouds=mesh) extracts one connected surface per region of the blended puff field when the layout loads. Three draws record the distances where a view enters and leaves cloud. The last draw reaches the farthest exit so thin foreground curls can reveal a deeper bank. Inside these intervals the shader combines four density samples for each lighting calculation. The same sampling applies in motion and at rest. The result can change thin folds and shadows, especially where several clouds overlap.
 - [Grouped ellipsoids](http://localhost:5182/?performance=high&clouds=chords) surround occupied regions of the baked cloud field. A ray intersects those bounds first, then samples the existing density field within them. Near the camera, the initial spacing increases from about 3.1 m to 8 m. Most of the measured speedup in flight comes from this wider spacing. Thin folds can change.
 - [Six samples](http://localhost:5182/?performance=high&clouds=shells) uses four concentric shells on each large puff to place up to six samples along a ray. It avoids the long march but leaves visible rings where puffs meet. Use this for comparison only.
 
