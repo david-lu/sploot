@@ -106,6 +106,12 @@ export const PAINTED_SKY_GLSL = /* glsl */ `
   }
 
   vec3 paintedGradient(vec3 d, vec3 up, vec3 sun) {
+    #ifdef CLOUD_VOLUME
+    // Soar2 lights the air from tSkyView. RasterScene enables painted
+    // sky here only for the artist's single-colour override. Keep the
+    // sun disc and halo in paintedSky, including at partial MSAA edges.
+    return paintMid;
+    #else
     if (paintSingle) return paintMid;
     // Mirror the gradient below the horizon, but use the real ray for the halo.
     float h = abs(dot(d, up));
@@ -124,6 +130,7 @@ export const PAINTED_SKY_GLSL = /* glsl */ `
     }
     c = skyWithEdits(c, d, up, sun, h);
     return c + paintGlow * (0.08 * pow(mu, 24.0) + 0.24 * pow(mu, 150.0)) * paintAmount.z;
+    #endif
   }
   /** Only rays that see the sky get the disc and its close glow. Haze samples the gradient alone. */
   vec3 paintedSky(vec3 d, vec3 up, vec3 sun, bool disc) {
