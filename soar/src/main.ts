@@ -337,26 +337,18 @@ rain.mesh.layers.set(SEE_THROUGH_LAYER);
 if (native) native.rain = rain.mesh.material.uniforms;
 scene.add(rain.mesh);
 
-const view = new WorldView(world);
+const view = new WorldView(world, 'wispSun' in picture ? picture.wispSun : undefined);
 view.drawWispsAfterClouds(SEE_THROUGH_LAYER, {
   ...picture.wisps.uniforms,
   ...picture.clouds.haze.uniforms,
+  ...Object.fromEntries([
+    'hazeBeam', 'hazeShadowStrength', 'cloudShade', 'hazeBeta', 'hazeFar',
+    'tCityWide', 'cityWideOn', 'cityWideMatrix', 'cityWideBias',
+    'tCityBaked', 'cityBakedOn', 'cityBakedRange', 'cityBakedMatrix', 'cityBakedBias',
+    'awayHazeLayer', 'awayHazeRange', 'tSea', 'seaOn', 'cloudHazeLayer', 'cloudHazePlayer', 'cloudHazeRange',
+    'inCloud', 'fogInReach', 'tPuff', 'puffMin', 'puffMax', 'densityScale',
+  ].map(name => [name, picture.clouds.uniforms.get(name)!])),
   hazeSun: picture.clouds.uniforms.get('sunWorld')!,
-  awayHazeLayer: picture.clouds.uniforms.get('awayHazeLayer')!,
-  awayHazeRange: picture.clouds.uniforms.get('awayHazeRange')!,
-  tSea: picture.clouds.uniforms.get('tSea')!,
-  seaOn: picture.clouds.uniforms.get('seaOn')!,
-  cloudHazeLayer: picture.clouds.uniforms.get('cloudHazeLayer')!,
-  cloudHazePlayer: picture.clouds.uniforms.get('cloudHazePlayer')!,
-  cloudHazeRange: picture.clouds.uniforms.get('cloudHazeRange')!,
-  hazeBeta: picture.clouds.uniforms.get('hazeBeta')!,
-  hazeFar: picture.clouds.uniforms.get('hazeFar')!,
-  inCloud: picture.clouds.uniforms.get('inCloud')!,
-  fogInReach: picture.clouds.uniforms.get('fogInReach')!,
-  tPuff: picture.clouds.uniforms.get('tPuff')!,
-  puffMin: picture.clouds.uniforms.get('puffMin')!,
-  puffMax: picture.clouds.uniforms.get('puffMax')!,
-  densityScale: picture.clouds.uniforms.get('densityScale')!,
 });
 scene.add(view.group);
 const fish = new SkyFish(world, picture.cloudShadows);

@@ -31,6 +31,23 @@ export const CITY_SHADOW_GLSL = /* glsl */ `
   }
 `;
 
+// Both the suspended haze and droplets scatter the same directional
+// light. Near towers use the live shadow map and far ones use the cache.
+export const SCATTER_LIGHT_GLSL = /* glsl */ `
+  uniform highp sampler2DShadow tCityWide;
+  uniform bool cityWideOn;
+  uniform mat4 cityWideMatrix;
+  uniform float cityWideBias;
+  float citySun(vec3 p, float d) {
+    vec3 q = (cityWideMatrix * vec4(p, 1.)).xyz;
+    float edge = max(abs(q.x - 0.5), abs(q.y - 0.5));
+    float local = cityWideOn && q.z > 0. && q.z < 1. ? 1. - smoothstep(0.38, 0.49, edge) : 0.;
+    float sun = local < 1. ? 1. - bakedCover(p, d) : 1.;
+    if (local > 0.) sun = mix(sun, texture(tCityWide, vec3(q.xy, q.z + cityWideBias)), local);
+    return sun;
+  }
+`;
+
 export interface CityShadowBatch {
   mesh: THREE.Mesh;
   geometry?: THREE.BufferGeometry;

@@ -6,7 +6,7 @@ import { bindSunFilter, surfaceShadows } from '../../soar/src/shadowColour';
 import { HazeBlur } from '../../soar/src/haze';
 import { conventionalDepth, PaintEffect, RasterScene } from '../../soar/src/takram';
 import { ContactLight } from './contact';
-import { CloudLight } from './cloudLight';
+import { CLOUD_BEAM_GLSL, CloudLight } from './cloudLight';
 import { optimized } from '../../soar/src/optimizations';
 import { CloudVolume } from './clouds';
 import { cloudDabs } from './cloudDabs';
@@ -151,6 +151,8 @@ export class ForwardRenderer extends RasterScene {
   set luminous(on: boolean) { this.highlights.value = on; }
 
   private readonly canopy = new CloudLight(this.clouds, this.lighting.directionality);
+  // Wisps receive the same narrow beam as the shafts in the surrounding air.
+  readonly wispSun = { glsl: CLOUD_BEAM_GLSL, uniforms: this.canopy.visibility };
   private readonly volume = new CloudVolume(this.clouds, this.canopy);
   readonly paint = new PaintEffect(this.clouds, true);
   private readonly smaa = new SMAAEffect();

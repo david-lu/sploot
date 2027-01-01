@@ -373,6 +373,20 @@ fn wisp(v: Surface, dx: vec2f, dy: vec2f, d: f32) -> vec4f {
   let rgb = mix(draw.bindPose[0].xyz,draw.bindPose[1].xyz,saturate(warmth));
   return vec4f(rgb*(1.+.28*near*paint),min(1.,a)*opacity*fade);
 }
+// Forward scattering at the strand, matching wispScatter in scene.ts.
+fn wispScatter(p: vec3f, ray: vec3f) -> vec3f {
+  let mu = min(1.,dot(ray,f.sun.xyz));
+  if mu<=.8 || !any(f.hazeBeam.rgb>vec3f(0)) { return vec3f(0); }
+  var direct = 1.;
+  if f.atmosphere.y>0. {
+    direct = airCityLight(p);
+    if direct>0. { direct *= sunlight(p,6); }
+    direct = mix(1.,direct,f.atmosphere.y);
+  }
+  let den = 1.64-1.60*mu;
+  let scatter = .18*smoothstep(.8,.95,mu)/(den*sqrt(den));
+  return f.hazeBeam.rgb*(direct*scatter/f.hazeBeam.w);
+}
 // Green, blue and alpha store the nearest perpendicular planes in sixteenths of a cell.
 fn wallPlane(cell: vec3i, p: vec3f, u: vec3f, v: vec3f) -> vec2f {
   let planes = textureLoad(shelter,cell,0).gba*255.;
@@ -981,7 +995,7 @@ struct Sight {
     if f.profile.z>=0. && away>0. { air = mix(air,profile(d,32,i32(f.profile.z),i32(f.profile.w),f.haze.w).depth,away); }
     let mist = cloudHazePath(ray,d,away).x+upperHazePath(ray.y,d).x;
     let visibility = exp(-air*scale-mist)*(1.-smoothstep(.55,.9,d/f.air.y))*nearBank(ray,d,vec3f(0)).transmission;
-    return vec4f(c.rgb,c.a*visibility*transmission);
+    return vec4f(c.rgb+wispScatter(v.p,ray),c.a*visibility*transmission);
   }
   if kind==5 {
     if v.colour.a==0. || 1./v.clip.w>z { discard; }

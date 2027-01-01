@@ -119,6 +119,20 @@ describe('updraft wisps', () => {
     }
   });
 
+  it('keeps the paint translucent and shares the live sunlight and shadow inputs', () => {
+    const { view, surface } = wisps(25);
+    const hazeBeam = new THREE.Uniform(new THREE.Vector3());
+    const hazeSun = new THREE.Uniform(new THREE.Vector3());
+    const tCityWide = new THREE.Uniform(new THREE.DepthTexture(1, 1));
+    view.drawWispsAfterClouds(8, { hazeBeam, hazeSun, tCityWide });
+    const { material } = surface;
+    expect(material.transparent).toBe(true);
+    expect(material.blending).toBe(THREE.NormalBlending);
+    expect(material.uniforms.hazeBeam).toBe(hazeBeam);
+    expect(material.uniforms.hazeSun).toBe(hazeSun);
+    expect(material.uniforms.tCityWide).toBe(tCityWide);
+  });
+
   it('sweeps a single strip per path around a perpendicular frame', () => {
     const { surface, attributes: { aTan, aNormal, aFlow } } = wisps(25);
     expect(surface.geometry.instanceCount).toBe(12);
