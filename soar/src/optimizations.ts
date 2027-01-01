@@ -53,7 +53,7 @@ export const OPTIMIZATIONS = {
   },
   cloudMeshCulling: {
     label: 'Soar2: draw only the cloud surface in view',
-    tip: 'Skip the kilometre blocks of cloud surface that are behind or beside the camera or past the draw distance. The same surface is drawn.',
+    tip: 'Skip the kilometre blocks of cloud surface that are behind or beside the camera. The same surface is drawn.',
   },
   cloudSparseRays: {
     label: 'Soar2: fill smooth cloud between rays',
