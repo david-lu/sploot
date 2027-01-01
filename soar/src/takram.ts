@@ -20,7 +20,6 @@ import { cloudHazeDensity, type CloudHaze } from './cloudHaze';
 import { HazeBlur, type HazeProfile, type ViewHaze } from './haze';
 import { FADE_FROM, FADE_TO, PAINTED_SKY_GLSL, PaintedSky, paintedCards } from './paintsky';
 import { bindShadowSky, BUILDING_LIGHT_DEFAULTS, LIGHT_AND_SHADE, SHADOW_UNIFORMS } from './shadowColour';
-import { onOptimization, optimized } from './optimizations';
 import { shapeSkyFill } from './skyFill';
 
 // The camera can approach a wall within centimetres while another facade is kilometres away.
