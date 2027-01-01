@@ -650,7 +650,6 @@ export class CloudsEffect extends Effect {
     define('SIX_STOP_HAZE', sixStops);
     define('SKY_RAYS', optimized('skyRays') && this.uniforms.has('tRaySky'));
     define('AIR_VOLUME', optimized('airVolume') && this.uniforms.has('tAirVolume') && this.uniforms.get('skyHazeMix')!.value === 1);
-    define('MERGE_CLOUD_AIR', optimized('mergeCloudAir'));
     if (!changed) return;
     this.setChanged();
   }
@@ -4086,13 +4085,6 @@ export const COMPOSITE_GLSL = /* glsl */ `
         #ifdef NEAR_LAYERS
           if (depths.x != depths.y) nearCloud = hazeCloud(cl, data, depths.x, nearWeight, ray, v, horizon);
         #endif
-      #elif defined(MERGE_CLOUD_AIR)
-        // Two folds of one bank share a column of air. Its light is close
-        // to linear over the gap, so the weighted distance stands for both.
-        bool apart = layers.z > 0.0 && layers.y - layers.x > 0.12 * layers.x;
-        vec4 paint = hazeCloud(cl, data, apart ? layers.y : mix(layers.y, layers.x, layers.z), 1.0, ray, v, horizon);
-        farCloud = paint * farWeight;
-        nearCloud = apart ? hazeCloud(cl, data, layers.x, nearWeight, ray, v, horizon) : paint * nearWeight;
       #else
         farCloud = hazeCloud(cl, data, layers.y, farWeight, ray, v, horizon);
         nearCloud = layers.z > 0.0 ? hazeCloud(cl, data, layers.x, nearWeight, ray, v, horizon) : farCloud;

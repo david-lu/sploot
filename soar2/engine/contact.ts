@@ -236,8 +236,6 @@ export class ContactLight extends Effect {
       uniform float shadowStrength;
       uniform float aoIntensity, aoRadius;
       uniform float brushwork;
-      uniform highp sampler2D tCloudDist, tCloudNear;
-      uniform float hazeFar;
       uniform bool luminous;
       ${GEOMETRY_GLSL}
       ${ACTOR_SHADOW_GLSL}
@@ -356,18 +354,6 @@ export class ContactLight extends Effect {
         vec3 p = surfaceViewAt(uv, depth, clipToView);
         float distanceM = length(p);
         if (distanceM >= 4200.) return;
-        #ifdef SKIP_HIDDEN
-          // The composite covers this wall once every layer of a dense
-          // bank lies in front of it. Use the farthest one and its depth.
-          vec4 bank = textureLod(tCloudDist, uv, 0.);
-          if (bank.a > 0.995) {
-            vec2 close = textureLod(tCloudNear, uv, 0.).rg;
-            float other = bank.a - close.y;
-            float back = other > 0.001 ? (bank.x - close.x) / other : close.x / close.y;
-            float span = max(1., bank.y / bank.a);
-            if (distanceM - back > max(span, clamp(0.09 * distanceM, 1., 4. * span)) + 2. && back < 0.5 * hazeFar) return;
-          }
-        #endif
         float metres = max(0.001, -p.z * clipToView[1][1] * 2.0 * texelSize.y);
         float radius = min(aoRadius / metres, 0.1 * resolution.y);
         vec3 mask = texelFetch(tActorMask, ivec2(gl_FragCoord.xy), 0).rgb;
@@ -547,7 +533,6 @@ export class ContactLight extends Effect {
         ...baked.map(name => [name, clouds.uniforms.get(name)!] as const),
         ...Object.entries(canopy.visibility),
         ['sunWorld', clouds.uniforms.get('sunWorld')!],
-        ...['tCloudDist', 'tCloudNear', 'hazeFar'].map(name => [name, clouds.uniforms.get(name)!] as const),
         ['brushwork', clouds.uniforms.get('skyBrushwork')!],
         ['shadowStrength', clouds.uniforms.get('hazeShadowStrength')!],
         ['clipToView', new THREE.Uniform(camera.projectionMatrixInverse)],
@@ -611,7 +596,6 @@ export class ContactLight extends Effect {
     };
     define('SUN_VOLUME', optimized('sunVolume'));
     define('COARSE_HORIZON', optimized('coarseHorizon'));
-    define('SKIP_HIDDEN', optimized('skipHiddenContact'));
     if (changed) this.setChanged();
   }
 }
