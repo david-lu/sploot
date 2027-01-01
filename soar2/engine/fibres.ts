@@ -22,6 +22,9 @@ function paint(material: THREE.Material) {
     paintFey(material, kind);
   } else if (material.stencilRef === CHARCOAL_STENCIL && (kind === 'metal' || kind === 'prop')) {
     material.stencilRef = NPC_STENCIL;
+    // The full-resolution contour pass owns the silhouette, including the mount.
+    material.defines = { ...material.defines, SOAR_MASKED_CONTOUR: '' };
+    material.needsUpdate = true;
   }
 }
 

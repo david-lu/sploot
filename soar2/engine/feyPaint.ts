@@ -146,8 +146,7 @@ const brush = /* glsl */ `
 const finish = /* glsl */ `
   // Keep the sun and probe separate all the way through the half-tone.
   // The brush breaks the edge between colours without replacing shadows.
-  float ndv = dot(broadNormal, geometryViewDir);
-  float facing = clamp(abs(ndv), 0., 1.);
+  float facing = clamp(abs(dot(broadNormal, geometryViewDir)), 0., 1.);
   float up = dot(normal, viewMatrix[1].xyz);
   vec3 base = diffuseColor.rgb;
   vec3 skyPaint = reflectedLight.indirectDiffuse;
@@ -229,7 +228,6 @@ const finish = /* glsl */ `
     under *= mix(vec3(1.), colour, wet);
     under += wet * (roll + 0.51 * skyFold) * (0.07 + 0.31 * dry) * skyPaint;
   #endif
-  float paperEdge = 1.;
   float skinLight = onSkin;
   #if defined(SOAR_PORTRAIT) && defined(USE_MAP)
     // Soften the centre of the face. Preserve the painted features and
@@ -279,7 +277,6 @@ const finish = /* glsl */ `
     // Leave the eyes, mouth and the drawn bridge of the nose untouched.
     skinLight *= mix(1., (1. - eyeWash) * (1. - mouth) *
        (0.29 + 0.71 * smoothstep(0.025, 0.14, side)), front);
-    paperEdge *= 1. - 0.53 * front;
   #endif
   #if NUM_DIR_LIGHTS > 0
     // One rough half-vector shared by the various media. A wet costume
@@ -329,22 +326,8 @@ const finish = /* glsl */ `
     float ivory = smoothstep(0.26, 0.68, key + 0.17 * up + 0.19 * bristle);
     under *= mix(vec3(1.), mix(vec3(0.68, 0.76, 0.99), vec3(1.09, 1.15, 1.02), ivory), wet);
   #endif
-  // A variable dry line with a narrower stroke of picked-up colour
-  // inside it. Both ride on the painted surface. Averaging the width
-  // across a pixel keeps small locks from turning into flashing ink.
-  float span = min(0.4, fwidth(ndv));
-  float pressureEdge = smoothstep(-0.12,0.14,bristle + 0.4 * dab.g);
-  float contour = facing + 0.41 * dab.b * detail;
-  float width = 0.11 + 0.34 * pressureEdge;
-  float band = 1. - smoothstep(width - 0.10, width + 0.08 + span, contour);
-  float tip = 1. - smoothstep(0.02, 0.12 + span, abs(contour - width));
-  float coverage = paperEdge * 0.18 / (0.18 + span);
-  float ink = band * coverage * (0.12 + 0.72 * pressureEdge) * (1. - 0.26 * hair);
-  vec3 edgeColour = mix(vec3(0.14,0.17,0.43), vec3(0.57,0.26,0.19), lightSide);
-  under = mix(under, under * edgeColour, ink);
-  vec3 rim = mix(skyPaint, fill, 0.43) * vec3(0.55,0.63,0.87);
-  float pickup = tip * coverage * sweep * (1. - onSkin);
-  under += min(rim * (0.82 * pickup), 0.25 * under);
+  // Leave the contour to the actor mask. Grazing normals also occur
+  // on folds and locks well inside the silhouette.
   outgoingLight = max(under, vec3(0.)) + totalEmissiveRadiance;
   #include <opaque_fragment>
 `;

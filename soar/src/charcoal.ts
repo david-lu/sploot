@@ -190,13 +190,17 @@ const shade = /* glsl */ `
   tone = mix(tone, vec3(1.03, 1.0, 0.96), 0.19 * skin + 0.52 * plane + 0.26 * wash);
   float pressure = (0.14 + 0.16 * (1.0 - lit) + 0.79 * transition) * (1.0 - 0.46 * skin - 0.26 * plane - 0.23 * wash);
 
-  // One soft contour. Fade it as the change across a pixel
-  // exceeds the stroke's half-width. Measure before abs so a pixel
-  // straddling the silhouette doesn't look flat and flash dark.
-  const float halfWidth = 0.16;
-  float coverage = halfWidth / (halfWidth + fwidth(viewDot));
-  float rim = 1.0 - smoothstep(0.0, 2.0 * halfWidth, facing);
-  float edge = (0.65 - 0.25 * hair) * (1.0 - features) * rim * coverage;
+  #ifdef SOAR_MASKED_CONTOUR
+    // Soar2 picks up the surrounding paint after the scene is resolved.
+    const float edge = 0.0;
+  #else
+    // Fade the charcoal contour as the change across a pixel exceeds
+    // its half-width. Measure before abs to avoid flashes on thin edges.
+    const float halfWidth = 0.16;
+    float coverage = halfWidth / (halfWidth + fwidth(viewDot));
+    float rim = 1.0 - smoothstep(0.0, 2.0 * halfWidth, facing);
+    float edge = (0.65 - 0.25 * hair) * (1.0 - features) * rim * coverage;
+  #endif
 
   // Silver pigment shares the cloth's light and half-tone. Cool its
   // shadow without putting any of the blocked sunlight back into it.

@@ -3,10 +3,11 @@ import type { CloudLight } from './cloudLight';
 import { GrowthField } from './growth';
 import { pigment } from './pigment';
 import { settle } from './settle';
-import { FORM_GLSL } from './brushTangents';
+import { FORM_GLSL, STROKE_DEPTH_GLSL } from './brushTangents';
 import { ShaderPass } from 'postprocessing';
 import type { CloudsEffect, CloudShadowEffect } from '../../soar/src/cloudvol';
 import { BRUSH_SHEETS, subjectBrush } from './subjectBrush';
+import { EDGE_UNIFORMS } from '../../soar/src/city';
 import { STROKE_ROWS } from '../../soar/src/brushstroke';
 
 // A continuous change in screen-space brush size and detail. The half
@@ -28,7 +29,7 @@ const scaleByDepth = /* glsl */ `
 // Positive depths are surfaces, negative depths are clouds / open sky.
 const analyse = /* glsl */ `
   varying vec2 vUv;
-  uniform sampler2D inputBuffer, tCloudDist, tCloudNear, tOpaque, tActors;
+  uniform sampler2D inputBuffer, tCloudDist, tCloudNear, tActors;
   uniform sampler2D tGrowth;
   uniform bool havePlants;
   uniform float closePaint, growthWeight;
@@ -36,24 +37,7 @@ const analyse = /* glsl */ `
   ${scaleByDepth}
   uniform mat4 clipToView, viewToWorld;
   layout(location=1) out vec4 reference;
-  #ifdef USE_LOGARITHMIC_DEPTH_BUFFER
-    uniform float logFar;
-  #endif
-  float distanceAt(vec2 uv) {
-    float z = textureLod(tOpaque, uv, 0.).r;
-    #ifdef USE_REVERSED_DEPTH_BUFFER
-      z = 1. - z;
-    #endif
-    if (z >= 1.) return 0.;
-    #ifdef USE_LOGARITHMIC_DEPTH_BUFFER
-      // Three writes log2(1 + view distance) / log2(1 + far).
-      // The pass camera is orthographic. Use the gameplay camera's far.
-      return exp2(z * logFar) - 1.;
-    #else
-      vec4 p = clipToView * vec4(uv * 2. - 1., 2. * z - 1., 1.);
-      return -p.z / p.w;
-    #endif
-  }
+  ${STROKE_DEPTH_GLSL}
   float valueAt(vec2 uv) {
     return sqrt(max(0., dot(textureLod(inputBuffer, uv, 0.).rgb, vec3(0.2126, 0.7152, 0.0722))));
   }
@@ -473,7 +457,7 @@ const deposit = /* glsl */ `
   }
 `;
 
-function screen(fragmentShader: string, uniforms: Record<string, THREE.Uniform>) {
+function screen(fragmentShader: string, uniforms: Record<string, THREE.IUniform>) {
   return new ShaderPass(new THREE.ShaderMaterial({
     uniforms, depthTest: false, depthWrite: false,
     vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }',
@@ -540,6 +524,10 @@ export class StrokeField {
   constructor(private readonly view: THREE.PerspectiveCamera, clouds: CloudsEffect, depth: THREE.DepthTexture, shadows: CloudShadowEffect,
               canopy: CloudLight) {
     const near = { tActors: shadows.u('tActorMask'), closePaint: this.closePaint };
+    const projection = {
+      tOpaque: new THREE.Uniform(depth), logFar: this.logFar,
+      clipToView: new THREE.Uniform(view.projectionMatrixInverse), viewToWorld: new THREE.Uniform(view.matrixWorld),
+    };
     const u = this.uniforms;
     for (const target of [this.map, this.lastMap]) {
       target.textures[1].minFilter = target.textures[1].magFilter = THREE.LinearFilter;
@@ -547,8 +535,8 @@ export class StrokeField {
     this.stabilise = screen(settle, {
       ...near, inputBuffer: new THREE.Uniform(null), tLastPaint: this.lastPaint, tLastGuide: this.lastGuide,
       tGuide: u.tGuide, tRef: u.tRef, reset: u.reset, invSize: u.invSize, toLastClip: this.toLastClip,
-      clipToView: new THREE.Uniform(view.projectionMatrixInverse), viewToWorld: new THREE.Uniform(view.matrixWorld),
-      tEdgePaint: new THREE.Uniform(pigment()), edgePlayer: clouds.uniforms.get('cloudHazePlayer')!,
+      ...projection, tEdgePaint: new THREE.Uniform(pigment()),
+      tPencil: EDGE_UNIFORMS.strokeMap, edgePlayer: clouds.uniforms.get('cloudHazePlayer')!,
       oilPower: this.oilPower, textureStrength: clouds.uniforms.get('textureStrength')!,
       pixel: u.pixel, pressure: u.pressure,
     });
@@ -560,8 +548,7 @@ export class StrokeField {
       puffMin: cloud('puffMin'), puffMax: cloud('puffMax'), edgeWash: cloud('edgeWash'), foldWash: clouds.foldWash,
       textureScale: cloud('textureScale'), textureStrength: cloud('textureStrength'),
       depthWeight: this.depthWeight, formFollow: this.formFollow, oilPower: this.oilPower, washPower: this.washPower, pixel: u.pixel,
-      ...near, inputBuffer: new THREE.Uniform(null), tOpaque: new THREE.Uniform(depth),
-      logFar: this.logFar, clipToView: new THREE.Uniform(view.projectionMatrixInverse), viewToWorld: new THREE.Uniform(view.matrixWorld),
+      ...near, ...projection, inputBuffer: new THREE.Uniform(null),
       tCloudDist: clouds.uniforms.get('tCloudDist')!, tCloudNear: clouds.uniforms.get('tCloudNear')!,
     });
     this.step = screen(advance, { ...u, inputBuffer: new THREE.Uniform(null) });
