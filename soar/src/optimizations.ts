@@ -72,11 +72,6 @@ export const OPTIMIZATIONS = {
     label: 'Soar2: fill smooth cloud between rays',
     tip: 'March every fourth cloud ray each way, then every second, and fill in the rest where the cloud between them is smooth. Silhouettes, folds and shadow edges still get a ray for every pixel.',
   },
-  cloudLeanRays: {
-    label: 'Soar2: fewer samples in each cloud ray',
-    tip: 'Read the cloud density at two Gauss points in each interval instead of four even ones, and light faint intervals together with the next.',
-    off: true,
-  },
   wallRanges: {
     label: 'Soar2: concrete shader by distance',
     tip: 'Draw near, middle and far walls with their own smaller shaders. Each leaves out only the code that never runs at its distance. Near walls also stop using discard and alpha coverage, so hidden walls are never shaded.',
