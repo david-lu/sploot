@@ -634,9 +634,11 @@ export class CloudsEffect extends Effect {
 
   /** An alternate source for the cloud layers. Keep the same world mask,
    * atmosphere, distant skyline and transparent-object depth bindings. */
-  setVolume(volume: VolumeRenderer) {
+  setVolume(volume: VolumeRenderer, analyticMist = false) {
     this.volume = volume;
     this.defines.set('CLOUD_VOLUME', '1');
+    if (analyticMist) this.defines.set('ANALYTIC_MIST', '1');
+    else this.defines.delete('ANALYTIC_MIST');
     this.defines.set('SKIP_PIGMENT', '1');
     this.defines.set('SKIP_INK', '1');
     this.setChanged();

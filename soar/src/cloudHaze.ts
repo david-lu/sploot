@@ -160,16 +160,30 @@ export const CLOUD_HAZE_GLSL = /* glsl */ `
       start = max(start, min(limits.x, limits.y));
       end = min(end, max(limits.x, limits.y));
     }
-    // Fixed distances from entry keep the near samples still as the exit
-    // moves past a roof or the horizon. Eleven growing steps cover 16 km.
-    float stride = 64.0, stopAt = start + stride;
-    // Split at closest approach so a zoomed-out camera can see into and
-    // back out of the near region before the first regular sample.
     vec3 relativeEye = eye - cloudHazePlayer;
     float closest = -dot(relativeEye, ray);
     // Trace in map coordinates, with z in metres above the sea datum.
     vec3 origin = vec3(eye.xz / seaSize + 0.5, eye.y - seaBase);
     vec3 delta = vec3(ray.xz / seaSize, ray.y);
+    #ifdef ANALYTIC_MIST
+    // Fit two slopes through the clipped bank. Each slope has an exact
+    // integral for the linear/cubic falloff, including its light centre.
+    // Ease the join toward closest approach on long camera orbits so
+    // the near density still reaches the player between the endpoints.
+    float inside = min(closest - start, end - closest);
+    float mid = mix(0.5 * (start + end), closest, smoothstep(0.0, max(0.25 * (end - start), 1.0), inside));
+    float h0 = heightAboveBank(origin, delta, start, layer);
+    float h1 = heightAboveBank(origin, delta, mid, layer);
+    float h2 = heightAboveBank(origin, delta, end, layer);
+    float d0 = length(relativeEye + ray * start);
+    float d1 = length(relativeEye + ray * mid);
+    float d2 = length(relativeEye + ray * end);
+    return bankSegment(h0, h1, d0, d1, start, mid, layer, distances)
+         + bankSegment(h1, h2, d1, d2, mid, end, layer, distances);
+    #else
+    // Fixed distances from entry keep the near samples still as the exit
+    // moves past a roof or the horizon. Eleven growing steps cover 16 km.
+    float stride = 64.0, stopAt = start + stride;
     float prev = heightAboveBank(origin, delta, start, layer);
     vec2 sum = vec2(0.0);
     float d0 = length(relativeEye + ray * start);
@@ -189,6 +203,7 @@ export const CLOUD_HAZE_GLSL = /* glsl */ `
       }
     }
     return sum;
+    #endif
   }
 
   // Both layers use the bank's directional colour and lighting. Combine

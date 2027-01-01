@@ -40,6 +40,10 @@ The [standard High renderer](http://localhost:5182/?performance=high) uses a mes
 
 [Disable the cutoff](http://localhost:5182/?performance=high&opt=skipHiddenScenery:0) to compare. You can also toggle **Soar2: skip scenery behind dense clouds** under **Debug → Optimizations**.
 
+### Mist over the cloud deck
+
+[Try analytical mist on High](http://localhost:5182/?performance=high&mist=analytic) or [use the original mist](http://localhost:5182/?performance=high). The experiment fits two slopes to the height of the cloud deck along each sightline. It samples the deck at the start, a point near the middle and the end of the visible path. It integrates the density over each slope to find how much mist is in the way and where to light it. Small folds between the three points can change the haze on distant buildings and clouds, especially near the horizon. Resolution, cloud paint and lighting settings stay the same in flight and at rest.
+
 ### Cloud rendering methods
 
 Desktop High and Ultra use the blended mesh by default, as do custom settings with Fine geometry and Detailed cloud lighting. Low, Medium and mobile layouts keep the [original march](http://localhost:5182/?performance=high&clouds=march). Use the links below to override the choice. All methods use the selected cloud grid and brush passes.

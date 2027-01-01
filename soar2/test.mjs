@@ -52,6 +52,7 @@ try {
   };
 
   await open('?debug=1', 'soar2');
+  assert.equal(await page.evaluate(() => window.soar.picture.clouds.defines.has('ANALYTIC_MIST')), false);
   assert.equal(await page.locator('#renderer-name').textContent(), 'Soar2');
   assert.equal(await page.locator('#view-toward, #view-away, .away-only').count(), 0);
   assert.equal(await page.locator('[aria-label="Even shadows"], [aria-label="Facade contrast"]').count(), 0);
@@ -1345,7 +1346,9 @@ try {
   }
   console.log('Soar2 atmospheric sky, directional skylight, concrete, moss, cloud colours and transmission, volumetric shadows, palette edits, player, quality, resize and flight passed');
 
-  await open('course/', 'soar2');
+  // Exercise the optional mist shader in a second live scene.
+  await open('course/?mist=analytic', 'soar2');
+  assert.equal(await page.evaluate(() => window.soar.picture.clouds.defines.has('ANALYTIC_MIST')), true);
   await checkFrame();
   assert.equal(await page.locator('nav a').count(), 7);
   await page.keyboard.press('Digit6');
