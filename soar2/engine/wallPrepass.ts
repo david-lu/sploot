@@ -2,15 +2,20 @@ import * as THREE from 'three';
 
 /** Lay down the depth of the nearby walls before shading any of them. The
  * storeys of one kind share a draw, so the far side of a tower can come
- * before the near side and run the whole concrete shader for nothing. */
+ * before the near side and run the whole concrete shader for nothing.
+ * The proxies join the world's own opaque list, ahead of everything else. A
+ * render of their own would end by writing out and resolving all four
+ * samples of colour, depth and stencil, only for the world to load them. */
 export class WallPrepass {
-  private readonly scene = new THREE.Scene();
+  private readonly group = new THREE.Group();
   private readonly proxies = new Map<THREE.InstancedMesh, THREE.InstancedMesh>();
 
   private readonly material = new THREE.MeshBasicMaterial({ colorWrite: false });
 
-  constructor() {
-    this.scene.matrixWorldAutoUpdate = false;
+  constructor(scene: THREE.Scene) {
+    this.group.name = 'Soar2 · wall depth';
+    this.group.matrixAutoUpdate = this.group.matrixWorldAutoUpdate = false;
+    scene.add(this.group);
     this.material.customProgramCacheKey = () => 'soar2:wall-prepass';
     this.material.onBeforeCompile = shader => {
       // Both passes must land on the same depth, sample for sample.
@@ -28,8 +33,9 @@ export class WallPrepass {
     };
   }
 
-  render(renderer: THREE.WebGLRenderer, camera: THREE.Camera, walls: readonly THREE.InstancedMesh[]) {
-    let any = false;
+  update(walls: readonly THREE.InstancedMesh[], enabled: boolean) {
+    this.group.visible = enabled;
+    if (!enabled) return;
     for (const wall of walls) {
       let proxy = this.proxies.get(wall);
       const on = wall.visible && wall.count > 0;
@@ -37,12 +43,10 @@ export class WallPrepass {
       if (!proxy) continue;
       proxy.visible = on;
       if (!on) continue;
-      any = true;
       proxy.count = wall.count;
       proxy.instanceMatrix = wall.instanceMatrix;
       proxy.matrixWorld.copy(wall.matrixWorld);
     }
-    if (any) renderer.render(this.scene, camera);
   }
 
   private add(wall: THREE.InstancedMesh) {
@@ -50,7 +54,9 @@ export class WallPrepass {
     const proxy = new THREE.InstancedMesh(geometry, this.material, 0);
     proxy.frustumCulled = false;
     proxy.matrixAutoUpdate = proxy.matrixWorldAutoUpdate = false;
-    this.scene.add(proxy);
+    proxy.renderOrder = -1e6;
+    proxy.raycast = () => {};
+    this.group.add(proxy);
     return proxy;
   }
 }

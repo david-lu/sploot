@@ -149,7 +149,7 @@ export class ForwardRenderer extends RasterScene {
   readonly concrete = new Concrete();
   /** The city's opaque walls, for a depth pass before they are shaded. */
   walls: readonly THREE.InstancedMesh[] = [];
-  private readonly prepass = new WallPrepass();
+  private readonly prepass = new WallPrepass(this.scene);
   roofShadowBounds: THREE.Box3 | undefined = undefined;
   private readonly targets = new FrameTargets(!!this.worldCamera,
     this.renderer.extensions.has('WEBGL_multisampled_render_to_texture'));
@@ -332,10 +332,10 @@ export class ForwardRenderer extends RasterScene {
     const region = this.roofShadowBounds, sun = this.clouds.shadowLight;
     this.roofShadowBounds = undefined;
     const camera = this.worldCamera ?? this.camera;
-    const before = optimized('wallPrepass') ? () => this.prepass.render(r, camera, this.walls) : undefined;
+    this.prepass.update(this.walls, optimized('wallPrepass'));
     if (region && sun?.castShadow && r.shadowMap.enabled && r.shadowMap.type !== THREE.VSMShadowMap) {
-      drawRoofShadow(sun.shadow, region, () => this.targets.drawWorld(r, this.scene, camera, before));
-    } else this.targets.drawWorld(r, this.scene, camera, before);
+      drawRoofShadow(sun.shadow, region, () => this.targets.drawWorld(r, this.scene, camera));
+    } else this.targets.drawWorld(r, this.scene, camera);
 
     // Read the opaque plant batches now. Drawing wisps later reuses
     // the same scene and replaces its render list with another layer.
