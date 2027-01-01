@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import { skyline, TOWER_SHADOW_GLSL } from './skyline';
 import { FOOTING_LIGHT, RoofFootings } from './roofFootings';
-import { skylineBand } from '../../soar/src/dissolve';
 import type { Quality } from '../../soar/src/quality';
 import { WEATHERED_METAL } from '../../soar/src/weatheredMetal';
 import { BED_HEIGHT, BED_WIDTH, CAST_DEPTH, CAST_HEIGHT, CAST_WIDTH, castMap, weatherMap } from './concreteMaps';
@@ -10,7 +9,6 @@ const surface = /* glsl */ `
   uniform highp sampler2DArray tCast, tWeather;
   uniform bool deepRelief;
   ${FOOTING_LIGHT}
-  uniform vec2 skylineBand;
   ${TOWER_SHADOW_GLSL}
   ${WEATHERED_METAL}
 
@@ -645,10 +643,9 @@ export class Concrete {
       // there, without compiling the surface it would return ahead of.
       const head = shader.fragmentShader.slice(0, shader.fragmentShader.indexOf('#include <map_fragment>'));
       shader.fragmentShader = '#define CONCRETE_RELIEF\n' + head.replace('void main() {', TOWER_SHADOW_GLSL + '\nvoid main() {')
-        + skyline.replace('smoothstep(skylineBand.x, skylineBand.y, wallRange)', '1.') + '\n}';
+        + skyline.replace('smoothstep(240., 465., wallRange)', '1.') + '\n}';
       return;
     }
-    shader.uniforms.skylineBand = skylineBand;
     shader.fragmentShader = '#define CONCRETE_RELIEF\n' + pipe + shader.fragmentShader
       .replace('#include <map_fragment>', skyline + wallMap)
       .replace('#include <opaque_fragment>', lighting)

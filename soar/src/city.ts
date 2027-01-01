@@ -32,7 +32,7 @@ import { CLEAR } from './looks';
 import { bindShelter, buildingShelter, cachedShelters, type Shelter } from './shelter';
 import { canCacheShadows, shadowKey } from './shadowCache';
 import type { CityShadowScene, CityShadowBatch } from './cityShadow';
-import { bindDissolve, dissolveRes, skylineBand } from './dissolve';
+import { bindDissolve, dissolveRes } from './dissolve';
 import { surfaceShadows } from './shadowColour';
 import { optimized } from './optimizations';
 import { uploadPrefix } from './uploads';
@@ -80,8 +80,8 @@ interface Batch {
   /** The complete wall material that a skyline draw stands in for. */
   base?: THREE.Material | THREE.Material[];
 }
-/** Where (m) the walls cross to the skyline shader (see skylineBand). */
-const SKYLINE = [240, 465], SKYLINE_NEAR = [150, 260];
+/** Past here (m) Soar2's walls have finished their change to the skyline shader (skyline.ts). */
+const SKYLINE_FROM = 466;
 interface Kind { size: THREE.Vector3; shelter: Shelter; seat: number; lods: Batch[]; far?: Batch[]; edges?: ReturnType<City['makeEdges']> }
 interface Storey {
   plinth?: Plinth;
@@ -913,14 +913,12 @@ export class City {
     const tightBounds = this.concreteFinish && this.ruins;
     const skylineOnly = optimized('wallRanges') && !this.inspecting && this.paint.paintConcrete.value
       && camera instanceof THREE.PerspectiveCamera && this.cityShadow?.uniforms.cityBakedOn.value;
-    skylineBand.value.fromArray(optimized('skylineNear') ? SKYLINE_NEAR : SKYLINE);
-    const skylineFrom = skylineBand.value.y + 1;
     let drawn = 0;
     const put = (s: Storey, lod: number, fade: number, distance = 0) => {
       const { lods, far } = this.kinds[s.kind];
       let batch = lods[lod];
       // A baked facade can replace the far wall's material at any time.
-      if (skylineOnly && far && fade === 1 && distance > skylineFrom
+      if (skylineOnly && far && fade === 1 && distance > SKYLINE_FROM
           && far[lod].base === batch.meshes[0]?.material) batch = far[lod];
       const at = batch.count++;
       if (!at) batch.first = drawn++;
