@@ -67,7 +67,11 @@ try {
     /** Wall-clock milliseconds per frame, and time spent in the game's own JavaScript. */
     window.fly = async (frames, warm) => {
       soar.timeScale = 1;
-      soar.goTo({ pos: [-118, 674, -170], heading: 35, mode: 'flying', vel: [20, -3, -28], camera: { orbit: [35, 8, 1] } });
+      const start0 = { pos: [-118, 674, -170], heading: 35, mode: 'flying', noclip: false };
+      soar.goTo({ ...start0, vel: [0, 0, 0], camera: { orbit: [35, 8, 1] } });
+      const { yaw } = soar.flyer;
+      soar.goTo({ ...start0, vel: [Math.sin(yaw) * 35, -3, Math.cos(yaw) * 35] });
+      const from = [...soar.flyer.pos];
       const queue = [], ends = [];
       let cpu = 0, start = 0;
       for (let i = 0; i < warm + frames; i++) {
@@ -81,6 +85,8 @@ try {
         if (i >= warm) ends.push(performance.now());
       }
       while (queue.length) await done(queue.shift());
+      const metres = Math.hypot(...soar.flyer.pos.map((x, i) => x - from[i]));
+      if (soar.flyer.mode !== 'flying' || metres < (warm + frames) / 10) throw Error(`The flight stopped after ${metres.toFixed(0)} m (${soar.flyer.mode})`);
       const gaps = ends.slice(1).map((t, i) => t - ends[i]).sort((a, b) => a - b);
       return { ms: (performance.now() - start) / frames, js: cpu / frames, slow: gaps[Math.floor(gaps.length * 0.95)] };
     };
