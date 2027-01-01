@@ -14,7 +14,7 @@ export const AIR_COLUMN_GLSL = /* glsl */ `
 
 // The composite reads its air from a grid of rays (x, y) and distances, laid
 // out as tiles in one texture. Distances grow by a fixed ratio.
-export const AIR_VOLUME = { width: 96, height: 64, across: 4, down: 6, near: 60, far: 22000 };
+export const AIR_VOLUME = { width: 80, height: 96, across: 4, down: 6, near: 60, far: 22000 };
 export const AIR_VOLUME_GLSL = /* glsl */ `
   const vec2 airVolumeGrid = vec2(${AIR_VOLUME.width}., ${AIR_VOLUME.height}.), airVolumeTiles = vec2(${AIR_VOLUME.across}., ${AIR_VOLUME.down}.);
   const float airVolumeSlices = airVolumeTiles.x * airVolumeTiles.y, airVolumeNear = ${AIR_VOLUME.near}.;
