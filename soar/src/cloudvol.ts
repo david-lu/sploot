@@ -649,6 +649,7 @@ export class CloudsEffect extends Effect {
     define('SHARED_AIR', sharedAir);
     define('SIX_STOP_HAZE', sixStops);
     define('SKY_RAYS', optimized('skyRays') && this.uniforms.has('tRaySky'));
+    define('AIR_VOLUME', optimized('airVolume') && this.uniforms.has('tAirVolume') && this.uniforms.get('skyHazeMix')!.value === 1);
     define('MERGE_CLOUD_AIR', optimized('mergeCloudAir'));
     if (!changed) return;
     this.setChanged();

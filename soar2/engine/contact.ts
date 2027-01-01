@@ -157,7 +157,9 @@ class CoarseHorizon extends Effect {
         horizons(uv, pixel, p, n, metres, radius, threshold, onFigure, xPair, yPair, skyAt(mat3(viewToWorld) * n),
           shade, reflected, bent);
         outputColor = vec4(reflected, shade / 6.);
-        bentView = vec4(bent.xy, -p.z, onFigure ? 1. : 0.);
+        // Alpha packs the normal in two five-bit halves. Its sign marks the figure.
+        vec2 facing = floor(clamp(n.xy * 0.5 + 0.5, 0., 1.) * 31. + 0.5);
+        bentView = vec4(bent.xy, -p.z, (facing.x * 32. + facing.y + 1.) * (onFigure ? -1. : 1.));
       }`, {
       blendFunction: BlendFunction.SRC, attributes: EffectAttribute.DEPTH,
       uniforms: new Map(names.map(name => [name, shared.get(name)!] as const)),
@@ -190,7 +192,11 @@ const COARSE_GLSL = /* glsl */ `
       vec3 q = vec3((clip * scale + clipToView[3].xy) * view.z, -view.z);
       float gap = dot(n, q - p) * tolerance;
       weight *= exp2(-gap * gap);
-      if (onFigure != (view.a > 0.5)) continue;
+      if (onFigure != (view.a < 0.)) continue;
+      float code = abs(view.a) - 1.;
+      vec2 facing = vec2(floor(code / 32.), mod(code, 32.)) * (2. / 31.) - 1.;
+      float agree = dot(n, vec3(facing, sqrt(max(0., 1. - dot(facing, facing)))));
+      weight *= smoothstep(0.72, 0.94, agree);
       light += weight * texelFetch(tHorizon, texel, 0);
       lean += weight * view.xy;
       total += weight;

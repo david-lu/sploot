@@ -16,7 +16,7 @@ import { SkyEnvironment } from './sky';
 import { EDGE_BLEND_GLSL } from './edgeBlend';
 import { EnvironmentLighting } from './lighting';
 import type { Look } from '../../soar/src/looks';
-import { SkyRays } from './skyRays';
+import { AirVolume, SkyRays } from './skyRays';
 import { Sunlight } from './sunlight';
 import { SURFACE_LIGHT_GLSL } from './surfaceLight';
 import { FrameTargets, fresh } from './targets';
@@ -163,6 +163,7 @@ export class ForwardRenderer extends RasterScene {
   private readonly tableIllumination = new EffectPass(this.camera, this.contact, this.airTable);
   private readonly sky = new EffectPass(this.camera, this.clouds);
   private readonly skyRays = new SkyRays(this.camera, this.clouds);
+  private readonly airVolume = new AirVolume(this.camera, this.clouds);
   private readonly distantViewCutoff = new THREE.Uniform(1);
   private readonly horizontal = new EffectPass(this.camera, new HazeBlur(true, this.hazeRatio));
   private readonly vertical = new EffectPass(this.camera, new HazeBlur(false, this.hazeRatio));
@@ -222,6 +223,7 @@ export class ForwardRenderer extends RasterScene {
       }
     }
     this.skyRays.pass.initialize(this.renderer, true, THREE.HalfFloatType);
+    this.airVolume.pass.initialize(this.renderer, true, THREE.HalfFloatType);
     this.edges.setDepthTexture(this.targets.depth);
     this.wisps.setDepthTexture(this.targets.depth);
   }
@@ -309,6 +311,7 @@ export class ForwardRenderer extends RasterScene {
   protected updateCamera() {
     for (const pass of this.effects) pass.mainCamera = this.camera;
     this.skyRays.pass.mainCamera = this.camera;
+    this.airVolume.pass.mainCamera = this.camera;
   }
 
   protected draw(dt: number) {
@@ -341,6 +344,7 @@ export class ForwardRenderer extends RasterScene {
     this.distantViewCutoff.value = optimized('skipHiddenScenery') ? 0.995 : 1;
     this.air.prepare(r);
     if (optimized('skyRays')) this.skyRays.render(r, a, dt);
+    if (optimized('airVolume')) this.airVolume.render(r, a, dt);
     if (input !== world) fresh(r, input);
     this.sky.render(r, a, input, dt);
     if (this.wisps.enabled) this.wisps.render(r, input);

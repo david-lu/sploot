@@ -47,9 +47,14 @@ export const OPTIMIZATIONS = {
     label: 'Soar2: no contact light under clouds',
     tip: 'Skip contact shadows and reflected light on walls hidden behind a dense cloud.',
   },
+  airVolume: {
+    label: 'Soar2: haze on a grid of distances',
+    tip: 'Light the haze at 24 distances on a grid of 96 by 64 view rays, then read it at each pixel\'s own depth. Walls and clouds keep their native edges. Used while haze takes the full sky colour.',
+  },
   coarseHorizon: {
     label: 'Soar2: ambient shade at half resolution',
     tip: 'Trace the soft shade and reflected colour around corners at half resolution and rebuild it along each surface. Cast shadows, contact shadows and lit edges stay at full resolution.',
+    off: true,
   },
   skyRays: {
     label: 'Soar2: sky and mist per ray',
@@ -70,6 +75,7 @@ export const OPTIMIZATIONS = {
   cloudLeanRays: {
     label: 'Soar2: fewer samples in each cloud ray',
     tip: 'Read the cloud density at two Gauss points in each interval instead of four even ones, and light faint intervals together with the next.',
+    off: true,
   },
   wallRanges: {
     label: 'Soar2: concrete shader by distance',
