@@ -152,7 +152,7 @@ export class ForwardRenderer extends RasterScene {
   readonly concrete = new Concrete();
   /** The city's opaque walls, for a depth pass before they are shaded. */
   walls: readonly THREE.InstancedMesh[] = [];
-  private readonly prepass = new WallPrepass();
+  private readonly prepass = new WallPrepass(this.scene);
   roofShadowBounds: THREE.Box3 | undefined = undefined;
   private readonly targets = new FrameTargets(!!this.worldCamera,
     this.renderer.extensions.has('WEBGL_multisampled_render_to_texture'));
@@ -236,6 +236,12 @@ export class ForwardRenderer extends RasterScene {
     };
     this.setBloom(false);
     this.brush.enabled = false;
+    // Contact light draws its actor mask as it updates. Clear the output after
+    // that, or the cleared pixels make a trip to memory and back.
+    for (const pass of [this.illumination, this.tableIllumination]) {
+      const { scene } = pass as unknown as { scene: THREE.Scene };
+      scene.onBeforeRender = r => { if (optimized('freshTargets')) r.clear(true, false, false); };
+    }
     for (const pass of this.effects) {
       pass.initialize(this.renderer, true, THREE.HalfFloatType);
       if (pass.needsDepthTexture) {
@@ -375,10 +381,10 @@ export class ForwardRenderer extends RasterScene {
     const region = this.roofShadowBounds, sun = this.clouds.shadowLight;
     this.roofShadowBounds = undefined;
     const camera = this.worldCamera ?? this.camera;
-    const before = optimized('wallPrepass') ? () => this.prepass.render(r, camera, this.walls) : undefined;
+    this.prepass.update(this.walls, optimized('wallPrepass'));
     if (region && sun?.castShadow && r.shadowMap.enabled && r.shadowMap.type !== THREE.VSMShadowMap) {
-      drawRoofShadow(sun.shadow, region, () => this.targets.drawWorld(r, this.scene, camera, before));
-    } else this.targets.drawWorld(r, this.scene, camera, before);
+      drawRoofShadow(sun.shadow, region, () => this.targets.drawWorld(r, this.scene, camera));
+    } else this.targets.drawWorld(r, this.scene, camera);
 
     // Read the opaque plant batches now. Drawing wisps later reuses
     // the same scene and replaces its render list with another layer.
@@ -388,12 +394,8 @@ export class ForwardRenderer extends RasterScene {
     // the lit scene, then translucent geometry tests both cloud and world depth.
     if (optimized('airTable') && this.airTable.usable) {
       this.airTable.prepare(r, world, dt);
-      fresh(r, a);
       this.tableIllumination.render(r, world, a, dt);
-    } else {
-      fresh(r, a);
-      this.illumination.render(r, world, a, dt);
-    }
+    } else this.illumination.render(r, world, a, dt);
     let input = this.multisampleEffects && !optimized('singleSampleEffects') ? world : b;
     this.distantViewCutoff.value = optimized('skipHiddenScenery') ? 0.995 : 1;
     this.air.prepare(r);

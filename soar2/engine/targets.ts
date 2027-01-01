@@ -76,18 +76,17 @@ export class FrameTargets {
     }
   }
 
-  drawWorld(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, before?: () => void) {
+  drawWorld(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
     const world = this.world;
     world.resolveDepthBuffer = true;
     renderer.setRenderTarget(world);
-    if (optimized('freshTargets') && !before) {
+    if (optimized('freshTargets')) {
       // Three may refresh a shadow map first. Clear after that, or the
       // four cleared samples make a trip to memory and back.
       renderer.autoClear = true;
       try { renderer.render(scene, camera); } finally { renderer.autoClear = false; }
     } else {
       renderer.clear(true, true, true);
-      before?.();
       renderer.render(scene, camera);
     }
     if (world.depthTexture !== this.depth) {

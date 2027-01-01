@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { dropAttachments } from '../../soar/src/tileMemory';
 
 // Project the same plant strips as the lit pass. Their UVs measure distance
 // from the attachment point and signed distance across the midrib. An
@@ -77,6 +78,7 @@ export class GrowthField {
     r.setRenderTarget(this.target);
     r.clear();
     r.render(this.bed, this.eye);
+    dropAttachments(r, 'DEPTH');
     this.texture.value = this.target.texture;
   }
 }

@@ -100,7 +100,7 @@ add `-- --passes` to rank the passes or `-- --each` to time each switch.
 | `idleCity` | Takes buildings out of view out of the scene every pass walks through. | Script per frame 23.5 → 18.3 ms on a slow core | Same |
 | `airTable`, `skyRays`, `airVolume` | Physical air, open sky and lit haze from coarse grids, read at each pixel's own distance. | Atmosphere about 28% less at spawn | 0.015–0.063% |
 | `sunVolume` | Stores the sun through low clouds. Walls, contact light, wisps and shafts read it once instead of walking six steps. | Shafts about 50% less at spawn | 0.1–0.2 of full light can differ at cloud shadow edges 60–200 m up |
-| `singleSampleEffects`, `freshTargets` | Air, wisps and rain at one sample per pixel. Targets are cleared before they are covered. | Not visible in software | ≤0.02% |
+| `singleSampleEffects`, `freshTargets` | Air, wisps and rain at one sample per pixel. Targets are cleared before they are covered. Depth and colour that nothing reads are dropped instead of stored. | Not visible in software | ≤0.02% |
 | `tightWisps` | Trims updraft ribbons to their strokes. | Wisps 39–61% less | At the noise |
 | `leanKuwahara`, `foldedSmaa`, `strokesTogether` | Fewer samples in the paint filter, edge smoothing in the paint pass, both stroke sizes in one visit. | Three fewer full-screen passes | 0.01–0.06% together |
 
@@ -122,11 +122,21 @@ full-size crop as well.
 
 ## Soar2 wall depth pass
 
-`wallPrepass` draws the depth of the two near wall LODs before the world
-pass. Hidden walls then skip the concrete shader. Storeys that are dissolving
+`wallPrepass` draws the depth of the two near wall LODs at the start of the
+world pass. Hidden walls then skip the concrete shader. Storeys that are dissolving
 are left out, and so is anything from 140 m across the frame, where the paint
 frays the outline. The concrete shader can discard there. Beside a wall at
 800 × 450, each covered pixel was shaded about twice.
+
+The depth has to share the world's render pass. It was a pass of its own at
+first, and ended by storing and resolving all four samples, which the world then
+loaded back: about 695 MB a frame at 3024 × 1964 for nothing, counted from the
+sizes of the attachments.
+
+The wall and its depth come from two programs. `invariant gl_Position` asks for
+the same bits from both, but a compiler that falls short would leave holes where
+a wall lands behind its own depth. So the depth is laid 0.4% and one pixel of
+slope further away. Walls closer together than that are no longer rejected.
 
 There was no GPU on the test machine. These are medians from Chrome's software
 renderer at 800 × 450, alternating the switch inside one page beside a tower:
