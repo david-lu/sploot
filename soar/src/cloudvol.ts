@@ -307,7 +307,7 @@ export class CloudShadowEffect extends Effect {
         tCityNear: new THREE.Uniform(null), cityNearMatrix: new THREE.Uniform(new THREE.Matrix4()),
         cityNearOn: new THREE.Uniform(false), cityNearBias: new THREE.Uniform(0), cityNearNormalBias: new THREE.Uniform(0),
         tCityWide: new THREE.Uniform(null), cityWideMatrix: new THREE.Uniform(new THREE.Matrix4()),
-        cityWideOn: new THREE.Uniform(false), cityWideBias: new THREE.Uniform(0),
+        cityWideOn: new THREE.Uniform(false), cityWideBias: new THREE.Uniform(0), cityWideNormalBias: new THREE.Uniform(0),
         tActorMask: new THREE.Uniform(null),
       })),
     });
@@ -330,7 +330,7 @@ export class CloudShadowEffect extends Effect {
     if (ready) {
       this.u('city' + name + 'Matrix').value.copy(shadow.matrix);
       this.u('city' + name + 'Bias').value = shadow.camera.reversedDepth ? -shadow.bias : shadow.bias;
-      if (name === 'Near') this.u('cityNearNormalBias').value = shadow.normalBias;
+      this.u('city' + name + 'NormalBias').value = shadow.normalBias;
     }
   }
   override update(r: THREE.WebGLRenderer) {
@@ -348,7 +348,7 @@ export class CloudShadowEffect extends Effect {
         r.autoClear = auto;
       }
     }
-    this.bindCityMap('Near', r.shadowMap.enabled && playerOn ? this.cityNear : undefined);
+    this.bindCityMap('Near', r.shadowMap.enabled && (playerOn || this.surfaceMask) ? this.cityNear : undefined);
     // The wide map also casts shadows into the air, even without an actor.
     this.bindCityMap('Wide', r.shadowMap.enabled ? this.cityWide : undefined);
     this.u('csProjInv').value.copy(this.cam.projectionMatrixInverse);

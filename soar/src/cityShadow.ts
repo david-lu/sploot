@@ -1,7 +1,7 @@
 import { shadowSize } from './mobile';
 import * as THREE from 'three';
 import { shadowKey } from './shadowCache';
-import { SHADOW_BLEND, ShadowTiles, type ShadowCaster, type ShadowTile } from './shadowTiles';
+import { SHADOW_BLEND, ShadowTiles, type ShadowCaster, type ShadowLayout, type ShadowTile } from './shadowTiles';
 import { uploadPrefix } from './uploads';
 
 export function cityShadowUniforms() {
@@ -33,6 +33,7 @@ export const CITY_SHADOW_GLSL = /* glsl */ `
 
 export interface CityShadowBatch {
   mesh: THREE.Mesh;
+  geometry?: THREE.BufferGeometry;
   key?: string;
   storeys: readonly { matrix: THREE.Matrix4; box: THREE.Box3 }[];
 }
@@ -47,6 +48,7 @@ export class CityShadowScene {
   private readonly casters: ShadowCaster[] = [];
   private readonly batches: THREE.InstancedMesh[] = [];
   private pages?: ShadowTiles;
+  private layout: ShadowLayout = 'tiled';
   private clear = true;
   private cache?: { sun: THREE.Vector3; backend: string };
 
@@ -61,12 +63,15 @@ export class CityShadowScene {
   /** Persist just the startup sun. Scrubbing the lighting panel neither
    * floods storage with projections nor overwrites the original pages. */
   async preload(sun: THREE.Vector3, size: number, backend: string, eye = new THREE.Vector3()) {
-    if (!this.casters.length || !sun.lengthSq()) return;
+    // A single skyline map is kept on the GPU for this sun direction.
+    // No disk lookup, per-tile readbacks or camera-relative prefetch.
+    if (this.layout === 'single' || !this.casters.length || !sun.lengthSq()) return;
     this.cache = { sun: sun.clone(), backend };
     await this.project(sun, size).preload(eye);
   }
 
-  setCasters(batches: readonly CityShadowBatch[]) {
+  setCasters(batches: readonly CityShadowBatch[], layout: ShadowLayout = 'tiled') {
+    this.layout = layout;
     this.reset();
     this.cache = undefined;
     this.scene.clear();
@@ -75,7 +80,7 @@ export class CityShadowScene {
       (mesh.material as THREE.Material).dispose();
     }
     this.batches.length = this.casters.length = 0;
-    for (const { mesh, storeys, key } of batches) {
+    for (const { mesh, geometry = mesh.geometry, storeys, key } of batches) {
       if (!storeys.length) continue;
       const source = mesh.material as THREE.MeshStandardMaterial;
       const cut = source.alphaTest > 0 || source.transparent;
@@ -83,7 +88,7 @@ export class CityShadowScene {
         colorWrite: false, side: cut ? THREE.DoubleSide : THREE.BackSide,
         map: cut ? source.map : null, alphaTest: cut ? 0.5 : 0,
       });
-      const caster = new THREE.InstancedMesh(mesh.geometry, material, storeys.length);
+      const caster = new THREE.InstancedMesh(geometry, material, storeys.length);
       caster.frustumCulled = false;
       caster.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       this.batches.push(caster);
@@ -98,7 +103,7 @@ export class CityShadowScene {
   private project(sun: THREE.Vector3, size: number) {
     this.reset();
     const backend = this.cache?.sun.equals(sun) ? this.cache.backend : undefined;
-    const pages = this.pages = new ShadowTiles(this.casters, sun, size, backend);
+    const pages = this.pages = new ShadowTiles(this.casters, sun, size, backend, this.layout);
     const camera = pages.camera, u = this.uniforms;
     u.cityBakedMatrix.value.makeScale(0.5, 0.5, 0.5).setPosition(0.5, 0.5, 0.5)
       .multiply(camera.projectionMatrix).multiply(camera.matrixWorldInverse);

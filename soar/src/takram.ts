@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { solveAgx } from './agx';
 import { ActorShadows, CHARCOAL_STENCIL, FIGURE_STENCIL, PLAYER_LAYER, PLAYER_STENCIL } from './actorShadows';
 import { CityShadow } from './cityShadow';
+import { CITY_CASCADE_GLSL } from './pcf';
 import { SURFACE_DEPTH_GLSL, SURFACE_NORMAL_GLSL } from './cloudDepth';
 import { BlendFunction, BloomEffect, Effect, EffectAttribute, EffectComposer, EffectPass, Pass, RenderPass, SMAAEffect } from 'postprocessing';
 import { AerialPerspectiveEffect, PrecomputedTexturesLoader, SkyLightProbe, SunDirectionalLight } from '@takram/three-atmosphere';
@@ -62,7 +63,7 @@ class WorldCamera extends THREE.PerspectiveCamera {
       .replace('DirectionalLight directionalLight;', `
         DirectionalLight directionalLight;
         float soarCast = 0.0, soarBoundary = 0.0, soarVisibility, soarReach, soarCascade = 1.0;
-        float soarFar = smoothstep(100.0, 116.0, length(geometryPosition));
+        float soarFar = cityWideShare(length(geometryPosition));
         #ifdef SOAR_CAST_RECEIVER
           float soarFacing = dot(geometryNormal, directionalLights[0].direction);
           #ifdef SOAR_FIBRES
@@ -82,49 +83,59 @@ class WorldCamera extends THREE.PerspectiveCamera {
           // Both maps cover one sun. A face in its own shade takes no cast shadow.
           if (soarFacing <= 0.0) soarCascade = 0.0;
         #endif
-        soarReach = soarShadowEdge(vDirectionalShadowCoord[ i ], vSoarShadowEye[ i ], UNROLLED_LOOP_INDEX == 1 ? vec2(0.82, 0.95) : vec2(0.55, 0.86));
-        #if defined(CONCRETE_RELIEF) && defined(SHADOWMAP_TYPE_PCF) && UNROLLED_LOOP_INDEX == 1
-          // The close roof filter accounts for the slope in light space
-          // in the first lookup. It doesn't need a second pass on edges.
-          if (planeNormal.y > 0.995) {
-            soarVisibility = (directLight.visible && receiveShadow && soarCascade > 0.0 && soarReach > 0.0)
-              ? roofTent(directionalShadowMap[ i ], directionalLightShadow.shadowMapSize,
-                  vDirectionalShadowCoord[ i ], directionalLightShadow.shadowBias, vSoarLevel) : 1.0;
+        #if defined(CONCRETE_RELIEF) && UNROLLED_LOOP_INDEX == 0
+          // Reuse the skyline lookup throughout the material dissolve.
+          // Only the near cascade contributes to the concrete edge brush.
+          if (towerCover >= 0.) {
+            soarCast += soarCascade * towerCover;
           } else
         #endif
         {
-          soarVisibility = (directLight.visible && receiveShadow && soarCascade > 0.0 && soarReach > 0.0) ? ${call} : 1.0;
-          #if defined(SOAR_CAST_RECEIVER) && defined(SHADOWMAP_TYPE_PCF) && UNROLLED_LOOP_INDEX == 1
-            // Resolve stair steps only in the close map. A wider filter
-            // on the city-wide map can reach metres beyond an opening.
-            if (soarVisibility > 0.0 && soarVisibility < 1.0) {
-              soarVisibility = soarSmoothEdge(directionalShadowMap[ i ], directionalLightShadow.shadowMapSize,
-                vDirectionalShadowCoord[ i ], directionalLightShadow.shadowBias, soarVisibility, vSoarLevel);
-            }
+          soarReach = soarShadowEdge(vDirectionalShadowCoord[ i ], vSoarShadowEye[ i ], UNROLLED_LOOP_INDEX == 1 ? vec2(0.82, 0.95) : vec2(0.55, 0.86));
+          #if defined(CONCRETE_RELIEF) && defined(SHADOWMAP_TYPE_PCF) && UNROLLED_LOOP_INDEX == 1
+            // The close roof filter accounts for the slope in light space
+            // in the first lookup. It doesn't need a second pass on edges.
+            if (planeNormal.y > 0.995) {
+              soarVisibility = (directLight.visible && receiveShadow && soarCascade > 0.0 && soarReach > 0.0)
+                ? roofTent(directionalShadowMap[ i ], directionalLightShadow.shadowMapSize,
+                    vDirectionalShadowCoord[ i ], directionalLightShadow.shadowBias, vSoarLevel) : 1.0;
+            } else
           #endif
-        }
-        #ifdef SOAR_CAST_RECEIVER
-          #if defined(CITY_SHELTER) && UNROLLED_LOOP_INDEX == 0
-            // Replace only the missing fraction of the wide map. This
-            // is coverage, not a new edge for the shadow brush.
-            if (receiveShadow && soarReach < 1.0 && soarCascade > 0.0) {
-              soarCast += soarCascade * (1.0 - soarReach) *
-                distantShelter(directLight.direction, geometryPosition, geometryNormal);
-            }
+          {
+            soarVisibility = (directLight.visible && receiveShadow && soarCascade > 0.0 && soarReach > 0.0) ? ${call} : 1.0;
+            #if defined(SOAR_CAST_RECEIVER) && defined(SHADOWMAP_TYPE_PCF) && UNROLLED_LOOP_INDEX == 1
+              // Resolve stair steps only in the close map. A wider filter
+              // on the city-wide map can reach metres beyond an opening.
+              if (soarVisibility > 0.0 && soarVisibility < 1.0) {
+                soarVisibility = soarSmoothEdge(directionalShadowMap[ i ], directionalLightShadow.shadowMapSize,
+                  vDirectionalShadowCoord[ i ], directionalLightShadow.shadowBias, soarVisibility, vSoarLevel);
+              }
+            #endif
+          }
+          #ifdef SOAR_CAST_RECEIVER
+            #if defined(CITY_SHELTER) && UNROLLED_LOOP_INDEX == 0
+              // Replace only the missing fraction of the wide map. This
+              // is coverage, not a new edge for the shadow brush.
+              if (receiveShadow && soarReach < 1.0 && soarCascade > 0.0) {
+                soarCast += soarCascade * (1.0 - soarReach) *
+                  distantShelter(directLight.direction, geometryPosition, geometryNormal);
+              }
+            #endif
+            // Count only partially covered filter footprints. The map's
+            // distance fade and cascade blend aren't shadow boundaries.
+            soarCast += (1.0 - soarVisibility) * soarCascade * soarReach;
+            soarBoundary += soarVisibility * (1.0 - soarVisibility) * soarCascade * soarReach;
+          #else
+            directLight.color *= mix(1.0, soarVisibility, soarReach);
           #endif
-          // Count only partially covered filter footprints. The map's
-          // distance fade and cascade blend aren't shadow boundaries.
-          soarCast += (1.0 - soarVisibility) * soarCascade * soarReach;
-          soarBoundary += soarVisibility * (1.0 - soarVisibility) * soarCascade * soarReach;
-        #else
-          directLight.color *= mix(1.0, soarVisibility, soarReach);
-        #endif`);
+        }`);
     // Three rotates the directional shadow taps by a per-screen-pixel hash. Without temporal
     // accumulation that grain crawls over the walls. Keep the five taps fixed in the shadow map.
     THREE.ShaderChunk.shadowmap_pars_fragment = THREE.ShaderChunk.shadowmap_pars_fragment.replace(
       'float phi = interleavedGradientNoise( gl_FragCoord.xy ) * PI2;', 'float phi = 0.0;'
     );
     THREE.ShaderChunk.shadowmap_pars_fragment += `
+      ${CITY_CASCADE_GLSL}
       #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
         varying vec3 vSoarShadowEye[ NUM_DIR_LIGHT_SHADOWS ];
         #if NUM_DIR_LIGHT_SHADOWS > 1

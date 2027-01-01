@@ -11,7 +11,7 @@ import { uploadPrefix } from './uploads';
 import { landscapeReady, layout, portrait, shadowSize } from './mobile';
 import { touchControls } from './touch';
 import { FrameResolution, resolveFrameSettings } from './frameSettings';
-import { compactPCF } from './pcf';
+import { compactPCF, fitWideBias } from './pcf';
 import { fullscreenButton } from '../../demo/fullscreen';
 import { ChaseCamera, FlightLook } from './camera';
 import { SCENE_DEPTH_GLSL } from './cloudDepth';
@@ -298,6 +298,7 @@ const NEAR_REACH = 144;
 const sunNear = new THREE.DirectionalLight(0xffffff, 1);
 if (rendererName === 'Soar2') {
   compactPCF(sun.shadow);
+  fitWideBias(sun.shadow);
   compactPCF(sunNear.shadow);
 }
 const sunNearRig = new THREE.Group();
@@ -1364,6 +1365,7 @@ function applyOptions() {
   sun.castShadow = sunNear.castShadow = options.shadows;
   SHADOW_REACH = options.shadowReach;
   { const c = sun.shadow.camera; c.left = c.bottom = -SHADOW_REACH; c.right = c.top = SHADOW_REACH; c.updateProjectionMatrix(); }
+  if (rendererName === 'Soar2') fitWideBias(sun.shadow);
   sound.set(options.sound, options.volume);
   if (settings.open) syncPlayerSettings();
   if (sharing.previewing) return;

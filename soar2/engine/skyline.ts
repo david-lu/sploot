@@ -1,8 +1,37 @@
+// The wide map already filters the four closest depths in hardware. At
+// half a metre per texel a second, wider blur can bridge a whole recess.
+// Bias is signed for the depth convention of the live map.
+export const TOWER_SHADOW_GLSL = /* glsl */ `
+  float towerShadow(highp sampler2DShadow liveMap, vec3 sc, vec3 eye, float bias,
+                    vec3 world, vec3 normal, float metres) {
+    float live = cityWideReach(sc, eye);
+    float shade = live < 1. ? bakedCover(world + normal * cityBakedBias.y, metres) : 0.;
+    if (live > 0.) shade = mix(shade, 1. - texture(liveMap, vec3(sc.xy, sc.z + bias)), live);
+    return shade;
+  }
+`;
+
 // The distant material shares the near material's light sources, coverage
 // and depth. Crossfade over a whole block before skipping the expensive
 // surface and reflection work. Keep both sets of strokes in world metres.
 export const skyline = /* glsl */ `
   float wallRange = length(vViewPosition);
+  // A negative value leaves standalone models on the shelter fallback.
+  float towerCover = -1.;
+  if (cityBakedOn && receiveShadow && cityWideShare(wallRange) > 0.) {
+    vec3 wallN = normalize(vNormal) * mat3(viewMatrix);
+    #if defined(USE_SHADOWMAP) && defined(SHADOWMAP_TYPE_PCF) && NUM_DIR_LIGHT_SHADOWS > 0
+      float bias = directionalLightShadows[0].shadowBias;
+      #ifdef USE_REVERSED_DEPTH_BUFFER
+        bias = -bias;
+      #endif
+      vec4 sc = vDirectionalShadowCoord[0];
+      towerCover = towerShadow(directionalShadowMap[0], sc.xyz / sc.w, vSoarShadowEye[0], bias,
+                               vConcrete.xyz, wallN, wallRange);
+    #else
+      towerCover = bakedCover(vConcrete.xyz + wallN * cityBakedBias.y, wallRange);
+    #endif
+  }
   vec3 towerGlaze = vec3(1.);
   float towerAlpha = 1.;
   if (paintConcrete && brushwork > 0. && !wallMask) {
@@ -69,14 +98,15 @@ export const skyline = /* glsl */ `
         float ambient = mix(1., skyTransmissionAt(p), castStrength);
         vec3 sky = max(shGetIrradianceAt(face, lightProbe), 0.) * (ambient * access);
         vec3 sun = normalize(shadowSun);
-        float nl = max(0., dot(face, sun));
+        // Grouping the wall colour must never turn a shaded return into a sun-facing plane.
+        float nl = max(0., min(dot(n, sun), dot(face, sun)));
         vec3 beam = directionalLights[0].color;
         float high = smoothstep(0., 0.32, luminance(beam)) * mix(0.73, 1., smoothstep(0.39, 0.74, sun.y));
         float plane = roof ? 0. : high * (1. - smoothstep(1600., 3500., wallRange));
         sky *= 1. - vec3(0.70, 0.61, 0.44) * plane;
         float lit = 0.;
         if (nl > 0.) {
-          float shade = bakedCover(p + n * cityBakedBias.y, wallRange);
+          float shade = max(0., towerCover);
           float through = shade < 1. ? (1. - shade) * sunTransmission(p) : 0.;
           lit = mix(1., through, castStrength) * nl * smoothstep(0., 0.085, nl);
           lit *= 0.78 * (1. + 0.55 * plane);

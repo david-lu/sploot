@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { expect, it } from 'vitest';
 import { drawRoofShadow } from '../../soar2/engine/roofShadow';
-import { compactPCF } from '../src/pcf';
+import { compactPCF, fitWideBias } from '../src/pcf';
 
 function daylight() {
   const sun = new THREE.DirectionalLight();
@@ -21,6 +21,20 @@ function daylight() {
   const bounds = new THREE.Box3().setFromCenterAndSize(at(30, -20, -50), new THREE.Vector3(12, 4, 16));
   return { sun, shadow, map, at, bounds };
 }
+
+it('keeps wide-map offsets below a texel and caps them at long draw ranges', () => {
+  const { shadow } = daylight();
+  for (const width of [600, 2000, 8000]) {
+    Object.assign(shadow.camera, { left: -width / 2, right: width / 2, near: -4000, far: 4000 });
+    shadow.mapSize.setScalar(4096);
+    fitWideBias(shadow);
+    const texel = width / shadow.mapSize.x;
+    expect(shadow.normalBias).toBeGreaterThan(0);
+    expect(shadow.normalBias).toBeLessThanOrEqual(Math.min(0.4, texel / 2));
+    expect(shadow.bias).toBeLessThan(0);
+    expect(-shadow.bias * 8000).toBeLessThanOrEqual(Math.min(0.8, texel / 2));
+  }
+});
 
 it('shrinks only the unused PCF colour, including after a filter change', () => {
   const { sun, shadow, map, bounds } = daylight();

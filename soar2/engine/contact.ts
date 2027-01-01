@@ -1,5 +1,8 @@
 import * as THREE from 'three';
 import { BlendFunction, Effect, EffectAttribute } from 'postprocessing';
+import { CITY_CASCADE_GLSL } from '../../soar/src/pcf';
+import { CITY_SHADOW_GLSL } from '../../soar/src/cityShadow';
+import { TOWER_SHADOW_GLSL } from './skyline';
 import { ACTOR_SHADOW_GLSL } from '../../soar/src/actorShadows';
 import type { CloudsEffect, CloudShadowEffect } from '../../soar/src/cloudvol';
 import type { OcclusionEffect } from '../../soar/src/takram';
@@ -15,7 +18,8 @@ export class ContactLight extends Effect {
     luminous: THREE.Uniform<boolean>, private readonly shadows: CloudShadowEffect, canopy: CloudLight) {
     const casts = ['tActorMask', 'tPlayer', 'playerViewProj', 'soldierViewProj', 'playerOn', 'soldiersOn',
       'playerBias', 'sunShare', 'tCityNear', 'cityNearOn', 'cityNearBias', 'cityNearNormalBias',
-      'cityNearMatrix', 'tCityWide', 'cityWideOn', 'cityWideBias', 'cityWideMatrix'];
+      'cityNearMatrix', 'tCityWide', 'cityWideOn', 'cityWideBias', 'cityWideNormalBias', 'cityWideMatrix'];
+    const baked = ['tCityBaked', 'cityBakedOn', 'cityBakedRange', 'cityBakedMatrix', 'cityBakedBias'];
     const soles = new THREE.Matrix4();
     super('ContactLight', /* glsl */ `
       uniform mat4 clipToView, worldToView, viewToWorld;
@@ -54,6 +58,31 @@ export class ContactLight extends Effect {
 
       ${ACTOR_SHADOW_GLSL}
       ${CLOUD_SUN_GLSL}
+      ${CITY_CASCADE_GLSL}
+      ${CITY_SHADOW_GLSL}
+      ${TOWER_SHADOW_GLSL}
+      uniform float cityWideNormalBias;
+
+      // The direct share feeds both the contact light and the aerial
+      // perspective. Match the material even outside the live maps.
+      float surfaceVisibility(vec3 world, vec3 n, float metres) {
+        float wide = cityNearOn ? cityWideShare(metres) : 1.;
+        float close = 1.;
+        if (wide < 1.) {
+          vec3 sc = (cityNearMatrix * vec4(world + n * cityNearNormalBias, 1.)).xyz;
+          close = texture(tCityNear, vec3(sc.xy, sc.z + cityNearBias));
+          if (wide == 0.) return close;
+        }
+        float shade;
+        if (cityWideOn) {
+          vec3 sc = (cityWideMatrix * vec4(world + n * cityWideNormalBias, 1.)).xyz;
+          vec3 eye = (cityWideMatrix * viewToWorld[3]).xyz;
+          shade = towerShadow(tCityWide, sc, eye, cityWideBias, world, n, metres);
+        } else {
+          shade = bakedCover(world + n * cityBakedBias.y, metres);
+        }
+        return mix(close, 1. - shade, wide);
+      }
 
       // Same cosine convolution as Three's irradiance probe in the forward
       // materials. Resolve only the relative light on the geometric normal.
@@ -262,7 +291,7 @@ export class ContactLight extends Effect {
         float visibility = 1.;
         bool figure = !fey && playerOn > 0.5 && mask.g > 0.5 && brushwork > 0. && cosine > 0.;
         if ((cosine > 0. || rounded > 0.01) && shadowStrength > 0.) {
-          visibility = cityVisibility(world, normal);
+          visibility = surfaceVisibility(world, normal, distanceM);
           // A blocked beam cannot be further screened by actors or clouds.
           if (visibility > 0. && playerOn > 0.5 && mask.g < 0.5) visibility = min(visibility, pastActors(world));
           if (visibility > 0.) visibility *= cloudSun(world, sunWorld, 0.7).y;
@@ -371,6 +400,7 @@ export class ContactLight extends Effect {
         ['directLight', new THREE.Uniform(new THREE.Vector3())],
         ['skyLight', new THREE.Uniform(new THREE.SphericalHarmonics3().coefficients)],
         ...casts.map(name => [name, shadows.u(name)] as const),
+        ...baked.map(name => [name, clouds.uniforms.get(name)!] as const),
         ...Object.entries(canopy.visibility),
         ['sunWorld', clouds.uniforms.get('sunWorld')!],
         ['brushwork', clouds.uniforms.get('skyBrushwork')!],
