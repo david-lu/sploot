@@ -94,7 +94,7 @@ add `-- --passes` to rank the passes.
 | Switch | What it does | Gain | Picture |
 | --- | --- | --- | --- |
 | `cloudSparseRays` | Marches every fourth cloud ray each way, then every second, and fills in the rest where the cloud is smooth. Rays that are still needed are packed together, because scattered ones shade whole 2×2 blocks. Silhouettes, folds and shadow edges keep a ray per pixel. | Cloud march 34–35% less | 0.03–0.06% |
-| `cloudMeshCulling` | Draws only the kilometre blocks of cloud surface in view. | 3.9 M → 0.5–0.7 M triangles per peel | ≤0.005% |
+| `cloudMeshCulling` | Draws only the kilometre blocks of cloud surface within the sides of the view. Blocks past the draw distance stay, because the march needs the far side of each bank. | Fewer of the 3.9 M triangles per peel | Same surface |
 | `wallRanges`, `wallOrder`, `cloudsFirst` | A short program for the skyline, near walls first, and fully opaque cloud in the depth buffer before the city. | Unclear: in the full game the world pass took 765 ms against 1139 at side, and 1478 against 1294 at skyline | ≤0.011% |
 | `idleCity` | Takes buildings out of view out of the scene every pass walks through. | Script per frame 23.5 → 18.3 ms on a slow core | Same |
 | `airTable`, `skyRays`, `airVolume` | Physical air, open sky and lit haze from coarse grids, read at each pixel's own distance. | Atmosphere 50–60% less | 0.015–0.063% |
