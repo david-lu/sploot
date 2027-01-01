@@ -494,8 +494,8 @@ export class City {
           const geometry = skyline ?? packed ?? (world.ruins ? indexedRuin(mesh.geometry, exteriorOnly) : mesh.geometry.clone());
           const inst = new THREE.InstancedMesh(geometry, plain(mesh, p === 'building', shelter), room);
           if (p === 'building') inst.layers.enable(WALL_LAYER);
-          if (p === 'building' && lod < 2 && !(inst.material as THREE.Material).alphaTest) this.nearWalls.push(inst);
           else maskBuildingLines(inst); // Exposed rebar can cross the edge of a slab.
+          if (p === 'building' && lod < 2 && !(inst.material as THREE.Material).alphaTest) this.nearWalls.push(inst);
           inst.userData.unpack = mesh.matrixWorld.clone();
           inst.instanceColor = colour;
           inst.geometry.setAttribute('fade', fade);
