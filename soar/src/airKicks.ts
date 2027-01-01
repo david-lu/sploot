@@ -589,13 +589,13 @@ export function strikeClips(index: ReadonlyMap<string, number>, joints: Joint[],
     const tracks = new Map<string, Track>();
     const stance = 'step' in motion ? curve(motion.step) : undefined;
     const translation = new Float32Array(times.length * 3);
-    if (stance) tracks.set('travel', { joint: index.get('hips')!, path: 'translation', times, values: translation, interp: 'LINEAR' });
+    if (stance) tracks.set('travel', { joint: index.get('hips')!, path: 'translation', times, values: translation, interp: 'SMOOTH' });
     for (let i = 0; i < times.length; i++) {
       const t = times[i] - contact;
       const write = (bone: string, q: Quaternion) => {
         let track = tracks.get(bone);
         if (!track) {
-          track = { joint: index.get(bone)!, path: 'rotation', times, values: new Float32Array(4 * times.length), interp: 'LINEAR' };
+          track = { joint: index.get(bone)!, path: 'rotation', times, values: new Float32Array(4 * times.length), interp: 'SMOOTH' };
           tracks.set(bone, track);
         }
         q.toArray(track.values, i * 4);

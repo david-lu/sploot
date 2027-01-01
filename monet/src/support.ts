@@ -84,7 +84,7 @@ export function supportBaker(joints: Joint[], scale: number, palm: (side: string
         const id = bone + path;
         let track = tracks.get(id);
         if (!track) {
-          track = { joint: index.get(bone)!, path, times, values: new Float32Array(times.length * value.length), interp: 'LINEAR' };
+          track = { joint: index.get(bone)!, path, times, values: new Float32Array(times.length * value.length), interp: 'SMOOTH' };
           tracks.set(id, track);
         }
         track.values.set(value, i * value.length);

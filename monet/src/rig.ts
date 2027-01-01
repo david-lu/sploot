@@ -33,7 +33,8 @@ export interface Track {
   times: Float32Array;
   /** 3 or 4 numbers per key (CUBICSPLINE: in-tangent, value, out-tangent per key). */
   values: Float32Array;
-  interp: 'LINEAR' | 'STEP' | 'CUBICSPLINE';
+  /** SMOOTH is for our evenly spaced bakes. Imported tracks keep their glTF mode. */
+  interp: 'LINEAR' | 'STEP' | 'CUBICSPLINE' | 'SMOOTH';
 }
 
 export interface Clip {
@@ -118,15 +119,25 @@ export function sampleClip(clip: Clip, time: number, joints: Joint[], out: Pose,
   for (const tr of clip.tracks) {
     const n = tr.path === 'rotation' ? 4 : 3;
     const dst = tr.path === 'translation' ? out.t : tr.path === 'rotation' ? out.r : out.s;
-    sampleTrack(tr, t, n, dst, tr.joint * n);
+    sampleTrack(tr, t, n, dst, tr.joint * n, loop);
   }
   return out;
 }
 
-function sampleTrack(tr: Track, t: number, n: number, dst: Float32Array, at: number) {
+// Harmonic mean of the slopes either side of a key. A held foot gets
+// zero velocity at both ends of its plant, with no overshoot into the floor.
+function tangent(a: number, b: number) {
+  return a * b > 0 ? 2 * a * b / (a + b) : 0;
+}
+
+function hemisphere(v: Float32Array, i: number, j: number) {
+  return v[i] * v[j] + v[i + 1] * v[j + 1] + v[i + 2] * v[j + 2] + v[i + 3] * v[j + 3] < 0 ? -1 : 1;
+}
+
+function sampleTrack(tr: Track, t: number, n: number, dst: Float32Array, at: number, loop: boolean) {
   const k = tr.times, v = tr.values, last = k.length - 1;
   const cubic = tr.interp === 'CUBICSPLINE';
-  // (Cubic splines keep in-tangent, value, out-tangent per key: the value is the middle one. Lerped between them here.)
+  // Cubic splines keep in-tangent, value, out-tangent per key.
   const val = (i: number, c: number) => v[cubic ? (i * 3 + 1) * n + c : i * n + c];
   if (t <= k[0] || last === 0) {
     for (let c = 0; c < n; c++) dst[at + c] = val(0, c);
@@ -142,6 +153,33 @@ function sampleTrack(tr: Track, t: number, n: number, dst: Float32Array, at: num
     if (k[mid] <= t) lo = mid; else hi = mid;
   }
   const f = tr.interp === 'STEP' ? 0 : (t - k[lo]) / (k[hi] - k[lo]);
+  if (tr.interp === 'SMOOTH' || cubic) {
+    // Hermite interpolation through the original keys. Loops repeat
+    // the first sample at the end, so skip that duplicate on both sides.
+    const prev = (lo ? lo - 1 : loop ? last - 1 : lo) * n;
+    const next = (hi < last ? hi + 1 : loop ? 1 : hi) * n;
+    // Local rotations may change quaternion sign at any key, including
+    // the seam of a full spin. Align the four samples before differencing.
+    const rotation = !cubic && n === 4;
+    const before = rotation ? hemisphere(v, prev, lo * n) : 1;
+    const sign = rotation ? hemisphere(v, lo * n, hi * n) : 1;
+    const after = rotation ? sign * hemisphere(v, hi * n, next) : 1;
+    const u = f * f * (3 - 2 * f), span = k[hi] - k[lo];
+    let length = 0;
+    for (let c = 0; c < n; c++) {
+      const a = val(lo, c), b = sign * val(hi, c);
+      const m0 = cubic ? span * v[(3 * lo + 2) * n + c] : tangent(a - before * v[prev + c], b - a);
+      const m1 = cubic ? span * v[3 * hi * n + c] : tangent(b - a, after * v[next + c] - b);
+      const x = a + (b - a) * u + f * (1 - f) * ((1 - f) * m0 - f * m1);
+      dst[at + c] = x;
+      length += x * x;
+    }
+    if (n === 4 && length) {
+      const scale = 1 / Math.sqrt(length);
+      for (let c = 0; c < n; c++) dst[at + c] *= scale;
+    }
+    return;
+  }
   if (n === 4) {
     // Shortest way round.
     let d = 0;
@@ -170,7 +208,9 @@ export function blendPoses(out: Pose, poses: [Pose, number][]) {
   out.t.fill(0);
   out.r.fill(0);
   out.s.fill(0);
-  const first = use[0][0];
+  // A fading trace of idle must not decide which way two full
+  // follow-throughs turn as their hips pass the opposite heading.
+  const reference = use.reduce((a, b) => a[1] >= b[1] ? a : b)[0].r;
   for (const [p, w0] of use) {
     const w = w0 / total;
     for (let i = 0; i < n * 3; i++) {
@@ -179,7 +219,7 @@ export function blendPoses(out: Pose, poses: [Pose, number][]) {
     }
     for (let j = 0; j < n; j++) {
       const o = j * 4;
-      const d = p.r[o] * first.r[o] + p.r[o + 1] * first.r[o + 1] + p.r[o + 2] * first.r[o + 2] + p.r[o + 3] * first.r[o + 3];
+      const d = p.r[o] * reference[o] + p.r[o + 1] * reference[o + 1] + p.r[o + 2] * reference[o + 2] + p.r[o + 3] * reference[o + 3];
       const sw = d < 0 ? -w : w;
       for (let c = 0; c < 4; c++) out.r[o + c] += p.r[o + c] * sw;
     }

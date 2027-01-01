@@ -517,6 +517,8 @@ export class Flyer {
   /** 0 standing to 1 crouched. Keep pos at standing hip height for the foot probes. */
   private stance = new GroundStance();
   get crouch() { return this.stance.amount; }
+  /** A strike needs full collision height even when it will finish low. */
+  get wantsCrouch() { return this.stance.requested && !this.braking && !this.flightLanding && !this.busy; }
   get stealthSprint() { return this.stance.stealthSprint; }
   get sliding() { return this.stance.sliding; }
   private get freeToSlide() { return !this.busy && !this.flightLanding && !this.attack && !this.jumpKick && !this.execution; }

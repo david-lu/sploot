@@ -9,6 +9,8 @@ import { fixedFooting, movingBelow, type Vec3, type World } from './world';
 
 const up = new Vector3(0, 1, 0), hinge = new Vector3(1, 0, 0);
 const sides = ['L', 'R'] as const;
+type Step = { toe: Vector3; lift: number };
+export type StrikeSupport = { weight: number; planted: number; steps?: Record<'L' | 'R', Step> };
 /** Ankle clearance used to detect contact in the level gait clips (m). */
 export const SOLE = 0.07;
 // Points on Fey's bare sole, in the local frames of the ankle and toe.
@@ -104,7 +106,7 @@ export class FootPlacement {
     }
   }
 
-  private trace(f: Flyer, dt: number, low: number, balance: number, hill: SlopeGait,
+  private trace(f: Flyer, dt: number, low: number, balance: number, hill: SlopeGait, { planted, steps }: StrikeSupport,
       position: (name: string) => Vector3, rotation: (name: string) => Quaternion) {
     const at = f.renderPos ?? f.pos, floor = at[1] - f.hip;
     const speed = Math.hypot(f.vel[0], f.vel[2]), moving = speed > 0.1;
@@ -139,7 +141,7 @@ export class FootPlacement {
       const swing = Math.min(ankle.y - floor - SOLE, toe.y - floor - MathUtils.lerp(0.02, TOE_HEIGHT, low + balance));
       const plant = 1 - MathUtils.smoothstep(swing, 0.01, 0.1);
       const shift = b.shift.set(0, 0, 0);
-      const offset = toe.sub(ankle).applyQuaternion(shoe.clone().invert());
+      const offset = toe.clone().sub(ankle).applyQuaternion(shoe.clone().invert());
       b.tilt.identity().slerp(bank, slope);
       hill.stride(at, ankle, shift, slope);
       shoe.premultiply(b.tilt); toes.premultiply(b.tilt);
@@ -147,7 +149,17 @@ export class FootPlacement {
       b.pitch = Math.max(0, level(shoe, normal) + flatFoot + 0.78 * uphill) * weight;
       b.curl = (level(toes, normal) + flatToe) * weight;
       shoe.multiply(pitch(b.pitch));
-      toe.copy(offset).applyQuaternion(shoe).add(ankle);
+      offset.applyQuaternion(shoe).add(ankle);
+      // The boxing stance pivots about the ball, not the ankle. Keep
+      // that pivot as the heel and toes are levelled against the roof.
+      shift.x += (toe.x - offset.x) * planted * plant;
+      shift.z += (toe.z - offset.z) * planted * plant;
+      const stepTarget = steps?.[side];
+      if (stepTarget) {
+        shift.x += stepTarget.toe.x - toe.x;
+        shift.z += stepTarget.toe.z - toe.z;
+      }
+      toe.copy(offset);
       toes.multiply(pitch(b.curl));
       const heel = heelOffset.clone().applyQuaternion(shoe).add(ankle);
       const tip = tipOffset.clone().applyQuaternion(toes).add(toe);
@@ -263,7 +275,11 @@ export class FootPlacement {
         }
       }
       shift.add(b.hold);
-      const correction = b.lift * this.blend + hill.lift(side) * slope;
+      // The guard step is already eased. Filtering it through the stair
+      // spring would delay touchdown until after the other foot lifts.
+      const transfer = steps?.[side];
+      const height = transfer && !climbing && !moving ? step - gap + transfer.lift : b.lift;
+      const correction = height * this.blend + hill.lift(side) * slope;
       shift.y += correction;
       b.sole = gap + correction;
       b.clearance = !below ? (gap + correction - step) * normal.y : undefined;
@@ -296,7 +312,10 @@ export class FootPlacement {
     if (Math.abs(this.offset) < 0.0001 && Math.abs(this.velocity) < 0.002) this.velocity = this.offset = 0;
   }
 
-  apply(f: Flyer, dt: number, root: Group, pose: Pose, world: Float32Array, low: number, balance: number, hill: SlopeGait) {
+  apply(f: Flyer, dt: number, root: Group, pose: Pose, world: Float32Array, low: number, balance: number, hill: SlopeGait,
+    strike: StrikeSupport) {
+    const { planted, steps } = strike, weight = 1 - strike.weight + planted;
+    if (steps) for (const side of sides) steps[side].toe.applyQuaternion(root.quaternion).add(root.position);
     const joint = (name: string) => this.index.get(name)!;
     const position = (name: string) => {
       const p = new Vector3().fromArray(world, joint(name) * 16 + 12);
@@ -310,7 +329,7 @@ export class FootPlacement {
     // Blend back from poses with their own contact points, such as a
     // landing. Keep the same timing for the hips and the soles.
     this.blend = balance > 0 ? 1 : MathUtils.clamp(this.blend + (f.mode === 'ground' ? dt : -dt) / 0.075, 0, 1);
-    if (f.mode === 'ground') ({ support, dy } = this.trace(f, dt, low, balance, hill, position, rotation));
+    if (f.mode === 'ground') ({ support, dy } = this.trace(f, dt, low, balance, hill, strike, position, rotation));
     else {
       // Release the last correction through takeoff without sampling a
       // new surface while airborne.
@@ -325,7 +344,9 @@ export class FootPlacement {
     }
     // Share the difference between the clip's ankle height and the
     // skinned heel between the pelvis and a little flex at the knees.
-    const stance = ((-heelOffset.y - SOLE) * 0.75 - hill.drop) * this.blend * (1 - low) * (1 - balance);
+    // Keep a planted punch at the authored shoulder height. Take up
+    // the sole correction entirely in the knees while it connects.
+    const stance = ((-heelOffset.y - SOLE) * 0.75 - hill.drop) * this.blend * (1 - low) * (1 - balance) * (1 - planted);
     const adjusted = ({ shift, pitch, curl }: ReturnType<typeof boot>) =>
       shift.lengthSq() >= 1e-10 || Math.abs(pitch) + Math.abs(curl) > 0.0001;
     const active = sides.some(side => adjusted(this.boots[side]));
@@ -363,14 +384,18 @@ export class FootPlacement {
         ankle.lerp(hip, short);
       }
       const { thigh, shin } = legPose(hip, ankle, Math.atan2(-axis.z, axis.x), upper, lower);
-      const set = (name: string, q: Quaternion, parent: Quaternion) =>
-        parent.clone().invert().multiply(q).toArray(pose.r, 4 * joint(name + side));
+      const set = (name: string, q: Quaternion, parent: Quaternion) => {
+        const offset = 4 * joint(name + side);
+        const target = parent.clone().invert().multiply(q);
+        if (weight < 1) target.slerp(new Quaternion().fromArray(pose.r, offset), 1 - weight);
+        target.toArray(pose.r, offset);
+      };
       set('upperLeg', thigh, pelvis); set('lowerLeg', shin, thigh);
       const shoe = rotation('foot' + side).premultiply(b.tilt).multiply(pitch(b.pitch));
       set('foot', shoe, shin);
       set('toe', rotation('toe' + side).premultiply(b.tilt).multiply(pitch(b.curl)), shoe);
     }
-    root.position.y += stance + this.offset;
+    root.position.y += (stance + this.offset) * weight;
     return true;
   }
 }

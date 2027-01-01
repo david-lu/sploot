@@ -1,5 +1,6 @@
 import { Box3, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
+import { TOE_HEIGHT } from '../../monet/src/sneak';
 import { Flyer, REACH, SNEAK_SPEED, STAMINA } from '../src/flight';
 import { movementState } from '../src/hud';
 import { GUNNER_HP, Gunners, SIGHT } from '../src/npcs';
@@ -204,6 +205,105 @@ describe('sneak attacks', () => {
 describe('crouch animation', () => {
   const fey = useCharacter();
   const joint = (name: string) => fey.root.getObjectByName(name)!.getWorldPosition(new Vector3());
+
+  function onRoof(fps: number) {
+    const f = new Flyer({ ...empty, spawn: { pos: [0, 0, 0], yaw: 0 },
+      blocks: [{ kind: 'platform', min: [-10, -1, -10], max: [10, 0, 10] }] });
+    f.hip = fey.hipHeight;
+    f.respawn();
+    function frame(press?: 'melee' | 'jump') {
+      for (let tick = 0; tick < 120 / fps; tick++) f.step(keys(press && !tick ? { [press]: true } : {}), DT);
+      fey.update(f, 1 / fps);
+    }
+    for (let i = 0; i < fps / 2; i++) frame();
+    return { f, frame };
+  }
+
+  it('steps the feet apart and back one at a time when changing height at rest', () => {
+    const { f, frame } = onRoof(60);
+    for (const lowering of [true, false]) {
+      f.toggleCrouch();
+      const first = lowering ? 'toeR' : 'toeL', second = lowering ? 'toeL' : 'toeR';
+      const plant = joint(second);
+      let firstLift = 0, secondLift = 0;
+      // The weight crosses the midpoint on the eighth rendered frame.
+      for (let i = 0; i < 8; i++) {
+        frame();
+        firstLift = Math.max(firstLift, joint(first).y - TOE_HEIGHT);
+        expect(joint(second).distanceTo(plant)).toBeLessThan(0.02);
+      }
+      const other = joint(first);
+      for (let i = 0; i < 18; i++) {
+        frame();
+        secondLift = Math.max(secondLift, joint(second).y - TOE_HEIGHT);
+        expect(joint(first).distanceTo(other)).toBeLessThan(0.02);
+      }
+      expect(Math.min(firstLift, secondLift)).toBeGreaterThan(0.024);
+      expect(joint('toeL').z - joint('toeR').z).toBeCloseTo(lowering ? 0.43 : 0, 1);
+    }
+  });
+
+  it('brakes on a mid-step reversal and returns to standing', () => {
+    const { f, frame } = onRoof(120);
+    f.toggleCrouch();
+    for (let i = 0; i < 14; i++) frame();
+    const before = joint('hips').y;
+    f.toggleCrouch();
+    frame();
+    expect(joint('hips').y).toBeLessThan(before);
+    for (let i = 0; i < 32; i++) frame();
+    expect(joint('hips').y).toBeGreaterThan(0.9);
+  });
+
+  it('pushes out of the crouch before lifting both feet into a jump', () => {
+    const { f, frame } = onRoof(60);
+    f.toggleCrouch();
+    for (let i = 0; i < 25; i++) frame();
+    const hips = joint('hips').y;
+    frame('jump');
+    expect(f.mode).toBe('air');
+    expect(joint('hips').y - hips).toBeGreaterThan(0);
+    expect(joint('hips').y - hips).toBeLessThan(0.04);
+    expect(Math.min(joint('toeL').y, joint('toeR').y) - TOE_HEIGHT).toBeLessThan(0.015);
+    for (let i = 0; i < 10; i++) frame();
+    expect(Math.min(joint('toeL').y, joint('toeR').y)).toBeGreaterThan(0.5);
+    expect(joint('hips').y).toBeGreaterThan(1.3);
+  });
+
+  it.each([30, 60, 120])('rises directly into a strike and recovers low at %i fps', fps => {
+    const { f, frame } = onRoof(fps);
+    f.toggleCrouch();
+    for (let i = 0; i < fps / 2; i++) frame();
+    const low = joint('hips').y;
+    let hit = false;
+    for (let i = 0; i < fps; i++) {
+      const head = joint('head');
+      frame(i === 0 ? 'melee' : undefined);
+      if (i / fps < 0.17) expect(joint('head').distanceTo(head) * fps).toBeLessThan(4.5);
+      const support = Math.min(joint('toeL').y, joint('toeR').y) - TOE_HEIGHT;
+      expect(Math.abs(support)).toBeLessThan(0.014);
+      expect(joint('hips').y).toBeLessThan(0.86);
+      if (f.attack?.landed && !hit) {
+        hit = true;
+        expect(Math.max(joint('handL').z, joint('handR').z)).toBeGreaterThan(0.6);
+      }
+    }
+    expect(hit).toBe(true);
+    expect(joint('hips').y).toBeCloseTo(low, 1);
+  });
+
+  it('honours a change of stance during the punch', () => {
+    const { f, frame } = onRoof(60);
+    f.toggleCrouch();
+    for (let i = 0; i < 25; i++) frame();
+    frame('melee');
+    for (let i = 0; i < 17; i++) frame();
+    expect(f.attack?.landed).toBe(true);
+    f.toggleCrouch();
+    for (let i = 0; i < 40; i++) frame();
+    expect(joint('hips').y).toBeGreaterThan(0.9);
+  });
+
   const inputs = [[0.4, false], [1, false], [0.8, true], [1, true], [1, 'toggle']] as const;
   it.each(inputs)('transfers weight over a fixed toe at %s stick input with sprint %s', (moveForward, sprint) => {
     const f = ground();

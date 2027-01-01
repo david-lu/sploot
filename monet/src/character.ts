@@ -339,7 +339,7 @@ export class Character {
     if (k.inAir && this.jump.airTime === 0) {
       const left = this.index.get('footL'), right = this.index.get('footR');
       const leftHigher = left !== undefined && right !== undefined && this.heightOf(left) > this.heightOf(right);
-      this.jump.launch(speed, pace, leftHigher, !!(k.motion && this.clips.leapL && this.clips.leapR));
+      this.jump.launch(speed, pace, leftHigher, !!(k.motion && this.clips.leapL && this.clips.leapR), this.sneak.weight - this.sneak.slide);
     }
     const landingStride = k.inAir ? 0 : this.jump.leap;
     const target = Math.min(groundSpeed, pace.sprint * 1.7) * (k.inAir ? this.jump.leapAmount : 1);
@@ -423,12 +423,14 @@ export class Character {
     const lift = Math.max(this.hipsHeight() - this.hips.rest, 0);
     let ground = (drop === Infinity ? 0 : (drop < 0 ? drop : drop * (1 - st.run - st.sprint)) * (1 - st.air)) + lift * st.air;
 
-    if ((k.crouch || this.sneak.slide) && this.lowClips) {
+    if (st.crouch && this.lowClips) {
       const toe = Math.min(this.heightOf(this.index.get('toeL')!), this.heightOf(this.index.get('toeR')!));
       ground = this.sneak.support(ground * HERO_HEIGHT, this.hipsHeight() * HERO_HEIGHT, toe * HERO_HEIGHT) / HERO_HEIGHT;
     } else if (st.leap > 1e-3 && Number.isFinite(drop)) {
       ground += (drop - ground) * leapContact(this.jump.leapT, st.leap, landingStride, k.groundedTime);
     }
+
+    ground += this.jump.pushOff(k.clearance) / HERO_HEIGHT;
 
     // Tilting into it: toward how it speeds up, slows down and turns (its acceleration across the ground, in heights a second²).
     let accel: Vec3 = [0, 0, 0];

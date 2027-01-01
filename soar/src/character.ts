@@ -44,7 +44,7 @@ import { SneakPose, TOE_HEIGHT, sneakClips } from '../../monet/src/sneak';
 import { Hands, FINGERS } from '../../monet/src/hands';
 import { RAG_POINTS, Ragdoll, ragdollReady, warmRagdoll, type RagName, type RagPart } from './ragdoll';
 import { Shawl } from './shawl';
-import { FootPlacement, SOLE } from './footPlacement';
+import { FootPlacement, SOLE, type StrikeSupport } from './footPlacement';
 import { SlopeGait } from './slopeGait';
 import { SlopeIdle } from './slopeIdle';
 import { charcoalMaterial, charcoalMesh } from './charcoal';
@@ -53,6 +53,7 @@ import type { Vec3 } from './world';
 
 /** How long (s) she takes to go into the flight pose as the suit opens, and out of it. */
 const SUIT_OPENS = 0.6, SUIT_SHUTS = 0.3;
+const NO_STRIKE: StrikeSupport = { weight: 0, planted: 0 };
 /** The blend now, for the HUD: each part's weight (0-1), and what the flight pose is doing. */
 export interface AnimState {
   climb: number;
@@ -395,7 +396,7 @@ export class Character {
       const m = this.bones.get(name + side)!.matrixWorld.elements;
       return (m[12] - at[0]) * up.x + (m[13] - at[1] + f.hip) * up.y + (m[14] - at[2]) * up.z;
     };
-    const toe = THREE.MathUtils.lerp(0.02, TOE_HEIGHT, smooth01(f.crouch) + this.balance);
+    const toe = THREE.MathUtils.lerp(0.02, TOE_HEIGHT, this.sneak.toeSupport + this.balance);
     return Math.min(height('foot') - SOLE, height('toe') - toe);
   }
 
@@ -428,7 +429,7 @@ export class Character {
         .sub(centre(t)).applyAxisAngle(up, -turn(t)).multiplyScalar(weight) : new THREE.Vector3();
       shift.add(rest).toArray(values, 3 * i);
     }
-    clip.tracks.push({ joint: hip, path: 'translation', times, values, interp: 'LINEAR' });
+    clip.tracks.push({ joint: hip, path: 'translation', times, values, interp: 'SMOOTH' });
   }
 
   /** Start from the new pose on the first frame, even if no time has elapsed. */
@@ -510,7 +511,8 @@ export class Character {
     if (inAir && this.jump.airTime === 0) {
       // Pick the free knee once, before advancing the run underneath the leap.
       const steppingOff = f.walrusJump && f.walrus?.departure?.kind === 'hop';
-      this.jump.launch(hs, pc, this.feet > 0, !steppingOff && !flying && !f.execution && !f.noclip);
+      this.jump.launch(hs, pc, this.feet > 0, !steppingOff && !flying && !f.execution && !f.noclip,
+        this.sneak.weight - this.sneak.slide);
     }
     const landingStride = f.mode === 'ground' && !landed && !f.busy ? this.jump.leap : 0;
     const runningOut = landed && f.landing === 'run';
@@ -549,7 +551,12 @@ export class Character {
     const run = st.run + st.sprint;
     // Match the step to travel even during the initial push and braking.
     const rate = (opener ? target : st.speed) / stride;
-    const low = this.sneak.lower(f.crouch, dt, f.sliding, hs, inAir || !!f.attack || !!f.jumpKick);
+    // Keep the requested stance playing under a strike. Only an advancing
+    // opener needs the upright stride for its approach. This also lets a
+    // crouch toggle during the combo change where the recovery will end.
+    const stepping = opener?.advancing && !opener.landed;
+    const stance = f.wantsCrouch && !stepping ? 1 : f.crouch;
+    const low = this.sneak.lower(stance, dt, f.sliding, hs, inAir || !!f.attack || !!f.jumpKick);
     const length = gait && !inAir && !f.attack ? this.hill.strideScale : 1;
     st.phase = this.sneak.advance(st.phase, rate, target, dt, f.stealthSprint, length);
     // Only line up the recovery step once the lunge has taken both legs.
@@ -676,7 +683,8 @@ export class Character {
     // The catch already folds her forward. Save most of the lean for the drive to the target.
     const carry = Math.sin(Math.PI * arc) ** 2 * (plant && since < 0 ? 0.35 : 1);
     const catchWeight = this.comboRecovery(f, dt);
-    this.strikePose(f, carry);
+    const contacts = this.strikePose(f, carry);
+    const strike = contacts.weight;
     if (hop && plant) this.chainStep(f, plant.pos, since, arc, AERIAL_ATTACKS[hop.move].clip, hop.knee);
     if (pass && kickWeight > 0) {
       // Coil slowly, snap the heel out over the last 80 ms, then hold the
@@ -782,13 +790,14 @@ export class Character {
       this.whistle(f.walrus.age);
     }
     const stridePose = f.mode === 'ground' || (f.mode === 'air' && f.modeTime < 0.15);
-    const walking = stridePose && !this.sneak.slide && !f.busy && !f.attack && !f.jumpKick && !catchWeight && !this.preview && !move.weight;
+    const walking = stridePose && !this.sneak.slide && !f.busy && !f.jumpKick && !catchWeight && !this.preview && !move.weight;
     this.hill.animate(st.phase, run, st.sprint, low, 1 - st.idle);
-    if (walking && incline && !bow?.weight) this.hill.lean(P.out, this.index, incline * (1 - st.idle) * (1 - low * 0.5));
+    if (walking && incline && !bow?.weight) this.hill.lean(P.out, this.index, incline * (1 - st.idle) * (1 - low * 0.5) * (1 - strike));
     // --- Where she is: the root at her hips, the lowest foot kept on the floor.
     worldMatrices(J, P.out, this.world);
     const onFoot = (1 - airW) * (1 - sw);
-    this.balance = slope * onFoot * (1 - low) * (1 - st.land);
+    const toeSupport = this.sneak.toeSupport;
+    this.balance = slope * onFoot * (1 - toeSupport) * (1 - st.land) * (1 - strike);
     const drop = this.lowestFoot() - this.unit.foot;
     const rise = Math.max(this.y('hips') - this.unit.hips, 0);
     // Let the hips travel over the stride while both feet are in transit.
@@ -965,15 +974,19 @@ export class Character {
     } else if (catchWeight && f.mode === 'ground' && !f.attack) {
       // Carry the pelvis down with the landing knee while the boot stays put.
       y = THREE.MathUtils.lerp(y, at[1] - f.hip - this.lowest(this.root.quaternion), catchWeight);
-    } else if (f.crouch > 0 || this.sneak.slide) {
+    } else if (low && strike < 1) {
       const floor = at[1] - f.hip;
       const toe = (Math.min(this.y('toeL'), this.y('toeR')) - this.unit.hips) * this.unit.scale;
       const hip = (this.y('hips') - this.unit.hips) * this.unit.scale;
-      y = floor - this.sneak.support(floor - y, hip, toe);
+      y = THREE.MathUtils.lerp(floor - this.sneak.support(floor - y, hip, toe), y, strike);
     } else if (st.leap > 1e-3 && !f.execution && !f.jumpKick && !flying) {
       // Follow the sole through compression, then let the run lift her off it.
       const contact = leapContact(this.jump.leapT, st.leap, landingStride, f.modeTime);
       if (contact) y = THREE.MathUtils.lerp(y, at[1] - f.hip - this.lowest(this.root.quaternion), contact);
+    }
+    if (inAir && !flying && !f.execution) {
+      const kick = f.jumpKick ? smooth01(f.jumpKick.time / f.jumpKick.hits) : 0;
+      y -= this.jump.pushOff(clearance) * (1 - kick);
     }
     if (mount) {
       const follow = mount.follow;
@@ -1037,8 +1050,10 @@ export class Character {
       this.root.position.addScaledVector(this.getUpOffset, 1 - getUpReach(f.modeTime / LANDING_TIME.getup));
     }
     // Work in the final heading, including lean and render interpolation.
-    if (walking && this.balance < 1 && (f.world.solid || f.world.blocks.length || f.world.movingFloor)) {
-      if (this.placement.apply(f, dt, this.root, P.out, this.world, low, this.balance, this.hill)) worldMatrices(J, P.out, this.world);
+    // Keep solving both soles through a planted windup. A kick or a
+    // travelling strike takes over its own contacts as its weight rises.
+    if (walking && (strike < 1 || contacts.planted) && this.balance < 1 && (f.world.solid || f.world.blocks.length || f.world.movingFloor)) {
+      if (this.placement.apply(f, dt, this.root, P.out, this.world, toeSupport, this.balance, this.hill, contacts)) worldMatrices(J, P.out, this.world);
     } else this.placement.reset();
     this.write(P.out);
     this.root.updateMatrixWorld(true);
@@ -1229,10 +1244,10 @@ export class Character {
 
   /** Keep playing the follow-through under the next windup. Both clocks come from the
    * simulation, including during slow motion and when a frame spans the handoff. */
-  private strikePose(f: Flyer, carry: number) {
+  private strikePose(f: Flyer, carry: number): StrikeSupport {
     const air = f.execution, ground = f.mode === 'ground' && !f.busy ? f.attack : null;
     const jump = f.jumpKick, action = air ?? ground ?? jump;
-    if (!action) return;
+    if (!action) return NO_STRIKE;
     const P = this.P, J = this.J;
     const move = AERIAL_ATTACKS[action.move];
     const elapsed = air?.t ?? ground?.aim?.elapsed ?? action.time;
@@ -1246,9 +1261,10 @@ export class Character {
     // Centre the crossfade on the running step, carrying the follow-through into the knee bend.
     const mix = previous ? smooth01((elapsed - (air?.lead ?? 0)) / blend + (air?.plant ? 0.5 : 0)) : 1;
     // Let the support foot lift for the reset step before blending into idle.
-    const release = (strike: typeof move, t: number) => smooth01((strike.time - t) / (strike.clip === 'kick1' ? 0.12 : 0.2));
+    const low = ground ? this.sneak.weight - this.sneak.slide : 0;
+    const release = (strike: typeof move, t: number) => smooth01((strike.time - t) / (strike.clip === 'kick1' ? 0.12 : 0.2 + 0.08 * low));
     // Finish blending before the spin crosses the opposite heading, even on a late press.
-    const entryTime = jump ? Math.min(0.085, jump.hits * 0.28) : lunge ? 0.09 : haymaker ? 0.115 : 0.14;
+    const entryTime = jump ? Math.min(0.085, jump.hits * 0.28) : lunge ? 0.09 : (haymaker ? 0.14 : 0.15) + 0.035 * low;
     const entry = previous ? mix : air ? smooth01(f.kick) : smooth01(elapsed / entryTime);
     let incoming = ground ? entry * release(move, action.time) : entry;
     let time = air ? f.executionTime : action.time;
@@ -1267,7 +1283,7 @@ export class Character {
         incoming *= smooth01((end - offset) / Math.min(0.23, end));
       }
     }
-    if (!incoming && mix === 1) return;
+    if (!incoming && mix === 1) return NO_STRIKE;
 
     // Ease each retargeted clip onto the hit. Linger briefly at full extension
     // without moving the contact frame or stealing time from the next attack.
@@ -1298,7 +1314,7 @@ export class Character {
       if (variant.mirrored !== (punch && m.clip === 'punch2')) this.mirrorPose(out);
       return true;
     };
-    if (!sample(P.key, move, time, action)) return;
+    if (!sample(P.key, move, time, action)) return NO_STRIKE;
     const strideWeight = smooth01(this.state.speed / 0.9);
     let outgoing = 0;
     if (previous && mix < 1) {
@@ -1349,7 +1365,56 @@ export class Character {
       const follow = step ? smooth01((time - ATTACKS[ground.move].hits - 0.04) / 0.12) : 1;
       this.strideLegs(P.strike, P.ground, follow * strideWeight);
     }
+    // Draw the guard up before the shoulder loads, then let the hands
+    // stay high a little longer as the legs absorb the recovery.
+    const boxing = haymaker || move.clip === 'elbow';
+    let steps: StrikeSupport['steps'];
+    if (ground && !ground.advancing && boxing && !outgoing && incoming > 0 && incoming < 1) {
+      const rightLead = ground.mirrored !== (move.clip === 'punch2');
+      const hold = incoming * (1 - incoming);
+      const q = new THREE.Quaternion(), guard = new THREE.Quaternion();
+      for (const side of ['L', 'R']) {
+        const lead = (side === 'R') === rightLead ? 0.96 : 0.38;
+        for (const bone of ['upperArm', 'lowerArm', 'hand']) {
+          const at = this.index.get(bone + side)! * 4;
+          q.fromArray(P.strike.r, at).slerp(guard.fromArray(P.key.r, at), lead * hold).toArray(P.strike.r, at);
+        }
+      }
+      steps = this.guardSteps(P.out, P.key, incoming, rightLead);
+    }
     P.out.copy(P.strike);
+    // Keep the contact solver on the planted leg as the other foot
+    // returns from a front kick, including a late link into a spin.
+    const support = (a: { move: number; advancing: boolean }) => {
+      const { clip } = ATTACKS[a.move];
+      return clip === 'kick1' || (!a.advancing && (clip === 'punch1' || clip === 'punch2' || clip === 'elbow'));
+    };
+    const planted = (ground && support(ground) ? incoming : 0)
+      + (ground?.previous && support(ground.previous) ? outgoing : 0);
+    return { weight: ground ? incoming + outgoing : 0, planted, steps };
+  }
+
+  /** Re-space the stance one foot at a time. A rotation blend alone
+   * sweeps both toes across the roof, especially from a deep crouch. */
+  private guardSteps(from: Pose, to: Pose, weight: number, rightLead: boolean) {
+    const toes = (pose: Pose) => {
+      worldMatrices(this.J, pose, this.world);
+      const at = (side: string) => {
+        const p = new THREE.Vector3().fromArray(this.world, 16 * this.index.get('toe' + side)! + 12);
+        p.y -= this.unit.hips;
+        return p.multiplyScalar(this.unit.scale);
+      };
+      return { L: at('L'), R: at('R') };
+    };
+    const start = toes(from), end = toes(to);
+    const step = (side: 'L' | 'R') => {
+      const lead = (side === 'R') === rightLead;
+      const t = smooth01((weight - (lead ? 0 : 0.42)) / 0.58);
+      const a = start[side], b = end[side];
+      const distance = Math.hypot(b.x - a.x, b.z - a.z);
+      return { toe: a.lerp(b, t), lift: Math.min(0.055, distance * 0.25) * 4 * t * (1 - t) };
+    };
+    return { L: step('L'), R: step('R') };
   }
 
   /** Play a separate lower-body stride under the windup. Work backwards from

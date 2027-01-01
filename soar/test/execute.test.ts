@@ -1,5 +1,6 @@
 import { Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
+import { TOE_HEIGHT } from '../../monet/src/sneak';
 import { BURST, CHAIN_RANGE, CREW, EXECUTE_CHEST, EXECUTE_RANGE, Gunners } from '../src/npcs';
 import { AERIAL_ATTACKS, ATTACKS, CHAIN_WINDOW, EXECUTE_REACH, type Flyer } from '../src/flight';
 import type { Block, World } from '../src/world';
@@ -590,9 +591,12 @@ describe('combo animation on the character rig', () => {
         fey.update(f, DT);
         if (!f.attack) break;
         const offset = f.attack.time - ATTACKS[f.attack.move].hits;
-        // Both toes stay under her while the hips and shoulders turn.
+        // Measure the pads under the toe joints. The back foot lifts
+        // briefly to brace, then both soles pivot on the roof.
         for (const foot of ['toeL', 'toeR']) {
-          expect(at(foot).y, foot + ' at ' + i).toBeLessThan(60.055);
+          const pad = at(foot).y - 60 - TOE_HEIGHT;
+          expect(pad, foot + ' at ' + i).toBeGreaterThan(-0.01);
+          expect(pad, foot + ' at ' + i).toBeLessThan(Math.abs(offset) < 0.06 ? 0.01 : 0.04);
           expect(Math.abs(at(foot).z), foot + ' at ' + i).toBeLessThan(0.15);
         }
         if (Math.abs(offset) > 0.06) continue;
@@ -957,7 +961,7 @@ describe('combo animation on the character rig', () => {
       expect(at('toe' + other).distanceTo(plant!)).toBeLessThan(0.02);
       expect(at('toe' + side).y).toBeGreaterThan(59.99);
     }
-    expect(at('toe' + side).y).toBeLessThan(60.03);
+    expect(at('toe' + side).y).toBeCloseTo(60 + TOE_HEIGHT, 2);
     // Without a queued spin the planted foot steps back into idle.
     const landed = at('toe' + side);
     let lift = 0;
@@ -966,8 +970,8 @@ describe('combo animation on the character rig', () => {
       lift = Math.max(lift, at('toe' + other).y - 60);
       expect(at('toe' + side).distanceTo(landed)).toBeLessThan(0.04);
     }
-    expect(lift).toBeGreaterThan(0.08);
-    expect(at('toe' + other).y).toBeLessThan(60.03);
+    expect(lift - TOE_HEIGHT).toBeGreaterThan(0.06);
+    expect(at('toe' + other).y).toBeCloseTo(60 + TOE_HEIGHT, 2);
   });
 
   it('loops both standing haymakers over the shoulder and follows through across the body', () => {
@@ -1039,11 +1043,12 @@ describe('combo animation on the character rig', () => {
         expect(hit.z - at(part + other).z, clip + side).toBeGreaterThan(0.15);
         if (clip === 'elbow') expect(hit.z - at('hand' + side).z).toBeGreaterThan(0.1);
         if (clip === 'crescent') expect(hit.y).toBeGreaterThan(61.2);
-        if (clip === 'crescent' || clip === 'elbow') expect(at('foot' + other).y).toBeLessThan(60.13);
+        if (clip === 'crescent') expect(at('foot' + other).y).toBeLessThan(60.13);
+        if (clip === 'elbow') expect(at('toe' + other).y).toBeCloseTo(60 + TOE_HEIGHT, 2);
         moves.push(clip);
       }
       expect(airborne).toBeGreaterThan(0.1);
-      expect(Math.min(at('footL').y, at('footR').y)).toBeLessThan(60.1);
+      expect(Math.min(at('toeL').y, at('toeR').y)).toBeCloseTo(60 + TOE_HEIGHT, 2);
     }
     expect(moves).toEqual([
       'punch1', 'punch2', 'kick1', 'kick2', 'elbow', 'crescent', 'punch3',
@@ -1194,7 +1199,7 @@ describe('combo animation on the character rig', () => {
     expect(f.attack?.aim?.travel).toBeGreaterThan(1);
     const support = joint('footL').getWorldPosition(new Vector3());
     const foot = joint('footR').getWorldPosition(new Vector3());
-    expect(support.y - 60).toBeCloseTo(0.07, 2);
+    expect(joint('toeL').getWorldPosition(new Vector3()).y - 60).toBeCloseTo(TOE_HEIGHT, 2);
     expect(foot.y - support.y).toBeGreaterThan(0.75);
     expect(Math.hypot(foot.x - n.pos[0], foot.z - n.pos[2])).toBeLessThan(0.3);
   });

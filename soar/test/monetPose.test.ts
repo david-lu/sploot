@@ -81,6 +81,7 @@ it('poses Fey consistently through crouching, sprinting, jumping and sliding in 
       crouch: f.crouch, stealthSprint: f.stealthSprint, sliding: f.sliding, inAir: f.mode === 'air', clearance: f.altitude - f.hip,
       groundedTime: f.modeTime, landingSpeed: f.landDrop, runningLanding: f.landing === 'run',
     }, [0, 0, 1]);
+    if (frame === 6 || frame === 12) compare();
     if (frame === 18 || frame === 34 || frame === 52) {
       expect(monet.state.crouch).toBe(1);
       expect(f.stealthSprint).toBe(frame === 52);

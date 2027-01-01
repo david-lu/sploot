@@ -118,22 +118,45 @@ export function sneakKeys(toe: number[]) {
     return [side * (25 - lead) + 0.4 * x, height, 17 + 8 * lead, side * 1.35, -0.8, -2.5];
   });
 
-  // Wait in a deeper stagger with the back heel free. The soles stay put
-  // through the breath and the small look to one side.
+  // Start on the left foot. Reach back with the right, then carry the
+  // other foot forward over the last part of the descent. On the way up
+  // the feet retrace the same arcs, even if the player changes direction.
+  const forward = foot(14, 26, 0, 0, 13), back = foot(-15, -17, 0, 42, -16);
+  const plant = foot(9.5, 6.5, 0, 0, -4);
+  const lower: SupportKey[] = [
+    [0, [0, 93, 0], [0, 0, 0], [4, 0, 0], [1, 0, 0],
+      plant, foot(-9.5, 6.5, 0, 0, 4), [24, 88, 10, 0, -1, -3], [-24, 88, -3, 0, -1, -3]],
+    [0.16, [2.5, 90, -1], [6, -2, 2], [13, 3, -3], [5, 0, -1],
+      plant, foot(-10, 6, 0, 12, 2), [26, 86, 12, 1, -1, -3], [-24, 85, 1, -1, -1, -3]],
+    [0.32, [3.5, 82, -4], [14, -6, 3], [26, 8, -5], [7, 2, -2],
+      plant, foot(-13, -6, 4, 32, -8, -14), [30, 80, 17, 1, -1, -3], [-24, 81, 10, -1, -1, -3]],
+    [0.49, [0, 72, -9], [23, -11, 1], [40, 14, -3], [6, 3, -2],
+      plant, back, [31, 72, 22, 1, -1, -3], [-27, 76, 20, -1, -1, -3]],
+    [0.65, [-2, 61, -12], [29, -15, 0], [51, 16, -1], [4, 4, -1],
+      foot(12, 17, 4, 4, 6), back, [31, 62, 21, 1, -1, -3], [-30, 67, 24, -1, -1, -3]],
+    [0.82, [0, 53, -11], [32, -16, 1], [56, 15, -2], [3, 4, -2],
+      forward, back, [30, 51, 14, 1, -1, -2.5], [-28, 55, 20, -1, -1, -2.5]],
+    [1, [1, 51, -10], [31, -15, 2], [54, 13, -3], [4, 3, -2],
+      forward, back, [28, 47, 10, 1, -1, -2.5], [-26, 49, 15, -1, -1, -2.5]],
+  ];
+
+  // The chest opens on the inhale. The hands settle a beat later.
   const crouch = [0, 0.35, 1, 0.65, 0, -0.4, -0.6, -0.25, 0].map((breath, i): SupportKey => [
     i / 8, [1 + 0.6 * breath, 51 + 0.6 * breath, -10],
     [31, -15, 2], [54 - 2 * breath, 13, -3], [4 - breath, 3 + 5 * breath, -2],
-    foot(14, 26, 0, 0, 13), foot(-15, -17, 0, 42, -16),
-    [28, 47 + breath, 10, 1, -1, -2.5], [-26, 49 + breath, 15, -1, -1, -2.5],
+    forward, back,
+    [28, 47 + breath, 10 + 0.6 * Math.sin(i * Math.PI / 4 - 0.6), 1, -1, -2.5],
+    [-26, 49 + breath, 15 - 0.8 * Math.sin(i * Math.PI / 4 - 0.9), -1, -1, -2.5],
   ]);
-  return { crouch, sneak, stealthSprint };
+  return { lower, crouch, sneak, stealthSprint };
 }
 
 /** Both games bake the same foot targets on Fey, at her physical height. */
 export function sneakClips(joints: Joint[], scale: number, bake = supportBaker(joints, scale)) {
   const toe = joints.find(j => j.name === 'toeL')!.t.map(v => v * scale * 100);
-  const { crouch, sneak, stealthSprint } = sneakKeys(toe);
+  const { lower, crouch, sneak, stealthSprint } = sneakKeys(toe);
   return {
+    lower: bake('lower', lower, 0.3),
     crouch: bake('crouch', crouch, 3.6, { loop: true }),
     sneak: bake('sneak', sneak, SNEAK_STRIDE / SNEAK_SPEED, { loop: true }),
     stealthSprint: bake('stealthSprint', stealthSprint, SPRINT_STRIDE / STEALTH_SPRINT_SPEED, {
@@ -159,18 +182,23 @@ function curlHands(hands: Hands, pose: Pose, curl: number, spread: number) {
 /** Crouch and sneak share the leading leg with each other and the standing gaits. */
 export class SneakPose {
   private amount = 0;
+  private rate = 0;
   private moving = 0;
   private sprint = 0;
   private rightFootForward = false;
   private low = 0;
+  private transfer = 0;
   private wasSliding = false;
   private skid = new SlidePose();
   get slide() { return this.skid.weight; }
+  get weight() { return this.low; }
+  /** The lowering step is already keyed about the toe, even near standing. */
+  get toeSupport() { return MathUtils.lerp(this.low, 1, this.transfer); }
 
   /** Crouch on the toes. On a slide the weight transfers from the foot
    * to the hip, palm and back, following the height used to solve them. */
   support(ground: number, hip: number, toe: number) {
-    const standing = MathUtils.lerp(ground, toe - TOE_HEIGHT, smooth01(this.amount));
+    const standing = MathUtils.lerp(ground, toe - TOE_HEIGHT, this.slide ? smooth01(this.amount) : this.toeSupport);
     if (!this.slide) return standing;
     const support = MathUtils.lerp(standing, hip - this.skid.height, this.slide);
     // Blending bent legs can push the toes below either of the source poses.
@@ -182,8 +210,21 @@ export class SneakPose {
     const blocked = !sliding && !this.wasSliding && crouch === 1;
     this.skid.update(sliding, dt, speed, action, blocked);
     this.wasSliding = sliding;
-    const sneak = sliding || (this.slide && !blocked && !this.amount) ? 0 : crouch;
-    this.amount = Math.max(sneak, this.amount - dt / 0.12);
+    const target = sliding || (this.slide && !blocked && !this.amount) ? 0 : crouch;
+    // The collider can expand in a single tick. Give the body time to
+    // uncoil, and brake before reversing a step that's still in motion.
+    const gap = target - this.amount;
+    const rate = gap > 0 ? 1 / 0.27 : -1 / (action ? 0.21 : 0.25);
+    if (!gap) this.rate = 0;
+    else if (dt > 0) {
+      const accel = 125; // About 60 ms to change direction at full speed.
+      const start = this.rate || rate;
+      const next = start + MathUtils.clamp(rate - start, -accel * dt, accel * dt);
+      const brake = Math.abs(next - start) / accel;
+      const step = next * dt + (start - next) * brake * 0.5;
+      this.amount = MathUtils.clamp(gap > 0 ? Math.min(target, this.amount + step) : Math.max(target, this.amount + step), 0, 1);
+      this.rate = this.amount === target || !this.amount || this.amount === 1 ? 0 : next;
+    }
     return this.low = MathUtils.lerp(smooth01(this.amount), 1, this.slide);
   }
 
@@ -202,12 +243,13 @@ export class SneakPose {
   }
 
   stand(speed: number) {
+    this.transfer = 0;
     this.moving = MathUtils.clamp(speed / 0.7, 0, 1);
   }
 
   blend(dt: number, target: number, phase: number, idleTime: number, joints: Joint[],
     p: { idle: Pose; walk: Pose; run: Pose; ground: Pose; tmp: Pose; key: Pose },
-    { crouch, sneak, stealthSprint, slide }: ReturnType<typeof sneakClips>,
+    { lower, crouch, sneak, stealthSprint, slide }: ReturnType<typeof sneakClips>,
     hands: Hands, mirror: (pose: Pose) => void, keepPhase = false) {
     const moving = MathUtils.clamp((target - 0.04) / 0.31, 0, 1);
     this.moving += MathUtils.clamp(moving - this.moving, -dt / 0.21, dt / 0.2);
@@ -217,7 +259,12 @@ export class SneakPose {
     else if (!this.slide && step === 1) this.rightFootForward = phase > 0.25 && phase < 0.75;
     if (!step && !keepPhase) phase = this.rightFootForward ? 0.5 : 0;
     const sneakWeight = this.low - this.slide;
-    const idleWeight = sneakWeight * (1 - step);
+    // Only step apart at rest. A moving change of height keeps both gaits
+    // on their common stride, with the same foot carrying the weight.
+    const transfer = this.slide ? 0 : smooth01(this.amount / 0.32) * smooth01((1 - this.amount) / 0.22);
+    const shift = transfer * (1 - step);
+    this.transfer = shift;
+    const idleWeight = sneakWeight * (1 - step) * (1 - transfer);
     const walkWeight = sneakWeight * step * (1 - this.sprint), sprintWeight = sneakWeight * step * this.sprint;
     if (idleWeight) {
       sampleClip(crouch, idleTime, joints, p.idle);
@@ -232,7 +279,11 @@ export class SneakPose {
       sampleClip(stealthSprint, phase * stealthSprint.duration, joints, p.run);
       curlHands(hands, p.run, 0.65, 0.03);
     }
-    if (this.slide) {
+    if (shift) {
+      sampleClip(lower, this.amount * lower.duration, joints, p.key, false);
+      curlHands(hands, p.key, 0.31 + 0.12 * this.amount, 0.1 - 0.04 * this.amount);
+      if (this.rightFootForward) mirror(p.key);
+    } else if (this.slide) {
       sampleClip(slide, this.skid.time, joints, p.key, false);
       hands.fingers(p.key, 'L', 1, { curl: 0.32, spread: 0.1, time: 0, flutter: 0 });
       hands.fingers(p.key, 'R', -1, { curl: 0.24 - 0.21 * this.skid.palm, plant: this.skid.palm, spread: 0.14, time: 0, flutter: 0 });
@@ -240,8 +291,8 @@ export class SneakPose {
       // Start the recovery stride with the extended leg in front.
       if (this.slide === 1) phase = this.rightFootForward ? 0.52 : 0.02;
     }
-    blendPoses(p.tmp, [[p.ground, 1 - this.low], [p.idle, idleWeight],
-      [p.walk, walkWeight], [p.run, sprintWeight], [p.key, this.slide]]);
+    blendPoses(p.tmp, [[p.ground, (1 - this.low) * (1 - shift)], [p.idle, idleWeight],
+      [p.walk, walkWeight], [p.run, sprintWeight], [p.key, this.slide + shift]]);
     p.ground.copy(p.tmp);
     return phase;
   }

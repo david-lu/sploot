@@ -342,13 +342,13 @@ export function retargetClips(source: SkinnedModel, target: SkinnedModel, picks 
       const heights = frames.map((f) => dot(f.hips, bt.up));
       keys = [frames[heights.indexOf(Math.min(...heights))]];
     }
-    out.push(toClip(pick.name, pick.lowest ? 0 : clip.duration, keys, T, hips, !pick.lowest && !pick.once));
+    out.push(toClip(pick.name, pick.lowest ? 0 : clip.duration, keys, T, hips, !pick.lowest && !pick.once, pick.gait));
   }
   return out;
 }
 
-/** Frames as tracks (LINEAR), looped (the first frame again at the end) or held. */
-function toClip(name: string, duration: number, frames: { q: Quat[]; hips: Vec3 }[], T: Joint[], hips: number, loop: boolean): Clip {
+/** Evenly sampled tracks, looped (the first frame again at the end) or held. */
+function toClip(name: string, duration: number, frames: { q: Quat[]; hips: Vec3 }[], T: Joint[], hips: number, loop: boolean, gait = false): Clip {
   const keys = loop ? [...frames, frames[0]] : frames;
   const times = new Float32Array(keys.map((_, k) => (keys.length > 1 ? (k / (keys.length - 1)) * duration : 0)));
   const tracks: Track[] = [];
@@ -361,7 +361,10 @@ function toClip(name: string, duration: number, frames: { q: Quat[]; hips: Vec3 
       values.set(q, k * 4);
       prev = q;
     });
-    tracks.push({ joint: j, path: 'rotation', times, values, interp: 'LINEAR' });
+    // Gait contacts determine the speed used by physics and the timing
+    // of step probes. Preserve those paths all the way down to the toes.
+    const contact = gait && (j === hips || /^(upperLeg|lowerLeg|foot|toe)[LR]$/.test(T[j].name));
+    tracks.push({ joint: j, path: 'rotation', times, values, interp: contact ? 'LINEAR' : 'SMOOTH' });
   });
   // (The hips' place, under their parent at rest.)
   const parent = T[hips].parent;
@@ -371,7 +374,7 @@ function toClip(name: string, duration: number, frames: { q: Quat[]; hips: Vec3 
     const local = pf ? qrot(conj(pf.q[parent]), sub(f.hips, pf.p[parent])) : f.hips;
     values.set(local, k * 3);
   });
-  tracks.push({ joint: hips, path: 'translation', times, values, interp: 'LINEAR' });
+  tracks.push({ joint: hips, path: 'translation', times, values, interp: gait ? 'LINEAR' : 'SMOOTH' });
   return { name, duration, tracks };
 }
 

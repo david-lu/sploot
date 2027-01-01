@@ -14,13 +14,6 @@ export function smooth01(v: number) {
   return t * t * (3 - 2 * t);
 }
 
-function airWeight(previous: number, dt: number, airTime: number, landed: number | null, stride: number) {
-  const target = landed === null && airTime > 0.06 ? 1 : 0;
-  const weight = previous + (target - previous) * (1 - Math.exp(-dt * 12));
-  const leap = landed === null ? smooth01(airTime / 0.18) : 1 - smooth01(landed / LEAP_RECOVER);
-  return weight + (leap - weight) * stride;
-}
-
 /** Pin the sole through landing compression, then let the run lift it. */
 export function leapContact(time: number, weight: number, landingStride: number, groundedTime: number) {
   return landingStride ? landingStride * (1 - smooth01((groundedTime - 0.06) / 0.07))
@@ -94,6 +87,8 @@ export class JumpPose {
   falling = 0;
   private fast = 0;
   private weight = 0;
+  private from = 0;
+  private compression = 0;
   private clock = 0;
   private life = 0;
   private riseSpeed = 0;
@@ -110,12 +105,22 @@ export class JumpPose {
     this.first = loop && sampleClip(loop, 0, joints, new Pose(joints.length));
   }
 
-  launch(speed: number, pace: Gaits, leftHigher: boolean, enabled: boolean) {
+  launch(speed: number, pace: Gaits, leftHigher: boolean, enabled: boolean, crouch: number) {
     this.leapLead = leftHigher ? 'L' : 'R';
     this.leap = this.leapAmount = enabled ? smooth01((speed - pace.walk) / (pace.run - pace.walk)) : 0;
     this.fast = clamp((speed - pace.run) / (pace.sprint - pace.run));
     this.leapT = LEAP_DRIVE;
     this.riseSpeed = 0;
+    this.compression = crouch * (1 - this.leap);
+  }
+
+  /** Let the legs push against the ground before the toes leave it.
+   * Release the remaining offset well before the apex, even off an edge. */
+  pushOff(clearance: number) {
+    if (!this.compression || !this.airTime || this.airTime >= 0.31) return 0;
+    const rise = this.riseSpeed * this.airTime;
+    const lag = Math.min(Math.max(0, clearance), 0.32 * Math.tanh(rise / 0.32));
+    return lag * this.compression * (1 - smooth01((this.airTime - 0.08) / 0.23));
   }
 
   /** First grounded frame. Match the run to the foot that caught the landing. */
@@ -132,12 +137,21 @@ export class JumpPose {
   }
 
   advance(dt: number, inAir: boolean, rise: number, groundedTime: number, landingStride: number, flightLanding = false, flying = false) {
+    // Capture the current mix on both edges, including short drops and
+    // jumps interrupted by another landing. Ease through the push and
+    // catch on one clock, independent of how many frames sample the arc.
+    if (inAir !== (this.airTime > 0)) this.from = this.weight;
     this.airTime = inAir ? this.airTime + dt : 0;
     if (inAir) {
       this.riseSpeed = Math.max(this.riseSpeed, Math.min(rise, 8));
       this.clock += dt;
+      const launch = smooth01(this.airTime / (0.265 - 0.085 * this.leapAmount));
+      this.weight = this.from + (1 - this.from) * launch;
+    } else {
+      const duration = 0.19 + (LEAP_RECOVER - 0.19) * landingStride;
+      if (flightLanding || groundedTime >= duration) this.from = 0;
+      this.weight = this.from * (1 - smooth01(groundedTime / duration));
     }
-    this.weight = flightLanding ? 0 : airWeight(this.weight, dt, this.airTime, inAir ? null : groundedTime, inAir ? this.leapAmount : landingStride);
     this.falling = inAir ? clamp((-rise - 6) / 6) : 0;
     if (inAir && !flying) this.leap = this.leapAmount * (1 - this.falling);
     else if (!inAir && this.weight < 1e-3) this.leap = 0;
