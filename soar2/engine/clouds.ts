@@ -7,6 +7,7 @@ import { cloudImpressions } from './cloudBrush';
 import { random, SEA_BASE, SEA_SIZE } from '../../soar/src/world';
 import { SEA_RELIEF } from '../../soar/src/puffs';
 import type { CloudsEffect, VolumeRenderer } from '../../soar/src/cloudvol';
+import { layout } from '../../soar/src/mobile';
 import type { Quality } from '../../soar/src/quality';
 import { PUFF_FIELD_GLSL } from '../../soar/src/cloudHaze';
 import { CLOUD_SHADOW_GLSL } from '../../soar/src/cloudLighting';
@@ -679,8 +680,9 @@ export class CloudVolume implements VolumeRenderer {
   private readonly pass: ShaderPass;
   private readonly chords?: CloudChords;
   private readonly analytic?: ShaderPass;
-  private readonly mesh?: CloudMesh;
-  private readonly surface?: ShaderPass;
+  private readonly mode = new URLSearchParams(location.search).get('clouds');
+  private mesh?: CloudMesh;
+  private surface?: ShaderPass;
   useMesh = false;
   useChords = false;
   private readonly body: ShaderPass;
@@ -725,16 +727,8 @@ export class CloudVolume implements VolumeRenderer {
       },
     });
     this.pass = new ShaderPass(original);
-    const mode = new URLSearchParams(location.search).get('clouds');
-    if (mode === 'mesh') {
-      this.useMesh = true;
-      this.mesh = new CloudMesh(clouds);
-      const [a, b, c] = this.mesh.textures;
-      this.surface = new ShaderPass(new THREE.ShaderMaterial({
-        depthWrite: false, depthTest: false, vertexShader, fragmentShader: march, defines: { CLOUD_MESH: 1 },
-        uniforms: { ...original.uniforms, tBank0: { value: a }, tBank1: { value: b }, tBank2: { value: c } },
-      }));
-    } else if (mode === 'chords' || mode === 'shells') {
+    const mode = this.mode;
+    if (mode === 'chords' || mode === 'shells') {
       this.useChords = true;
       const shells = mode === 'shells';
       this.chords = new CloudChords(clouds, shells);
@@ -746,8 +740,29 @@ export class CloudVolume implements VolumeRenderer {
     }
   }
 
+  private releaseMesh() {
+    this.mesh?.dispose();
+    this.surface?.dispose();
+    this.mesh = undefined;
+    this.surface = undefined;
+  }
+
   setQuality(quality: Quality) {
-    // Keep the same march through the cloud, including thin rims.
+    // High and Ultra use the same detailed cloud grid. Compact mobile
+    // layouts keep the smaller memory footprint of the original pass.
+    this.useMesh = this.mode === 'mesh' ||
+      (this.mode === null && !layout && quality.cloudMesh && quality.cloudLight);
+    if (!this.useMesh && this.mesh) this.releaseMesh();
+    if (this.useMesh && !this.mesh) {
+      this.mesh = new CloudMesh(this.clouds);
+      const [a, b, c] = this.mesh.textures;
+      const original = this.pass.fullscreenMaterial as THREE.ShaderMaterial;
+      this.surface = new ShaderPass(new THREE.ShaderMaterial({
+        depthWrite: false, depthTest: false, vertexShader: original.vertexShader,
+        fragmentShader: march, defines: { CLOUD_MESH: 1 },
+        uniforms: { ...original.uniforms, tBank0: { value: a }, tBank1: { value: b }, tBank2: { value: c } },
+      }));
+    }
     // Reduce the number of rays on the fast presets. The paint pass
     // still follows the density gradient at the full guide resolution.
     this.scale = quality.cloudMesh ? (quality.cloudLight ? 0.67 : 0.4375) : 0.3125;
@@ -780,8 +795,7 @@ export class CloudVolume implements VolumeRenderer {
 
   dispose() {
     this.canopy.dispose();
-    this.mesh?.dispose();
-    this.surface?.dispose();
+    this.releaseMesh();
     this.chords?.dispose();
     this.analytic?.dispose();
     this.pass.dispose();

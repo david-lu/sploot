@@ -1308,6 +1308,13 @@ try {
     }, quality);
     await checkFrame();
     await checkSurfaceSamplers();
+    assert.ok(await page.evaluate(high => {
+      const { volume } = window.soar.picture;
+      if (!high) return !volume.useMesh && !volume.mesh && !volume.surface;
+      return volume.useMesh && volume.mesh.mesh.geometry.index.count > 0 &&
+        volume.mesh.textures.every(t => t.image.width === volume.target.width && t.image.height === volume.target.height) &&
+        volume.surface.fullscreenMaterial.uniforms.tBank0.value === volume.mesh.textures[0];
+    }, quality === 'High'), 'Desktop High uses the mesh at the full cloud grid and Low releases it');
     if (quality === 'High') assert.ok(await page.evaluate(() => {
       const { renderer, picture } = window.soar;
       const grid = picture.air.uniforms.get('tSunlight').value.renderTarget;

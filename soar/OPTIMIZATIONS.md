@@ -121,10 +121,10 @@ Tried, with no gain:
   [Review a change](RENDERING.md#review-a-change). Smoother clouds, harder
   rims, missing washes or strokes that swim make it a quality setting.
 
-## Soar2 mesh prototype
+## Soar2 cloud mesh
 
-Use `?performance=high&clouds=mesh` to try the blended mesh. Remove
-`clouds=mesh` to return to the regular march. Both use the same resolution,
+Desktop High and Ultra use the blended mesh. Use `?performance=high&clouds=march`
+to return to the regular march. Both use the same resolution,
 brush passes and scenery cutoff throughout a flight.
 
 Surface nets extract a mesh from the baked puff field once per layout.
