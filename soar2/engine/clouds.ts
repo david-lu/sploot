@@ -195,48 +195,6 @@ const march = /* glsl */ `
     const int bands = 12;
     const float edges[bands + 1] = float[bands + 1](
       0., 16., 32., 48., 68., 94., 130., 182., 263., 420., 700., 1100., 1e5);
-    #ifdef LEAN_RAYS
-    // As below, with two Gauss points in each band. A faint band carries
-    // over into the next, so its droplets share that lighting solve.
-    int i = 0;
-    bool done = false;
-    while (!done) {
-      vec4 density = vec4(0.), pigment = vec4(0.), slopes = vec4(0.);
-      vec2 veilSum = vec2(0.);
-      float bandWeight = 0., ds = 0.;
-      while (bandWeight < 0.05) {
-      if (i >= 3 * bands || through < 0.004) { done = true; break; }
-      int layer = i / bands;
-      vec2 pair = entryExit[layer];
-      if (max(pair.x, pair.y) == 0.) { done = true; break; }
-      // The third back face stores ordinary depth to include all
-      // remaining folds. A back face before the next front means the
-      // camera or the previous peel ended inside the bank.
-      float nearD = layer == 0 ? t : max(t, 32. / max(entryExit[layer - 1].y, 1e-6));
-      float backD = layer == 2 && pair.y > 0. ? pair.y : 32. / max(pair.y, 1e-6);
-      float frontD = 32. / max(pair.x, 1e-6);
-      frontD = frontD > backD ? nearD : max(nearD, frontD);
-      backD = min(end, backD);
-      if (frontD >= end) { done = true; break; }
-      float upper = smoothstep(850., 1520., eye.y + ray.y * frontD);
-      float reach = mix(1., 2.5, upper);
-      int band = i++ - layer * bands;
-      float startD = frontD + reach * edges[band];
-      if (startD >= backD) {
-        // Never light two separate banks at one point between them.
-        i = (layer + 1) * bands;
-        if (bandWeight > 0.001) break;
-        continue;
-      }
-      float stopD = min(backD, frontD + reach * edges[band + 1]);
-      // The light below spreads its shadow probes over a quarter band.
-      ds = (stopD - startD) * 0.25;
-      for (int k = 0; k < 2; ++k) {
-        float d = startD + (k == 0 ? 0.84530 : 3.15470) * ds;
-        vec3 p = eye + ray * d;
-        float base = field(p, 0.);
-        if (base <= emptyField) continue;
-    #else
     for (int i = 0; i < 3 * bands; ++i) {
       if (through < 0.004) break;
       int layer = i / bands;
@@ -266,7 +224,6 @@ const march = /* glsl */ `
         vec3 p = eye + ray * d;
         float base = field(p, 0.);
         if (base <= emptyField) continue;
-    #endif
     #elif defined(PUFF_SHELLS)
     vec4 hits = texelFetch(tChords, ivec2(gl_FragCoord.xy), 0);
     if (hits.x == 0.) return;
@@ -370,11 +327,7 @@ const march = /* glsl */ `
         pocket = smoothstep(0.22, 0.78, 0.68 * a + 0.32 * b);
         sigma *= mix(1., 0.28 + 0.67 * pocket, interior);
       }
-      #ifdef LEAN_RAYS
-      float loss = 1. - exp(-sigma * rho * 2. * ds);
-      #else
       float loss = 1. - exp(-sigma * rho * ds);
-      #endif
       float weight = through * loss;
       through *= 1. - loss;
     #ifdef CLOUD_MESH
@@ -384,9 +337,6 @@ const march = /* glsl */ `
         pigment += weight * vec4(mark, soft, interior);
         veilSum += weight * vec2(baseVeil, moisture);
       }
-      #ifdef LEAN_RAYS
-      }
-      #endif
       float weight = bandWeight;
       if (weight < 1e-6) continue;
       density /= weight;
@@ -844,7 +794,6 @@ export class CloudVolume implements VolumeRenderer {
     this.fill = undefined;
   }
 
-  private lean = false;
   private readonly rayStep = new THREE.Uniform(1);
 
   private surfaceMarch(defines: Record<string, number>) {
@@ -852,7 +801,7 @@ export class CloudVolume implements VolumeRenderer {
     const original = this.pass.fullscreenMaterial as THREE.ShaderMaterial;
     const material = new THREE.ShaderMaterial({
       depthWrite: false, depthTest: false, vertexShader: original.vertexShader,
-      fragmentShader: march, defines: { CLOUD_MESH: 1, ...(this.lean ? { LEAN_RAYS: 1 } : {}), ...defines },
+      fragmentShader: march, defines: { CLOUD_MESH: 1, ...defines },
       uniforms: { ...original.uniforms, tBank0: { value: a }, tBank1: { value: b }, tBank2: { value: c },
         rayStep: this.rayStep },
       // Pixels marked by CloudFill are finished.
@@ -892,14 +841,6 @@ export class CloudVolume implements VolumeRenderer {
     // Increase only the colour resolution. No extra optical rays or
     // resampling of depth. Limit the small stroke buffer to page size.
     this.paint.setSize(Math.min(width, 2 * w), Math.min(height, 2 * h));
-    const lean = optimized('cloudLeanRays');
-    if (this.fill && lean !== this.lean) {
-      this.lean = lean;
-      this.surface!.dispose();
-      this.sparse!.dispose();
-      this.surface = this.surfaceMarch({});
-      this.sparse = this.surfaceMarch({ SPARSE_RAYS: 1 });
-    }
     const filled = this.useMesh && optimized('cloudSparseRays');
     const target = filled ? this.screen : this.target;
     target.setSize(w, h);
