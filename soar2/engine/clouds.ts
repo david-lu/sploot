@@ -1,5 +1,5 @@
 import { CloudMesh } from './cloudMesh';
-import { CloudFill } from './cloudFill';
+import { CloudFill, cloudScreen, PACKED_VERTEX } from './cloudFill';
 import { CloudChords } from './cloudChords';
 import * as THREE from 'three';
 import { ShaderPass } from 'postprocessing';
@@ -46,6 +46,9 @@ const march = /* glsl */ `
   ${CANOPY_GLSL}
   #ifdef SPARSE_RAYS
   uniform int rayStep;
+  #endif
+  #ifdef PACKED_RAYS
+  uniform highp sampler2D tRays;
   #endif
   layout(location=1) out vec4 depths;
   layout(location=2) out vec4 foreground;
@@ -115,7 +118,12 @@ const march = /* glsl */ `
     if (densityScale <= 0.) return;
     #ifdef SPARSE_RAYS
       // A wider grid of the same rays, see cloudFill.ts.
-      ivec2 pixel = min(rayStep * ivec2(gl_FragCoord.xy), textureSize(tBank0, 0) - 1);
+      ivec2 pixel = ivec2(gl_FragCoord.xy);
+      #ifdef PACKED_RAYS
+        pixel = ivec2(texelFetch(tRays, pixel, 0).rg);
+        if (pixel.x < 0) return;
+      #endif
+      pixel = min(rayStep * pixel, textureSize(tBank0, 0) - 1);
       vec2 pair = texelFetch(tBank0, pixel, 0).rg;
       if (max(pair.x, pair.y) == 0.) return;
       vec2 rayUv = (vec2(pixel) + 0.5) / vec2(textureSize(tBank0, 0));
@@ -724,9 +732,8 @@ export class CloudVolume implements VolumeRenderer {
   private surface?: ShaderPass;
   private fill?: CloudFill;
   private sparse?: ShaderPass;
-  private readonly screen = new THREE.WebGLRenderTarget(1, 1, {
-    count: 3, type: THREE.HalfFloatType, depthBuffer: true, stencilBuffer: true,
-  });
+  private readonly screen = cloudScreen();
+  private packed?: THREE.ShaderMaterial;
   useMesh = false;
   useChords = false;
   private readonly body: ShaderPass;
@@ -797,6 +804,7 @@ export class CloudVolume implements VolumeRenderer {
     this.surface?.dispose();
     this.fill?.dispose();
     this.sparse?.dispose();
+    this.packed?.dispose();
     this.mesh = undefined;
     this.surface = undefined;
     this.fill = undefined;
@@ -804,18 +812,15 @@ export class CloudVolume implements VolumeRenderer {
 
   private readonly rayStep = new THREE.Uniform(1);
 
-  private surfaceMarch(defines: Record<string, number>) {
+  private surfaceMarch(defines: Record<string, number>, vertexShader?: string) {
     const [a, b, c] = this.mesh!.textures;
     const original = this.pass.fullscreenMaterial as THREE.ShaderMaterial;
-    const material = new THREE.ShaderMaterial({
-      depthWrite: false, depthTest: false, vertexShader: original.vertexShader,
+    return new THREE.ShaderMaterial({
+      depthWrite: false, depthTest: false, vertexShader: vertexShader ?? original.vertexShader,
       fragmentShader: march, defines: { CLOUD_MESH: 1, ...defines },
       uniforms: { ...original.uniforms, tBank0: { value: a }, tBank1: { value: b }, tBank2: { value: c },
-        rayStep: this.rayStep },
-      // Pixels marked by CloudFill are finished.
-      stencilFunc: THREE.EqualStencilFunc, stencilRef: 0,
+        rayStep: this.rayStep, ...this.fill!.uniforms },
     });
-    return new ShaderPass(material);
   }
 
   setQuality(quality: Quality) {
@@ -827,8 +832,9 @@ export class CloudVolume implements VolumeRenderer {
     if (this.useMesh && !this.mesh) {
       this.mesh = new CloudMesh(this.clouds);
       this.fill = new CloudFill(this.mesh.textures[0]);
-      this.surface = this.surfaceMarch({});
-      this.sparse = this.surfaceMarch({ SPARSE_RAYS: 1 });
+      this.surface = new ShaderPass(this.surfaceMarch({}));
+      this.sparse = new ShaderPass(this.surfaceMarch({ SPARSE_RAYS: 1 }));
+      this.packed = this.surfaceMarch({ SPARSE_RAYS: 1, PACKED_RAYS: 1 }, PACKED_VERTEX);
     }
     // Reduce the number of rays on the fast presets. The paint pass
     // still follows the density gradient at the full guide resolution.
@@ -857,7 +863,6 @@ export class CloudVolume implements VolumeRenderer {
     if (filled) this.marchFilled(renderer);
     else if (this.useMesh && this.mesh && this.surface) {
       this.mesh.draw(renderer, w, h);
-      (this.surface.fullscreenMaterial as THREE.ShaderMaterial).stencilWrite = false;
       this.surface.render(renderer, null, target);
     } else if (this.useChords && this.chords && this.analytic) {
       this.chords.draw(renderer, w, h);
@@ -872,17 +877,13 @@ export class CloudVolume implements VolumeRenderer {
   private marchFilled(renderer: THREE.WebGLRenderer) {
     const fill = this.fill!, { width, height } = this.screen;
     this.mesh!.draw(renderer, width, height);
-    const march = (pass: ShaderPass, target: THREE.WebGLRenderTarget, step: number) => {
-      if (target.stencilBuffer) fill.render(renderer, target, step);
-      this.rayStep.value = step;
-      (pass.fullscreenMaterial as THREE.ShaderMaterial).stencilWrite = target.stencilBuffer;
-      pass.render(renderer, null, target);
-    };
-    for (const { step, target } of fill.grids) {
-      target.setSize(Math.ceil(width / step), Math.ceil(height / step));
-      march(this.sparse!, target, step);
-    }
-    march(this.surface!, this.screen, 1);
+    fill.setSize(width, height);
+    this.rayStep.value = 4;
+    this.sparse!.render(renderer, null, fill.coarse);
+    this.rayStep.value = 2;
+    fill.render(renderer, fill.middle, fill.coarse, 2, this.packed!);
+    this.rayStep.value = 1;
+    fill.render(renderer, this.screen, fill.middle, 1, this.packed!);
   }
 
   dispose() {
