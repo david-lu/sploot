@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BlendFunction, EffectPass, SMAAEffect } from 'postprocessing';
+import { BlendFunction, EffectPass, SMAAEffect, type Pass } from 'postprocessing';
 import type { FrameSettings } from '../../soar/src/frameSettings';
 import type { CloudHaze } from '../../soar/src/cloudHaze';
 import { bindSunFilter, surfaceShadows } from '../../soar/src/shadowColour';
@@ -16,7 +16,7 @@ import { EnvironmentLighting } from './lighting';
 import type { Look } from '../../soar/src/looks';
 import { Sunlight } from './sunlight';
 import { SURFACE_LIGHT_GLSL } from './surfaceLight';
-import { FrameTargets } from './targets';
+import { FrameTargets, fresh } from './targets';
 import { drawRoofShadow } from './roofShadow';
 import { StrokeField } from './strokes';
 import { paintWind } from './wind';
@@ -198,6 +198,13 @@ export class ForwardRenderer extends RasterScene {
     this.clouds.uniforms.set('tAirLoss', this.air.uniforms.get('tExtinction')!);
     this.renderer.autoClear = false;
     this.smaa.blendMode.blendFunction = BlendFunction.NORMAL;
+    // SMAA clears its edges itself, but not the weights it writes next.
+    const { weightsPass } = this.smaa as unknown as { weightsPass: Pass };
+    const weigh = weightsPass.render;
+    weightsPass.render = (r, edges, weights) => {
+      if (weights) fresh(r, weights);
+      weigh.call(weightsPass, r, edges, weights);
+    };
     this.setBloom(false);
     this.brush.enabled = false;
     for (const pass of this.effects) {
@@ -311,10 +318,12 @@ export class ForwardRenderer extends RasterScene {
 
     // Contact light and air see the opaque depth. The cloud composite needs
     // the lit scene, then translucent geometry tests both cloud and world depth.
+    fresh(r, a);
     this.illumination.render(r, world, a, dt);
-    let input = this.multisampleEffects ? world : b;
+    let input = this.multisampleEffects && !optimized('singleSampleEffects') ? world : b;
     this.distantViewCutoff.value = optimized('skipHiddenScenery') ? 0.995 : 1;
     this.air.prepare(r);
+    if (input !== world) fresh(r, input);
     this.sky.render(r, a, input, dt);
     if (this.wisps.enabled) this.wisps.render(r, input);
 
@@ -336,6 +345,8 @@ export class ForwardRenderer extends RasterScene {
       }
       pass.renderToScreen = pass === last;
       const output = input === a ? b : a;
+      // SMAA binds its own targets first, and the canvas starts out clear.
+      if (pass !== last) fresh(r, output);
       pass.render(r, input, output, dt);
       input = output;
     }

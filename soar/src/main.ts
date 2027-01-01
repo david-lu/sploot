@@ -646,7 +646,7 @@ function updateStreaks() {
   u.uLongest.value = Math.min(45, speed * (0.08 + 0.22 * fast));
   u.uWidest.value = 0.014 + 0.034 * fast;
   u.uBright.value = show * (0.22 + 0.24 * fast);
-  u.uSmooth.value = !frameSettings.multisampleEffects;
+  u.uSmooth.value = !frameSettings.multisampleEffects || picture.naturalLight && optimized('singleSampleEffects');
   let changed = false;
   for (let i = 0; i < count; i++) {
     const p = streakPoint.fromBufferAttribute(streakHeads, i);

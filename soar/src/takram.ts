@@ -19,6 +19,7 @@ import { cloudHazeDensity, type CloudHaze } from './cloudHaze';
 import { HazeBlur, type HazeProfile, type ViewHaze } from './haze';
 import { FADE_FROM, FADE_TO, PAINTED_SKY_GLSL, PaintedSky, paintedCards } from './paintsky';
 import { bindShadowSky, BUILDING_LIGHT_DEFAULTS, LIGHT_AND_SHADE, SHADOW_UNIFORMS } from './shadowColour';
+import { onOptimization, optimized } from './optimizations';
 import { shapeSkyFill } from './skyFill';
 
 // The camera can approach a wall within centimetres while another facade is kilometres away.
@@ -1198,7 +1199,7 @@ export class Picture extends RasterScene {
 // functions of the integer offsets alone. Bake them once, skipping zero
 // contributions. Each tap still reads the picture just once.
 const PAINT_RADIUS = 3;
-export function paintKernel(language: 'glsl' | 'wgsl' = 'glsl', r = PAINT_RADIUS) {
+export function paintKernel(language: 'glsl' | 'wgsl' = 'glsl', r = PAINT_RADIUS, lean = false) {
   const zeta = 2 / r, cross = 0.58;
   const eta = (zeta + Math.cos(cross)) / Math.sin(cross) ** 2;
   const totals = new Array<number>(8).fill(0);
@@ -1219,17 +1220,40 @@ export function paintKernel(language: 'glsl' | 'wgsl' = 'glsl', r = PAINT_RADIUS
     }
     taps.push({ x, y, weights });
   }
+  if (lean) {
+    // Let the texture filter average neighbours that lean the same way:
+    // four taps in each diagonal quarter and the outer two on each axis.
+    const groups = new Map<string, typeof taps>();
+    for (const tap of taps) {
+      const { x, y } = tap, far = !x || !y ? +(Math.abs(x + y) > 1) : 0;
+      const key = `${Math.sign(x)},${Math.sign(y)},${far}`;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key)!.push(tap);
+    }
+    taps.length = 0;
+    for (const group of groups.values()) {
+      const weights = new Array<number>(8).fill(0);
+      let x = 0, y = 0, total = 0;
+      for (const tap of group) {
+        const w = tap.weights.reduce((sum, v) => sum + v);
+        x += tap.x * w; y += tap.y * w; total += w;
+        tap.weights.forEach((v, k) => weights[k] += v);
+      }
+      taps.push({ x: x / total, y: y / total, weights });
+    }
+  }
   let code = '';
   for (const { x, y, weights } of taps) {
     const wgsl = language === 'wgsl';
-    const offset = `vec2${wgsl ? 'f' : ''}(${x}.0, ${y}.0) * stepPx * texelSize`;
+    const offset = `vec2${wgsl ? 'f' : ''}(${lean ? `${x.toFixed(6)}, ${y.toFixed(6)}` : `${x}.0, ${y}.0`}) * stepPx * texelSize`;
     const sample = !x && !y ? 'inputColor' : wgsl
       ? `textureSampleLevel(hdr, linear, uv + ${offset}, 0)` : `texture2D(inputBuffer, uv + ${offset})`;
     code += `c = sqrt(max(${sample}.rgb, ${wgsl ? 'vec3f(0)' : '0.0'}));\n`;
+    if (lean) code += 'v = vec4(c, dot(c, c));\n';
     weights.forEach((w, k) => {
       if (!w) return;
       const weight = (w / totals[k]).toFixed(10);
-      code += wgsl
+      code += lean ? `m[${k}] += v * ${weight};\n` : wgsl
         ? `m[${k}] += vec4f(c, dot(c, c)) * ${weight};\n`
         : `m[${k}] += c * ${weight}; sq[${k}] += c * c * ${weight};\n`;
     });
@@ -1237,6 +1261,7 @@ export function paintKernel(language: 'glsl' | 'wgsl' = 'glsl', r = PAINT_RADIUS
   return code;
 }
 const PAINT_KERNEL = paintKernel();
+const LEAN_PAINT_KERNEL = paintKernel('glsl', PAINT_RADIUS, true);
 
 /**
  * The finished picture repainted: a generalized Kuwahara filter (Papari's eight sectors of a disc, with Kyprianidis
@@ -1252,6 +1277,13 @@ export class PaintEffect extends Effect {
     if (on === this.defines.has('FAST_PAINT')) return;
     if (on) this.defines.set('FAST_PAINT', '1');
     else this.defines.delete('FAST_PAINT');
+    this.setChanged();
+  }
+
+  private setLean(on: boolean) {
+    if (on === this.defines.has('LEAN_PAINT')) return;
+    if (on) this.defines.set('LEAN_PAINT', '1');
+    else this.defines.delete('LEAN_PAINT');
     this.setChanged();
   }
 
@@ -1349,6 +1381,17 @@ export class PaintEffect extends Effect {
         if (radius < 0.6) { outputColor = inputColor; return; }
         // (Its taps no further apart than a pixel and a bit: sparser, and edges come out in steps.)
         float stepPx = min(radius / ${PAINT_RADIUS}.0, 1.35);
+        #ifdef LEAN_PAINT
+          vec3 c;
+          vec4 v, m[8];
+          for (int k = 0; k < 8; k++) m[k] = vec4(0.0);
+          ${LEAN_PAINT_KERNEL}
+          vec4 acc = vec4(0.0);
+          for (int k = 0; k < 8; k++) {
+            float sigma2 = abs(m[k].a - dot(m[k].rgb, m[k].rgb));
+            acc += vec4(m[k].rgb, 1.0) / (1.0 + min(500.0 * sigma2, 100.0));
+          }
+        #else
         vec3 c, m[8], sq[8];
         for (int k = 0; k < 8; k++) { m[k] = vec3(0.0); sq[k] = vec3(0.0); }
         ${PAINT_KERNEL}
@@ -1362,6 +1405,7 @@ export class PaintEffect extends Effect {
           float wk = 1.0 / (1.0 + min(500.0 * sigma2, 100.0));
           acc += vec4(mean * wk, wk);
         }
+        #endif
         vec3 painted = acc.rgb / acc.w;
         #ifdef SELECTIVE_PAINT
           outputColor = vec4(mix(resolved, painted * painted, 0.62 * finish), inputColor.a);
@@ -1382,6 +1426,8 @@ export class PaintEffect extends Effect {
       this.defines.set('SELECTIVE_PAINT', '1');
       this.uniforms.set('paintGuide', new THREE.Uniform(null));
       this.uniforms.set('paintTravel', new THREE.Uniform(new THREE.Vector2()));
+      this.setLean(optimized('leanKuwahara'));
+      onOptimization(key => { if (key === 'leanKuwahara') this.setLean(optimized(key)); });
     }
   }
   /** Its breadth (the screen's own pixels) and from how far off it's at that (m). */

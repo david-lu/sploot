@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { fresh } from './targets';
 import type { CloudLight } from './cloudLight';
 import { GrowthField } from './growth';
 import { pigment } from './pigment';
@@ -601,6 +602,7 @@ export class StrokeField {
     u.tRef.value = this.map.textures[1];
     this.map.setSize(Math.ceil(width / 2), Math.ceil(height / 2));
     this.logFar.value = Math.log2(this.view.far + 1);
+    fresh(renderer, this.map);
     this.read.render(renderer, input, this.map);
     // Camera motion in clip space. A stationary camera uses the same
     // centres down to the last bit, even if the lights are edited.
@@ -630,6 +632,7 @@ export class StrokeField {
       layer.state.setSize(x, y);
       u.fine.value = layer.fine;
       [u.tPrevious.value, u.tOldBrush.value, u.tOldPigment.value] = layer.state.textures;
+      fresh(renderer, layer.next);
       this.step.render(renderer, input, layer.next);
       [u.tParticles.value, u.tBrush.value, u.tPigment.value] = layer.next.textures;
       u.pressure.value = amount * (layer.fine ? 0.86 : 0.92);
@@ -644,6 +647,7 @@ export class StrokeField {
     this.toLastClip.value.multiplyMatrices(this.previousVP, this.view.matrixWorld);
     this.lastGuide.value = reset ? null : this.lastMap.textures[0];
     this.lastPaint.value = reset ? null : history.texture;
+    fresh(renderer, output);
     this.stabilise.render(renderer, input, output);
     this.previousVP.multiplyMatrices(this.view.projectionMatrix, this.view.matrixWorldInverse);
     this.last.copy(this.view.matrixWorld);
