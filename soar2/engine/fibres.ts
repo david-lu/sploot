@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { charcoalSurfaces } from '../../soar/src/charcoal';
 import { CHARCOAL_STENCIL, NPC_STENCIL } from '../../soar/src/actorShadows';
 import { pigment } from './pigment';
+import { weatherMap } from './concreteMaps';
 import { paintFey } from './feyPaint';
 
 function paint(material: THREE.Material) {
@@ -14,6 +15,7 @@ function paint(material: THREE.Material) {
     material.onBeforeCompile = function (shader, renderer) {
       charcoal.call(this, shader, renderer);
       shader.uniforms.tActorBrush.value = pigment();
+      if (kind.edges) shader.uniforms.tWeather = { value: weatherMap() };
     };
     material.needsUpdate = true;
     return;

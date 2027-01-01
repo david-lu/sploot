@@ -9,6 +9,14 @@ const olive = 0x52553f, field = 0x666a53, faded = 0x81836c, canvas = 0x95866a;
 const rust = 0x744732, glass = 0x273e43, concrete = 0x928e7f, chalk = 0xbfb89d;
 const sides = [-1, 1], halfPi = Math.PI / 2;
 
+// Susceptibility to corrosion, from galvanised sheet to exposed iron.
+// Set this before the game tints the vertex colours. Unlisted materials
+// (including the concrete feet, canvas and markings) never oxidise.
+const oxidation = new Map([
+  [zinc, 40], [olive, 48], [field, 48], [faded, 56],
+  [steel, 61], [iron, 73], [rust, 163],
+]);
+
 class Parts {
   private pieces: THREE.BufferGeometry[] = [];
   constructor(readonly far: boolean) {}
@@ -21,8 +29,12 @@ class Parts {
     const count = part.attributes.position.count;
     const colors = new Float32Array(count * 3);
     for (let i = 0; i < colors.length; i += 3) paint.toArray(colors, i);
-    if (!this.far && !part.hasAttribute('edges')) {
-      part.setAttribute('edges', new THREE.BufferAttribute(new Float32Array(count * 4).fill(1), 4));
+    if (!this.far) {
+      const wear = new Uint8Array(count).fill(oxidation.get(color) ?? 0);
+      part.setAttribute('oxidation', new THREE.BufferAttribute(wear, 1, true));
+      if (!part.hasAttribute('edges')) {
+        part.setAttribute('edges', new THREE.BufferAttribute(new Float32Array(count * 4).fill(1), 4));
+      }
     }
     this.pieces.push(part.setAttribute('color', new THREE.BufferAttribute(colors, 3)));
   }

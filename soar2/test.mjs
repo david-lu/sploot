@@ -214,18 +214,19 @@ try {
       const gl = renderer.getContext();
       const types = new Set([gl.SAMPLER_2D, gl.SAMPLER_2D_ARRAY, gl.SAMPLER_3D, gl.SAMPLER_CUBE,
         gl.SAMPLER_2D_SHADOW, gl.SAMPLER_2D_ARRAY_SHADOW, gl.SAMPLER_CUBE_SHADOW]);
-      const counts = { city: [], fey: [] };
+      const counts = { city: [], fey: [], metal: [] };
       for (const { program } of renderer.info.programs) {
         if (!program) continue;
         const city = gl.getUniformLocation(program, 'tCast') !== null;
-        if (!city && gl.getUniformLocation(program, 'tFeyPaint') === null) continue;
+        const metal = !city && gl.getUniformLocation(program, 'tWeather') !== null;
+        if (!city && !metal && gl.getUniformLocation(program, 'tFeyPaint') === null) continue;
         let count = 0;
         const n = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS);
         for (let i = 0; i < n; i++) {
           const u = gl.getActiveUniform(program, i);
           if (types.has(u.type)) count += u.size;
         }
-        (city ? counts.city : counts.fey).push(count);
+        (city ? counts.city : metal ? counts.metal : counts.fey).push(count);
       }
       return counts;
     });
@@ -299,12 +300,16 @@ try {
         if (o.material.defines.SOAR_PANEL === undefined || uniforms.tActorBrush?.value !== map) {
           throw Error('Rooftop paint is missing on ' + o.name);
         }
+        if (o.geometry.hasAttribute('edges') &&
+            (!o.geometry.hasAttribute('oxidation') || uniforms.tWeather?.value !== picture.concrete.weather)) {
+          throw Error('Missing steel sheet on ' + o.name);
+        }
         panels++;
       }
       if (bound || !uniforms?.tCast || uniforms.brushwork !== amount) return;
       const weather = uniforms.tWeather.value;
       const { data } = map.image;
-      bound = weather.isDataArrayTexture && weather.generateMipmaps && weather.image.depth === 2 &&
+      bound = weather.isDataArrayTexture && weather.generateMipmaps && weather.image.depth === 3 &&
         data.every((v, i) => weather.image.data[data.length + i] === v);
     });
     const { data } = map.image;

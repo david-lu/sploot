@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { MOSS_COORDS, MOSS_FOOTPRINT, MOSS_COLOUR } from './moss';
 import { bindMoss, SATURATION, type MossPaint } from './plaster';
+import { WEATHERED_METAL } from './weatheredMetal';
 
 export type OutpostFinish = 'panel' | 'case' | 'dish';
 
@@ -15,6 +16,10 @@ export const OUTPOST_FINISHES = {
 // turning reflector keep their strokes through the detail transition.
 // The charcoal shader supplies vPaper, the dab volume and brush strength.
 const pigment = /* glsl */ `
+  #if defined(SOAR_PANEL) && defined(OUTPOST_EDGES)
+    uniform highp sampler2DArray tWeather;
+    ${WEATHERED_METAL}
+  #endif
   #if defined(SOAR_PANEL) && defined(OUTPOST_MOSS) && defined(SOAR_SKY_ACCESS) && defined(USE_SHADOWMAP) && defined(SHADOWMAP_TYPE_PCF) && NUM_DIR_LIGHT_SHADOWS > 1
     #define SOAR_DECK_BOUNCE
     // Reuse the vertex shader's light transform. The receiver and the
@@ -59,6 +64,7 @@ const finish = /* glsl */ `
   vec2 panelPressure;
   #ifdef OUTPOST_EDGES
     float panelReach, panelUpright, panelLevel, panelDrag;
+    vec2 panelMetal = vec2(0.);
   #endif
 #endif
 {
@@ -90,6 +96,8 @@ const finish = /* glsl */ `
       // the boundary across a broad upright plate. A curved pipe uses
       // its lighting normal instead. Both stay in the prop's own space.
       panelReach = 1. - smoothstep(9., 28., length(vViewPosition));
+      // Carry a thinner coat across the flat face between the edges.
+      accent = max(accent, 0.63 * panelReach);
       float height = vEdges.z + vEdges.w;
       panelUpright = smoothstep(0.5, 1.05, height) * (1. - w.y);
       panelLevel = vEdges.z / max(0.01, height) + 0.061 * (vEdges.x - vEdges.y)
@@ -98,8 +106,7 @@ const finish = /* glsl */ `
                          1. - smoothstep(0.08, 0.27, panelLevel));
       turn = panelReach * mix(1. - smoothstep(0.84, 1., w.y), change, panelUpright);
     #endif
-    // Share the lookup between wear at a join and the light turning
-    // across the metal. Keep pigment out of the flat colour between them.
+    // Share the lookup between wear and the light turning across metal.
     vec3 dx = dFdx(d), dy = dFdy(d);
     vec4 pigment = vec4(0.);
     if (accent > 0. || turn > 0.) {
@@ -109,6 +116,8 @@ const finish = /* glsl */ `
     }
     #ifdef OUTPOST_EDGES
       panelDrag = turn * dot(pigment.rab, vec3(1., 0.55, 0.53));
+      // The edge accent changes with the eye. The chips must not.
+      vec4 metalPaint = min(1., 1.35 * brushwork) * pigment;
     #endif
     pigment *= accent;
     vec2 broad = 0.59 * pigment.rg;
@@ -141,16 +150,13 @@ const finish = /* glsl */ `
   paint = mix(paint, body * 1.24 + vec3(0.061, 0.061, 0.045), 0.80 * smoothstep(0.051, 0.146, load));
   paint *= 1.0 + vec3(0.19, 0.02, -0.19) * smoothstep(-0.16, 0.18, warm)
                + vec3(-0.15, 0.0, 0.18) * smoothstep(0.04, 0.18, -warm);
-  // Stains run down the panels in broken brush strokes. Work a few
-  // short marks of old primer through the paint near joins and feet.
-  #ifdef SOAR_PANEL
-    vec2 run = 0.65 * pigment.br;
-  #else
+  #ifndef SOAR_PANEL
+    // Stains run down the panels in broken brush strokes.
     vec2 run = outpostBrush(q * vec3(2.6, 1.4, 2.6), w, mat2(0.03, 1.0, -1.0, 0.03));
+    float stain = run.g * (1.0 - w.y) - 0.42 * load + 0.12 * foot;
+    float rust = smoothstep(0.213, 0.35, stain);
+    paint = mix(paint, vec3(0.201, 0.096, 0.052) * (0.87 + run.r), rust * 0.65);
   #endif
-  float stain = run.g * (1.0 - w.y) - 0.42 * load + 0.12 * foot;
-  float rust = smoothstep(0.213, 0.35, stain);
-  paint = mix(paint, vec3(0.201, 0.096, 0.052) * (0.87 + run.r), rust * 0.65);
   paint *= 1.0 - 0.34 * foot;
 
   #ifdef OUTPOST_EDGES
@@ -170,6 +176,23 @@ const finish = /* glsl */ `
     // the lid. Restore the cool slate undercoat before lighting.
     vec3 slate = mix(vec3(0.86, 0.89, 0.95), vec3(0.78, 0.88, 1.08), w.y);
     diffuseColor.rgb *= mix(vec3(1.), slate, min(1., 1.4 * amount));
+    #ifdef OUTPOST_EDGES
+      vec3 sheet = p / vec3(2.47, 2.16, 2.47) + vOffset;
+      vec3 sx = dFdx(sheet), sy = dFdy(sheet);
+      if (panelReach > 0. && vOxidation > 0.) {
+        // Project down the sides and blend around elbows. Keep the
+        // material in model space when the instance turns or moves.
+        vec4 wear = vec4(0.);
+        if (w.x > 0.) wear += w.x * textureGrad(tWeather, vec3(sheet.zy, 2.), sx.zy, sy.zy);
+        if (w.y > 0.) wear += w.y * textureGrad(tWeather, vec3(sheet.xz, 2.), sx.xz, sy.xz);
+        if (w.z > 0.) wear += w.z * textureGrad(tWeather, vec3(sheet.xy, 2.), sx.xy, sy.xy);
+        // Keep narrow louvres from reading as a single corroded seam.
+        float join = (1. - smoothstep(0.013, 0.127, dist)) * smoothstep(0.025, 0.17, height);
+        float age = vOxidation + 0.09 * (vOffset.x - 0.5);
+        panelMetal = weatherSteel(diffuseColor.rgb, wear, metalPaint,
+          age, max(join, 0.52 * foot), 1. - w.y, panelReach);
+      }
+    #endif
   #endif
 }
 `;
@@ -248,6 +271,9 @@ export function bindOutpostFinish(shader: THREE.WebGLProgramParametersWithUnifor
     #endif
     #ifdef OUTPOST_EDGES
       varying vec4 vEdges;
+      #ifdef SOAR_PANEL
+        varying float vOxidation;
+      #endif
     #endif
   `;
   shader.vertexShader = coordinates + `
@@ -256,6 +282,9 @@ export function bindOutpostFinish(shader: THREE.WebGLProgramParametersWithUnifor
     #endif
     #ifdef OUTPOST_EDGES
       attribute vec4 edges;
+      #ifdef SOAR_PANEL
+        attribute float oxidation;
+      #endif
     #endif
   ` + shader.vertexShader.replace('#include <begin_vertex>', /* glsl */ `
     // Instance translations survive detail swaps and turntable rotation.
@@ -274,6 +303,7 @@ export function bindOutpostFinish(shader: THREE.WebGLProgramParametersWithUnifor
     #ifdef OUTPOST_EDGES
       vEdges = edges;
       #ifdef SOAR_PANEL
+        vOxidation = oxidation;
         // Non-box parts carry four ones. Keep their seam distances
         // above the wear threshold but outside the upright height range.
         if (all(equal(edges, vec4(1.)))) vEdges = vec4(0.25);

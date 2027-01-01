@@ -79,13 +79,15 @@ export function castMap() {
       const fines = noise(u + warp, v - warp, 32) + 0.54 * noise(u, v, 64);
       const paste = noise(u + warp, v, 8) + 0.6 * noise(u, v + warp, 16) + 0.4 * fines;
       const drag = roof ? noise(u, v + warp, 8, 128) : noise(u + warp, v, 128, 8);
-      const wear = smooth(clamp(0.84 * (paste + 0.28 * grit - 0.48)));
+      const wear = smooth(clamp(0.92 * (paste + 0.29 * grit - 0.37)));
       const gritTop = smooth(clamp((grit - 0.18) * 1.7));
       const voidDepth = depth[i];
       depth[i] = 0.0024 + 0.00043 * paste + 0.00026 * fines + 0.00018 * drag + 0.00023 * sand
         + wear * (0.0046 - 0.0031 * gritTop + 0.0008 * sand) + voidDepth;
-      data[base + 4 * i + 2] = 135 - 10 * paste + 5 * fines + 4 * sand + 1.8 * drag
-        + wear * (42 * gritTop - 22 + 12 * sand) - Math.min(32, 3450 * voidDepth);
+      // Expose grains in small groups as the surface wears. Keep their
+      // albedo tied to the same stones that stand proud of the paste.
+      data[base + 4 * i + 2] = 135 - 9 * paste + 6 * fines + 7 * sand + 1.8 * drag
+        + (0.16 + 0.84 * wear) * (63 * gritTop - 24 + 14 * sand) - Math.min(41, 4300 * voidDepth);
     }
     // Derivatives in metres. Linear mips average fine relief back to a
     // flat face as the tiny air voids drop below the pixel footprint.
@@ -100,14 +102,48 @@ export function castMap() {
   return tile(new THREE.DataArrayTexture(new Uint8Array(data.buffer), n, n, 3));
 }
 
+// Store a seamless sheet of metal alongside the masonry and brush, so
+// the service pipes can use it without adding another city sampler.
+// R is the corrosion front, G the stain below it, B the directional
+// scuffing of bare steel and A the colour variation of the oxide.
+function fillSteel(data: Uint8ClampedArray, n: number) {
+  const noise = field(2387), rand = random(639);
+  for (let i = 0; i < n * n; i++) {
+    const u = (i % n + 0.5) / n, v = (Math.floor(i / n) + 0.5) / n;
+    const grit = noise(u, v, 256) + 0.65 * noise(u, v, 512) + 0.55 * (rand() - 0.5);
+    const flake = noise(u, v, 64) + 0.77 * noise(u, v, 128) + 0.71 * grit;
+    const warp = 0.024 * noise(u, v, 16) + 0.005 * flake;
+    const scale = noise(u + warp, v, 16) + 0.76 * noise(u, v - warp, 32);
+    const patch = noise(u + warp, v, 4) + 0.71 * noise(u, v + warp, 8);
+    const grain = noise(u, v, 8, 256) + 0.72 * noise(u, v, 32, 512);
+    data[4 * i] = 128 + 65 * patch + 43 * scale + 31 * flake;
+    data[4 * i + 2] = 128 + 42 * grain + 18 * grit + 16 * scale;
+    data[4 * i + 3] = 128 + 53 * scale - 45 * flake + 24 * grit;
+  }
+  // Run twice down each column. The first pass brings runoff across
+  // the wrap and the second records it, tapering as the metal dries.
+  for (let x = 0; x < n; x++) {
+    let trail = 0;
+    for (let row = 2 * n - 1; row >= 0; row--) {
+      const i = 4 * ((row % n) * n + x);
+      trail = Math.max(0, (data[i] - 204) / 51, trail - 0.009);
+      if (row < n) data[i + 1] = 255 * trail;
+    }
+  }
+}
+
+let weather: THREE.DataArrayTexture | undefined;
+
 // Water tracks, curing colour, roughness and fine fractures. Let a
 // trickle drift sideways with the surface and dry out over its run.
 // The banks of the wet track collect lighter mineral deposits.
 export function weatherMap() {
+  if (weather) return weather;
   const paint = pigment().image;
   const n = paint.width, noise = field(572), rand = random(6829);
-  const data = new Uint8ClampedArray(8 * n * n);
+  const data = new Uint8ClampedArray(12 * n * n);
   data.set(paint.data!, 4 * n * n);
+  fillSteel(data.subarray(8 * n * n), n);
   const water = new Float32Array(n * n), lime = new Float32Array(n * n);
   for (let i = 0; i < 640; i++) {
     const start = Math.floor(rand() * n), length = Math.ceil(30 + 355 * rand() ** 2);
@@ -140,7 +176,7 @@ export function weatherMap() {
     data[i * 4 + 2] = 127 + 60 * fine + 27 * grain;
     data[i * 4 + 3] = 255 * clamp(1 - 17 * Math.abs(split)) * clamp(1.36 * coarse - 0.39);
   }
-  return tile(new THREE.DataArrayTexture(new Uint8Array(data.buffer), n, n, 2));
+  return weather = tile(new THREE.DataArrayTexture(new Uint8Array(data.buffer), n, n, 3));
 }
 
 // The bed projects out of the wall. Store its outward slope, the

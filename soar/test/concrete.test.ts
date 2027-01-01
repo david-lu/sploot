@@ -34,7 +34,7 @@ describe('Soar2 concrete and moss', () => {
 
   it('channels runoff vertically without banding the curing colour', () => {
     const map = weatherMap();
-    expect(map.image.depth).toBe(2);
+    expect(map.image.depth).toBe(3);
     const { width, height } = map.image;
     const data = map.image.data!;
     const ratio = (channel: number) => {
@@ -48,7 +48,27 @@ describe('Soar2 concrete and moss', () => {
     };
     expect(ratio(0)).toBeGreaterThan(3);
     expect(ratio(1)).toBeLessThan(1.6);
-    map.dispose();
+  });
+
+  it('keeps exposed steel between rust patches and carries stains downhill across the wrap', () => {
+    const { data, width, height } = weatherMap().image;
+    const sheet = data!.subarray(8 * width * height);
+    let rusty = 0, clean = 0, streaks = 0, horizontal = 0, vertical = 0;
+    for (let i = 0; i < sheet.length; i += 4) {
+      const down = (i + sheet.length - width * 4) % sheet.length;
+      const right = (i + 4) % (4 * width) ? i + 4 : i + 4 - 4 * width;
+      if (sheet[i] > 204) rusty++;
+      if (sheet[i] < 110) clean++;
+      if (sheet[i + 1] > 64 && sheet[i] < 180) streaks++;
+      // The trail loses at most three byte values in the next row.
+      if (sheet[down + 1] < sheet[i + 1] - 3) throw Error('Broken rust trail at ' + i);
+      horizontal += Math.abs(sheet[right + 2] - sheet[i + 2]);
+      vertical += Math.abs(sheet[down + 2] - sheet[i + 2]);
+    }
+    expect(rusty).toBeGreaterThan(0.035 * width * height);
+    expect(clean).toBeGreaterThan(0.25 * width * height);
+    expect(streaks).toBeGreaterThan(0.04 * width * height);
+    expect(vertical).toBeGreaterThan(1.5 * horizontal);
   });
 
   it('keeps moss highlights sparse, connected and on raised ground', () => {
