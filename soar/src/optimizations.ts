@@ -47,6 +47,10 @@ export const OPTIMIZATIONS = {
     label: 'Soar2: fill smooth cloud between rays',
     tip: 'March every fourth cloud ray each way, then every second, and fill in the rest where the cloud between them is smooth. Silhouettes, folds and shadow edges still get a ray for every pixel.',
   },
+  cloudPairedEddies: {
+    label: 'Soar2: read cloud eddies at every second sample',
+    tip: 'Keep all four density samples in each interval of a cloud ray, but read the broad eddies that shape them at two points and interpolate.',
+  },
   sunVolume: {
     label: 'Soar2: keep sunlight through low clouds',
     tip: 'Store how much sun the low clouds let through at each point. Walls, contact light and light shafts read it once instead of taking six samples toward the sun.',

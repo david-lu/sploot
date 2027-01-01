@@ -227,6 +227,12 @@ const march = /* glsl */ `
       vec4 density = vec4(0.), pigment = vec4(0.), slopes = vec4(0.);
       vec2 veilSum = vec2(0.);
       float bandWeight = 0.;
+      #ifdef PAIRED_EDDIES
+        // The eddies are far wider than a sample spacing. Read them at two
+        // of the eight eighths and run a line through them.
+        vec4 dabs[2], wash[2];
+        bool stirred = false;
+      #endif
       for (int k = 0; k < 4; ++k) {
         float d = startD + (float(k) + 0.5) * ds;
         vec3 p = eye + ray * d;
@@ -309,12 +315,36 @@ const march = /* glsl */ `
       }
       t += ds;
     #endif
+      #ifdef PAIRED_EDDIES
+        if (!stirred) {
+          for (int j = 0; j < 2; ++j) {
+            vec3 q = eye + ray * (startD + float(2 * j + 1) * ds);
+            dabs[j] = eddies(q, 1., wash[j].z);
+            wash[j].xy = textureLod(tPuffSoft, ((q - puffMin) / (puffMax - puffMin)).yxz, 0.).rg;
+          }
+          stirred = true;
+        }
+        float between = 0.5 * float(k) - 0.25;
+        vec3 washed = mix(wash[0].xyz, wash[1].xyz, between);
+        vec2 region = washed.xy;
+      #else
       vec2 region = textureLod(tPuffSoft, ((p - puffMin) / (puffMax - puffMin)).yxz, 0.).rg;
+      #endif
       float soft = region.r;
       float detail = 1. - smoothstep(700., 2350., d);
       vec4 dab;
       vec2 mark;
+      #ifdef PAIRED_EDDIES
+        float rho = 1.;
+        mark = vec2(0.);
+        dab = vec4(0.);
+        if (base < 0.82) {
+          dab = mix(dabs[0], dabs[1], between) * eddyGrowth(base, soft);
+          rho = wetEdge(p, base, detail, soft, washed.z, dab, mark);
+        }
+      #else
       float rho = water(p, base, detail, soft, mark, dab);
+      #endif
       float pull = mark.x;
       rho *= smoothstep(2., 16., d);
       if (rho < 0.001) continue;
