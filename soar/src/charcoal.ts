@@ -373,7 +373,27 @@ const shade = /* glsl */ `
             enamel *= 1. - side * (0.18 * shade + 0.39 * seam) * vec3(1., 0.95, 0.79);
           }
         #endif
-        outgoingLight = mix(outgoingLight, enamel, coat);
+        // Rough oxide scatters the light rather than reflecting the
+        // distinct bands of sky and ground in the intact coating.
+        outgoingLight = mix(outgoingLight, enamel, coat * (1. - 0.85 * panelMetal.x));
+      }
+      float sheen = panelMetal.y * surfaceSpecularity;
+      #ifdef OUTPOST_MOSS
+        sheen *= bareMetal;
+      #endif
+      if (sheen > 0.) {
+        // A broad, view-dependent glint on brushed steel. Only the
+        // surviving beam can light it. The sky can still reflect in shade.
+        vec3 ray = reflect(-geometryViewDir, normal);
+        vec3 env = max(shGetIrradianceAt(ray * mat3(viewMatrix), lightProbe), 0.);
+        #ifdef SOAR_SKY_ACCESS
+          env *= skyAccess;
+        #endif
+        float rim = pow(1. - clamp(facing, 0., 1.), 3.);
+        float alignment = clamp(dot(ray, directionalLights[0].direction), 0., 1.);
+        float glint = pow(alignment, 14.) * max(light, 0.) * max(0., 1. + 2.2 * grain);
+        outgoingLight += sheen * RECIPROCAL_PI * (env * (0.033 + 0.115 * rim)
+          + directionalLights[0].color * (0.32 * glint));
       }
     #endif
     #ifdef SOAR_FIBRES
@@ -396,6 +416,9 @@ const shade = /* glsl */ `
       float gloss = (0.64 + 0.26 * hair - 0.44 * skin) * (1.0 + 0.38 * stroke);
       #ifdef OUTPOST_MOSS
         gloss *= bareMetal;
+      #endif
+      #if defined(SOAR_PANEL) && defined(OUTPOST_EDGES)
+        gloss *= 1. - 0.68 * panelMetal.x;
       #endif
       float visibility = clamp(light / max(0.001, dot(normal, directionalLights[0].direction)), 0.0, 1.0);
       float dab = reflectionDabs(vPaper, max(length(dFdx(vPaper)), length(dFdy(vPaper))));

@@ -328,7 +328,10 @@ const CONCRETE_PAINT = /* glsl */ `
     if (paintConcrete) {
       #ifdef USE_MAP
         float detail = 1. - smoothstep(4., 36., length(vViewPosition));
-        diffuseColor.rgb = mix(diffuse, diffuseColor.rgb / vec3(0.560, 0.530, 0.492), 0.29 * detail);
+        // Keep some of the original aggregate between the strokes.
+        // The service runs share these UVs but have their own metal skin.
+        float aggregate = vServicePipe > 0.5 ? 0. : 0.64 - 0.14 * min(1., brushwork);
+        diffuseColor.rgb = mix(diffuse, diffuseColor.rgb / vec3(0.560, 0.530, 0.492), aggregate * detail);
       #endif
       diffuseColor.rgb *= vec3(0.215, 0.212, 0.205);
     }

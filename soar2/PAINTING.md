@@ -26,7 +26,7 @@ In the debug panel, open **Light and shade** and toggle **Watercolour shadows** 
 
 ## Poured concrete at player height
 
-Look down from the southwest corner of the station roof. The same patch of stone runs through the cabinet’s shadow into sunlight. [The concrete shader](engine/concrete.ts) works in metres and treats the rooftop as a continuous pour. The [cast and weather maps](engine/concreteMaps.ts) give the paste its shallow relief, mineral colour and pockets of exposed aggregate. The depth of each pocket changes the light it receives. Dry patches scatter the light over a broad area, while the darker, damp areas pick up a smaller reflection. Direct reflections depend on sunlight reaching the slab.
+Look down from the southwest corner of the station roof. The same patch of stone runs through the cabinet’s shadow into sunlight. [The concrete shader](engine/concrete.ts) works in metres and treats the rooftop as a continuous pour. A broad wash carries smaller strokes across the roof and down the walls. Each stroke pulls the damp and chalky tones together. The pores stay fixed in the [cast](engine/concreteMaps.ts), with the original concrete texture showing through between the strokes. Turn **Brushwork** down to see the grain and relief on their own.
 
 Where the surface has worn through, the pores interrupt both the skylight and the direct beam. A little of the original cast slope returns around each pocket. The pale, chalky islands scatter light over a broader angle. Low and Medium use one filtered sample for the paste where the grain is visible. High and Ultra use the sample from the relief pass. The fine aggregate fades from 12 to 21 metres and the local colour treatment fades by 36 metres. The roof has no simulated joints or crack overlay. Runoff and weather fractures remain on the vertical faces.
 
@@ -277,7 +277,9 @@ Where plant and opaque depths agree, that direction overrides the colour estimat
 
 [Garden lighting](engine/surfaceLight.ts) uses the bent strip coordinates, width and normal of each leaf. The light transmitted through a blade changes towards its tip, with a wider, warmer glint across one side of its fold. The mark moves with the plant’s wind deformation. The normal, the actual solar colour and the shadow test still drive that light.
 
-On the rooftop, look across the three pipes toward the generator. [The panel shader](../soar/src/outpostFinish.ts) projects a brush along each face of the metal. It shares the same pigment sample between wear at the seams and the edge of a reflection. A flat patch outside those areas can skip the lookup.
+On the rooftop, look across the three pipes toward the generator. The [centre pipe](../soar/src/outpostMesh.ts) has a heavier coat of rust than its zinc neighbours. The [panel shader](../soar/src/outpostFinish.ts) blends projections around each bend and carries a lighter brush across the flat panels. A material weight on each part keeps the glass, lettering and concrete feet free of corrosion.
+
+The [steel finish](../soar/src/weatheredMetal.ts) also appears on service pipes running down the towers. Worn edges expose metal beneath the enamel. A stain trails down from each deep patch of rust. Scuffs break up the reflection of the sky, while the rough oxide mutes the glint of the sun. Turn the camera to check that reflections move across the chips and the chips stay put.
 
 [The lighting shader](../soar/src/charcoal.ts) uses the upward component of the normal to group the light on a pipe into a broad shoulder and a smaller crown. On a tall cabinet the cooler reflection of the sky meets the darker colour of the roof at an angle across the panel. Height comes from the distances to the panel edges. The offset comes from the instance. Both stay attached to the metal when the camera turns. The raised side of the brush shifts the light boundary. The warm accent uses the direct diffuse light after shadowing. Moss keeps its own response. The extra light shapes fade from 9 to 28 metres.
 
@@ -302,7 +304,7 @@ This WebGL2 adaptation uses camera reprojection and depth. It lacks per-object m
 
 The [frame targets](engine/targets.ts) resolve four samples of world depth and stencil into the texture owned by the actor mask. This saves one full-size attachment and a second depth and stencil copy per frame. The mask tests stencil IDs without changing them, so clouds, foliage, wisps and edge strokes can read the original depth. Multisampled effects draw into separate renderbuffers and resolve only colour. Devices that render directly into multisampled textures keep the copy to avoid reading the texture being drawn to.
 
-The concrete material used 17 fragment texture units including both directional shadow maps. WebGL 2 only guarantees 16. The [material maps](engine/concreteMaps.ts) now share two texture arrays. Wall, roof and moss relief occupy the 1024-pixel array. Weather and the shared brush pigment occupy the 512-pixel array. This brings the launch city to 15 texture units. Each layer has its own mip chain. The test counts the linked shader’s active sampler array elements.
+The concrete material used 17 fragment texture units including both directional shadow maps. WebGL 2 only guarantees 16. The [material maps](engine/concreteMaps.ts) now share two texture arrays. Wall, roof and moss relief occupy the 1024-pixel array. Weather, shared brush pigment and the steel sheet occupy the 512-pixel array. Each layer has its own mip chain. The test counts the linked shaders’ active sampler array elements for the city, rooftop metal and Fey.
 
 With wall relief off, Low and Medium skip ray tracing into the concrete and moss height fields. The surface still receives the same sunlight and sky fill, directional paint and normal shading. High and Ultra keep the parallax and small self shadows. At the minimum automatic mesh setting, the two default transitions start around 183 and 528 metres. The horizon and manually chosen distances stay in place. Medium traces the same cloud intervals on a 7/16 resolution grid, down from 1/2. Low uses 5/16.
 
@@ -322,7 +324,7 @@ Both sun maps use [depth comparison](../soar/src/pcf.ts). A 4096 × 4096 map use
 
 ## Where to look
 
-**Start with the edge of the roof.** The [material shader](engine/concrete.ts) keeps the main plane quiet. At grazing angles a diagonal mark catches the light. Low and Medium sample one broad measure of weathering. The detailed presets also simulate pits and small self shadows.
+**Start with the edge of the roof.** The [material shader](engine/concrete.ts) keeps a broad wash visible as the camera turns from a view straight down to a grazing angle. Low and Medium sample one broad measure of weathering. The detailed presets also simulate pits and small self shadows.
 
 **Turn slowly across the bare stone beside Fey’s feet.** At a low angle, the reflected sun used to pick out individual pits. Within a few strides of the camera, the raised side of each brushstroke now tilts the reflection and determines its width. Where the sun would flash straight into the camera, the highlight spreads over a wider area and its peak dims. The stroke stays on the roof as the reflection travels. This uses the same shadowed sun as the rest of the stone. The reflected sky and the film of rain keep their own response. The effect fades between 9 and 36 metres and leaves pipes and broken concrete alone.
 

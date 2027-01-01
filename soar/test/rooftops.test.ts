@@ -151,11 +151,27 @@ describe('robot rooftops', () => {
       const near = mesh(kind).geometry, far = mesh(kind + 'Far').geometry;
       expect(near.attributes.edges.count).toBe(near.attributes.position.count);
       expect(near.attributes.edges.itemSize).toBe(4);
+      expect(near.attributes.oxidation.count).toBe(near.attributes.position.count);
+      expect(near.attributes.oxidation.normalized).toBe(true);
       expect(far.hasAttribute('edges')).toBe(false);
+      expect(far.hasAttribute('oxidation')).toBe(false);
       expect(far.attributes.position.count).toBeLessThan(near.attributes.position.count);
     }
     expect(mesh('shelter').instanceMatrix.count).toBe(3);
     expect(mesh('supplies').instanceMatrix.count).toBe(10);
+  });
+
+  it('weathers the centre pipe more heavily than the zinc pair and spares concrete', () => {
+    const pipes = outpostMesh('pipes', false).attributes;
+    const { position, oxidation } = pipes;
+    for (let i = 0; i < position.count; i++) {
+      if (position.getY(i) < 0.8) continue;
+      const middle = Math.abs(position.getX(i)) < 0.5;
+      expect(oxidation.getX(i) > 0.5).toBe(middle);
+    }
+    const barrier = outpostMesh('barrier', false).attributes.oxidation;
+    expect(barrier.getX(0)).toBe(0);
+    expect(barrier.array.some(value => value > 0)).toBe(true);
   });
 
   it('keeps a single visible face at the garage feet and freight frame joints', () => {

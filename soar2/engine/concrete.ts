@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { skyline, TOWER_SHADOW_GLSL } from './skyline';
 import { FOOTING_LIGHT, RoofFootings } from './roofFootings';
 import type { Quality } from '../../soar/src/quality';
+import { WEATHERED_METAL } from '../../soar/src/weatheredMetal';
 import { BED_HEIGHT, BED_WIDTH, CAST_DEPTH, CAST_HEIGHT, CAST_WIDTH, castMap, weatherMap } from './concreteMaps';
 
 const surface = /* glsl */ `
@@ -9,6 +10,7 @@ const surface = /* glsl */ `
   uniform bool deepRelief;
   ${FOOTING_LIGHT}
   ${TOWER_SHADOW_GLSL}
+  ${WEATHERED_METAL}
 
   #if defined(USE_SHADOWMAP) && defined(SHADOWMAP_TYPE_PCF) && NUM_DIR_LIGHT_SHADOWS > 1
     // Pair adjacent weights of a sliding 1,2,1 tent. Four hardware
@@ -93,44 +95,57 @@ const surface = /* glsl */ `
     bool roof = layer > 0.5;
     vec2 metresX = dx * span, metresY = dy * span;
     float foot = max(length(metresX), length(metresY));
-    // Follow the shallow ripples left by the float. Break up damp
-    // patches with finer mineral deposits.
+    // Drag the wet paste across a slab, down a wall. Pull the mineral
+    // colour along the stroke but leave the holes fixed in the cast.
+    float brush = min(1., 1.35 * brushwork) * 0.74;
+    mat2 pull = roof ? mat2(0.95, -0.31, 0.31, 0.95) : mat2(0., -1., 1., 0.);
+    vec2 sheet = roof ? vec2(3.65, 3.14) : vec2(5.6, 3.18);
+    vec4 stroke = vec4(0.);
+    if (brush > 0.) {
+      vec2 st = pull * pos / sheet + 0.076 * (pour.bg - 0.5);
+      stroke = brush * (textureGrad(tWeather, vec3(st, 1.),
+        pull * metresX / sheet, pull * metresY / sheet) - 0.502);
+    }
+    vec2 drag = vec2(0.76 * stroke.b, 0.13 * stroke.a) * pull;
     vec2 size = roof ? vec2(5.8, 4.6) : vec2(4.4, 8.3);
-    vec4 lime = textureGrad(tWeather, vec3(pos / size + 0.033 * pour.gb, 0.), metresX / size, metresY / size);
+    vec4 lime = textureGrad(tWeather, vec3((pos + drag) / size + 0.033 * pour.gb, 0.), metresX / size, metresY / size);
     float detail = (1. - smoothstep(0.013, 0.072, foot)) * (1. - smoothstep(12., 21., range));
     if (!deepRelief && detail > 0.) {
       float radius = roof ? 1.31 : 1.;
       skin = textureGrad(tCast, vec3(uv + 0.055 * (pour.gb - 0.5), layer), dx * radius, dy * radius);
     }
-    float mixTone = 0.54 * (pour.g - 0.5) + 0.31 * (lime.g - 0.5) + 0.15 * (lime.b - 0.5);
+    float mixTone = 0.42 * (pour.g - 0.5) + 0.30 * (lime.g - 0.5) + 0.15 * (lime.b - 0.5)
+      + 0.40 * stroke.r + 0.18 * stroke.a;
     float loss = smoothstep(0.02, 0.22, -mixTone + 0.22 * (lime.b - 0.5));
     float mineral = smoothstep(-0.02, 0.17, mixTone);
     float sand = detail * (skin.b - 0.53);
     float voids = detail * smoothstep(0.215, 0.58, skin.a);
     float wet = roof ? loss : smoothstep(0.37, 0.76, 0.64 * lime.r + 0.36 * pour.r);
-    float load = 1.27 * local * (deepRelief ? 0.66 : 1.);
+    float load = local * (deepRelief ? 0.87 : 1.09);
     vec3 tone = vec3(0.14, 0.105, 0.054) * mineral - vec3(0.182, 0.143, 0.106) * wet;
-    tone += 0.13 * (lime.g - 0.5) + 0.13 * (lime.b - 0.5) + (0.83 + 1.07 * loss) * sand;
+    tone += 0.11 * (lime.g + lime.b - 1.) + (1.56 + 0.86 * loss) * sand;
+    tone += 0.46 * stroke.r + vec3(0.54, 0.08, -0.48) * stroke.g;
+    s.paint = mix(s.paint, stroke, 0.74 * local);
     vec2 grit = detail * ((skin.rg * 255. - 128.) / 48.);
     // Expose the aggregate only where the chalky surface has worn
     // through. Use the cast pore depth for both skylight occlusion and
     // shelter from the beam. The slope and cavity fade out together.
     if (roof) {
       float worn = smoothstep(0.018, 0.134, -mixTone + 0.21 * (lime.b - 0.5));
-      float grain = detail * (0.12 + 0.88 * worn);
-      float pocket = smoothstep(0.145, 0.225, skin.a);
+      float grain = detail * (0.26 + 0.74 * worn);
+      float pocket = smoothstep(0.174, 0.29, skin.a);
       vec3 chalk = vec3(0.156, 0.124, 0.087) * mineral;
       vec3 slate = vec3(0.192, 0.153, 0.086) * worn;
-      tone += 1.03 * (chalk - slate) + grain * (0.92 * sand + 0.045 * (0.5 - pocket));
+      tone += 0.73 * (chalk - slate) + grain * (0.92 * sand + 0.045 * (0.5 - pocket));
       s.cavity *= 1. - grain * 0.54 * pocket;
       s.sun *= 1. - grain * 0.32 * pocket;
       s.roughness += load * (0.075 * mineral - 0.033 * worn);
       grit *= 1. + 0.78 * grain;
     }
     s.pigment *= 1. + load * clamp(tone, vec3(-0.47), vec3(0.39));
-    s.cavity *= 1. - load * min(0.53, 0.44 * voids + 0.05 * loss);
+    s.cavity *= 1. - load * min(0.56, 0.58 * voids + 0.05 * loss);
     s.roughness = clamp(s.roughness + load * (0.092 * mineral - 0.082 * wet + 0.25 * voids), 0.32, 0.94);
-    vec2 swell = 0.061 * (lime.bg - 0.5) + 0.029 * (pour.gb - 0.5);
+    vec2 swell = 0.045 * (lime.bg - 0.5) + 0.029 * (pour.gb - 0.5) + 0.13 * (stroke.ba * pull);
     vec2 incline = swell + clamp(grit, -0.24, 0.24) * (0.41 + 0.29 * loss);
     s.slope += load * (u * incline.x + v * incline.y);
   }
@@ -152,29 +167,35 @@ const surface = /* glsl */ `
     vec2 uv = pos / span + vec2(0.13, 0.07);
     vec2 dx = dFdx(uv), dy = dFdy(uv);
     result.pigment = vec3(1.19, 1.20, 1.17);
-    // A single oblique impression on grazing planes. The actual
-    // silhouette gets its broken edge from the depth-aware brush.
+    // Keep a broad wash on face-on stone as well as the grazing
+    // planes. The smaller trowel marks fade back into this layer.
     float wet = min(1., 1.45 * brushwork);
     float skim = 1. - smoothstep(0.12, 0.51, abs(dot(n, eye)) / max(0.001, range));
-    float load = wet * skim * (1. - smoothstep(65., 290., range));
+    float wash = paintConcrete ? 0.67 * (1. - smoothstep(26., 105., range)) : 0.;
+    float load = wet * max(wash, skim) * (1. - smoothstep(65., 290., range));
     if (load > 0.) {
       mat2 along = roof ? mat2(0.84, 0.54, -0.54, 0.84) : mat2(0., 1., -1., 0.);
       vec2 face = along * pos + dot(p, cross(a, b)) * vec2(0.26, 0.46);
       vec2 fx = along * (dx * span), fy = along * (dy * span);
       vec2 size = roof ? vec2(12., 8.) : vec2(44., 21.);
       result.paint = load * (textureGrad(tWeather, vec3(face / size, 1.), fx / size, fy / size) - 0.502);
-      result.pigment *= 1. + vec3(0.36, 0.015, -0.35) * result.paint.g + 0.27 * result.paint.r;
+      result.pigment *= 1. + vec3(0.45, 0.015, -0.43) * result.paint.g + 0.43 * result.paint.r;
     }
     // The ruin kit batches service pipes and broken edges with walls.
     // On those faces use the kit's vertex colours and aggregate texture
     // to leave exposed aggregate on the fractures and enamel on pipes.
     if (vServicePipe > 0.5 || vRubble.x + vRubble.y > 0.) {
       if (vServicePipe > 0.5) {
-        vec2 size = vec2(1.8, 4.8);
-        vec4 wear = textureGrad(tWeather, vec3(pos / size, 0.), dx * span / size, dy * span / size);
-        float rust = smoothstep(0.61, 0.88, 0.62 * wear.g + 0.38 * wear.r);
-        result.pigment = mix(vec3(0.71, 0.88, 0.96), vec3(0.74, 0.32, 0.13), rust);
-        result.roughness = 0.38 + 0.18 * wear.b + 0.29 * rust;
+        vec3 steel = vec3(0.153, 0.187, 0.197);
+        result.roughness = 0.46;
+        float reach = 1. - smoothstep(24., 88., range);
+        if (reach > 0.) {
+          vec2 size = vec2(2.84, 3.47);
+          vec4 wear = textureGrad(tWeather, vec3(pos / size, 2.), dx * span / size, dy * span / size);
+          vec2 finish = weatherSteel(steel, wear, result.paint, 0.38, 0., roof ? 0. : 1., reach);
+          result.roughness += 0.39 * finish.x - 0.09 * finish.y;
+        }
+        result.pigment = steel / vec3(0.215, 0.212, 0.205);
       } else result.pigment = vec3(1.19, 1., 0.91);
       return result;
     }
