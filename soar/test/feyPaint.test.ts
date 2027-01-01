@@ -21,12 +21,26 @@ describe('Soar2 character finish', () => {
     const other = charcoalMaterial(new THREE.MeshLambertMaterial(), 'hair');
     paintCharcoalSurfaces(new THREE.Mesh(undefined, other));
     for (const m of [original, other]) {
-      const { uniforms } = shaderOf(m);
+      const { uniforms, fragmentShader } = shaderOf(m);
+      expect(fragmentShader).not.toContain('vec2 shadowStroke(');
       expect(m.stencilRef).not.toBe(FIGURE_STENCIL);
       expect(uniforms.tCharcoal).toBe(paper);
       expect(uniforms.tFeyPaint).toBeUndefined();
       expect(m.defines?.SOAR_FIGURE).toBeUndefined();
     }
+  });
+
+  it('reuses the walrus wash for contour shading only in Soar2', () => {
+    const walrus = charcoalMaterial(new THREE.MeshLambertMaterial(), { kind: 'walrus' });
+    const guard = charcoalMaterial(new THREE.MeshLambertMaterial(), 'metal');
+    const original = shaderOf(walrus);
+    expect(original.fragmentShader).not.toContain('vec2 shadowStroke(');
+    paintCharcoalSurfaces(new THREE.Mesh(undefined, [walrus, guard]));
+    const painted = shaderOf(walrus);
+    expect(Object.keys(painted.uniforms)).toEqual(Object.keys(original.uniforms));
+    expect(painted.uniforms.tActorBrush.value).toBe(original.uniforms.tActorBrush.value);
+    expect(painted.fragmentShader.match(/vec2 shadowStroke\(/g)).toHaveLength(1);
+    expect(shaderOf(guard).fragmentShader).not.toContain('vec2 shadowStroke(');
   });
 
   it('keeps one painted finish per material even on repeated scene preparation', () => {
@@ -63,6 +77,7 @@ describe('Soar2 character finish', () => {
       if (uniforms.acrossWeave.value) bands.push(name);
       expect(uniforms.tPlayer).toBeDefined();
       expect(fragmentShader.match(/uniform sampler2D tFeyPaint;/g)).toHaveLength(1);
+      expect(fragmentShader.match(/vec2 shadowStroke\(/g)).toHaveLength(1);
       expect(fragmentShader.match(/#include <opaque_fragment>/g)).toHaveLength(1);
       expect(fragmentShader).toMatch(/feyTangent\(normal[\s\S]+#include <lights_fragment_begin>/);
     }

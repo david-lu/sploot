@@ -187,10 +187,25 @@ const finish = /* glsl */ `
   #endif
   float pressure = (dab.r + 0.31 * dab.b) * (0.46 - 0.23 * skin);
   float feather = clamp(0.065 + 0.55 * fwidth(key), 0.065, 0.29);
-  float turn = key + pressure;
+  // Carry the shadow around a fold, across adjacent locks and down
+  // the limbs. The cloth closes on itself at U=0 and U=1.
+  vec2 dragged = vec2(0.);
+  #ifndef SOAR_PORTRAIT
+    vec3 layer = vPaper;
+    #if defined(SOAR_SHAWL) && defined(USE_MAP)
+      float wrap = PI2 * vMapUv.x;
+      layer = vec3(cos(wrap), 2.8 * vMapUv.y, sin(wrap));
+    #elif defined(CHARCOAL_HAIR)
+      layer = vProjection;
+    #endif
+    dragged = shadowStroke(tFeyPaint, layer, broadNormal * mat3(viewMatrix), wetSun);
+    dragged *= wet * (1. - skin);
+  #endif
+  float turn = key + pressure + 0.51 * dragged.r;
   float lightSide = smoothstep(0.24 - feather, 0.29 + feather, turn);
   float deep = 1. - smoothstep(-0.34 - feather, -0.06 + feather, turn);
   vec3 shade = mix(vec3(0.58,0.56,0.66), vec3(0.38,0.37,0.51), deep);
+  shade *= 1. + 0.34 * dragged.r + vec3(0.26, 0.04, -0.20) * dragged.g;
   vec3 tone = mix(shade, vec3(1.10,1.04,0.96), lightSide);
   tone = mix(tone, vec3(1.01, 0.99, 0.98), 0.36 * skin);
   vec3 fill = skyPaint;

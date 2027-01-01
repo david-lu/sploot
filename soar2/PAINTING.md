@@ -81,6 +81,12 @@ The skin reflection follows the smooth surface normal and the direction halfway 
 
 A broad sweep of silver crosses several locks, with smaller strokes following each lock from root to tip. The cloth takes longer strokes along the weave. The shawl closes below the necklace. Its broad wash wraps once around the cloth and the fine marks wrap twice. The bend repeats over a full turn too. The sampler filters across the join while the UVs stay unwrapped for derivatives, so both colour and the light on the bristles meet at the front. Across the sash and wrist wraps the direction turns to follow the bands. The projection on the body blends three directions using the original surface normal before animation. These [material choices](engine/fibres.ts) apply only to Soar2’s player. Other actors keep their own materials and share the new contour brush.
 
+### Turning the brush through shadow
+
+Look from the flipper towards the eye. The [shadow strokes](../soar/src/charcoal.ts) bend with the cheek and turn underneath the jaw. The sun angle and the slope towards the sky guide the long side of each mark. Positions on the unposed model stagger the ends of the strokes, breaking up long bands. A short second stroke picks up some of the first colour. The two passes vary both warmth and value in the shade and pull a little pigment across the transition into light. A passing cast shadow changes the light without moving these marks.
+
+The walrus uses the wet brush from its hide wash. [Fey](engine/feyPaint.ts) uses her own pigment, with a single continuous turn around the shawl and a lighter touch on skin. The portrait keeps its painted features. Pull back from a side view to check that the fine marks fade before the broader wash. Turn Brushwork to zero to see the same lighting without the strokes.
+
 ### Painting the figure and the station in the same light
 
 In the front view, compare the ridge of the shawl with the turned edges of the cabinet behind it. Both receive the sky. The cloth takes a broad, quiet stroke along the upward fold. The painted metal picks up a broken accent at the lip and a wider patch of light from the deck below. On the pipes, the same transition follows the bend. The pressure comes from the panel brush already used for the worn edges.

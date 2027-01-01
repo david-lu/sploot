@@ -3,6 +3,8 @@
 
 /** Keep the walrus wash on its hide through the swimming stroke. */
 export const hideWash = /* glsl */ `
+  // Use the unpainted colour to keep both washes off the eyes and ivory.
+  float hide = smoothstep(0.025, 0.09, diffuseColor.r) * (1.0 - smoothstep(0.42, 0.95, diffuseColor.r));
   {
     vec3 p = vPaper / 2.4;
     p.y += 0.11 * p.z * p.z + 0.045 * sin(p.x * 3.0 + p.z * 5.0);
@@ -10,7 +12,6 @@ export const hideWash = /* glsl */ `
     vec2 wash = paperWeights.x * strokeAt(p.zy * vec2(0.22, 0.32))
               + paperWeights.y * strokeAt(p.zx * vec2(0.24, 0.34) + 0.35)
               + paperWeights.z * strokeAt(p.xy * vec2(0.25, 0.33) - 0.4);
-    float hide = smoothstep(0.025, 0.09, diffuseColor.r) * (1.0 - smoothstep(0.42, 0.95, diffuseColor.r));
     float load = brushwork * mix(0.17, 1.0, hide);
     vec3 tone = vec3(0.54, 0.58, 0.64) * wash.x + vec3(0.32, 0.05, -0.29) * wash.y;
     diffuseColor.rgb *= max(vec3(0.21), 1.0 + load * tone);

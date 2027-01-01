@@ -125,6 +125,24 @@ const silver = /* glsl */ `
   #endif
 `;
 
+// Both paint textures have horizontal marks. Use the turn towards the
+// sun and sky for the short axis so they curve around the form. Sample
+// before occlusion so a moving cast shadow can't slide the paint.
+const shadowBrush = /* glsl */ `
+  vec2 shadowStroke(sampler2D marks, vec3 p, vec3 n, vec3 sun) {
+    float level = 0.24 * dot(n, sun) + 0.16 * n.y + 0.125 * p.y + 0.047 * p.z;
+    // Stagger the ends of the two passes in the rest pose.
+    vec2 along = vec2(p.z + 0.63 * p.x, p.x - 0.51 * p.z);
+    vec2 wash = texture2D(marks, vec2(0.61 * along.x, level), 0.14).rg - 0.502;
+    vec2 tip = texture2D(marks, vec2(0.87 * along.y, 2.5 * level)
+                         + 0.115 * wash.yx + 0.31, -0.24).rg - 0.502;
+    // Ease out the short marks first at steep turns and at a distance.
+    float footprint = max(fwidth(level), 0.20 * length(fwidth(p)));
+    float fine = 1.0 - smoothstep(0.009, 0.046, footprint);
+    return (wash + 0.87 * fine * tip) * (1.0 - smoothstep(0.035, 0.125, footprint));
+  }
+`;
+
 // Retain Soar's directional light, sky irradiance and shadow maps. Break
 // the boundaries of the light and half-tone with the same dry grain.
 const shade = /* glsl */ `
@@ -180,12 +198,21 @@ const shade = /* glsl */ `
   float distanceToLight = light - 0.285 + 0.24 * plane;
   float transition = 1.0 - smoothstep(0.03, 0.29, abs(distanceToLight));
   float shadowGrain = 0.45 * grain;
+  #if defined(CHARCOAL_WALRUS) && defined(SOAR_MASKED_CONTOUR)
+    float load = hide * min(1.0, 1.5 * brushwork);
+    vec2 pull = shadowStroke(tActorBrush, vPaper, normal * mat3(viewMatrix), wetSun);
+    shadowGrain = mix(shadowGrain, 0.58 * pull.r, 0.47 * load);
+  #endif
   float feather = clamp(0.5 * fwidth(distanceToLight), 0.065, 0.13);
   float rubbed = distanceToLight + (0.56 - 0.23 * skin + 0.17 * stroke) * shadowGrain;
   float lit = smoothstep(-feather, feather, rubbed);
   float deep = 1.0 - smoothstep(-0.29, -0.02, light + 0.22 * shadowGrain);
   // Lift the two shadow tones without washing out the graphite contours.
   vec3 shadow = vec3(0.68, 0.59, 0.57) - deep * vec3(0.19, 0.17, 0.12);
+  #if defined(CHARCOAL_WALRUS) && defined(SOAR_MASKED_CONTOUR)
+    // Carry a little warmth from the turning plane into the cool half-tone.
+    shadow *= 1.0 + load * (0.24 * pull.r + vec3(0.23, 0.03, -0.19) * pull.g);
+  #endif
   vec3 tone = mix(shadow, vec3(1.12, 1.05, 0.96), lit);
   tone = mix(tone, vec3(1.03, 1.0, 0.96), 0.19 * skin + 0.52 * plane + 0.26 * wash);
   float pressure = (0.14 + 0.16 * (1.0 - lit) + 0.79 * transition) * (1.0 - 0.46 * skin - 0.26 * plane - 0.23 * wash);
@@ -446,6 +473,8 @@ export function charcoalMaterial(material: THREE.MeshLambertMaterial, surface: s
       }
     }
     const figure = player && material.defines?.SOAR_FIGURE !== undefined;
+    if (figure || (detail?.kind === 'walrus' && material.defines?.SOAR_MASKED_CONTOUR !== undefined))
+      shader.fragmentShader = shadowBrush + shader.fragmentShader;
     if (!figure && (name === 'hair' || (detail && detail.kind !== 'fish'))) {
       shader.uniforms.tActorBrush = { value: brushTexture('wet') };
       shader.fragmentShader = brush + shader.fragmentShader;
