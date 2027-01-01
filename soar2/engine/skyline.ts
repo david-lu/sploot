@@ -34,6 +34,7 @@ export const skyline = /* glsl */ `
   }
   vec3 towerGlaze = vec3(1.);
   float towerAlpha = 1.;
+  #ifndef WALL_NEAR
   if (paintConcrete && brushwork > 0. && !wallMask) {
     vec3 viewRay = wallNormal(isOrthographic ? vec3(0., 0., 1.) : vViewPosition);
     vec3 wash = distantPaint(vConcrete.xyz, (vShelter - 0.5) * vWallExtent, 0.5 * vWallExtent,
@@ -42,9 +43,10 @@ export const skyline = /* glsl */ `
     float reach = 1. - smoothstep(1250., 3300., wallRange);
     towerGlaze += 1.25 * reach * (wash.x + vec3(0.93, -0.13, -1.12) * wash.y * saturation);
   }
+  #endif
   float skylineMix = 0.;
   vec3 skylineLight = vec3(0.);
-  #if defined(USE_LIGHT_PROBES) && NUM_DIR_LIGHTS > 0 && !defined(USE_ALPHATEST) && !defined(USE_ALPHAMAP)
+  #if defined(USE_LIGHT_PROBES) && NUM_DIR_LIGHTS > 0 && !defined(USE_ALPHATEST) && !defined(USE_ALPHAMAP) && !defined(WALL_NEAR)
     // Only the opaque city pass. Leave cutouts, diagnostic views and the
     // unpainted kit with the full shader. Dissolve and log depth ran above.
     if (paintConcrete && !wallMask && cityBakedOn && !isOrthographic) {

@@ -2802,6 +2802,7 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   city.wind.value = clock;
   city.paint.rain.value.set(options.rain, clock);
   city.setEdgeScreen(renderer.domElement.width, renderer.domElement.height, renderer.getPixelRatio());
+  city.inspecting = inspectWalls.mask;
   city.update(camera.position, options.draw, dt || 1 / 60, buildingDetail, camera, sun.castShadow ? SHADOW_REACH : 0);
   if ('concrete' in picture) picture.concrete.footings.update(camera.position, city.nearPlinths, roofProps.sites.active);
   // Let the sun grid and the city request full refreshes first. Only a

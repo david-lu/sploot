@@ -39,6 +39,18 @@ export const OPTIMIZATIONS = {
     label: 'Soar2: skip scenery behind dense clouds',
     tip: 'Skip hidden sky mist, the distant deck and the skyline at 99.5% cloud opacity. Keep the full background at building edges.',
   },
+  wallRanges: {
+    label: 'Soar2: concrete shader by distance',
+    tip: 'Draw near, middle and far walls with their own smaller shaders. Each leaves out only the code that never runs at its distance. Near walls also stop using discard and alpha coverage, so hidden walls are never shaded.',
+  },
+  wallOrder: {
+    label: 'Soar2: near walls first',
+    tip: 'Draw the nearest storeys first so that depth testing rejects the walls behind them before they are shaded. Distance is grouped in steps, so the order seldom changes in flight.',
+  },
+  cloudsFirst: {
+    label: 'Soar2: dense clouds hide the city',
+    tip: 'Mark the depth of fully opaque cloud before drawing the city instead of erasing the walls behind it afterwards. Hidden walls fail the depth test and are never shaded.',
+  },
   cloudIndexOrder: {
     label: 'Cloud triangles in cache order',
     tip: 'Draw each cloud puff mesh\'s triangles in an order that reuses recently lit vertices, so the per-vertex cloud lighting runs fewer times. The same triangles, so the same picture.',

@@ -15,6 +15,7 @@ import type { CloudBake } from './cloudBake';
 import type { SchoolLight } from './fishLight';
 import type { Look } from './looks';
 import { CloudField, CloudShadowEffect, CloudsEffect } from './cloudvol';
+import { optimized } from './optimizations';
 import { cloudHazeDensity, type CloudHaze } from './cloudHaze';
 import { HazeBlur, type HazeProfile, type ViewHaze } from './haze';
 import { FADE_FROM, FADE_TO, PAINTED_SKY_GLSL, PaintedSky, paintedCards } from './paintsky';
@@ -820,7 +821,7 @@ export abstract class RasterScene extends Lighting {
     const view = this.worldCamera ?? camera;
     scene.add(pencilDepthMask());
     this.edges = new LayerPass(scene, view, EDGE_LAYER, this.clouds);
-    scene.add(this.clouds.makeOccluder(renderer.capabilities.logarithmicDepthBuffer, view));
+    scene.add(this.occluder = this.clouds.makeOccluder(renderer.capabilities.logarithmicDepthBuffer, view));
     this.actors = new ActorShadows(renderer);
     this.cloudShadows.u('tPlayer').value = this.actors.target.depthTexture;
     this.cloudShadows.u('soldierViewProj').value = this.actors.soldierViewProj;
@@ -833,6 +834,8 @@ export abstract class RasterScene extends Lighting {
     this.setFrameSettings(resolveFrameSettings({ quality, nearCloudRange, cloudSharp: this.clouds.sharp }, 'webgl'));
   }
 
+  /** Blanks the world behind fully opaque cloud. */
+  private readonly occluder: ReturnType<CloudsEffect['makeOccluder']>;
   private sized = { w: 0, h: 0, ratio: 0 };
   private depthRange = { near: 0, far: 0 };
 
@@ -1006,6 +1009,11 @@ export abstract class RasterScene extends Lighting {
         cs.get('playerOn')!.value = 1;
       }
     }
+    // The cloud layer is complete before the world draws. Put its depth
+    // down first and the same pixels stay blank without shading a wall.
+    const first = this.naturalLight && optimized('cloudsFirst');
+    this.occluder.renderOrder = first ? -Infinity : Infinity;
+    this.occluder.material.depthWrite = first;
     // Adaptive resolution may change the pixel ratio without resizing the page.
     r.getSize(SIZE);
     const ratio = r.getPixelRatio();
