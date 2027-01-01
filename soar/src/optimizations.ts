@@ -55,6 +55,10 @@ export const OPTIMIZATIONS = {
     label: 'Soar2: smooth edges in the paint pass',
     tip: 'Follow each edge in the paint filter itself and draw straight to the screen, instead of three more full-screen passes through two more targets.',
   },
+  strokesTogether: {
+    label: 'Soar2: lay both stroke sizes in one visit',
+    tip: 'Move the broad and the fine strokes first, then draw both. The picture is loaded from memory and stored once instead of twice.',
+  },
   cloudIndexOrder: {
     label: 'Cloud triangles in cache order',
     tip: 'Draw each cloud puff mesh\'s triangles in an order that reuses recently lit vertices, so the per-vertex cloud lighting runs fewer times. The same triangles, so the same picture.',
