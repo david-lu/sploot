@@ -78,10 +78,14 @@ describe('painted distant buildings', () => {
     vi.spyOn(city.facades, 'enabled', 'get').mockReturnValue(true);
     city.paint.paintConcrete.value = true;
     city.setQuality(QUALITY_PRESETS.Medium);
-    const draw = (z: number) => {
-      city.update(new THREE.Vector3(0, 0, z), 7000, 0.25, buildingLevels(0.58, 35));
+    const draw = (z: number, dt = 0.25) => {
+      city.update(new THREE.Vector3(0, 0, z), 7000, dt, buildingLevels(0.58, 35));
       return lods.map(k => k.count && k.fade.getX(0));
     };
+    // A fast camera move between trims must still enter the draw list
+    // outside the 6,300 m end of the atmospheric fade.
+    expect(draw(8000)).toEqual([0, 0, 0, 0]);
+    expect(draw(6400, 1 / 60)).toEqual([0, 0, 0, 1]);
     expect(draw(1650)).toEqual([0, 0, 1, 0]);
     expect(draw(1800)).toEqual([0, 0, 0.5, -0.5]);
     expect(draw(2000)).toEqual([0, 0, 0, 1]);

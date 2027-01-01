@@ -5,6 +5,7 @@ import { CLOUD_SUN_GLSL, PHASE_GLSL, SCATTER_LIGHT_GLSL, type CloudLight } from 
 import { CITY_SHADOW_GLSL } from '../../soar/src/cityShadow';
 import { AIR_COLUMN_GLSL } from '../../soar/src/hazeLighting';
 import { HAZE_GLSL, UPPER_HAZE_GLSL } from '../../soar/src/haze';
+import { DISTANCE_FADE_GLSL } from '../../soar/src/paintsky';
 import { SEA_BASE, SEA_SIZE } from '../../soar/src/world';
 import { SEA_RELIEF } from '../../soar/src/puffs';
 import type { Look } from '../../soar/src/looks';
@@ -102,7 +103,8 @@ const resolve = /* glsl */ `
   uniform vec3 hazeBeam, hazeFill, hazeBelow;
   uniform vec4 paintAmount;
   uniform vec2 paintSunShape;
-  uniform float hazeExposure, inCloud;
+  uniform float hazeExposure, hazeFar, inCloud;
+  ${DISTANCE_FADE_GLSL}
   uniform sampler2D tCloudDist, tSunlight, tExtinction, tScattered;
   uniform sampler2D tShaftPaint;
   uniform float skyBrushwork;
@@ -136,24 +138,29 @@ const resolve = /* glsl */ `
     vec3 view = (ccProjInv * vec4(uv * 2. - 1., 0., 1.)).xyz;
     vec3 ray = mat3(ccViewInv) * normalize(view);
     float wall = depth >= 1. ? 60000. : -getViewZ(depth) * length(view);
+    // Depth still contains the wall after the city has faded away.
+    // Open the full column of air with the very same distance curve.
+    float fade = distanceFade(wall);
     vec4 cloud = textureLod(tCloudDist, uv, 0.);
     float front = cloud.x / max(cloud.w, 0.001);
-    float cover = cloud.w * smoothstep(-max(1., cloud.y), max(1., cloud.y), wall - front);
+    float contact = smoothstep(-max(1., cloud.y), max(1., cloud.y), wall - front);
+    float cover = cloud.w * (1. - distanceFade(front)) * mix(contact, 1., fade);
     vec3 c = inputColor.rgb;
     // The shaft grid omits upper mist. As it hides a bank, approach
     // the open-sky column without revealing walls behind the cloud.
     float mist = 0.;
     if (cover > 0. && upperHaze.y > 0.)
       mist = 1. - exp(-upperHazePath(ccViewInv[3].y, ray.y, front).x);
-    vec4 bank = mix(airWeights(min(wall, front)), airWeights(airEnds.w), mist);
-    vec4 w = mix(airWeights(wall), bank, cover);
+    vec4 column = mix(airWeights(wall), airWeights(airEnds.w), fade);
+    vec4 bank = mix(airWeights(min(wall, front)), airWeights(front), fade);
+    vec4 w = mix(column, mix(bank, airWeights(airEnds.w), mist), cover);
     float loss = dot(w, textureLod(tExtinction, uv, 0.));
     float light = dot(w, textureLod(tSunlight, uv, 0.));
     float broad = dot(w, textureLod(tScattered, uv, 0.));
     float mu = clamp(dot(ray, sunWorld), -1., 1.);
     // The cloud integral already includes forward scattering. Only the
     // unscattered light from the solar disc reaches the clear fraction.
-    float aperture = (depth >= 1. ? 1. - cover : 0.) + mist * cover;
+    float aperture = fade * (1. - cover) + mist * cover;
     float halo = aperture * smoothstep(0., 0.01, paintSunShape.x) * paintAmount.w * paintSunShape.y;
     float scatter = 0.59 * phase(mu, 0.68) + 0.16 * phase(mu, 0.87)
       + 0.065 * phase(mu, 0.946) * halo;
@@ -209,7 +216,7 @@ const resolve = /* glsl */ `
     float separation = day * (0.74 + 0.26 * smoothstep(0.44, 0.76, sunWorld.y))
       * (1. - smoothstep(0.05, 0.93, mu));
     float middle = smoothstep(120., 790., wall) * (1. - smoothstep(1660., 4100., wall));
-    float stone = separation * middle * paint * (1. - cover);
+    float stone = separation * middle * paint * (1. - cover) * (1. - fade);
     vec3 fill = (diffuse * ambient + hazeBeam * wide) * (1. - 0.72 * stone);
     vec3 radiance = (fill + hazeBeam * shafts) / hazeExposure;
     // Scale optical depth, keeping transmittance positive. The underlying
@@ -274,7 +281,7 @@ export class Sunlight extends Effect {
         ...view,
         skyBrushwork: clouds.uniforms.get('skyBrushwork')!, tShaftPaint: new THREE.Uniform(pigment()),
         ...use('paintAmount', 'paintSunShape', 'paintSingle', 'hazeBeam', 'hazeFill', 'hazeBelow', 'hazeExposure',
-          'inCloud', 'tCloudDist', 'upperHaze'),
+          'hazeFar', 'inCloud', 'tCloudDist', 'upperHaze'),
         lowSky: new THREE.Uniform(new THREE.Color()), highSky: new THREE.Uniform(new THREE.Color()),
         skyTint: new THREE.Uniform(new THREE.Color()), sunTint: new THREE.Uniform(new THREE.Color()),
         keyShape: canopy.uniforms.keyShape, lightFrame: canopy.uniforms.lightFrame,

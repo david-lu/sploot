@@ -164,6 +164,10 @@ export const PAINTED_SKY_GLSL = /* glsl */ `
  * 0.92 of it (city.ts, by their nearest point), so they're out of the sky before they're seen: nothing pops.
  */
 export const FADE_FROM = 0.55, FADE_TO = 0.9;
+export const DISTANCE_FADE_GLSL = /* glsl */ `
+  float distanceFade(float d) {
+    return smoothstep(hazeFar * ${FADE_FROM.toFixed(3)}, hazeFar * ${FADE_TO.toFixed(3)}, d);
+  }`;
 
 export const SUN_DEFAULTS = { sunSize: 1, sunGlow: 1, directionalSky: 0, directionalHaze: 0, sunSpread: 60, horizonScale: 1 };
 // The previous 1.7° disc at 100%. The shader measures the chord between two unit directions.

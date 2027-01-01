@@ -1487,7 +1487,7 @@ export class AgxEffect extends Effect {
  * the painted sky (paintsky.ts) over it by day.
  *
  * At a silhouette, shade the covered samples at their own brightness. Preserve coverage in [0,1] for the
- * cloud composite (EffectPass clamps alpha). Only pixels with zero coverage become pure sky.
+ * cloud composite (EffectPass clamps alpha). The distance fade is independent of sample coverage.
  *
  * The surface shader controls the local-to-sky colour transition. The atmosphere softens contrast
  * with distance. Only the final fade at the draw limit dissolves the world into the sky itself.
@@ -1503,7 +1503,7 @@ function paintTheSky(aerial: AerialPerspectiveEffect) {
   if ([main, depth, logDepth, skyFrom, skyTo, world].some((k) => src.split(k).length !== 2)) { console.warn('soar: takram\'s aerial perspective has changed; its sky is left as it is'); return; }
   const a = src.indexOf(skyFrom), b = src.indexOf(skyTo) + skyTo.length;
   src = src.slice(0, a) + `    #ifdef SKY
-    outputColor.rgb = soarSky(rayDirection, shadowLength, fragmentAngle, true);
+    outputColor.rgb = soarSky(rayDirection, shadowLength, fragmentAngle);
     outputColor.rgb += inputColor.rgb;
     outputColor.a = 0.0;
     #else // SKY` + src.slice(b);
@@ -1531,9 +1531,10 @@ function paintTheSky(aerial: AerialPerspectiveEffect) {
       float chroma_ = min(1.0, airValue_ / max(surfaceValue_, 1e-6));
       radiance = airValue_ + chroma_ * (inputColor.rgb - surfaceValue_);
     }
-    // Keep the actual sky at the draw limit, including the physical night sky.
+    // The uncovered share sees exactly the same sky as an empty pixel,
+    // including the sun and moon. Haze lighting still excludes the disc.
     if (dist_ > soarFadeFrom) {
-      vec3 sky_ = soarSky(rayDirection, shadowLength, fragmentAngle, false);
+      vec3 sky_ = soarSky(rayDirection, shadowLength, fragmentAngle);
       radiance = mix(radiance, sky_, smoothstep(soarFadeFrom, soarFadeTo, dist_));
     }
   }
@@ -1544,8 +1545,8 @@ uniform vec3 skyScatter, atmosphereTint;
 ${SKY_TRANSMISSION}
 ${PAINTED_SKY_GLSL}
 ${SURFACE_DEPTH_GLSL}
-/** Sky radiance along an Earth-centred ray. Only open sky sees the disc. */
-vec3 soarSky(vec3 dir, float shadowLength, float fragmentAngle, bool disc) {
+/** Sky radiance along an Earth-centred ray. */
+vec3 soarSky(vec3 dir, float shadowLength, float fragmentAngle) {
   vec3 up = normalize(vCameraPosition);
   float h = dot(dir, up);
   // Both the background and the clouds' haze use the same world-space sky gradient.
@@ -1556,7 +1557,7 @@ vec3 soarSky(vec3 dir, float shadowLength, float fragmentAngle, bool disc) {
     vec3 trans = vec3(0.);
     vec3 above = normalize(dir - min(0., h) * up + 0.0001 * up);
     vec3 radiance;
-    if (disc && h > 0. && paintDay < 1.) {
+    if (h > 0. && paintDay < 1.) {
       // At night the full atmosphere shader also draws the moon.
       radiance = getSkyRadiance(vCameraPosition, dir, shadowLength, sunDirection, moonDirection, moonAngularRadius, lunarRadianceScale, fragmentAngle);
     } else radiance = GetSkyRadiance(vCameraPosition, above, shadowLength, sunDirection, trans);
@@ -1564,7 +1565,7 @@ vec3 soarSky(vec3 dir, float shadowLength, float fragmentAngle, bool disc) {
     radiance += skyScatter * (1.0 - 0.55 * max(h, 0.));
     radiance *= atmosphereTint;
     radiance = paintSingle ? paintMid : skyWithEdits(radiance, dir, up, sunDirection, h);
-    if (disc && paintSunShape.x > 0. && h > 0.) {
+    if (paintSunShape.x > 0. && h > 0.) {
       float radius = paintSunShape.x;
       float span = max(0.00001, 0.52 * fragmentAngle);
       float r = length(dir - sunDirection);
@@ -1577,11 +1578,11 @@ vec3 soarSky(vec3 dir, float shadowLength, float fragmentAngle, bool disc) {
     }
     return max(radiance, vec3(0.));
   }
-  if (paintOn > 0.5 && paintDay > 0.999) return paintedSky(toWorld * dir, toWorld * up, toWorld * sunDirection, disc);
+  if (paintOn > 0.5 && paintDay > 0.999) return paintedSky(toWorld * dir, toWorld * up, toWorld * sunDirection, true);
   vec3 sky;
-  if (h < 0.0 || !disc) { vec3 t_; sky = GetSkyRadiance(vCameraPosition, h < 0.0 ? dir - 2.0 * h * up : dir, shadowLength, sunDirection, t_); }
+  if (h < 0.0) { vec3 t_; sky = GetSkyRadiance(vCameraPosition, dir - 2.0 * h * up, shadowLength, sunDirection, t_); }
   else sky = getSkyRadiance(vCameraPosition, dir, shadowLength, sunDirection, moonDirection, moonAngularRadius, lunarRadianceScale, fragmentAngle);
-  if (paintOn > 0.5) sky = mix(sky, paintedSky(toWorld * dir, toWorld * up, toWorld * sunDirection, disc), paintDay);
+  if (paintOn > 0.5) sky = mix(sky, paintedSky(toWorld * dir, toWorld * up, toWorld * sunDirection, true), paintDay);
   return sky;
 }
 ` + main.replace('inputColor', 'resolved') + '\n  vec4 inputColor = resolved;');

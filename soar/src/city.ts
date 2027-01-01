@@ -813,8 +813,8 @@ export class City {
         }
       }
     };
-    const look = (this.clock += dt) >= 0.2;
-    if (look) this.clock = 0;
+    const trim = (this.clock += dt) >= 0.2;
+    if (trim) this.clock = 0;
     // Most models and detail levels have no visible instances. Keep
     // last frame's draws until the end so an exiting batch is hidden
     // once. Append new draws only on the first slot of a vacant batch.
@@ -855,11 +855,12 @@ export class City {
     };
     for (const s of this.storeys) {
       const d = s.centre.distanceTo(eye) - s.reach;
-      // (Into sight or out of it at the draw distance, the haze has it: no fade, and a little slack so it isn't
-      // taken up and dropped by turns.)
-      if (look) {
-        const shown = s.lod >= 0, want = d <= far * (shown ? 1 + SLACK : 1 - SLACK);
-        if (want !== shown) s.lod = want ? 2 : -1;
+      // At short draw distances a fast approach can cross the margin
+      // before the next trim. Admit storeys every frame while still faded.
+      if (s.lod < 0) {
+        if (d <= far * (1 - SLACK)) s.lod = 2;
+      } else if (trim && d > far * (1 + SLACK)) {
+        s.lod = -1;
       }
       setCasting(s, s.lod >= 0 && shadowReach > 0);
       if (s.lod < 0) continue;
