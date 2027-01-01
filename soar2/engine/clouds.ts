@@ -157,7 +157,7 @@ const march = /* glsl */ `
     // Keep the near surface legible through the light scattered behind it.
     vec4 face = vec4(0.);
     vec3 planes = vec3(0.);
-    float castSum = 0.;
+    float castSum = 0., drySum = 0., fibres = 0.;
     vec3 colour = vec3(0.);
     for (int i = 0; i < 280; ++i) {
       if (t >= end || through < 0.004) break;
@@ -178,9 +178,9 @@ const march = /* glsl */ `
       float base = field(p, 0.);
       // Travel farther through empty air. Ease back to the exact
       // optical interval as we approach the first damp layer.
-      float gap = (41. + 43. * far) * max(1., stepScale);
-      float extra = max(0., gap - ds) * (1. - smoothstep(0.036, 0.36, base));
       if (base <= emptyField) {
+        float gap = (41. + 43. * far) * max(1., stepScale);
+        float extra = max(0., gap - ds) * (1. - smoothstep(0.042, 0.254, base));
         t += ds + extra;
         continue;
       }
@@ -189,11 +189,9 @@ const march = /* glsl */ `
       float soft = region.r;
       float detail = 1. - smoothstep(700., 2350., d);
       vec4 dab;
-      float pull;
-      float rho = water(p, base, detail, soft, pull, dab);
-      // Keep the midpoint spacing and opacity of a wet sample.
-      // Only the dry space behind a probe can be skipped.
-      t += extra * (1. - smoothstep(0., 0.026, rho));
+      vec2 mark;
+      float rho = water(p, base, detail, soft, mark, dab);
+      float pull = mark.x;
       rho *= smoothstep(2., 16., d);
       if (rho < 0.001) continue;
       float baseVeil;
@@ -485,6 +483,11 @@ const march = /* glsl */ `
       // Keep the broad warp and the individual puff's firmness at
       // the same optical depth as the colour. No per-step atlas taps.
       brush += weight * vec2(pull, 1. - 0.72 * soft);
+      drySum += weight * mark.y;
+      // Average fine breaks in the wet brush over the same droplets as
+      // the colour. A single depth at a thin rim jumps between banks.
+      if (through > 0.16 && mark.y < 0.98)
+        fibres += weight * (1. - mark.y) * (textureLod(tShape, p / 154., 0.).r - 0.465);
       // Preserve a translucent foreground separately. A wall between
       // banks should be veiled only by the droplets in front of it.
       if (first < 0. && through < 0.985) first = d;
@@ -535,6 +538,10 @@ const march = /* glsl */ `
     colour *= 1. + model * (0.08 * bright - 0.19 * trough - 0.14 * (1. - planes.x));
     gl_FragColor = vec4(colour, alpha);
     depths = vec4(distanceSum, 21. * alpha, shade, alpha);
+    // Use local pressure at the silhouette. Keep the existing pigment
+    // guide inside the cloud and the cast-shadow range above one.
+    brush.y = mix(drySum, brush.y, smoothstep(0.78, 0.995, alpha));
+    brush.x += 1.75 * fibres * (1. - smoothstep(0.62, 0.92, alpha));
     // Only the city shadow drives this mark. Hold the two sides
     // of a cast edge apart after integration through several folds.
     // The ordinary firmness fits below one. A loaded edge continues

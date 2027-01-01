@@ -33,11 +33,7 @@ export const DROPLETS_GLSL = /* glsl */ `
   uniform highp sampler3D tShape, tDetail, tPuffSoft;
   const float lowExtinction = 0.173;
   const float upperExtinction = 0.018;
-  // At f <= 0.26 the wash is zero and even the largest displacement
-  // cannot make the dense edge visible.
-  // At that endpoint, 0.317 * smoothstep(0.16, 0.34, f) < 0.185.
-  // With softness s, the maximum field is then 0.445 - 0.083 * s
-  // or less, below the minimum threshold 0.452 - 0.023 * s.
+  // Only the continuous wet shoulder reaches beyond the dense core.
   const float emptyField = 0.26;
 
   // The dense lower deck has taller, more strongly wind-sheared
@@ -66,11 +62,12 @@ export const DROPLETS_GLSL = /* glsl */ `
 
   // Shape the boundary in world metres for both the view and the city
   // shadow. Brush pressure in the colour pass never changes the density.
-  float water(vec3 p, float f, float detail, float soft, out float pull, out vec4 dab) {
+  float water(vec3 p, float f, float detail, float soft, out vec2 mark, out vec4 dab) {
     dab = vec4(0.);
-    pull = 0.;
+    mark = vec2(0.);
     if (f <= emptyField) return 0.;
     if (f >= 0.82) return 1.;
+    float pull;
     // Fade the two displacements, never their sampling coordinates.
     // Changing pitch with height would stretch the field far from the
     // origin. Only a head that crosses this band needs both profiles.
@@ -86,24 +83,26 @@ export const DROPLETS_GLSL = /* glsl */ `
       pull = mix(a, b, w);
     }
     float v = f + dab.r;
-    float width = 0.055 + 0.045 * soft + 0.032 * (1. - detail);
-    float centre = 0.539 + 0.022 * soft;
-    float core = smoothstep(centre - width, centre + width, v);
-    // Gather a wash in the lee of a curl and drag it sideways
-    // through several tips. Vary the length along a rim while leaving
-    // dry gaps. The same seeded field drives the light projection.
-    float wet = smoothstep(-0.32, 0.43, pull + 0.42 * soft);
-    if (wet > 0. && v < centre + width && v > centre - width - 0.24) {
-      // Twist a long, thin brush in the prevailing wind, then taper
-      // the transparent ends back to zero at the empty-field bound.
-      vec3 q = vec3(p.x, p.y - 0.11 * p.x + 8. * pull, p.z + 0.23 * p.x);
-      vec4 fibre = textureLod(tDetail, q / vec3(646., 128., 309.), 0.);
-      float fringe = smoothstep(0.31, 0.70, fibre.r + 0.12 * (fibre.g - 0.5));
-      float film = smoothstep(centre - width - 0.24 * fringe, centre + width, v);
-      float wash = film * film * (0.82 + 0.18 * film);
-      core = mix(core, wash, 0.94 * wet * smoothstep(emptyField, 0.39, f));
+    float wet = smoothstep(-0.39, 0.37, pull + 0.64 * (soft - 0.34));
+    float width = mix(0.022, 0.154, wet) + 0.028 * soft + 0.038 * (1. - detail);
+    float centre = 0.534 + 0.023 * soft + 0.043 * wet;
+
+    // The small end of the brush breaks the dry lip. Keep its footprint
+    // in metres and let the distant wash take over before it sparkles.
+    float dry = (1. - wet) * detail;
+    if (dry > 0. && abs(v - centre) < width + 0.065) {
+      vec3 tip = vec3(p.x - 0.35 * p.y, p.y + 3. * pull, p.z);
+      float bristles = textureLod(tShape, tip / vec3(109., 153., 116.), 0.).r;
+      v += 0.112 * dry * (bristles - 0.465);
     }
-    return core;
+    float core = smoothstep(centre - width, centre + width, v);
+    core *= smoothstep(emptyField, 0.35, f);
+    // The wash grows from the same displaced surface. Keep it continuous
+    // through the edge, then carry that pigment into the tapered stroke.
+    float wash = smoothstep(0.30, 0.59, v) * smoothstep(emptyField, 0.39, f);
+    float rho = core + (1. - core) * 0.31 * wet * wash;
+    mark = vec2(pull, 1. - wet);
+    return rho;
   }
 
   // Let the undersides of high clouds turn into thin travelling
@@ -237,7 +236,7 @@ const project = /* glsl */ `
       if (puff <= emptyField) continue;
       vec2 region = textureLod(tPuffSoft, q.yxz, 0.).rg;
       float soft = region.r;
-      float unused;
+      vec2 unused;
       vec4 dab;
       float amount = water(p, puff, 0., soft, unused, dab) * highExtinction(p) * smoothstep(1000., 1450., p.y) * stride;
       float baseVeil;

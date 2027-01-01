@@ -64,7 +64,7 @@ export const FORM_GLSL = /* glsl */ `
     return vec2(b.w - a.w, clamp(jump, -1., 1.));
   }
 
-  void onCloud(vec2 uv, vec2 px, vec3 ray, vec4 bank, float dist,
+  void onCloud(vec2 uv, vec2 px, vec3 ray, vec4 bank, float dist, float firmness,
                inout vec2 axis, inout float size, inout float pressure, inout vec4 paint) {
     float coverage = smoothstep(0.014, 0.68, bank.a);
     if (coverage <= 0.) { pressure = 0.; return; }
@@ -100,6 +100,10 @@ export const FORM_GLSL = /* glsl */ `
     vec2 slope = projectTangent(normal, ray);
     axis = turnTo(axis, turnTo(slope, border, accent), formFollow);
     axis = turnTo(axis, unit(gradient), smoothstep(0.004, 0.032, length(gradient)));
+    // Where a wisp meets open sky, pull across the silhouette even
+    // when sidelight runs along it. Inside the puff keep following light.
+    float fringe = smoothstep(0.06, 0.32, length(silhouette)) * (1. - smoothstep(0.46, 0.86, bank.a));
+    axis = turnTo(axis, unit(silhouette), fringe);
     pressure *= 1. - 0.24 * close;
     float load = min(1.26, textureStrength) * coverage * (1. - 0.49 * far);
     float rim = 1. - smoothstep(0.24, 0.97, bank.a);
@@ -117,6 +121,12 @@ export const FORM_GLSL = /* glsl */ `
     // The oil catches in small groups where the wash collects. Leave
     // quieter stretches between them, even on a sunlit silhouette.
     float firm = smoothstep(-0.16, 0.17, pool + 0.45 * stain + 0.12 * (0.5 - soft));
+    // A loaded tip puts down a shorter, sharper stroke. Lifted
+    // wisps get a wide, light wash. Leave interior folds alone.
+    float lipLoad = outline * (1. - far) * (1. - 0.60 * close);
+    firm = mix(firm, smoothstep(0.24, 0.78, firmness), 0.82 * lipLoad);
+    size *= mix(1., mix(1.38, 0.56, firm), lipLoad);
+    oil *= mix(1., mix(0.05, 1.34, firm), lipLoad);
     // Share the oil load between the strips and the display pass.
     // An unloaded texel keeps the zero alpha set by the caller.
     // At the open sky, carry colour from just inside a loaded lip.

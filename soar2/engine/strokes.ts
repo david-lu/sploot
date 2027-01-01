@@ -122,7 +122,7 @@ const analyse = /* glsl */ `
     }
     reference = vec4(textureLod(inputBuffer, uv, 0.).rgb, 0.);
     if (z < 0.) {
-      onCloud(uv, px, ray, bank, frontRange, axis, size, alpha, reference);
+      onCloud(uv, px, ray, bank, frontRange, front.w / max(0.001, bank.a), axis, size, alpha, reference);
       gl_FragColor = vec4(axis * size, z, alpha);
       return;
     }
