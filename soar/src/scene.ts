@@ -45,6 +45,13 @@ export class WorldView {
       tube?.layers.set(layer);
     }
   }
+  /** Draw only the part of each ribbon that its moving strokes can cover. */
+  setTightWisps(on: boolean) {
+    if (on === ('TIGHT_WISPS' in this.wispMat.defines)) return;
+    if (on) this.wispMat.defines.TIGHT_WISPS = '';
+    else delete this.wispMat.defines.TIGHT_WISPS;
+    this.wispMat.needsUpdate = true;
+  }
   private beacons?: THREE.InstancedMesh;
   private beaconOf: number[] = [];
   private landedShown = 0;
@@ -304,6 +311,15 @@ function wispGeometry(u: Updraft): THREE.InstancedBufferGeometry {
   geo.setAttribute('aTan', new THREE.Float32BufferAttribute(tangents, 4));
   geo.setAttribute('aNormal', new THREE.Float32BufferAttribute(normals, 3));
   geo.setAttribute('aFlow', new THREE.Float32BufferAttribute(flow, 4));
+  // The longest step in travel time to a neighbour at any level of detail.
+  // The shader widens its search for a passing stroke by this much.
+  const rows = flow.length / 4 / WISP_ROW, farthest = WISP_LODS.at(-1)!.step;
+  const when = (row: number) => flow[4 * WISP_ROW * THREE.MathUtils.clamp(row, 0, rows - 1)];
+  const spans = new Float32Array(rows * WISP_ROW);
+  for (let i = 0; i < rows; i++) {
+    spans.fill(Math.max(when(i + farthest) - when(i), when(i) - when(i - farthest)), i * WISP_ROW, (i + 1) * WISP_ROW);
+  }
+  geo.setAttribute('aSpan', new THREE.BufferAttribute(spans, 1));
   // The average length of a travelling stroke stays similar on fast jets and slow thermals.
   const meanSpeed = u.points.reduce((sum, p) => sum + p.directionIntensity, 0) / u.points.length;
   const extent = addWispStrands(geo, meanSpeed, rnd);
@@ -337,40 +353,56 @@ function coarserWisps(path: THREE.InstancedBufferGeometry, step: number) {
   return geo;
 }
 
+// The share of a wisp's light that the air and mist leave at a point.
+const UPDRAFT_AIR = /* glsl */ `
+  uniform bool singlePalette;
+  ${HAZE_GLSL}
+  ${CLOUD_HAZE_GLSL}
+  uniform float hazeBeta, hazeFar;
+  float clearAir(vec3 point, float here) {
+    vec3 ray = (point - cameraPosition) / max(here, 1e-5);
+    float away = hazeAway(ray);
+    float scale = hazeHeightScale(cameraPosition.y, ray.y * here, hazeRate(away));
+    float air = hazeDepth(hazeSpan(here, false), here, hazeBeta, scale);
+    if (hazeAwayCount >= 0 && away > 0.0) air = mix(air, hazeDepth(hazeSpan(here, true), here, hazeBeta, scale), away);
+    float mist = cloudHazePath(cameraPosition, ray, here, away).x + upperHazePath(cameraPosition.y, ray.y, here).x;
+    return exp(-(air + mist)) * (1.0 - smoothstep(hazeFar * ${FADE_FROM.toFixed(3)}, hazeFar * ${FADE_TO.toFixed(3)}, here))
+      * (1.0 - cloudFogAmount(cameraPosition, ray, here));
+  }`;
+
 const UPDRAFT_VISIBILITY = /* glsl */ `
   uniform float uRange;
   varying vec3 vWorld;
   #ifdef AFTER_CLOUDS
     #include <logdepthbuf_pars_fragment>
     ${CLOUD_VISIBILITY_GLSL}
-    uniform bool singlePalette;
-    ${HAZE_GLSL}
-    ${CLOUD_HAZE_GLSL}
+    ${UPDRAFT_AIR}
     uniform vec2 uRes;
-    uniform float hazeBeta, hazeFar;
   #endif
   float rangeFade(float here) {
     return 1.0 - smoothstep(uRange * 0.65, uRange, here);
   }
-  float visibility(float here) {
-    float a = 1.0;
+  // Discards what the scene or opaque cloud hides. Returns the light that
+  // thinner cloud lets through.
+  float unhidden(float here) {
     #ifdef AFTER_CLOUDS
       vec2 uv = gl_FragCoord.xy / uRes;
       if (here >= hazeFar * ${FADE_TO.toFixed(3)} || here > sceneDistance(uv)) discard;
       // Avoid tracing both volumes for strands behind opaque cloud.
       float transmission = throughCloud(uv, here, 30.0);
       if (transmission <= 0.0) discard;
-      vec3 ray = (vWorld - cameraPosition) / max(here, 1e-5);
-      float away = hazeAway(ray);
-      float scale = hazeHeightScale(cameraPosition.y, ray.y * here, hazeRate(away));
-      float air = hazeDepth(hazeSpan(here, false), here, hazeBeta, scale);
-      if (hazeAwayCount >= 0 && away > 0.0) air = mix(air, hazeDepth(hazeSpan(here, true), here, hazeBeta, scale), away);
-      float mist = cloudHazePath(cameraPosition, ray, here, away).x + upperHazePath(cameraPosition.y, ray.y, here).x;
-      a *= exp(-(air + mist)) * (1.0 - smoothstep(hazeFar * ${FADE_FROM.toFixed(3)}, hazeFar * ${FADE_TO.toFixed(3)}, here));
-      a *= 1.0 - cloudFogAmount(cameraPosition, ray, here);
-      a *= transmission;
+      return transmission;
+    #else
+      return 1.0;
     #endif
-    return a;
+  }
+  float visibility(float here) {
+    float through = unhidden(here);
+    #ifdef AFTER_CLOUDS
+      return clearAir(vWorld, here) * through;
+    #else
+      return through;
+    #endif
   }`;
 
 function wispMaterial(): THREE.ShaderMaterial {
@@ -400,6 +432,25 @@ function wispMaterial(): THREE.ShaderMaterial {
       varying vec3 vWorld, vRadial;
       varying vec3 vFlow, vTravel;
       flat varying vec2 vStrand;
+      #ifdef TIGHT_WISPS
+        attribute float aSpan; // most travel time to the next row
+        #ifdef AFTER_CLOUDS
+          ${UPDRAFT_AIR}
+          varying float vAir;
+        #endif
+        uniform vec2 uRes;
+        // The widest half-stroke between two points along one period. The
+        // same length, taper and thickness as in the fragment shader.
+        float reach(float period, vec2 between) {
+          vec3 shape = fract(period * vec3(0.618034, 0.414214, 0.754878) + aTiming.y * vec3(7.0, 11.0, 17.0));
+          vec2 phase = (between - period) / mix(0.34, 0.64, shape.x);
+          if (phase.y < 0.0 || phase.x >= 1.0) return 0.0;
+          float peak = mix(0.45, 0.79, shape.y);
+          float at = clamp(peak, phase.x, phase.y);
+          float pulse = smoothstep(0.0, peak - 0.10, at) * (1.0 - smoothstep(peak + 0.10, 1.0, at));
+          return 1.34 * mix(0.035, 0.145, pulse) * mix(0.62, 1.0, shape.z);
+        }
+      #endif
       void main() {
         float x = ${WISP_HALF_WIDTH} * float(gl_VertexID % ${WISP_ROW} - 1);
         float angle = aFlow.y + aProfile.x;
@@ -418,7 +469,25 @@ function wispMaterial(): THREE.ShaderMaterial {
         // Narrow smoothly when looking straight down the strand.
         across *= inversesqrt(max(0.08, dot(across, across)));
         float width = aRadius * radius * aProfile.y * mix(0.55, 1.0, facing * facing);
+        #ifdef TIGHT_WISPS
+          // Most of a ribbon is a gap between strokes. Pinch it shut there and
+          // trim the rest to the stroke, with room for its soft edge.
+          float middle = (aFlow.x - uTime * aTiming.z) * aTiming.x + aTiming.y;
+          vec2 between = middle + aSpan * aTiming.x * vec2(-1.0, 1.0);
+          float widest = 1.0;
+          if (between.y - between.x < 0.9) {
+            widest = max(reach(floor(between.x), between), reach(floor(between.y), between));
+            // (One and a half pixels across the ribbon, as a share of its width.)
+            float texel = 3.0 * length(cameraPosition - centre)
+              / (projectionMatrix[1][1] * uRes.y * max(1e-5, width * length(across)));
+            if (!isOrthographic) x *= widest > 0.0 ? min(1.0, (widest + texel) / ${WISP_HALF_WIDTH}) : 0.0;
+          }
+        #endif
         vWorld = centre + across * (x * width);
+        // Air changes slowly along a strand. No stroke reaches a pinched row.
+        #if defined(TIGHT_WISPS) && defined(AFTER_CLOUDS)
+          vAir = widest > 0.0 ? clearAir(vWorld, length(cameraPosition - vWorld)) : 1.0;
+        #endif
         gl_Position = projectionMatrix * viewMatrix * vec4(vWorld, 1.0);
         vFlow = vec3(x, aFlow.z, facing);
         vStrand = vec2(aTiming.y, aOpacity);
@@ -436,6 +505,9 @@ function wispMaterial(): THREE.ShaderMaterial {
       varying vec3 vRadial;
       varying vec3 vFlow, vTravel;
       flat varying vec2 vStrand;
+      #if defined(TIGHT_WISPS) && defined(AFTER_CLOUDS)
+        varying float vAir;
+      #endif
       // Soften each brush stroke by half a pixel and fade subpixel lines.
       float stroke(float x, float width, float pixel) {
         float edge = smoothstep(max(0.0, 0.25 * width - 0.5 * pixel), width + 0.5 * pixel, abs(x));
@@ -464,6 +536,11 @@ function wispMaterial(): THREE.ShaderMaterial {
         float pulse = smoothstep(0.0, peak - 0.10, phase) * (1.0 - smoothstep(peak + 0.10, 1.0, phase));
         float width = mix(0.035, 0.145, pulse) * mix(0.62, 1.0, shape.z);
         if (abs(x) > 1.34 * width + 0.5 * pixel) discard;
+        #if defined(TIGHT_WISPS) && defined(AFTER_CLOUDS)
+          float seen = vAir * unhidden(here);
+        #else
+          #define seen visibility(here)
+        #endif
 
         // Broad, slow wash. Sample along the centre for brush pressure and
         // across the width for the wet edges of individual dabs.
@@ -497,7 +574,7 @@ function wispMaterial(): THREE.ShaderMaterial {
         float light = 0.5 + 0.5 * dot(normalize(vRadial), uSunDir);
         float warmth = 0.12 + 0.38 * light + 0.18 * pulse + 0.28 * paint + 0.35 * load;
         vec3 colour = mix(uShade, uSun, clamp(warmth, 0.0, 1.0)) * (1.0 + 0.28 * near * paint);
-        gl_FragColor = vec4(colour, a * fade * visibility(here));
+        gl_FragColor = vec4(colour, a * fade * seen);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }`,
