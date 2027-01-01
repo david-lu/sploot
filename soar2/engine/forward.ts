@@ -193,7 +193,7 @@ export class ForwardRenderer extends RasterScene {
     this.clouds.uniforms.set('tSkyView', this.environment.texture);
     this.clouds.uniforms.set('skyAzimuth', this.environment.azimuth);
     this.clouds.uniforms.set('distantViewCutoff', this.distantViewCutoff);
-    this.clouds.setVolume(this.volume, new URLSearchParams(location.search).get('mist') === 'analytic');
+    this.clouds.setVolume(this.volume, new URLSearchParams(location.search).get('mist') !== 'march');
     this.clouds.uniforms.set('tAirLight', this.air.uniforms.get('tSunlight')!);
     this.clouds.uniforms.set('tAirLoss', this.air.uniforms.get('tExtinction')!);
     this.renderer.autoClear = false;
