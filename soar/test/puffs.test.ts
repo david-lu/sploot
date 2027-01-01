@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { makeWorld, SEA_BASE, SEA_SIZE } from '../src/world';
+import { makeWorld, SEA_BASE, SEA_SIZE, type Cloud } from '../src/world';
 import { bakePuffs, bakeSea, puffsOf, SEA_RELIEF, type Card, type Puff, type PuffMeta } from '../src/puffs';
 
 // Along the segment joining the centres, how much of the segment lies
@@ -23,6 +23,23 @@ describe('puffs', () => {
   });
   test('the same world grows the same clouds', () => {
     expect(puffsOf(world.clouds)).toEqual(puffs);
+  });
+  test('lifting the billows of a heap keeps their roots, spacing and count', () => {
+    // An untyped bank grows the same rolls and billows without the lift.
+    const bank: Cloud = { min: [-450, 1600, -338], max: [450, 1870, 338], seed: 1021 };
+    const original = puffsOf([bank], 11, undefined, undefined, true);
+    const raised = puffsOf([{ ...bank, shape: 'heap' }], 11, undefined, undefined, true);
+    expect(raised).toHaveLength(original.length);
+    let taller = 0;
+    for (const [i, p] of raised.entries()) {
+      const q = original[i];
+      expect([p.x, p.z, p.rx, p.rz]).toEqual([q.x, q.z, q.rx, q.rz]);
+      expect(p.y - p.ry).toBeCloseTo(q.y - q.ry, 8);
+      if (q.y <= bank.min[1]) expect(p).toEqual(q);
+      if (p.ry > q.ry) taller++;
+    }
+    expect(taller).toBeGreaterThan(0);
+    expect(taller).toBeLessThan(original.length);
   });
   test('shallow heaps vary between low banks and connected high crowns', () => {
     const height = 270;

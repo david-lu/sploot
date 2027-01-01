@@ -166,6 +166,7 @@ const march = /* glsl */ `
     // Keep the near surface legible through the light scattered behind it.
     vec4 face = vec4(0.);
     vec3 planes = vec3(0.);
+    float folds = 0.;
     float castSum = 0., drySum = 0., fibres = 0.;
     vec3 colour = vec3(0.);
     #ifdef CLOUD_MESH
@@ -477,10 +478,19 @@ const march = /* glsl */ `
       float localSun = smoothstep(-0.18, 0.32, base - depth.z + 0.62 * tooth);
       float over = field(p + vec3(0., 39., 0.), 0.);
       float skyward = smoothstep(-0.21, 0.34, base - over + 0.21 * dab.b);
-      float side = field(p + sunWorld * 83. + vec3(0., 36., 0.), 0.);
+      // Look across the flanks of a high bank. A steep probe here
+      // repeats the overhead sample and joins the caps into one stripe.
+      float rise = mix(36., -58. * sunWorld.y, high);
+      float side = field(p + sunWorld * 83. + vec3(0., rise, 0.), 0.);
       float hollowAt = smoothstep(0.32, 0.82, 0.48 * over + 0.32 * side + 0.20 * depth.y);
       float recess = hollowAt * (1. - 0.65 * throughBank.x);
       planes += front * vec3(localSun, skyward, recess);
+      // Give the nearest folds more say than the scattered light
+      // behind them. Integrate T^3 dT exactly, even on long steps.
+      float flank = smoothstep(-0.26, 0.38, base - side + 0.58 * (lip.x + lip.y));
+      float incoming = through + weight;
+      float foldWeight = 0.5 * front * (incoming * incoming + through * through);
+      folds += foldWeight * (0.46 * flank + 0.34 * localSun + 0.20 * skyward);
       float rim = (1. - rho) * smoothstep(0.025, 0.67, direct);
       // The lower banks retain their palette. In the upper layer the
       // thin wisps receive more of the unfiltered sun and open sky.
@@ -618,8 +628,9 @@ const march = /* glsl */ `
     face /= alpha * (1. - 0.5 * alpha);
     // Let whole groups share the cool pigment. Two overlapping fields
     // of light follow the broken front plane and the longer sun path.
-    float near = 1. - smoothstep(820., 3660., distanceSum / alpha);
-    float strength = paint * keyShape * day * smoothstep(0.37, 0.93, alpha) * face.z * near;
+    float distanceM = distanceSum / alpha;
+    float pressure = paint * keyShape * day * smoothstep(0.37, 0.93, alpha) * face.z;
+    float strength = pressure * (1. - smoothstep(820., 3660., distanceM));
     float lightAt = 0.52 * face.x + 0.48 * face.y;
     // Carry a cooler half-tone into the light. Overlap the two
     // transitions inside a bank, leaving thin curls alone.
@@ -645,16 +656,28 @@ const march = /* glsl */ `
     planes /= alpha * (1. - 0.5 * alpha);
     float openFace = 0.46 * planes.x + 0.26 * planes.y + 0.28 * face.y;
     float level = 0.66 * openFace + 0.34 * lightAt;
-    float breakLight = smoothstep(0.42, 0.66, level);
-    float bright = smoothstep(0.72, 0.94, openFace) * smoothstep(0.16, 0.65, incident);
+    // Normalise by (1 - T^4) / 4. Keep a shared shadow under the
+    // projecting folds and soften the turn on more translucent puffs.
+    folds *= 4. / (alpha * (1. + through) * (1. + through * through));
+    float highBank = face.w * (1. - smoothstep(1650., 5200., distanceM));
+    float turn = 0.53 * folds + 0.21 * level + 0.26 * face.y - 0.086 * planes.z;
+    level = mix(level, turn, highBank);
+    float centre = mix(0.54, 0.52, highBank);
+    float width = mix(0.12, 0.08 + 0.21 * (1. - face.z), highBank);
+    float breakLight = smoothstep(centre - width, centre + width, level);
+    // Reserve white for a fold exposed to both sun and skylight.
+    float bright = smoothstep(mix(0.72, 0.65, highBank), 0.94, mix(openFace, level, highBank))
+      * smoothstep(0.16, 0.65, incident);
     float trough = planes.z * (1. - breakLight);
-    vec3 shadowWash = mix(shadeInk, deep, 0.19 + 0.36 * trough);
-    vec3 grey = mix(shadeInk, halfTone, 0.44 + 0.28 * breakLight);
+    vec3 shadowWash = mix(shadeInk, deep, 0.19 + 0.36 * trough + 0.13 * highBank);
+    vec3 grey = mix(shadeInk, halfTone, 0.44 - 0.18 * highBank + 0.28 * breakLight);
     vec3 sunlit = mix(halfTone, crest, 0.10 + 0.77 * bright);
     vec3 layer = mix(shadowWash, grey, smoothstep(0.22, 0.53, level));
     layer = mix(layer, sunlit, 0.89 * breakLight);
     float model = strength * mix(0.37, 1.06, face.w);
-    colour = mix(colour, alpha * layer * layer, 0.72 * model);
+    // Low sun needs more of the warm light transmitted through the bank.
+    float load = mix(0.72 * model, pressure * highBank * (0.56 + 0.44 * highSun), face.w);
+    colour = mix(colour, alpha * layer * layer, load);
     colour *= 1. + model * (0.08 * bright - 0.19 * trough - 0.14 * (1. - planes.x));
     gl_FragColor = vec4(colour, alpha);
     depths = vec4(distanceSum, 21. * alpha, shade, alpha);

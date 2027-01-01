@@ -285,6 +285,13 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
       if (b.shape === 'bed' || b.shape === 'ball') continue;
       const added = addBillows(out.slice(starts[ci], starts[ci + 1]), random(seed + 3 + (b.seed ?? ci * 7919)), b.shape === 'sea');
       for (const p of added) {
+        if (b.shape === 'heap') {
+          // Raise the small heads from their existing roots. Stop at the
+          // shoulders so the largest domes don't swallow the next fold.
+          const lift = 0.56 * Math.min(p.ry, 38, Math.max(0, p.y - b.min[1]));
+          p.y += lift;
+          p.ry += lift;
+        }
         out.push(p);
         meta?.cloud.push(ci);
       }

@@ -135,9 +135,11 @@ Look across a floating bank at flight height. In [the hillside scene from *The W
 
 Soar and Soar2 grow [a leaning crown](../soar/src/puffs.ts) over one shoulder and taper the other into a shelf. The shoulders draw in by different amounts, leaving blue sky between banks. The base still covers the top of the updraft. Down on the deck, one long ridge runs under each group of high crests.
 
+The small billows on a heap rise from fixed bases. Their centres move up by the same amount as their vertical radii grow. The lift stops increasing at a radius of 38 metres so the largest domes leave room for smaller curls. Applying the lift after all the billows have grown preserves their count and horizontal spacing.
+
 The [sun samples](engine/clouds.ts) near the edge follow individual curls. Farther along the ray, each sample covers a wider patch of the bank. The same widening overhead lets several small folds share a patch of skylight. High above the city, the slope of the sunward shoulder separates the white crest from the broad shade below. The thin rim still lets light through.
 
-In **Clear day**, follow the white cap into the blue shade underneath. Droplets nearest the eye contribute most to the slope of the bank and how much light travels through it. The brush gives these two measurements overlapping colour transitions in the solid parts of a high cloud. Where several folds block direct light, the half-tone carries more of the shade colour. An exposed curl can still catch white.
+In **Clear day**, follow the white cap into the blue shade underneath. On high banks one of the light samples looks across the flank toward the sun. The nearest folds contribute most to the slope. For a step where the view transmittance drops from *a* to *b*, the weight is (a⁴ − b⁴) / 4. Splitting a long step across the same slope gives the same total weight. The longer path to the sun still determines which folds share a shadow. Translucent puffs get a wider colour transition, and at low sun more of the warm light comes through.
 
 The [colour brush](engine/cloudBody.ts) carries pigment across a fold even when the two sides differ strongly in value. It checks coverage and depth before mixing the neighbouring colours. A thin rim, a gap between layers or the edge of a tower shadow interrupts the wash. Looking down, the shorter wash on the low deck leaves the small curls visible between the towers.
 
