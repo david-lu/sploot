@@ -64,7 +64,7 @@ class Columns extends Effect {
       void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor) {
         vec2 tile = floor(uv * airVolumeTiles);
         columnUV = ((uv * airVolumeTiles - tile) * airVolumeGrid - 0.5) / (airVolumeGrid - 1.);
-        float metres = airVolumeNear * (exp((tile.y * airVolumeTiles.x + tile.x) / airVolumeRate) - 1.);
+        float metres = airStop(tile.y * airVolumeTiles.x + tile.x);
         outputColor = vec4(0.);
         if (metres <= 0.) return;
         vec3 ray = rayAt(columnUV);

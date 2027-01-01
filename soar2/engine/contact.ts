@@ -118,7 +118,7 @@ const HORIZON_GLSL = /* glsl */ `
 // The horizon covers up to two metres around a point and changes slowly
 // along a plane. Trace it at every other pixel of every other row, and
 // rebuild each pixel from the traces that lie on its own plane. Pixels
-// without such a neighbour trace their own.
+// without such a neighbour, or between unlike ones, trace their own.
 class CoarseHorizon extends Effect {
   constructor(shared: ReadonlyMap<string, THREE.Uniform>) {
     const names = ['clipToView', 'skyLight', 'viewToWorld', 'aoIntensity', 'aoRadius', 'tActorMask'];
@@ -169,8 +169,8 @@ class CoarseHorizon extends Effect {
 
 const COARSE_GLSL = /* glsl */ `
   uniform highp sampler2D tHorizon, tHorizonView;
-  // False where too few traces lie on this pixel's surface, as on a blade
-  // of grass or a lock of hair.
+  // False where too few traces lie on this pixel's surface, or where they
+  // disagree, as on the ground between blades of grass.
   bool coarseHorizon(vec2 uv, vec3 p, vec3 n, float metres, bool onFigure, inout float shade, inout vec3 reflected, inout vec3 bent) {
     vec2 at = 0.5 * (gl_FragCoord.xy - 0.5);
     ivec2 base = ivec2(at), last = textureSize(tHorizon, 0) - 1;
@@ -178,7 +178,7 @@ const COARSE_GLSL = /* glsl */ `
     vec2 scale = vec2(clipToView[0][0], clipToView[1][1]);
     float tolerance = 1. / (2.5 * metres + 0.004);
     vec4 light = vec4(0.);
-    vec2 lean = vec2(0.);
+    vec2 lean = vec2(0.), range = vec2(1., 0.);
     float total = 1e-6;
     for (int i = 0; i < 4; ++i) {
       ivec2 corner = ivec2(i & 1, i >> 1);
@@ -197,11 +197,13 @@ const COARSE_GLSL = /* glsl */ `
       vec2 facing = vec2(floor(code / 32.), mod(code, 32.)) * (2. / 31.) - 1.;
       float agree = dot(n, vec3(facing, sqrt(max(0., 1. - dot(facing, facing)))));
       weight *= smoothstep(0.72, 0.94, agree);
-      light += weight * texelFetch(tHorizon, texel, 0);
+      vec4 trace = texelFetch(tHorizon, texel, 0);
+      range = vec2(min(range.x, trace.a), max(range.y, trace.a));
+      light += weight * trace;
       lean += weight * view.xy;
       total += weight;
     }
-    if (total < 0.45) return false;
+    if (total < 0.45 || range.y - range.x > 0.018) return false;
     light /= total;
     reflected = light.rgb;
     shade = 6. * light.a;
