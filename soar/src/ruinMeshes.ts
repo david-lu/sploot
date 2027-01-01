@@ -17,6 +17,8 @@ import {
 } from './ruins';
 import { cutPour, cutterFaces } from './blockCuts';
 import { detailBlock, type ServicePipe } from './blockDetail';
+import { roofSurface } from './roofSurface';
+import { blockedBy, drawEquipment, type Equipment } from './blockEquipment';
 import { rng } from './kitBlocks';
 import { RuinDebris } from './ruinDebris';
 import { rubbleUV } from './rubblePaint';
@@ -1951,15 +1953,31 @@ function blockGeometry(k: KindSpec, lod: number, debris: boolean) {
     if (edges) edges.collect(faces, panel ? solid[2]?.n : undefined, draw);
     else faces.forEach(draw);
   };
-  // Keep pipes in the same draw and collision mesh. Mark their vertices
-  // so surface shaders can keep the masonry off the elbows and collars.
-  const pipes: [number, number][] = [];
-  const pipe = (run: ServicePipe) => {
+  // Batch the service hardware into the wall and its collision mesh.
+  // Mark the enamel so the surface shader can skip the masonry finish.
+  const hardware: [number, number][] = [];
+  const metal = (part: ServicePipe | Equipment) => {
     const from = g.p.length / 3;
-    servicePipe(g, run, lod, cuts, paint);
-    if (g.p.length / 3 > from) pipes.push([from, g.p.length / 3]);
+    if ('port' in part) servicePipe(g, part, lod, cuts, paint);
+    else drawEquipment(part, part.normal[0] ? sides : ends, (points, tint) => {
+      g.face(points);
+      paint(tint);
+    });
+    if (g.p.length / 3 > from) hardware.push([from, g.p.length / 3]);
   };
-  k.blocks!.forEach((b, i) => detailBlock(b, k.seed + i * 7919, lod, pour, pipe));
+  const blocks = k.blocks!;
+  blocks.forEach((b, i) => {
+    const exposed = lod === 0 && k.decks.some(deck => Math.abs(deck.y - b.y1) < 1e-6);
+    // The housing is offered before its connections. If the housing
+    // cannot be installed, none of its fittings have a mounting wall.
+    let missingHousing = false;
+    detailBlock(b, k.seed + i * 7919, lod, exposed ? roofSurface(b, pour) : pour, metal, unit => {
+      if (missingHousing) return;
+      if (blocks.some(other => other !== b && blockedBy(unit, other))) {
+        if (b.ports && unit.kind === b.face) missingHousing = true;
+      } else metal(unit);
+    });
+  });
   edges?.finish();
   const structure = g.p.length / 3;
   const solid = damage?.finish(() => g.p.length / 3, edges?.triangles ?? 0);
@@ -1967,9 +1985,9 @@ function blockGeometry(k: KindSpec, lod: number, debris: boolean) {
   const geometry = g.geometry();
   if (buried.length) geometry.userData.buriedCaps = buried;
   if (laps.length) geometry.userData.panelLaps = laps;
-  if (pipes.length) {
+  if (hardware.length) {
     const mask = new Uint8Array(g.p.length / 3);
-    for (const [from, to] of pipes) mask.fill(1, from, to);
+    for (const [from, to] of hardware) mask.fill(1, from, to);
     geometry.setAttribute('servicePipe', new THREE.BufferAttribute(mask, 1));
   }
   if (marks.length || scars.length) {

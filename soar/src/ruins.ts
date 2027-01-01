@@ -22,7 +22,7 @@ import { planDistrict } from './cityPlan';
 import { CITY_RADIUS, FIRST_CLIMB, SPIRE_ARMS, WALL_CLEARANCE, citadelShaft, cityRings, lookoutSite, roofSpawn, taperLookout, spireBuildings, westAscent, type Lot } from './capital';
 import { designKit, footprint, rng, type KitBlock } from './kitBlocks';
 import { supportOf } from './blockDetail';
-import { fittingBounds, keepInstallations, roofClearance, serviceRoof } from './roofLayout';
+import { fittingBounds, keepInstallations, roofClearance, roofFeeds, serviceRoof } from './roofLayout';
 import { addRoofConcrete, type RoofPart } from './roofConcrete';
 import { composeTowers } from './towerProfiles';
 import impactSamples from './impactSamples.json';
@@ -566,7 +566,8 @@ export function roofPlant(w: number, d: number, roof: number, seed: number, o: {
     if (Math.abs(x) < clear + a && Math.abs(z) < clear + b) return false;
     return [-a, a].every(u => [-b, b].every(v => inPoly(poly, x + u, z + v)));
   });
-  return site.props.map(({ kind, foot: [x, y, z], yaw, group }) => ({ kind, x, y, z, yaw, group }));
+  // Legacy crowns place the machines directly on their own deck.
+  return site.props.map(({ kind, foot: [x, , z], yaw, group }) => ({ kind, x, y: roof, z, yaw, group }));
 }
 
 /** How tall the launch tower's head part is, neck to roof. */
@@ -1566,9 +1567,10 @@ export class RuinCity {
   private roofSites(parts: { building: number; part: RoofPart }[]): RoofSite[] {
     const out: RoofSite[] = [];
     const clear = roofClearance(this.sections, this.kinds);
+    const feeds = new Map<KindSpec, ReturnType<typeof roofFeeds>>();
     const install = (section: number, site: ReturnType<typeof serviceRoof>) => {
       const s = this.sections[section];
-      if (clear(s, site)) out.push({ section, centre: site.centre, props: site.props });
+      if (site.props.length) out.push({ section, centre: site.centre, props: site.props });
       for (const part of site.concrete) parts.push({ building: s.building, part });
     };
     for (const [section, s] of this.sections.entries()) {
@@ -1581,7 +1583,8 @@ export class RuinCity {
       if (k.props?.length) {
         const site = { centre: at(0, k.props[0].y, 0), props: k.props.map(p =>
           ({ kind: p.kind, foot: at(p.x, p.y, p.z), yaw: p.yaw + a, group: p.group })) };
-        if (clear(s, site)) out.push({ section, ...site });
+        keepInstallations(site, clear(s, site.centre));
+        if (site.props.length) out.push({ section, ...site });
         continue;
       }
 
@@ -1594,7 +1597,17 @@ export class RuinCity {
         if (dk.y !== whole.roof || Math.abs(s.pos[1] + dk.y * sy - top) > 0.01) continue;
         const [l, b] = dk.min, [r, f] = dk.max;
         const centre = at((l + r) / 2, dk.y, (b + f) / 2);
-        const site = serviceRoof(centre, (r - l) * sx, (f - b) * sz, a, seed, false);
+        const drum = whole.blocks?.some(part => part.round && part.y1 === dk.y &&
+          part.x >= l && part.x <= r && part.z >= b && part.z <= f);
+        if (!feeds.has(whole)) feeds.set(whole, roofFeeds(whole));
+        const ports = feeds.get(whole)!.filter(({ point: [x, y, z] }) =>
+          y <= dk.y && x >= l - (r - l) * 0.35 && x <= r + (r - l) * 0.35 &&
+          z >= b - (f - b) * 0.35 && z <= f + (f - b) * 0.35);
+        const site = serviceRoof(centre, (r - l) * sx, (f - b) * sz, a, seed, false, undefined, {
+          round: drum, clear: clear(s, centre),
+          feeds: ports.map(({ point, normal: [u, v], machine }) =>
+            ({ point: at(...point), normal: [c * u + t * v, c * v - t * u], machine })),
+        });
         if (k.cuts) keepInstallations(site, p => {
           const x = p.foot[0] - s.pos[0], z = p.foot[2] - s.pos[2];
           const u = (c * x - t * z) / sx, v = (t * x + c * z) / sz;
@@ -1630,7 +1643,7 @@ export class RuinCity {
         const angle = a - Math.round(s.turn) * Math.PI / 2;
         const u = Math.abs(Math.cos(angle)), v = Math.abs(Math.sin(angle));
         const fit = Math.min(w / (u * w + v * d), d / (v * w + u * d));
-        const site = serviceRoof(centre, w * fit, d * fit, angle, seed ^ 113, true);
+        const site = serviceRoof(centre, w * fit, d * fit, angle, seed ^ 113, true, s.pos, { clear: clear(s, centre) });
         install(section, site);
       }
     }

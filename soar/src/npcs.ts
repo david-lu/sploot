@@ -43,6 +43,7 @@ import { floorBelow, type Solid, type Block, type SurfaceHit, type Vec3, type Wo
 import { crossesBlock, key } from './blockGrid';
 export { crossesBlock } from './blockGrid';
 import { outpost } from './outpost';
+import type { Foot } from './kitBlocks';
 import { GUNNER_HEIGHT, GUNNER_SCALE } from './figureSize';
 import { flyJet, takeOff, type Jetpack } from './jetpack';
 import { LEAP_WINDUP, NavGrid, Search, blockProbe, landingTime, leapAt, solidProbe, type Leap, type Route } from './nav';
@@ -581,6 +582,8 @@ export class Gunners {
    */
   /** Whether the crews make camp on their roofs (rooftops.ts). Not where they've been posted by name. */
   readonly camps: boolean;
+  /** Roof equipment shared by the crew and camp placement tests. */
+  readonly machinery = new Map<Block, Foot[]>();
 
   constructor(readonly world: World, count = 150, seed = 23, apart = 60, posts?: readonly Post[]) {
     this.camps = !posts;
@@ -643,6 +646,24 @@ export class Gunners {
         if (pilot) pilot.jetpack = true;
       }
       this.crews.set(b, team);
+    }
+    // A compressor or a pump base can be the highest level surface.
+    // Reserve their footprints before selecting the crew's footing.
+    const plan = world.ruins;
+    if (plan) for (const s of plan.sections) {
+      const k = plan.kinds[s.kind];
+      if (k.plinthCorner === undefined) continue;
+      const a = s.turn * Math.PI / 2, c = Math.abs(Math.cos(a)), t = Math.abs(Math.sin(a));
+      const width = k.size[0] * s.scale[0], depth = k.size[2] * s.scale[2];
+      const w = width * c + depth * t, d = depth * c + width * t;
+      const [x, y, z] = s.pos;
+      for (const block of this.crews.keys()) {
+        const { min, max } = block;
+        if (Math.abs(max[1] - y) > 0.01 || x + w / 2 <= min[0] || x - w / 2 >= max[0] ||
+            z + d / 2 <= min[2] || z - d / 2 >= max[2]) continue;
+        if (!this.machinery.has(block)) this.machinery.set(block, []);
+        this.machinery.get(block)!.push({ x, z, w, d });
+      }
     }
     this.startSeed = this.seed;
   }
@@ -762,6 +783,9 @@ export class Gunners {
     // before searching the whole roof again. Look at where the others are now, as they may have moved.
     const claimed = crew.filter((o) => this.topped.has(o)).map((o) => o.jet ? o.roofStart : o.pos);
     const first = claimed[0];
+    const equipment = this.machinery.get(b);
+    const onMachine = (x: number, z: number) => equipment?.some(p =>
+      Math.abs(x - p.x) < p.w / 2 + GIRTH && Math.abs(z - p.z) < p.d / 2 + GIRTH);
     // A level point can still be tight against a parapet or a raised lip.
     // Check against the bare building so respawns keep the original layout.
     const room = (x: number, y: number, z: number) => solid.canStand(x, y, z, GUNNER_HEIGHT, GIRTH, true);
@@ -773,7 +797,7 @@ export class Gunners {
         const [x, z] = this.onRoof(g, first[0] + Math.cos(a) * PATROL_RADIUS, first[2] + Math.sin(a) * PATROL_RADIUS);
         if (claimed.some((o) => Math.hypot(o[0] - x, o[2] - z) < PATROL_RADIUS - 0.5)) continue;
         const y = solid.floorBelow(x, over, z, true);
-        if (y !== null && Math.abs(y - first[1]) < 0.5 && level(x, y, z) && room(x, y, z)) { best = [x, y, z]; break; }
+        if (y !== null && !onMachine(x, z) && Math.abs(y - first[1]) < 0.5 && level(x, y, z) && room(x, y, z)) { best = [x, y, z]; break; }
       }
     }
     for (let pass = 0; pass < 2 && !best; pass++) for (let i = 1; i <= 7; i++) for (let j = 1; j <= 7; j++) {
@@ -783,7 +807,8 @@ export class Gunners {
       if (y === null || y < lowest) continue;
       // (Level: what's a stride away each way is at about the same height. A level place beats a higher point;
       // of those as good, the nearer where it was meant to stand.)
-      const k = Math.round(y) + (level(x, y, z) ? 1000 : 0) - Math.hypot(x - g.pos[0], z - g.pos[2]) * 0.01;
+      const k = Math.round(y) + (level(x, y, z) ? 1000 : 0) - (onMachine(x, z) ? 100 : 0)
+        - Math.hypot(x - g.pos[0], z - g.pos[2]) * 0.01;
       if (k > score && room(x, y, z)) { score = k; best = [x, y, z]; }
     }
     if (!best) return;

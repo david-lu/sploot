@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { BOTTOM, blockBelow, makeWorld } from '../src/world';
 import { avenues, CITY_RADIUS, cityRings } from '../src/capital';
 import { fittingBounds, keepInstallations, serviceRoof } from '../src/roofLayout';
+import { bedHeight, bedOffset, stationSize } from '../src/roofConcrete';
 import { towerProfile } from '../src/towerProfiles';
 import { skylineLayout } from '../src/skyline';
 import { RuinCity, inCut, inCut3, keepRuins, layoutLineup, layoutRuins, ruinKinds, subtractRects, type RuinBox } from '../src/ruins';
@@ -342,48 +343,167 @@ describe('ruined city layout', () => {
     }
   });
 
-  it('assembles occupied roof centres and staggered parapets inside the slab at any rotation', () => {
-    const variants = new Set<string>();
-    let occupied = 0;
+  it('fits one connected installation over a real service line at any rotation', () => {
     for (let seed = 0; seed < 30; seed++) {
       const angle = seed * 0.47, c = Math.cos(angle), s = Math.sin(angle);
-      const { props, concrete } = serviceRoof([50, 380, -72], 36, 58, angle, seed, false);
-      expect(props.length).toBeGreaterThan(9);
-      variants.add(props.map(p => p.kind).join());
-      expect(concrete.some(p => p.form === 'parapet')).toBe(true);
-      expect(concrete.some(p => p.form !== 'parapet')).toBe(true);
-      const bounds = [...concrete, ...props].map(p => {
+      const machine = (['turbine', 'generator', 'tanks'] as const)[seed % 3];
+      const { props, concrete } = serviceRoof([50, 380, -72], 58, 36, angle, seed, false, undefined, {
+        feeds: [{ machine, point: [50 + c * 7 - s * 16, 352, -72 - s * 7 - c * 16], normal: [-s, -c] }],
+      });
+      const house = concrete.find(p => p.group === 0)!;
+      expect(house.form).toBe({ generator: 'repeater', turbine: 'chillers', tanks: 'manifold' }[machine]);
+      expect(Math.cos(house.yaw - angle)).toBeCloseTo(1);
+      expect(c * (house.foot[0] - 50) - s * (house.foot[2] + 72)).toBeCloseTo(7);
+      expect(props.length).toBeGreaterThanOrEqual(2);
+      expect(props.every(p => p.kind === machine && p.yaw === house.yaw)).toBe(true);
+      expect(concrete.length).toBe(props.length + 1);
+      for (const p of props) {
+        const bed = concrete.find(b => b.group === p.group)!;
+        const parent = concrete.find(b => b.group === p.group! - Math.sign(p.group!))!;
+        expect(bed.form).toBe(machine);
+        expect(bed.size[2]).toBeCloseTo(parent.size[2]);
+        const dx = bed.foot[0] - parent.foot[0], dz = bed.foot[2] - parent.foot[2];
+        // Each run touches the preceding one end-to-end at the same depth.
+        expect(Math.abs(dx * c - dz * s)).toBeCloseTo((bed.size[0] + parent.size[0]) / 2);
+        expect(dx * s + dz * c).toBeCloseTo(0);
+        expect(p.foot[0]).toBeCloseTo(bed.foot[0] + s * bedOffset);
+        expect(p.foot[2]).toBeCloseTo(bed.foot[2] + c * bedOffset);
+        expect(p.foot[1]).toBeCloseTo(bed.foot[1] + bedHeight);
+      }
+      for (const p of [...props, ...concrete]) {
         const x = p.foot[0] - 50, z = p.foot[2] + 72;
         const { halfWidth: a, halfDepth: b } = fittingBounds(p, angle);
-        return { u: c * x - s * z, v: s * x + c * z, a, b };
-      });
-      if (bounds.some(({ u, v, a, b }) => Math.abs(u) < a && Math.abs(v) < b)) occupied++;
-      for (const [i, { u, v, a, b }] of bounds.entries()) {
-        expect(Math.abs(u) + a).toBeLessThan(18);
-        expect(Math.abs(v) + b).toBeLessThan(29);
-        expect(bounds.slice(i + 1).every(p => Math.abs(p.u - u) >= p.a + a || Math.abs(p.v - v) >= p.b + b)).toBe(true);
+        expect(Math.abs(c * x - s * z) + a).toBeLessThan(29);
+        expect(Math.abs(s * x + c * z) + b).toBeLessThan(18);
+        expect(s * x + c * z + b + 4.8).toBeLessThan(18);
       }
     }
-    expect(variants.size).toBeGreaterThanOrEqual(6);
-    expect(occupied).toBeGreaterThan(10);
   });
 
-  it('keeps pipe runs connected and removes a whole installation when a cut takes out its support', () => {
-    let runs = 0;
-    for (let seed = 0; seed < 30; seed++) {
-      const site = serviceRoof([0, 255, 0], 36, 58, seed * 0.47, seed, false);
-      for (const p of site.props.filter(p => p.kind === 'pipes')) {
-        const machine = site.props.find(m => m.group === p.group && (m.kind === 'tanks' || m.kind === 'generator'))!;
-        const dx = p.foot[0] - machine.foot[0], dz = p.foot[2] - machine.foot[2];
-        expect(dx * Math.cos(machine.yaw) - dz * Math.sin(machine.yaw)).toBeCloseTo(0);
-        expect(dx * Math.sin(machine.yaw) + dz * Math.cos(machine.yaw)).toBeCloseTo(machine.kind === 'generator' ? -2.3 : 2.85);
-        const neighbours = site.props.filter(m => m.group !== p.group);
-        keepInstallations(site, m => m !== machine);
-        expect(site.props).toEqual(neighbours);
-        runs++;
+  it('puts the working side of each house against the longer equipment row', () => {
+    for (const [machine, left, right] of [
+      ['generator', 'switchroom', 'repeater'], ['tanks', 'manifold', 'pump'], ['turbine', 'chillers', 'scrubber'],
+    ] as const) {
+      for (const offset of [15, -15]) {
+        const { concrete, props } = serviceRoof([0, 300, 0], 58, 36, 0, 2, false, undefined, {
+          feeds: [{ machine, point: [offset, 291, -16], normal: [0, -1] }],
+        });
+        const house = concrete[0];
+        expect(house.form).toBe(offset > 0 ? left : right);
+        expect(house.foot[0]).toBeCloseTo(offset);
+        expect(props.filter(p => p.group! * offset < 0).length).toBeGreaterThan(props.length / 2);
+        for (const bed of concrete.slice(1)) expect(bed.size[2]).toBeCloseTo(house.size[2]);
       }
     }
-    expect(runs).toBeGreaterThan(0);
+  });
+
+  it('connects a pair of generators through the rectifier between them', () => {
+    const { concrete, props } = serviceRoof([0, 300, 0], 30, 24, 0, 2, false, undefined, {
+      feeds: [{ machine: 'generator', point: [0, 288, -12], normal: [0, -1] }],
+    });
+    expect(concrete[0]).toMatchObject({ form: 'rectifier', group: 0, size: stationSize('rectifier') });
+    expect(props.map(p => p.group)).toEqual([-1, 1]);
+    expect(props.every(p => p.kind === 'generator')).toBe(true);
+  });
+
+  it('keeps the generator feed but drops the mast under a low overhang', () => {
+    const site = serviceRoof([0, 300, 0], 58, 36, 0, 4, false, undefined, {
+      feeds: [{ machine: 'generator', point: [0, 285, -18], normal: [0, -1] }],
+      clear: p => fittingBounds(p, 0).height <= 6,
+    });
+    expect(site.concrete[0].form).toBe('lift');
+    expect(site.props.length).toBeGreaterThan(0);
+    expect(site.props.every(p => p.kind === 'generator')).toBe(true);
+  });
+
+  it('moves the entire plant when the preferred edge is blocked, testing the apron too', () => {
+    const args = [[0, 300, 0] as [number, number, number], 58, 36, 0, 0, false] as const;
+    const open = serviceRoof(...args);
+    const blocked = serviceRoof(...args, undefined, {
+      clear: (p, apron) => p.foot[2] > 0 && apron === 4.8,
+    });
+    expect(open.concrete[0].foot[2]).toBeLessThan(0);
+    expect(blocked.concrete[0].foot[2]).toBeGreaterThan(0);
+    expect(blocked.props.length).toBe(open.props.length);
+    expect(serviceRoof(...args, undefined, { clear: () => false }).concrete).toEqual([]);
+  });
+
+  it('keeps the terrace controls on the open side and respects small and circular crowns', () => {
+    for (const sign of [-1, 1]) {
+      const ledge = serviceRoof([sign * 18, 280, 0], 12, 36, 0, 4, true, [0, 0, 0]);
+      expect(ledge.props).toHaveLength(1);
+      expect(ledge.concrete[0].form).toBe('switchroom');
+      expect(Math.sin(ledge.props[0].yaw)).toBeCloseTo(sign);
+    }
+    const summit = serviceRoof([0, 300, 0], 10, 9, 0, 5, false);
+    expect(summit.props).toHaveLength(0);
+    expect(summit.concrete.every(p => p.form === 'parapet')).toBe(true);
+  });
+
+  it('scales the whole station to the drum, with the longer axis parallel and a clear walk around it', () => {
+    for (const [w, d, form] of [[32, 40, 'uplink'], [18, 17, 'relay'], [9, 9, 'repeater'], [42, 18, 'chillers']] as const) {
+      const yaw = 0.83;
+      const drum = serviceRoof([0, 300, 0], w, d, yaw, 5, false, undefined, { round: true });
+      expect(drum.props).toEqual([]);
+      expect(drum.concrete).toMatchObject([{ form, foot: [0, 300, 0] }]);
+      const unit = drum.concrete[0], bounds = fittingBounds(unit, yaw);
+      expect(bounds.halfWidth + 2).toBeLessThanOrEqual(w / 2 + 1e-6);
+      expect(bounds.halfDepth + 2).toBeLessThanOrEqual(d / 2 + 1e-6);
+      expect(bounds.halfWidth > bounds.halfDepth).toBe(w >= d);
+      const [a, b, c] = stationSize(form);
+      expect(unit.size[0] / a).toBeCloseTo(unit.size[1] / b);
+      expect(unit.size[0] / a).toBeCloseTo(unit.size[2] / c);
+    }
+  });
+
+  it('turns the access apron to the clear side and shrinks only as far as the roof allows', () => {
+    const args = [[0, 300, 0] as [number, number, number], 18, 17, 0, 5, false, undefined] as const;
+    const full = serviceRoof(...args, { round: true }).concrete[0];
+    const fed = serviceRoof(...args, { round: true, feeds: [
+      { machine: 'generator', point: [0, 281, -9], normal: [0, -1] },
+      { machine: 'turbine', point: [0, 297, 9], normal: [0, 1] },
+    ] }).concrete[0];
+    expect(Math.cos(fed.yaw)).toBeCloseTo(-1);
+    expect(fed.size).toEqual(full.size);
+    const smaller = serviceRoof(...args, { round: true, clear: (p, aisle) =>
+      'form' in p && p.size[0] < full.size[0] && Math.cos(p.yaw) < 0 && aisle === 2 }).concrete[0];
+    expect(smaller.size[0]).toBeCloseTo(full.size[0] * 0.85);
+    expect(Math.cos(smaller.yaw)).toBeCloseTo(-1);
+    expect(serviceRoof(...args, { round: true, clear: () => false }).concrete).toEqual([]);
+    expect(serviceRoof([0, 300, 0], 6, 5, 0, 5, false, undefined, { round: true }).concrete).toEqual([]);
+  });
+
+  it('keeps the supports separate inside narrow roofs, with each machine over its own bed', () => {
+    for (let seed = 0; seed < 160; seed++) {
+      const width = 11 + seed % 32, depth = 6 + (seed * 7 % 53) / 4;
+      const site = serviceRoof([0, 170, 0], width, depth, 0, seed, seed % 3 === 1);
+      const placed = [...site.concrete, ...site.props].map(p => ({
+        x: p.foot[0], z: p.foot[2], ...fittingBounds(p, 0), group: p.group, machine: 'kind' in p,
+      }));
+      for (const [i, p] of placed.entries()) {
+        expect(Math.abs(p.x) + p.halfWidth).toBeLessThan(width / 2);
+        expect(Math.abs(p.z) + p.halfDepth).toBeLessThan(depth / 2);
+        for (const q of placed.slice(i + 1)) {
+          if (p.group === q.group && q.machine) {
+            expect(Math.abs(p.x - q.x) + q.halfWidth).toBeLessThan(p.halfWidth);
+            expect(Math.abs(p.z - q.z) + q.halfDepth).toBeLessThan(p.halfDepth);
+          } else expect(Math.abs(p.x - q.x) >= p.halfWidth + q.halfWidth - 1e-6 ||
+            Math.abs(p.z - q.z) >= p.halfDepth + q.halfDepth - 1e-6, 'seed ' + seed).toBe(true);
+        }
+      }
+    }
+  });
+
+  it('drops disconnected pipes and equipment beyond a damaged support, preserving the other branch', () => {
+    const site = serviceRoof([0, 255, 0], 36, 58, 0.47, 5, false);
+    expect(site.props.map(p => p.group).sort()).toEqual([-1, -2, 1, 2]);
+    const left = site.props.filter(p => p.group! < 0);
+    keepInstallations(site, part => !('form' in part && part.group === 1));
+    expect(site.props).toEqual(left);
+    expect(site.concrete.every(p => p.group! <= 0)).toBe(true);
+    keepInstallations(site, part => part.group !== 0);
+    expect(site.props).toHaveLength(0);
+    expect(site.concrete).toHaveLength(0);
   });
 });
 
