@@ -1161,7 +1161,7 @@ try {
       const wash = stroke(0.08), tip = stroke(0.95);
       if (!(tip.size > 0 && wash.size > tip.size * 1.4 && tip.oil > wash.oil + 0.1))
         throw Error('Missing contrast between cloud strokes ' + JSON.stringify({ wash, tip }));
-      // A translucent strand crosses the edge even when the light
+      // A translucent rim guides the brush even when the light
       // changes along it. Turn the silhouette and light together.
       u.tCloudNear.value = layer.texture;
       for (const [x, y] of [[32, 0], [0, 32]]) {
@@ -1173,7 +1173,7 @@ try {
         renderer.readRenderTargetPixels(guide, 33, 33, 1, 1, data);
         const [dx, dy, , load] = new Float16Array(data.buffer);
         if (!(load > 0 && Math.abs(dx * x + dy * y) > 0.99 * 32 * Math.hypot(dx, dy)))
-          throw Error(`Wisp (${dx}, ${dy}) missed the edge normal (${x}, ${y})`);
+          throw Error(`Cloud brush (${dx}, ${dy}) missed the edge normal (${x}, ${y})`);
       }
     } finally {
       for (const [key, value] of Object.entries(saved)) u[key].value = value;

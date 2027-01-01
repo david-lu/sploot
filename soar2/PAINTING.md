@@ -119,11 +119,7 @@ At a cloud edge the brush runs from light into shade and back. The shader measur
 
 The brush picks up the colour just inside the edge. Two scales of the game’s three-dimensional [watercolor dabs](../soar/src/brushstroke.ts) shift the pickup along the direction of the light gradient. Where the paint is thin, the brush also samples both ends of the mark. The cloud’s own softness, **Edge wash** and **Fold wash** set the spread and load.
 
-Follow a single bright curl against clear sky. About four fifths of the outline should stay firm to slightly soft. On the remaining fifth, groups of wisps reach out perpendicular to the edge. A strand rises from the crown and a neighbouring one points out from the flank.
-
-The [composite](../soar/src/cloudvol.ts) follows the change in coverage back into the cloud. At each root, strong outward pull and low firmness let the brush lift. The `wispThreshold` is the approximate 80th percentile of that signal along the half-opacity contour in daylight and sunset views.
-
-Look for a few overlapping dabs within each group. The two sides of the brush pick up pigment and depth from neighbouring points on the rim. Each carries half the available coverage. The wetter side holds its colour through the middle and leaves a broad rounded end. A drier side tapers to a finer point. Keeping a little of the original wash at the roots prevents gaps. Inside the cloud the strokes still follow the light gradient.
+Follow a single bright curl against clear sky. The [composite](../soar/src/cloudvol.ts) varies the firmness of the rim within the cloud’s existing coverage. A dry stretch comes to a crisp edge while a softer one keeps its translucent wash. The silhouette should stay free of projecting wisps. Inside the cloud the strokes follow the light gradient.
 
 The [cloud march](engine/clouds.ts) samples the midpoint of each interval. [The density field](engine/cloudLight.ts) shears a broad arch sideways as it rises. A second, smaller impression follows the same distortion and breaks the outline. The two shapes contribute to the sunward slope. This changes the first contact with the bank and how much light escapes each fold. The stroke guide later compares neighbouring light, opacity and depth. Within a continuous layer, a short oil stroke shifts the join between two colours toward the brighter or darker one. It leaves local peaks, the measured opacity and the distances to the buildings in place.
 
@@ -179,7 +175,7 @@ The marks on the stone still come from the original world coordinates and the sh
 
 The wash in the valley used to flatten the shadows of the towers. The [march](engine/clouds.ts) now uses the same filtered sunlight as the rest of the bank to choose between the shadow and half-tone pigments. A tower blocking that light leaves a cooler shadow running across the folds. No extra shadow rays are needed.
 
-Look across the low deck, then up at the thinner clouds. A [watercolour wash](engine/cloudLight.ts) travels across groups of tips in the direction of the wind. The pressure comes from the same seeded drift that shapes the bank. A finer tapered mark changes the reach of each wisp. Both the view and the sunlight use that density, and dry intervals along the same rim keep the oil-painted edge.
+Look across the low deck, then up at the thinner clouds. A [watercolour wash](engine/cloudLight.ts) travels across groups of tips in the direction of the wind. The pressure comes from the same seeded drift that shapes the bank. Both the view and the sunlight use that density, and dry intervals along the same rim keep the oil-painted edge.
 
 In **Apricot sky**, follow the shadow of a tower across the bank. The [volume](engine/clouds.ts) reads the original Soar controls for bounce colour, strength and texture. The open shoulder receives more light from the sky, while the underside picks up colour from the deck. The difference between direct transmission and the two broader scattering paths gives the outer fold a warm glow. The effect dies away in the dense core. This approximates scattering using the optical depths already measured along the sun ray.
 

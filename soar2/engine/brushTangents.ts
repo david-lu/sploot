@@ -124,7 +124,7 @@ export const FORM_GLSL = /* glsl */ `
     vec2 slope = projectTangent(normal, ray);
     axis = turnTo(axis, turnTo(slope, border, accent), formFollow);
     axis = turnTo(axis, unit(gradient), smoothstep(0.004, 0.032, length(gradient)));
-    // Where a wisp meets open sky, pull across the silhouette even
+    // At a translucent rim, pull across the silhouette even
     // when sidelight runs along it. Inside the puff keep following light.
     float fringe = smoothstep(0.06, 0.32, length(silhouette)) * (1. - smoothstep(0.46, 0.86, bank.a));
     axis = turnTo(axis, unit(silhouette), fringe);
@@ -145,8 +145,8 @@ export const FORM_GLSL = /* glsl */ `
     // The oil catches in small groups where the wash collects. Leave
     // quieter stretches between them, even on a sunlit silhouette.
     float firm = smoothstep(-0.16, 0.17, pool + 0.45 * stain + 0.12 * (0.5 - soft));
-    // A loaded tip puts down a shorter, sharper stroke. Lifted
-    // wisps get a wide, light wash. Leave interior folds alone.
+    // A loaded tip puts down a shorter, sharper stroke. Softer
+    // edges get a wide, light wash. Leave interior folds alone.
     float lipLoad = outline * (1. - far) * (1. - 0.60 * close);
     firm = mix(firm, smoothstep(0.24, 0.78, firmness), 0.82 * lipLoad);
     size *= mix(1., mix(1.38, 0.56, firm), lipLoad);

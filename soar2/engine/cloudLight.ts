@@ -97,8 +97,7 @@ export const DROPLETS_GLSL = /* glsl */ `
     }
     float core = smoothstep(centre - width, centre + width, v);
     core *= smoothstep(emptyField, 0.35, f);
-    // The wash grows from the same displaced surface. Keep it continuous
-    // through the edge, then carry that pigment into the tapered stroke.
+    // Grow the wash from the same displaced surface for a continuous rim.
     float wash = smoothstep(0.30, 0.59, v) * smoothstep(emptyField, 0.39, f);
     float rho = core + (1. - core) * 0.31 * wet * wash;
     mark = vec2(pull, 1. - wet);
