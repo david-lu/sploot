@@ -1,3 +1,4 @@
+import { loadCityPack } from './cityPack';
 import { initialClouds } from './prepareClouds';
 /**
  * soar: the page. Input, the loop (the flight stepped at a fixed 120 Hz), the
@@ -70,7 +71,7 @@ import { MechHealth, MechsView, partLabel } from './mechView';
 import { Spiders } from './spider';
 import { SpiderHealth, SpidersView, spiderPartLabel } from './spiderView';
 import { fallback } from '../engine/device';
-import { renderBackend } from './renderBackend';
+import { renderBackend, requestedRenderer } from './renderBackend';
 import { OPTIMIZATIONS, OPTIMIZATION_KEYS, optimizationControls, optimized, setOptimized } from './optimizations';
 import { EDGE_LAYER, SEE_THROUGH_LAYER, RasterScene } from './takram';
 import { ActionSounds } from './actionSounds';
@@ -88,7 +89,8 @@ const gallery = query.has('gallery');
 // and ?ruins=lineup for every family of the kit in a row by the launch tower.)
 const ruins = query.get('ruins') === 'lineup' ? 'lineup' as const : query.get('ruins') !== '0';
 const world = gallery ? galleryWorld(ruins) : makeWorld(undefined, { ruins });
-let skyReady: ReturnType<typeof initialClouds> | undefined = initialClouds(world.clouds);
+const forwardCity = !gallery && ruins === true && requestedRenderer(query) === 'soar2';
+let skyReady: ReturnType<typeof initialClouds> | undefined = initialClouds(world.clouds, forwardCity);
 // Fetch the large models while the worker builds the volume and the GPU starts.
 // These match the URLs and CORS mode used by the model loaders in prepare().
 const assetBase = import.meta.env.BASE_URL;
@@ -100,6 +102,8 @@ for (const href of [feyUrl, animationsUrl, leapUrl, airUrl, assetBase + 'animati
   }));
 }
 const whaleReady = SkyWhale.load(assetBase);
+const cityReady = forwardCity && world.ruins && import.meta.env.SOAR2_CITY
+  ? loadCityPack(assetBase + import.meta.env.SOAR2_CITY, world.ruins) : undefined;
 const flyer = new Flyer(world);
 const platformCount = world.blocks.filter((b) => b.kind === 'platform').length;
 const hud = playerHud(flyer, document.getElementById('hud')!, document.getElementById('banner')!, platformCount);
@@ -2833,8 +2837,8 @@ export async function prepare(progress: (label: string, fraction: number) => voi
     walrus.loadDetail(`${base}characters/walrus-lods.bin`),
     picture.atmosphere, picture.clouds.brushes, loadCharcoal(),
     ...(native ? [native.finish.ready] : []),
-    city.loadStrokes(`${base}edges/pencil.png`),
-    city.load(`${base}city/buildings.glb`, world), CitySolid.ready,
+    ...(picture.naturalLight ? [] : [city.loadStrokes(`${base}edges/pencil.png`)]),
+    city.load(`${base}city/buildings.glb`, world, cityReady, linked?.place?.pos), CitySolid.ready,
     RoofProps.load(gunners, `${base}city/rooftops.glb`, city).then(props => { roofProps = props; }),
     gunnersView.loadFigures(`${base}characters/gunner-far.glb`),
     gunnerBodies.load(`${base}characters/gunner.glb`),
