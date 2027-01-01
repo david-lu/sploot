@@ -19,6 +19,7 @@ export const AIR_VOLUME_GLSL = /* glsl */ `
   const vec2 airVolumeGrid = vec2(${AIR_VOLUME.width}., ${AIR_VOLUME.height}.), airVolumeTiles = vec2(${AIR_VOLUME.across}., ${AIR_VOLUME.down}.);
   const float airVolumeSlices = airVolumeTiles.x * airVolumeTiles.y, airVolumeNear = ${AIR_VOLUME.near}.;
   const float airVolumeRate = ${((AIR_VOLUME.across * AIR_VOLUME.down - 1) / Math.log(1 + AIR_VOLUME.far / AIR_VOLUME.near)).toFixed(6)};
+  float airStop(float slice) { return airVolumeNear * (exp(slice / airVolumeRate) - 1.); }
 `;
 
 // Shared by opaque paint, the cloud fronts, the distant banks and open sky.
@@ -264,13 +265,15 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
     // pass. Colour is weighted by depth, so thin air adds no stray tint.
     uniform highp sampler2D tAirVolume;
     vec4 airAt(vec2 uv, float metres) {
+      metres = min(metres, 0.999 * airStop(airVolumeSlices - 1.));
       float slice = clamp(log(1. + metres / airVolumeNear) * airVolumeRate, 0., airVolumeSlices - 1.001);
-      float low = floor(slice);
+      // Optical depth grows with metres, so blend on the distance itself.
+      float low = floor(slice), near = airStop(low);
       vec2 at = (uv * (airVolumeGrid - 1.) + 0.5) / airVolumeGrid;
       vec2 tile = vec2(mod(low, airVolumeTiles.x), floor(low / airVolumeTiles.x));
       vec2 next = vec2(mod(low + 1., airVolumeTiles.x), floor((low + 1.) / airVolumeTiles.x));
       vec4 air = mix(textureLod(tAirVolume, (at + tile) / airVolumeTiles, 0.),
-                     textureLod(tAirVolume, (at + next) / airVolumeTiles, 0.), slice - low);
+                     textureLod(tAirVolume, (at + next) / airVolumeTiles, 0.), (metres - near) / (airStop(low + 1.) - near));
       return vec4(air.rgb / max(air.a, 1e-7), air.a);
     }
   #endif

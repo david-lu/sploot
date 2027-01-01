@@ -39,22 +39,9 @@ export const OPTIMIZATIONS = {
     label: 'Soar2: physical air from a table',
     tip: 'Work out the physical haze and the open sky once per degree of view and read them at every pixel. Distances, edges and the sun disc stay at full resolution. Night uses the full shader.',
   },
-  mergeCloudAir: {
-    label: 'Soar2: one haze for close cloud folds',
-    tip: 'Light the air once for two cloud layers that lie within 12% of the same distance. Layers farther apart still get their own haze.',
-  },
-  skipHiddenContact: {
-    label: 'Soar2: no contact light under clouds',
-    tip: 'Skip contact shadows and reflected light on walls hidden behind a dense cloud.',
-  },
   airVolume: {
     label: 'Soar2: haze on a grid of distances',
     tip: 'Light the haze at 24 distances on a grid of 80 by 96 view rays, then read it at each pixel\'s own depth. Walls and clouds keep their native edges. Used while haze takes the full sky colour.',
-  },
-  coarseHorizon: {
-    label: 'Soar2: ambient shade at half resolution',
-    tip: 'Trace the soft shade and reflected colour around corners at half resolution and rebuild it along each surface. Cast shadows, contact shadows and lit edges stay at full resolution.',
-    off: true,
   },
   skyRays: {
     label: 'Soar2: sky and mist per ray',
