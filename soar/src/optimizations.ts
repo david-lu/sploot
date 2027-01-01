@@ -39,6 +39,10 @@ export const OPTIMIZATIONS = {
     label: 'Soar2: skip scenery behind dense clouds',
     tip: 'Skip hidden sky mist, the distant deck and the skyline at 99.5% cloud opacity. Keep the full background at building edges.',
   },
+  wallPrepass: {
+    label: 'Soar2: depth of nearby walls first',
+    tip: 'Draw the depth of nearby walls before their paint and light, so the sides hidden behind them skip the concrete shader. The same picture.',
+  },
   cloudIndexOrder: {
     label: 'Cloud triangles in cache order',
     tip: 'Draw each cloud puff mesh\'s triangles in an order that reuses recently lit vertices, so the per-vertex cloud lighting runs fewer times. The same triangles, so the same picture.',

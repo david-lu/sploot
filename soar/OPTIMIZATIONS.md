@@ -81,6 +81,28 @@ flights per setting. Across nine flight views, the mean absolute change was
 0.002 RGB levels per channel out of 255. Small differences are possible near
 cloud edges.
 
+## Soar2 wall depth pass
+
+`wallPrepass` draws the depth of the two near wall LODs before the world
+pass. Hidden walls then skip the concrete shader. Storeys that are dissolving
+are left out, and so is anything from 140 m across the frame, where the paint
+frays the outline. The concrete shader can discard there. Beside a wall at
+800 × 450, each covered pixel was shaded about twice.
+
+There was no GPU on the test machine. These are medians from Chrome's software
+renderer at 800 × 450, alternating the switch inside one page beside a tower:
+
+| | Off | On |
+|---|---|---|
+| World pass, High | 1404 ms | 980 ms |
+| World pass, Medium | 734 ms | 564 ms |
+| Whole frame, High | 3477 ms | 3030 ms |
+| Whole frame, Medium | 1902 ms | 1724 ms |
+
+Expect a different gain on a real GPU, and measure it there. In two views at
+most 9 of 1.4 million channel values changed by more than 2 levels, against
+12 between two unchanged frames.
+
 ## Candidates not done yet
 
 The estimates are for 1080p flight on Medium, where the GPU sets the frame

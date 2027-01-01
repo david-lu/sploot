@@ -17,6 +17,7 @@ import type { Look } from '../../soar/src/looks';
 import { Sunlight } from './sunlight';
 import { SURFACE_LIGHT_GLSL } from './surfaceLight';
 import { FrameTargets } from './targets';
+import { WallPrepass } from './wallPrepass';
 import { drawRoofShadow } from './roofShadow';
 import { StrokeField } from './strokes';
 import { paintWind } from './wind';
@@ -111,6 +112,7 @@ export class ForwardRenderer extends RasterScene {
     // Air and clouds have already sampled the incident light. Only the
     // surfaces and their contact shadows receive the local diffuse return.
     this.lighting.scatterDaylight(sun, sky.sh, elevation);
+    this.lighting.bounceSunlight(sun, sky.sh, this.sunDir);
     this.contact.setLight(sun, sky);
   }
 
@@ -142,6 +144,9 @@ export class ForwardRenderer extends RasterScene {
   private readonly deck = new THREE.Color();
 
   readonly concrete = new Concrete();
+  /** The city's opaque walls, for a depth pass before they are shaded. */
+  walls: readonly THREE.InstancedMesh[] = [];
+  private readonly prepass = new WallPrepass();
   roofShadowBounds: THREE.Box3 | undefined = undefined;
   private readonly targets = new FrameTargets(!!this.worldCamera,
     this.renderer.extensions.has('WEBGL_multisampled_render_to_texture'));
@@ -306,9 +311,10 @@ export class ForwardRenderer extends RasterScene {
     const region = this.roofShadowBounds, sun = this.clouds.shadowLight;
     this.roofShadowBounds = undefined;
     const camera = this.worldCamera ?? this.camera;
+    const before = optimized('wallPrepass') ? () => this.prepass.render(r, camera, this.walls) : undefined;
     if (region && sun?.castShadow && r.shadowMap.enabled && r.shadowMap.type !== THREE.VSMShadowMap) {
-      drawRoofShadow(sun.shadow, region, () => this.targets.drawWorld(r, this.scene, camera));
-    } else this.targets.drawWorld(r, this.scene, camera);
+      drawRoofShadow(sun.shadow, region, () => this.targets.drawWorld(r, this.scene, camera, before));
+    } else this.targets.drawWorld(r, this.scene, camera, before);
 
     // Read the opaque plant batches now. Drawing wisps later reuses
     // the same scene and replaces its render list with another layer.

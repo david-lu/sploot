@@ -135,6 +135,8 @@ function inView(s: Storey) {
 export class City {
   readonly group = new THREE.Group();
   readonly rayModels: Model[] = [];
+  /** The opaque walls of the two near LODs, for a depth pass. */
+  readonly nearWalls: THREE.InstancedMesh[] = [];
   readonly facades = new BakedFacades();
   readonly wind = new THREE.Uniform(0);
   private grass?: THREE.Material;
@@ -517,6 +519,7 @@ export class City {
           const inst = new THREE.InstancedMesh(geometry, plain(mesh, p === 'building', shelter), room);
           if (p === 'building') inst.layers.enable(WALL_LAYER);
           else maskBuildingLines(inst); // Exposed rebar can cross the edge of a slab.
+          if (p === 'building' && lod < 2 && !(inst.material as THREE.Material).alphaTest) this.nearWalls.push(inst);
           inst.userData.unpack = mesh.matrixWorld.clone();
           inst.instanceColor = colour;
           inst.geometry.setAttribute('fade', fade);
