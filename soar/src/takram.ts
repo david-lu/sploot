@@ -15,7 +15,7 @@ import type { CloudBake } from './cloudBake';
 import type { SchoolLight } from './fishLight';
 import type { Look } from './looks';
 import { CloudField, CloudShadowEffect, CloudsEffect } from './cloudvol';
-import { optimized } from './optimizations';
+import { onOptimization, optimized } from './optimizations';
 import { cloudHazeDensity, type CloudHaze } from './cloudHaze';
 import { HazeBlur, type HazeProfile, type ViewHaze } from './haze';
 import { FADE_FROM, FADE_TO, PAINTED_SKY_GLSL, PaintedSky, paintedCards } from './paintsky';
