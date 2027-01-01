@@ -18,10 +18,15 @@ const CUTS_PER_SIDE = 8;
  * this GLSL and these uniforms).
  */
 export const PAINTED_SKY_GLSL = /* glsl */ `
-  uniform float paintOn;
+  #ifdef SIX_STOP_HAZE
+    const float paintOn = 0.0;
+    const bool singlePalette = true;
+  #else
+    uniform float paintOn;
+    uniform bool singlePalette;
+  #endif
   uniform float paintDay;
   uniform bool paintSingle; // Flat sky, independent of the number of palettes.
-  uniform bool singlePalette;
   uniform vec3 paintZenith;
   uniform vec3 paintMid;
   uniform vec3 paintHorizon;
@@ -90,6 +95,9 @@ export const PAINTED_SKY_GLSL = /* glsl */ `
   // and halo after applying the edited stops. Ease the bearing
   // toward the mean at either pole, where a compass direction disappears.
   vec3 skyWithEdits(vec3 base, vec3 ray, vec3 up, vec3 sun, float h) {
+    #ifdef SIX_STOP_HAZE
+      return base;
+    #endif
     if (paintRamps.x + paintRamps.y == 0.0 || paintSingle) return base;
     float angle = degrees(asin(clamp(h, 0.0, 1.0)));
     if (singlePalette) return skyStopColour(true, paintRamps.x, angle, base);

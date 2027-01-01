@@ -135,6 +135,9 @@ export const UPPER_HAZE_GLSL = /* glsl */ `
   // Optical depth and its first moment. Clip the ray to the linear rise
   // and the constant density above it, in either direction of travel.
   vec2 upperHazePath(float eyeY, float rayY, float metres) {
+    #ifdef SIX_STOP_HAZE
+      return vec2(0.0);
+    #endif
     if (upperHaze.y <= 0.0) return vec2(0.0);
     const float rise = ${UPPER_RISE.toFixed(1)};
     float h = eyeY - upperHaze.x;
@@ -158,7 +161,13 @@ export const UPPER_HAZE_GLSL = /* glsl */ `
 export const HAZE_GLSL = /* glsl */ `
   uniform vec4 hazePoints[${2 * MAX_HAZE_POINTS}];
   uniform vec3 hazeColours[${2 * MAX_HAZE_POINTS}];
-  uniform int hazeCount, hazeBlend, hazeAwayCount, hazeAwayBlend;
+  #ifdef SIX_STOP_HAZE
+    const int hazeCount = 6, hazeAwayCount = -1;
+    const bool hazeHasBlur = false;
+  #else
+    uniform int hazeCount, hazeBlend, hazeAwayCount, hazeAwayBlend;
+    uniform bool hazeHasBlur;
+  #endif
   uniform float hazeAwayBeta;
   uniform vec3 hazeSun;
   float hazeAway(vec3 ray) {
@@ -170,10 +179,18 @@ export const HAZE_GLSL = /* glsl */ `
   uniform float hazeExposure, hazeHeightRate, awayHeightRate;
   ${UPPER_HAZE_GLSL}
   uniform vec2 groundHaze; // ceiling and full vertical optical depth
-  uniform bool hazeHasBlur;
   const vec3 hazeLuma = vec3(0.2126, 0.7152, 0.0722);
   // Find the bracketing points and blend weight once for all channels.
   vec3 hazeSpan(float metres, bool away) {
+    #ifdef SIX_STOP_HAZE
+      // The keys are sorted. Count boundaries at or before the sample,
+      // including coincident keys, just like the general search below.
+      vec4 edges = vec4(hazePoints[1].x, hazePoints[2].x, hazePoints[3].x, hazePoints[4].x);
+      int a = int(dot(step(edges, vec4(metres)), vec4(1.0)) + step(hazePoints[5].x, metres));
+      int b = min(a + 1, 5);
+      float t = clamp((metres - hazePoints[a].x) / max(hazePoints[b].x - hazePoints[a].x, 1e-5), 0.0, 1.0);
+      return vec3(float(a), float(b), a == b ? 0.0 : t);
+    #else
     int first = away ? ${MAX_HAZE_POINTS} : 0;
     int end = first + (away ? hazeAwayCount : hazeCount);
     int blend = away ? hazeAwayBlend : hazeBlend;
@@ -188,12 +205,17 @@ export const HAZE_GLSL = /* glsl */ `
       a = i;
     }
     return vec3(float(a), float(a), 0.0);
+    #endif
   }
   vec4 hazeAt(vec3 span) {
     return mix(hazePoints[int(span.x)], hazePoints[int(span.y)], span.z);
   }
   float hazeRate(float away) {
-    return mix(hazeHeightRate, awayHeightRate, away);
+    #ifdef SIX_STOP_HAZE
+      return 0.0;
+    #else
+      return mix(hazeHeightRate, awayHeightRate, away);
+    #endif
   }
   // Average exponential density along the sightline. Air below world zero
   // stays at full strength. Integrating from the lower end works in either

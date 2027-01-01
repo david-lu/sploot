@@ -53,6 +53,34 @@ try {
 
   await open('?debug=1', 'soar2');
   assert.equal(await page.evaluate(() => window.soar.picture.clouds.defines.has('ANALYTIC_MIST')), true);
+  const specialized = () => page.evaluate(() => window.soar.picture.clouds.defines.has('SIX_STOP_HAZE'));
+  assert.equal(await specialized(), true);
+  // Change only the profile shape. A climb through ground haze should
+  // never switch programs. Re-enabling an artist option must do so.
+  assert.ok(await page.evaluate(() => {
+    const { clouds } = window.soar.picture;
+    const h = clouds.haze.uniforms;
+    const active = () => {
+      clouds.update();
+      return clouds.defines.has('SIX_STOP_HAZE');
+    };
+    const check = (object, key, value, expected) => {
+      const old = object[key];
+      try {
+        object[key] = value;
+        return active() === expected;
+      } finally {
+        object[key] = old;
+        active();
+      }
+    };
+    return check(h.groundHaze.value, 'y', 1, true)
+      && check(h.hazeBlend, 'value', 1, false) && check(h.hazeCount, 'value', 5, false)
+      && check(h.hazeHasBlur, 'value', true, false) && check(h.hazeAwayCount, 'value', 2, false)
+      && check(h.hazeHeightRate, 'value', 0.002, false) && check(h.upperHaze.value, 'y', 0.003, false)
+      && check(clouds.uniforms.get('paintOn'), 'value', 1, false)
+      && check(h.singlePalette, 'value', false, false) && active();
+  }), 'Use the six-stop shader only for compatible haze and sky controls');
   assert.equal(await page.locator('#renderer-name').textContent(), 'Soar2');
   assert.equal(await page.locator('#view-toward, #view-away, .away-only').count(), 0);
   assert.equal(await page.locator('[aria-label="Even shadows"], [aria-label="Facade contrast"]').count(), 0);
@@ -100,6 +128,8 @@ try {
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
   assert.ok(await page.evaluate(() => window.soar.picture.painted.uniforms.get('paintRamps').value.x > 0));
+  await checkFrame();
+  assert.equal(await specialized(), false, 'Pinned sky stops restore the general atmosphere shader');
   await page.locator('#view-general').click();
   assert.ok(await page.evaluate(() => {
     const { flyer, world, gunners, mechs, spiders, fey } = window.soar;
@@ -703,7 +733,10 @@ try {
   }), 'Keep brush direction through flight zoom, fade in new marks and discard colour history at camera cuts');
   // The environment is sampled asynchronously. Its upper hemisphere
   // must vary in azimuth, even when the camera looks straight ahead.
-  await page.waitForFunction(() => window.soar.picture.environment.valid);
+  await page.waitForFunction(() => {
+    const env = window.soar.picture.environment;
+    return env.valid && !env.pending;
+  });
   assert.ok(await page.evaluate(() => {
     const { environment, painted, clouds, scene } = window.soar.picture;
     const c = environment.sh.coefficients;
@@ -717,7 +750,17 @@ try {
   assert.ok(await page.evaluate(() => {
     const { environment, aerial } = window.soar.picture;
     const { width, height } = environment.texture.value.image;
-    const data = environment.samples;
+    const data = new Uint16Array(4 * width * height);
+    window.soar.renderer.readRenderTargetPixels(environment.target, 0, 0, width, height, data);
+    // Test-only reference. The live renderer should have no CPU copy of
+    // these pixels. Compare every measured channel before meter scaling.
+    if (!environment.worker || environment.samples) throw Error('Sky probe fell back to the render thread');
+    const gpu = environment.measured.clone();
+    environment.project(data);
+    const actual = gpu.toArray(), expected = environment.measured.toArray();
+    const scale = Math.max(...expected.map(Math.abs));
+    const error = Math.max(...actual.map((v, i) => Math.abs(v - expected[i])));
+    if (error > 0.0001 * scale) throw Error('Sky projection mismatch ' + error / scale);
     // Compare positive half-float channels by their bit patterns. Apricot
     // should have a warm horizon and a blue sky overhead in the same map.
     const horizon = 4 * Math.floor(width / 2);

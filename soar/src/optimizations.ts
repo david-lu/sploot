@@ -31,6 +31,10 @@ export const OPTIMIZATIONS = {
     label: 'Soar2: reuse sunlight for the atmosphere',
     tip: 'Share the sunlight calculated for light shafts with the atmosphere. Keep the original cloud, mist and brush passes.',
   },
+  linearHaze: {
+    label: 'Soar2: specialize six-stop haze',
+    tip: 'Use a smaller atmosphere shader for one palette and six linear haze stops. Editing the stops keeps their exact values. Extra layers and gradients use the general shader.',
+  },
   skipHiddenScenery: {
     label: 'Soar2: skip scenery behind dense clouds',
     tip: 'Skip hidden sky mist, the distant deck and the skyline at 99.5% cloud opacity. Keep the full background at building edges.',

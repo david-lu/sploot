@@ -1,3 +1,4 @@
+import { SKY_TRANSMISSION } from './skyView';
 import type { Quality } from './quality';
 import { resolveFrameSettings, type FrameSettings } from './frameSettings';
 import * as THREE from 'three';
@@ -231,18 +232,7 @@ class WorldCamera extends THREE.PerspectiveCamera {
 
 /** How high (m) above the ellipsoid soar's y = 0 is (the sea of cloud, at y -90, is then a little above the ground). */
 export const ALTITUDE = 200;
-export { SkyMaterial, type AerialPerspectiveEffect } from '@takram/three-atmosphere';
-// The horizon and the upper sky have different optical paths. Apply the
-// same spectral attenuation to the visible atmosphere and the probe map.
-// Radiance, including the bright region around the sun, comes from the LUT.
-export const SKY_TRANSMISSION = /* glsl */ `
-  uniform vec3 lowExtinctionRGB, highExtinctionRGB;
-  vec3 skyTransmission(float elevation) {
-    float h = max(0., elevation);
-    float low = 1. / (1. + 11. * h * h);
-    return exp(-mix(highExtinctionRGB, lowExtinctionRGB, low));
-  }
-`;
+export type { AerialPerspectiveEffect } from '@takram/three-atmosphere';
 const PLAYER_REACH = 4, PLAYER_NEAR = 37, PLAYER_FAR = 190;
 const MIN_SHADOW_SLOPE = Math.tan(THREE.MathUtils.degToRad(16));
 const HORIZON_SLOPE = Math.tan(THREE.MathUtils.degToRad(0.5));

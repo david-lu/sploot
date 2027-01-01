@@ -313,7 +313,6 @@ export class ForwardRenderer extends RasterScene {
     // the lit scene, then translucent geometry tests both cloud and world depth.
     this.illumination.render(r, world, a, dt);
     let input = this.multisampleEffects ? world : b;
-    this.clouds.setSharedAir(optimized('sharedAir'));
     this.distantViewCutoff.value = optimized('skipHiddenScenery') ? 0.995 : 1;
     this.air.prepare(r);
     this.sky.render(r, a, input, dt);

@@ -17,5 +17,5 @@
       "postprocessing": ["./node_modules/postprocessing/build/types/index.d.ts"]
     }
   },
-  "include": ["src", "test", "course", "maker"]
+  "include": ["src", "test", "course", "maker", "../soar2/engine"]
 }

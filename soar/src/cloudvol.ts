@@ -1,4 +1,5 @@
 import { layout } from './mobile';
+import { optimized } from './optimizations';
 import type { Quality } from './quality';
 import { frameTargets } from './frameSettings';
 import * as THREE from 'three';
@@ -625,10 +626,24 @@ export interface VolumeRenderer {
 export class CloudsEffect extends Effect {
   private volume?: VolumeRenderer;
 
-  setSharedAir(enabled: boolean) {
-    if (enabled === this.defines.has('SHARED_AIR')) return;
-    if (enabled) this.defines.set('SHARED_AIR', '1');
+  // EffectPass calls update just before every composite, including direct
+  // draws after edits that did not go through the full scene renderer.
+  override update() {
+    if (!this.volume) return;
+    const sharedAir = optimized('sharedAir');
+    const h = this.haze.uniforms;
+    const ramps = this.u('paintRamps').value as THREE.Vector3;
+    // Specialize the shape of the profile, never the actual colours or
+    // distances. Ground haze fades with altitude, so leave it dynamic.
+    const sixStops = optimized('linearHaze') && h.singlePalette.value && this.u('paintOn').value === 0
+      && ramps.x === 0 && ramps.y === 0 && h.hazeCount.value === 6 && h.hazeBlend.value === 0
+      && h.hazeAwayCount.value < 0 && !h.hazeHasBlur.value && h.hazeHeightRate.value === 0
+      && h.upperHaze.value.y === 0;
+    if (sharedAir === this.defines.has('SHARED_AIR') && sixStops === this.defines.has('SIX_STOP_HAZE')) return;
+    if (sharedAir) this.defines.set('SHARED_AIR', '1');
     else this.defines.delete('SHARED_AIR');
+    if (sixStops) this.defines.set('SIX_STOP_HAZE', '1');
+    else this.defines.delete('SIX_STOP_HAZE');
     this.setChanged();
   }
 

@@ -1,18 +1,8 @@
 import * as THREE from 'three';
-import { SKY_TRANSMISSION, SkyMaterial, type AerialPerspectiveEffect } from '../../soar/src/takram';
+import type { AerialPerspectiveEffect } from '../../soar/src/takram';
+import { skyView, SKY_WIDTH as width, SKY_HEIGHT as height, type SkyResult, type SkySample } from '../../soar/src/skyView';
 import type { Look } from '../../soar/src/looks';
 import { rotateSky } from './lighting';
-
-// Sample the same atmospheric scattering tables as the view pass, without
-// the solar disc. The disc is already accounted for by the direct light.
-// Uniform azimuth and sin(elevation) give each texel equal solid angle.
-const width = 128, height = 48;
-const hemisphere = /* glsl */ `
-  float phi = (vUv.x - 0.5) * 2.0 * PI;
-  float h = vUv.y;
-  float radius = sqrt(1.0 - h * h);
-  vec3 rayDirection = normalize(mat3(worldToECEFMatrix) * vec3(radius * cos(phi), h, radius * sin(phi)));
-`;
 
 export class SkyEnvironment {
   private readonly target = new THREE.WebGLRenderTarget(width, height, {
@@ -20,9 +10,11 @@ export class SkyEnvironment {
   });
   readonly texture = new THREE.Uniform(this.target.texture);
   readonly azimuth = new THREE.Uniform(0);
-  private readonly material = new SkyMaterial({ sun: false, moon: false, ground: false, depthTest: false });
-  private readonly quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.material);
-  private readonly samples = new Uint16Array(4 * width * height);
+  private readonly material;
+  private readonly quad;
+  private worker?: Worker;
+  private queued?: SkySample;
+  private samples?: Uint16Array;
   private elevation = -Infinity;
   private readonly up = new THREE.Vector3(0, 1, 0);
   private readonly energy = new THREE.Vector3();
@@ -38,13 +30,53 @@ export class SkyEnvironment {
   get distribution() { return this.valid ? this.sh : undefined; }
 
   constructor(private readonly low: THREE.Vector3, private readonly high: THREE.Vector3) {
+    this.material = skyView(low, high);
+    this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.material);
     this.quad.frustumCulled = false;
-    this.material.uniforms.lowExtinctionRGB = new THREE.Uniform(this.low);
-    this.material.uniforms.highExtinctionRGB = new THREE.Uniform(this.high);
-    this.material.fragmentShader = this.material.fragmentShader
-      .replace('uniform vec3 sunDirection;', SKY_TRANSMISSION + 'uniform mat4 worldToECEFMatrix;\nuniform vec3 sunDirection;')
-      .replace('vec3 rayDirection = normalize(vRayDirection);', hemisphere)
-      .replace('outputColor.a = 1.0;', 'outputColor.rgb *= skyTransmission(h);\n  outputColor.a = 1.0;');
+    if (typeof OffscreenCanvas !== 'undefined' && typeof Worker !== 'undefined') {
+      try {
+        const worker = this.worker = new Worker(new URL('./skyProbeWorker.ts', import.meta.url), { type: 'module' });
+        worker.onmessage = ({ data }: MessageEvent<SkyResult>) => {
+          if (!data) return this.fallback();
+          if (data.revision === this.revision) {
+            for (let i = 0; i < 9; i++) this.measured.coefficients[i].fromArray(data.coefficients, 4 * i);
+            this.accept();
+          }
+          this.pending = false;
+          if (this.queued) this.send(this.queued);
+        };
+        worker.onerror = event => {
+          event.preventDefault();
+          this.fallback();
+        };
+        worker.onmessageerror = () => this.fallback();
+      } catch {
+        this.fallback();
+      }
+    }
+  }
+
+  private fallback() {
+    this.worker?.terminate();
+    this.worker = undefined;
+    this.queued = undefined;
+    this.pending = false;
+    this.altitude = -Infinity;
+  }
+
+  // Keep just the latest request during slider drags and rapid altitude changes.
+  private send(sample: SkySample) {
+    if (this.pending) {
+      this.queued = sample;
+      return;
+    }
+    this.queued = undefined;
+    this.pending = true;
+    try {
+      this.worker!.postMessage(sample);
+    } catch {
+      this.fallback();
+    }
   }
 
   setPalette(look: Look) {
@@ -102,12 +134,22 @@ export class SkyEnvironment {
     } finally {
       r.setRenderTarget(old);
     }
-    // Keep at most one transfer in flight. The analytical sky probe is
-    // available immediately on startup and during rapid changes of hour.
-    if (!this.pending) {
+    // The scene needs the sky texture immediately. Only the diffuse
+    // coefficients can arrive later, independently of the scene GPU queue.
+    if (this.worker) {
+      const { image, type, format } = air.scatteringTexture;
+      this.send({
+        table: revision === 1 ? { image, type, format } : undefined,
+        revision, position: m.uniforms.cameraPosition.value.toArray(), worldToECEF: m.worldToECEFMatrix.toArray(),
+        sun: m.sunDirection.toArray(), low: this.low.toArray(), high: this.high.toArray(),
+      });
+    } else if (!this.pending) {
+      // WebGL in a worker is optional. Keep the original projection on
+      // browsers that only provide a context on the main thread.
+      const samples = this.samples ??= new Uint16Array(4 * width * height);
       this.pending = true;
-      r.readRenderTargetPixelsAsync(this.target, 0, 0, width, height, this.samples).then(() => {
-        if (this.revision === revision) this.project();
+      r.readRenderTargetPixelsAsync(this.target, 0, 0, width, height, samples).then(() => {
+        if (this.revision === revision) this.project(samples);
       }).catch(() => { this.valid = false; }).finally(() => {
         this.pending = false;
         // A second update may have overtaken the transfer. Schedule a
@@ -117,7 +159,7 @@ export class SkyEnvironment {
     }
   }
 
-  private project() {
+  private project(samples: Uint16Array) {
     this.measured.zero();
     const v = new THREE.Vector3();
     const decode = THREE.DataUtils.fromHalfFloat;
@@ -127,12 +169,16 @@ export class SkyEnvironment {
         const phi = ((x + 0.5) / width - 0.5) * 2 * Math.PI;
         v.set(radius * Math.cos(phi), h, radius * Math.sin(phi));
         const i = (y * width + x) * 4;
-        this.colour.set(decode(this.samples[i]), decode(this.samples[i + 1]), decode(this.samples[i + 2]));
+        this.colour.set(decode(samples[i]), decode(samples[i + 1]), decode(samples[i + 2]));
         THREE.SphericalHarmonics3.getBasisAt(v, this.basis);
         for (let j = 0; j < 9; j++) this.measured.coefficients[j].addScaledVector(this.colour, this.basis[j]);
       }
     }
     this.measured.scale(2 * Math.PI / (width * height));
+    this.accept();
+  }
+
+  private accept() {
     this.measured.getIrradianceAt(this.up, this.energy);
     rotateSky(this.sh, this.measured, this.azimuth.value);
     this.valid = this.energy.lengthSq() > 1e-14 && Number.isFinite(this.energy.lengthSq());
