@@ -3,6 +3,8 @@ import { ShaderPass } from 'postprocessing';
 import type { CloudsEffect } from '../../soar/src/cloudvol';
 import { PUFF_FIELD_GLSL } from '../../soar/src/cloudHaze';
 import { puffSoftness } from './cloudSoftness';
+import { optimized } from '../../soar/src/optimizations';
+import { SUN_WALK_GLSL, SunVolume } from './sunVolume';
 
 export { SCATTER_LIGHT_GLSL } from '../../soar/src/cityShadow';
 
@@ -135,11 +137,20 @@ export const CANOPY_GLSL = /* glsl */ `
   }
 `;
 
+/** Put this before CLOUD_SUN_GLSL, and recompile when the switch changes. */
+export const sunVolumeDefine = () => optimized('sunVolume') ? '#define SUN_VOLUME\n' : '';
+
 // Visibility between a receiver and the sun, in the air or on the ground.
 // Short cones use the low cloud field. The projected column takes over at
 // the base of the upper layer, so the same droplets never block both rays.
 export const CLOUD_BEAM_GLSL = /* glsl */ `
   ${CANOPY_GLSL}
+  #ifdef SUN_VOLUME
+    uniform highp sampler3D tSunVolume;
+    uniform vec3 sunVolumeMin, sunVolumeScale;
+  #else
+    ${SUN_WALK_GLSL}
+  #endif
   float cloudSky(vec3 p, float elevation) {
     // Cloud cover replaces part of the open hemisphere with a diffuse
     // emitter. Twilight already includes the glowing deck.
@@ -149,22 +160,12 @@ export const CLOUD_BEAM_GLSL = /* glsl */ `
   vec2 cloudSun(vec3 p, vec3 ray, float lod) {
     if (cloudShade <= 0. || densityScale <= 0.) return vec2(1.);
     vec2 light = canopyTransmission(p, lod);
-    if (p.y < 1100. && light.y > 0.001) {
-      vec3 span = 1. / (puffMax - puffMin);
-      float stepM = 34., path = 0., tau = 0.;
-      for (int i = 0; i < 6; ++i) {
-        vec3 q = p + ray * (path + 0.5 * stepM);
-        if (q.y >= 1100.) break;
-        vec3 uvw = (q - puffMin) * span;
-        if (all(lessThan(abs(uvw - 0.5), vec3(0.5)))) {
-          float f = textureLod(tPuff, uvw.yxz, log2(stepM / 30.)).r;
-          tau += stepM * smoothstep(0.30, 0.69, f) * (1. - smoothstep(850., 1100., q.y));
-        }
-        path += stepM;
-        stepM *= 1.8;
-      }
-      light *= exp(-tau * densityScale * SIGMA * vec2(1., 0.24));
-    }
+    #ifdef SUN_VOLUME
+      if (p.y < 1100.)
+        light *= textureLod(tSunVolume, (p.xzy - sunVolumeMin) * sunVolumeScale, 0.).rg;
+    #else
+      if (p.y < 1100. && light.y > 0.001) light *= sunWalk(p, ray);
+    #endif
     return mix(vec2(1.), light, cloudShade);
   }
 `;
@@ -254,6 +255,7 @@ export class CloudLight {
   private revision = -1;
   private density = -1;
   private readonly softness = new THREE.Data3DTexture();
+  private readonly sunVolume: SunVolume;
   readonly uniforms = {
     keyShape: new THREE.Uniform(0),
     tPuffSoft: new THREE.Uniform(this.softness),
@@ -268,7 +270,9 @@ export class CloudLight {
     this.softness.minFilter = this.softness.magFilter = THREE.LinearFilter;
     this.softness.unpackAlignment = 1;
     const u = clouds.uniforms;
+    this.sunVolume = new SunVolume(clouds);
     this.visibility = {
+      ...this.sunVolume.uniforms,
       keyShape: directionality,
       castCentre: u.get('cloudHazePlayer')!,
       lightFrame: this.uniforms.lightFrame, tCanopy: this.uniforms.tCanopy,
@@ -290,6 +294,7 @@ export class CloudLight {
   }
 
   update(renderer: THREE.WebGLRenderer) {
+    if (optimized('sunVolume')) this.sunVolume.update(renderer);
     const sun = this.clouds.uniforms.get('sunWorld')!.value as THREE.Vector3;
     const version = (this.clouds.uniforms.get('tPuff')!.value as THREE.Texture).version;
     const u = this.clouds.uniforms;
@@ -316,6 +321,7 @@ export class CloudLight {
   }
 
   dispose() {
+    this.sunVolume.dispose();
     this.softness.dispose();
     this.target.dispose();
     this.pass.dispose();

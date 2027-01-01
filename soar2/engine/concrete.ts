@@ -657,6 +657,14 @@ export class Concrete {
     // Match the depth of WallPrepass exactly.
     shader.vertexShader = 'invariant gl_Position;\nattribute float servicePipe;\n' + pipe + shader.vertexShader
       .replace('#include <begin_vertex>', '#include <begin_vertex>\n    vServicePipe = servicePipe;');
+    if (shader.defines && 'WALL_FAR' in shader.defines) {
+      // Past the crossfade only the skyline remains. End the program
+      // there, without compiling the surface it would return ahead of.
+      const head = shader.fragmentShader.slice(0, shader.fragmentShader.indexOf('#include <map_fragment>'));
+      shader.fragmentShader = '#define CONCRETE_RELIEF\n' + head.replace('void main() {', WALL_SHADE_GLSL + TOWER_SHADOW_GLSL + '\nvoid main() {')
+        + skyline.replace('smoothstep(240., 465., wallRange)', '1.') + '\n}';
+      return;
+    }
     shader.fragmentShader = '#define CONCRETE_RELIEF\n' + pipe + shader.fragmentShader
       .replace('#include <map_fragment>', skyline + wallMap)
       .replace('#include <opaque_fragment>', lighting)

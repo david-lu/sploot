@@ -72,7 +72,7 @@ import { Spiders } from './spider';
 import { SpiderHealth, SpidersView, spiderPartLabel } from './spiderView';
 import { fallback } from '../engine/device';
 import { renderBackend, requestedRenderer } from './renderBackend';
-import { OPTIMIZATIONS, OPTIMIZATION_KEYS, optimizationControls, optimized, setOptimized } from './optimizations';
+import { OPTIMIZATIONS, OPTIMIZATION_KEYS, onOptimization, optimizationControls, optimized, setOptimized } from './optimizations';
 import { EDGE_LAYER, SEE_THROUGH_LAYER, RasterScene } from './takram';
 import { ActionSounds } from './actionSounds';
 import { AMBIENT_SOUNDS, Sound, validAmbientSound } from './sound';
@@ -354,6 +354,14 @@ view.drawWispsAfterClouds(SEE_THROUGH_LAYER, {
   ].map(name => [name, picture.clouds.uniforms.get(name)!])),
   hazeSun: picture.clouds.uniforms.get('sunWorld')!,
 });
+if (picture.naturalLight) {
+  const setWisps = () => {
+    view.setTightWisps(optimized('tightWisps'));
+    view.setWispSunVolume(optimized('sunVolume'));
+  };
+  setWisps();
+  onOptimization(setWisps);
+}
 scene.add(view.group);
 const fish = new SkyFish(world, picture.cloudShadows);
 picture.schoolLight = fish.lighting;
@@ -462,7 +470,9 @@ scene.add(gunnersView.group);
 gunnersView.drawBoltsAfterClouds(SEE_THROUGH_LAYER, picture.wisps.uniforms);
 // Use both shadow cascades on the pencil, just as on the walls below it.
 city.drawEdgesAfterWorld(EDGE_LAYER, picture.edges.uniforms);
-for (const light of [sun, sunNear, skyLight]) light.layers.enable(EDGE_LAYER);
+// All the other passes of the scene too. Three looks up every lit material's
+// program again after any pass that sees a different set of lights.
+for (const light of [sun, sunNear, skyLight]) light.layers.enableAll();
 const gunnerBodies = new GunnerBodies();
 scene.add(gunnerBodies.group);
 // The walkers that guard the broadest roofs alongside their crews.
@@ -643,7 +653,7 @@ function updateStreaks() {
   u.uLongest.value = Math.min(45, speed * (0.08 + 0.22 * fast));
   u.uWidest.value = 0.014 + 0.034 * fast;
   u.uBright.value = show * (0.22 + 0.24 * fast);
-  u.uSmooth.value = !frameSettings.multisampleEffects;
+  u.uSmooth.value = !frameSettings.multisampleEffects || picture.naturalLight && optimized('singleSampleEffects');
   let changed = false;
   for (let i = 0; i < count; i++) {
     const p = streakPoint.fromBufferAttribute(streakHeads, i);
@@ -2799,6 +2809,7 @@ function draw(held: ReturnType<typeof heldControls>, dt: number, inputTime: numb
   city.wind.value = clock;
   city.paint.rain.value.set(options.rain, clock);
   city.setEdgeScreen(renderer.domElement.width, renderer.domElement.height, renderer.getPixelRatio());
+  city.inspecting = inspectWalls.mask;
   city.update(camera.position, options.draw, dt || 1 / 60, buildingDetail, camera, sun.castShadow ? SHADOW_REACH : 0);
   if ('concrete' in picture) picture.concrete.footings.update(camera.position, city.nearPlinths, roofProps.sites.active);
   // Let the sun grid and the city request full refreshes first. Only a

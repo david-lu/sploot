@@ -1,22 +1,25 @@
 import * as THREE from 'three';
-import { BlendFunction, EffectPass, SMAAEffect } from 'postprocessing';
+import { BlendFunction, EffectPass, SMAAEffect, type Pass } from 'postprocessing';
 import type { FrameSettings } from '../../soar/src/frameSettings';
 import type { CloudHaze } from '../../soar/src/cloudHaze';
-import { bindSunFilter, surfaceShadows } from '../../soar/src/shadowColour';
+import { bindSunFilter, rebuildSurfaces, surfaceShadows } from '../../soar/src/shadowColour';
 import { HazeBlur } from '../../soar/src/haze';
 import { conventionalDepth, PaintEffect, RasterScene } from '../../soar/src/takram';
+import { AirTable } from './airTable';
 import { ContactLight } from './contact';
-import { CLOUD_BEAM_GLSL, CloudLight } from './cloudLight';
-import { optimized } from '../../soar/src/optimizations';
+import { CLOUD_BEAM_GLSL, CloudLight, sunVolumeDefine } from './cloudLight';
+import { onOptimization, optimized } from '../../soar/src/optimizations';
 import { CloudVolume } from './clouds';
 import { cloudDabs } from './cloudDabs';
 import { Concrete } from './concrete';
 import { SkyEnvironment } from './sky';
+import { EDGE_BLEND_GLSL } from './edgeBlend';
 import { EnvironmentLighting } from './lighting';
 import type { Look } from '../../soar/src/looks';
+import { AirVolume, SkyRays } from './skyRays';
 import { Sunlight } from './sunlight';
 import { SURFACE_LIGHT_GLSL } from './surfaceLight';
-import { FrameTargets } from './targets';
+import { FrameTargets, fresh } from './targets';
 import { WallPrepass } from './wallPrepass';
 import { drawRoofShadow } from './roofShadow';
 import { StrokeField } from './strokes';
@@ -159,11 +162,15 @@ export class ForwardRenderer extends RasterScene {
   // Wisps receive the same narrow beam as the shafts in the surrounding air.
   readonly wispSun = { glsl: CLOUD_BEAM_GLSL, uniforms: this.canopy.visibility };
   private readonly volume = new CloudVolume(this.clouds, this.canopy);
-  readonly paint = new PaintEffect(this.clouds, true);
+  readonly paint = new PaintEffect(this.clouds, true, EDGE_BLEND_GLSL);
   private readonly smaa = new SMAAEffect();
   private readonly contact = new ContactLight(this.camera, this.ao, this.clouds, this.highlights, this.cloudShadows, this.canopy);
   private readonly illumination = new EffectPass(this.camera, this.contact, this.aerial);
+  private readonly airTable = new AirTable(this.aerial, this.camera, this.clouds.uniforms.get('sunWorld')!);
+  private readonly tableIllumination = new EffectPass(this.camera, this.contact, this.airTable);
   private readonly sky = new EffectPass(this.camera, this.clouds);
+  private readonly skyRays = new SkyRays(this.camera, this.clouds);
+  private readonly airVolume = new AirVolume(this.camera, this.clouds);
   private readonly distantViewCutoff = new THREE.Uniform(1);
   private readonly horizontal = new EffectPass(this.camera, new HazeBlur(true, this.hazeRatio));
   private readonly vertical = new EffectPass(this.camera, new HazeBlur(false, this.hazeRatio));
@@ -175,7 +182,7 @@ export class ForwardRenderer extends RasterScene {
   private readonly dabs = new StrokeField(this.camera, this.clouds, this.targets.depth, this.cloudShadows, this.canopy);
   private readonly smooth = new EffectPass(this.camera, this.smaa);
   private readonly postEffects = [this.horizontal, this.vertical, this.shafts, this.glow, this.grade, this.brush, this.smooth];
-  private readonly effects = [this.illumination, this.sky, ...this.postEffects];
+  private readonly effects = [this.illumination, this.tableIllumination, this.sky, ...this.postEffects];
 
   private multisampleEffects = false;
   private adaptiveShafts = false;
@@ -194,9 +201,10 @@ export class ForwardRenderer extends RasterScene {
     this.paint.uniforms.get('paintTravel')!.value = this.dabs.travel;
     this.aerial.defines.set('SOAR_SUN_COVERAGE', '1');
     this.tone.defines.set('SOFT_GAMUT', '1');
-    bindSunFilter({ glsl: SURFACE_LIGHT_GLSL, uniforms: {
+    bindSunFilter({ get glsl() { return sunVolumeDefine() + SURFACE_LIGHT_GLSL; }, uniforms: {
       ...this.canopy.visibility, soleLines: this.contact.uniforms.get('soleLines')!,
     } });
+    onOptimization(key => { if (key === 'sunVolume') rebuildSurfaces(this.scene, { SUN_VOLUME_KEY: +optimized(key) }); });
     this.clouds.uniforms.set('surfaceShadowLift', this.surfaceShadowLift);
     this.clouds.uniforms.set('shadowSkyRange', this.shadowSkyRange);
     this.clouds.uniforms.set('tSkyView', this.environment.texture);
@@ -207,6 +215,13 @@ export class ForwardRenderer extends RasterScene {
     this.clouds.uniforms.set('tAirLoss', this.air.uniforms.get('tExtinction')!);
     this.renderer.autoClear = false;
     this.smaa.blendMode.blendFunction = BlendFunction.NORMAL;
+    // SMAA clears its edges itself, but not the weights it writes next.
+    const { weightsPass } = this.smaa as unknown as { weightsPass: Pass };
+    const weigh = weightsPass.render;
+    weightsPass.render = (r, edges, weights) => {
+      if (weights) fresh(r, weights);
+      weigh.call(weightsPass, r, edges, weights);
+    };
     this.setBloom(false);
     this.brush.enabled = false;
     for (const pass of this.effects) {
@@ -216,6 +231,8 @@ export class ForwardRenderer extends RasterScene {
         if (this.worldCamera) conventionalDepth(pass);
       }
     }
+    this.skyRays.pass.initialize(this.renderer, true, THREE.HalfFloatType);
+    this.airVolume.pass.initialize(this.renderer, true, THREE.HalfFloatType);
     this.edges.setDepthTexture(this.targets.depth);
     this.wisps.setDepthTexture(this.targets.depth);
   }
@@ -295,12 +312,15 @@ export class ForwardRenderer extends RasterScene {
     this.targets.resize(x, y);
     this.air.resizeShafts(x, y, this.renderer.getPixelRatio(), this.adaptiveShafts);
     for (const pass of this.effects) pass.setSize(x, y);
+    this.skyRays.resize(x, y, this.renderer.getPixelRatio());
     this.smaa.blendMode.opacity.value = 0.25 * Math.min(1, this.renderer.getPixelRatio());
     this.setPaint(this.radius, this.from);
   }
 
   protected updateCamera() {
     for (const pass of this.effects) pass.mainCamera = this.camera;
+    this.skyRays.pass.mainCamera = this.camera;
+    this.airVolume.pass.mainCamera = this.camera;
   }
 
   protected draw(dt: number) {
@@ -322,19 +342,31 @@ export class ForwardRenderer extends RasterScene {
 
     // Contact light and air see the opaque depth. The cloud composite needs
     // the lit scene, then translucent geometry tests both cloud and world depth.
-    this.illumination.render(r, world, a, dt);
-    let input = this.multisampleEffects ? world : b;
+    if (optimized('airTable') && this.airTable.usable) {
+      this.airTable.prepare(r, world, dt);
+      fresh(r, a);
+      this.tableIllumination.render(r, world, a, dt);
+    } else {
+      fresh(r, a);
+      this.illumination.render(r, world, a, dt);
+    }
+    let input = this.multisampleEffects && !optimized('singleSampleEffects') ? world : b;
     this.distantViewCutoff.value = optimized('skipHiddenScenery') ? 0.995 : 1;
     this.air.prepare(r);
+    if (optimized('skyRays')) this.skyRays.render(r, a, dt);
+    if (optimized('airVolume')) this.airVolume.render(r, a, dt);
+    if (input !== world) fresh(r, input);
     this.sky.render(r, a, input, dt);
     if (this.wisps.enabled) this.wisps.render(r, input);
 
     // Only the final enabled pass converts to display colour. Once the
     // particles are drawn, no fullscreen pass needs multisampling.
     this.horizontal.enabled = this.vertical.enabled = this.clouds.haze.uniforms.hazeHasBlur.value;
-    const last = this.smooth.enabled ? this.smooth : this.brush.enabled ? this.brush : this.glow.enabled ? this.glow : this.grade;
+    const folded = this.brush.enabled && this.smooth.enabled && optimized('foldedSmaa');
+    this.paint.setEdgeBlend(folded ? this.smaa.blendMode.opacity.value : 0);
+    const last = this.smooth.enabled && !folded ? this.smooth : this.brush.enabled ? this.brush : this.glow.enabled ? this.glow : this.grade;
     for (const pass of this.postEffects) {
-      if (!pass.enabled) continue;
+      if (!pass.enabled || folded && pass === this.smooth) continue;
       // Both tone paths have resolved to a single-sample target by now.
       if (pass === this.brush) {
         const paint = input === a ? b : a;
@@ -347,6 +379,8 @@ export class ForwardRenderer extends RasterScene {
       }
       pass.renderToScreen = pass === last;
       const output = input === a ? b : a;
+      // SMAA binds its own targets first, and the canvas starts out clear.
+      if (pass !== last) fresh(r, output);
       pass.render(r, input, output, dt);
       input = output;
     }

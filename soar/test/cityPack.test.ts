@@ -56,7 +56,8 @@ it('keeps full collisions and shelter while replacing distant walls with nearby 
     return city.group.children.filter((m): m is THREE.InstancedMesh =>
       m instanceof THREE.InstancedMesh && m.visible && !m.castShadow);
   };
-  const shadows = () => city.group.children.filter((m): m is THREE.InstancedMesh =>
+  // The casters rest in a group of their own between shadow updates.
+  const shadows = () => city.group.children.flatMap(m => [m, ...m.children]).filter((m): m is THREE.InstancedMesh =>
     m instanceof THREE.InstancedMesh && m.castShadow && m.intersectsFrustum(new THREE.Frustum()));
   const visible = update();
   expect(fetch).toHaveBeenLastCalledWith('/kit/detail-' + spec.id + '.bin');

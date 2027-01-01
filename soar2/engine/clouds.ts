@@ -1,4 +1,5 @@
 import { CloudMesh } from './cloudMesh';
+import { CloudFill, cloudScreen, PACKED_VERTEX } from './cloudFill';
 import { CloudChords } from './cloudChords';
 import * as THREE from 'three';
 import { ShaderPass } from 'postprocessing';
@@ -8,6 +9,7 @@ import { random, SEA_BASE, SEA_SIZE } from '../../soar/src/world';
 import { SEA_RELIEF } from '../../soar/src/puffs';
 import type { CloudsEffect, VolumeRenderer } from '../../soar/src/cloudvol';
 import { layout } from '../../soar/src/mobile';
+import { optimized } from '../../soar/src/optimizations';
 import type { Quality } from '../../soar/src/quality';
 import { PUFF_FIELD_GLSL } from '../../soar/src/cloudHaze';
 import { CLOUD_SHADOW_GLSL } from '../../soar/src/cloudLighting';
@@ -42,6 +44,12 @@ const march = /* glsl */ `
   uniform float stepScale;
   ${PUFF_FIELD_GLSL}
   ${CANOPY_GLSL}
+  #ifdef SPARSE_RAYS
+  uniform int rayStep;
+  #endif
+  #ifdef PACKED_RAYS
+  uniform highp sampler2D tRays;
+  #endif
   layout(location=1) out vec4 depths;
   layout(location=2) out vec4 foreground;
 
@@ -108,7 +116,21 @@ const march = /* glsl */ `
     depths = vec4(0.);
     foreground = vec4(0.);
     if (densityScale <= 0.) return;
-    vec3 view = (ccProjInv * vec4(vUv * 2. - 1., 0., 1.)).xyz;
+    #ifdef SPARSE_RAYS
+      // A wider grid of the same rays, see cloudFill.ts.
+      ivec2 pixel = ivec2(gl_FragCoord.xy);
+      #ifdef PACKED_RAYS
+        pixel = ivec2(texelFetch(tRays, pixel, 0).rg);
+        if (pixel.x < 0) return;
+      #endif
+      pixel = min(rayStep * pixel, textureSize(tBank0, 0) - 1);
+      vec2 pair = texelFetch(tBank0, pixel, 0).rg;
+      if (max(pair.x, pair.y) == 0.) return;
+      vec2 rayUv = (vec2(pixel) + 0.5) / vec2(textureSize(tBank0, 0));
+    #else
+      vec2 rayUv = vUv;
+    #endif
+    vec3 view = (ccProjInv * vec4(rayUv * 2. - 1., 0., 1.)).xyz;
     vec3 ray = mat3(ccViewInv) * normalize(view);
     vec3 eye = ccViewInv[3].xyz;
     vec3 inv = 1. / mix(ray, vec3(0.000001), lessThan(abs(ray), vec3(0.000001)));
@@ -170,7 +192,9 @@ const march = /* glsl */ `
     float castSum = 0., drySum = 0., fibres = 0.;
     vec3 colour = vec3(0.);
     #ifdef CLOUD_MESH
+    #ifndef SPARSE_RAYS
     ivec2 pixel = ivec2(gl_FragCoord.xy);
+    #endif
     vec2 entryExit[3] = vec2[3](texelFetch(tBank0, pixel, 0).rg,
       texelFetch(tBank1, pixel, 0).rg, texelFetch(tBank2, pixel, 0).rg);
     // The peeled surfaces give actual interval lengths. Split the visible
@@ -726,6 +750,10 @@ export class CloudVolume implements VolumeRenderer {
   private readonly mode = new URLSearchParams(location.search).get('clouds');
   private mesh?: CloudMesh;
   private surface?: ShaderPass;
+  private fill?: CloudFill;
+  private sparse?: ShaderPass;
+  private readonly screen = cloudScreen();
+  private packed?: THREE.ShaderMaterial;
   useMesh = false;
   useChords = false;
   private readonly body: ShaderPass;
@@ -786,8 +814,25 @@ export class CloudVolume implements VolumeRenderer {
   private releaseMesh() {
     this.mesh?.dispose();
     this.surface?.dispose();
+    this.fill?.dispose();
+    this.sparse?.dispose();
+    this.packed?.dispose();
     this.mesh = undefined;
     this.surface = undefined;
+    this.fill = undefined;
+  }
+
+  private readonly rayStep = new THREE.Uniform(1);
+
+  private surfaceMarch(defines: Record<string, number>, vertexShader?: string) {
+    const [a, b, c] = this.mesh!.textures;
+    const original = this.pass.fullscreenMaterial as THREE.ShaderMaterial;
+    return new THREE.ShaderMaterial({
+      depthWrite: false, depthTest: false, vertexShader: vertexShader ?? original.vertexShader,
+      fragmentShader: march, defines: { CLOUD_MESH: 1, ...defines },
+      uniforms: { ...original.uniforms, tBank0: { value: a }, tBank1: { value: b }, tBank2: { value: c },
+        rayStep: this.rayStep, ...this.fill!.uniforms },
+    });
   }
 
   setQuality(quality: Quality) {
@@ -798,13 +843,10 @@ export class CloudVolume implements VolumeRenderer {
     if (!this.useMesh && this.mesh) this.releaseMesh();
     if (this.useMesh && !this.mesh) {
       this.mesh = new CloudMesh(this.clouds);
-      const [a, b, c] = this.mesh.textures;
-      const original = this.pass.fullscreenMaterial as THREE.ShaderMaterial;
-      this.surface = new ShaderPass(new THREE.ShaderMaterial({
-        depthWrite: false, depthTest: false, vertexShader: original.vertexShader,
-        fragmentShader: march, defines: { CLOUD_MESH: 1 },
-        uniforms: { ...original.uniforms, tBank0: { value: a }, tBank1: { value: b }, tBank2: { value: c } },
-      }));
+      this.fill = new CloudFill(this.mesh.textures[0]);
+      this.surface = new ShaderPass(this.surfaceMarch({}));
+      this.sparse = new ShaderPass(this.surfaceMarch({ SPARSE_RAYS: 1 }));
+      this.packed = this.surfaceMarch({ SPARSE_RAYS: 1, PACKED_RAYS: 1 }, PACKED_VERTEX);
     }
     // Reduce the number of rays on the fast presets. The paint pass
     // still follows the density gradient at the full guide resolution.
@@ -821,19 +863,39 @@ export class CloudVolume implements VolumeRenderer {
       this.lastSeed = seed;
     }
     this.canopy.update(renderer);
-    this.target.setSize(Math.ceil(width * this.scale), Math.ceil(height * this.scale));
-    if (this.useMesh && this.mesh && this.surface) {
-      this.mesh.draw(renderer, this.target.width, this.target.height);
-      this.surface.render(renderer, null, this.target);
-    } else if (this.useChords && this.chords && this.analytic) {
-      this.chords.draw(renderer, this.target.width, this.target.height);
-      this.analytic.render(renderer, null, this.target);
-    } else this.pass.render(renderer, null, this.target);
+    const w = Math.ceil(width * this.scale), h = Math.ceil(height * this.scale);
     // Increase only the colour resolution. No extra optical rays or
     // resampling of depth. Limit the small stroke buffer to page size.
-    this.paint.setSize(Math.min(width, 2 * this.target.width), Math.min(height, 2 * this.target.height));
+    this.paint.setSize(Math.min(width, 2 * w), Math.min(height, 2 * h));
+    const filled = this.useMesh && optimized('cloudSparseRays');
+    const target = filled ? this.screen : this.target;
+    target.setSize(w, h);
+    const tex = (this.body.fullscreenMaterial as THREE.ShaderMaterial).uniforms;
+    [tex.tCur.value, tex.tCurDist.value, tex.tFront.value] = target.textures;
+    if (filled) this.marchFilled(renderer);
+    else if (this.useMesh && this.mesh && this.surface) {
+      this.mesh.draw(renderer, w, h);
+      this.surface.render(renderer, null, target);
+    } else if (this.useChords && this.chords && this.analytic) {
+      this.chords.draw(renderer, w, h);
+      this.analytic.render(renderer, null, target);
+    } else this.pass.render(renderer, null, target);
     this.body.render(renderer, null, this.paint);
-    return this.target;
+    return target;
+  }
+
+  /** March every fourth ray, then every second, then all, each time only
+   * where the last grid doesn't already show the cloud. See cloudFill.ts. */
+  private marchFilled(renderer: THREE.WebGLRenderer) {
+    const fill = this.fill!, { width, height } = this.screen;
+    this.mesh!.draw(renderer, width, height);
+    fill.setSize(width, height);
+    this.rayStep.value = 4;
+    this.sparse!.render(renderer, null, fill.coarse);
+    this.rayStep.value = 2;
+    fill.render(renderer, fill.middle, fill.coarse, 2, this.packed!);
+    this.rayStep.value = 1;
+    fill.render(renderer, this.screen, fill.middle, 1, this.packed!);
   }
 
   dispose() {
@@ -843,6 +905,7 @@ export class CloudVolume implements VolumeRenderer {
     this.analytic?.dispose();
     this.pass.dispose();
     this.target.dispose();
+    this.screen.dispose();
     this.paint.dispose();
     this.body.dispose();
     this.streaks.dispose();

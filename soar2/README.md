@@ -163,6 +163,8 @@ Earlier comparisons show the [first volume renderer](lighting.jpg) and [painted 
 
 The atmosphere reuses the current frame’s shaft lighting. Each pixel interpolates the accumulated beam and loss at its own depth. Their ratio estimates how much sun reaches the air. This can shift the brightness of haze near a shadow. The shared lighting toggle leaves cloud density, in-cloud lighting, mist thickness and brushwork unchanged. To compare with the independent lighting calculation, load the same view with `?opt=sharedAir:0`.
 
+The aerial perspective, the sky and the haze change slowly from one view ray to the next, so High computes them on coarse grids and keeps each pixel’s own depth. `airTable` fits the physical haze over distance on 96 × 64 rays, and keeps the sun disc at full resolution. `skyRays` stores the open sky and its whole mist column at an eighth of the resolution. `airVolume` lights the haze at 24 distances on 80 × 96 rays. Walls, clouds and the distant deck read it at their own distance, so silhouettes stay sharp. At spawn `airTable` changed the picture by 0.015% on average and `airVolume` by 0.049%. Turn one off with, for example, `?opt=airVolume:0`. Night uses the full shader for `airTable`, and a look with less than full sky colour in its haze does the same for `airVolume`.
+
 [Aerial perspective](../soar/src/hazeLighting.ts) estimates the diffuse light of a shaded cloud at the surface’s height using the [same shadow calculation](../soar/src/cloudLighting.ts) as the volume. Beyond 45 metres, distance and haze gradually bring shaded surfaces closer to that colour and brightness. The geometric mean of the two brightness values keeps recesses darker than exposed stone. Bright highlights retain more of the material’s colour. This applies to all opaque meshes. Where a surface enters a cloud, each layer fades around the average distance of its droplets.
 
 [ContactLight](engine/contact.ts) estimates how much direct sun reaches each visible surface from its normal, skylight and shadow maps. It strengthens the colour of the incident beam on exposed surfaces. In the distance, the light also picks up colour from the bright parts of the cloud ramp. The estimate travels in the upper half of the resolved alpha channel. Partly covered pixels use the lower half for coverage alone, so the renderer can still resolve thin silhouettes against the sky.
@@ -172,6 +174,10 @@ Clouds start as overlapping ellipsoids. Soar2 samples their combined distance fi
 The local slopes of the 3D noise steer the brush marks and shift where the [renderer](engine/clouds.ts) samples sunlight. The marks follow the folds and stay fixed in the volume as the camera turns. **Brushwork** controls their strength.
 
 The **Cloud geometry** and **Cloud lighting** settings control ray resolution and sampling. Low traces at 31.25% of each cloud buffer dimension, Medium at 43.75%, and High and Ultra at 67%. The shared controls for painting individual mesh puffs are inactive on the volume. The optional final image filter still works.
+
+## Measure on your machine
+
+Run `npm run benchmark --prefix soar2` with Chrome installed. It flies the same route at native High, 3024 × 1964, and alternates Soar2's optimization switches off and on inside one page. It prints milliseconds per frame, the slowest 5% and the time spent in JavaScript. Add `-- --each` to time each switch alone, `-- --passes` to see which pass takes the time, or `-- --size 1728x1117` for a 16-inch display. Plug the computer in, turn off Low Power Mode and close other GPU work. The result is throughput, so it can exceed the display's refresh rate.
 
 ## Verify
 

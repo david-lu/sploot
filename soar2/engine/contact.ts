@@ -7,6 +7,7 @@ import { SOFT_ACTORS_GLSL } from './surfaceLight';
 import { ACTOR_SHADOW_GLSL } from '../../soar/src/actorShadows';
 import type { CloudsEffect, CloudShadowEffect } from '../../soar/src/cloudvol';
 import type { OcclusionEffect } from '../../soar/src/takram';
+import { optimized } from '../../soar/src/optimizations';
 import { CLOUD_SUN_GLSL, type CloudLight } from './cloudLight';
 
 /** Horizon-based occlusion on the indirect light. Keep one horizon per
@@ -436,5 +437,12 @@ export class ContactLight extends Effect {
   }
 
   override setDepthTexture(depth: THREE.Texture | null) { this.shadows.setDepthTexture(depth); }
-  override update(renderer: THREE.WebGLRenderer) { this.shadows.update(renderer); }
+  override update(renderer: THREE.WebGLRenderer) {
+    this.shadows.update(renderer);
+    const on = optimized('sunVolume');
+    if (on === this.defines.has('SUN_VOLUME')) return;
+    if (on) this.defines.set('SUN_VOLUME', '1');
+    else this.defines.delete('SUN_VOLUME');
+    this.setChanged();
+  }
 }

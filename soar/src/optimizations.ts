@@ -35,9 +35,69 @@ export const OPTIMIZATIONS = {
     label: 'Soar2: specialize six-stop haze',
     tip: 'Use a smaller atmosphere shader for one palette and six linear haze stops. Editing the stops keeps their exact values. Extra layers and gradients use the general shader.',
   },
+  airTable: {
+    label: 'Soar2: physical air from a table',
+    tip: 'Work out the physical haze and the open sky once per degree of view and read them at every pixel. Distances, edges and the sun disc stay at full resolution. Night uses the full shader.',
+  },
+  airVolume: {
+    label: 'Soar2: haze on a grid of distances',
+    tip: 'Light the haze at 24 distances on a grid of 80 by 96 view rays, then read it at each pixel\'s own depth. Walls and clouds keep their native edges. Used while haze takes the full sky colour.',
+  },
+  skyRays: {
+    label: 'Soar2: sky and mist per ray',
+    tip: 'Work out the sky colour and the full column of mist behind the scene on a coarse grid of view rays. Haze in front of clouds and walls still uses each pixel\'s own distance.',
+  },
   skipHiddenScenery: {
     label: 'Soar2: skip scenery behind dense clouds',
     tip: 'Skip hidden sky mist, the distant deck and the skyline at 99.5% cloud opacity. Keep the full background at building edges.',
+  },
+  cloudMeshCulling: {
+    label: 'Soar2: draw only the cloud surface in view',
+    tip: 'Skip the kilometre blocks of cloud surface that are behind or beside the camera. The same surface is drawn.',
+  },
+  cloudSparseRays: {
+    label: 'Soar2: fill smooth cloud between rays',
+    tip: 'March every fourth cloud ray each way, then every second, and fill in the rest where the cloud between them is smooth. Silhouettes, folds and shadow edges still get a ray for every pixel.',
+  },
+  wallRanges: {
+    label: 'Soar2: separate skyline shader',
+    tip: 'Draw walls past 465 m with a program that holds only the skyline shading, instead of leaving the complete concrete shader early at every pixel.',
+  },
+  wallOrder: {
+    label: 'Soar2: near walls first',
+    tip: 'Draw the nearest storeys first so that depth testing rejects the walls behind them before they are shaded. Distance is grouped in steps, so the order seldom changes in flight.',
+  },
+  idleCity: {
+    label: 'Soar2: set aside buildings out of view',
+    tip: 'Take the draws of buildings that are out of view, and the shadow casters between shadow updates, out of the scene that every pass walks through. The same picture with less work on the main thread.',
+  },
+  sunVolume: {
+    label: 'Soar2: keep sunlight through low clouds',
+    tip: 'Store how much sun the low clouds let through at each point. Walls, contact light and light shafts read it once instead of taking six samples toward the sun.',
+  },
+  singleSampleEffects: {
+    label: 'Soar2: draw air and wisps once per pixel',
+    tip: 'Keep four samples for the world and clouds only. The atmosphere fills the whole screen, and wisps, rain and sparks soften their own edges, so storing and resolving four copies of each pixel twice more changed nothing but the memory traffic.',
+  },
+  freshTargets: {
+    label: 'Soar2: clear targets before filling them',
+    tip: 'Clear each full-screen target just before a pass covers all of it. Tile-based GPUs otherwise read the old contents back from memory first. The same picture.',
+  },
+  leanKuwahara: {
+    label: 'Soar2: compact Kuwahara filter',
+    tip: 'Read the brush disc with 13 filtered samples instead of 29 overlapping ones, and keep four running sums per sector instead of six.',
+  },
+  foldedSmaa: {
+    label: 'Soar2: smooth edges in the paint pass',
+    tip: 'Follow each edge in the paint filter itself and draw straight to the screen, instead of three more full-screen passes through two more targets.',
+  },
+  strokesTogether: {
+    label: 'Soar2: lay both stroke sizes in one visit',
+    tip: 'Move the broad and the fine strokes first, then draw both. The picture is loaded from memory and stored once instead of twice.',
+  },
+  tightWisps: {
+    label: 'Soar2: trim updraft wisps to their strokes',
+    tip: 'Pinch each ribbon shut between its moving strokes and trim it to their width, instead of shading the empty part and discarding it.',
   },
   wallPrepass: {
     label: 'Soar2: depth of nearby walls first',
