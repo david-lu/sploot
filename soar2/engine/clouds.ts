@@ -1,3 +1,4 @@
+import { CloudChords } from './cloudChords';
 import * as THREE from 'three';
 import { ShaderPass } from 'postprocessing';
 import { cloudBody } from './cloudBody';
@@ -15,6 +16,9 @@ import { CANOPY_GLSL, DROPLETS_GLSL, PHASE_GLSL, SCATTER_LIGHT_GLSL, type CloudL
 // on a building edge can then share the same background and cloud front.
 const march = /* glsl */ `
   varying vec2 vUv;
+  #ifdef CHORDS
+  uniform sampler2D tChords;
+  #endif
   uniform mat4 ccProjInv, ccViewInv;
   uniform vec3 sunWorld, hazeBeam, hazeFill, hazeBelow;
   uniform vec3 toonRamp[4];
@@ -159,6 +163,56 @@ const march = /* glsl */ `
     vec3 planes = vec3(0.);
     float castSum = 0., drySum = 0., fibres = 0.;
     vec3 colour = vec3(0.);
+    #ifdef PUFF_SHELLS
+    vec4 hits = texelFetch(tChords, ivec2(gl_FragCoord.xy), 0);
+    if (hits.x == 0.) return;
+    vec4 hit = min(vec4(end), 1. / max(hits, vec4(1e-8)));
+    // Integrate around the four crossings, using finite optical lengths
+    // so a gap between two banks cannot make a thin wisp opaque.
+    float upper = smoothstep(780., 1540., eye.y + ray.y * hit.x);
+    float reach = mix(1., 2.5, upper);
+    float outer = max(t,hit.x-7.);
+    float mid = max(hit.y,outer+8.);
+    float inner = max(hit.z,mid+9.);
+    float core = max(hit.w,inner+11.);
+    float nodes[7] = float[7](outer, mid, inner, core, core+16.*reach,core+45.*reach,core+112.*reach);
+    for(int i=0;i<6;++i) {
+      if(through < 0.004 || nodes[i]>=end)break;
+      float ds = min(nodes[i+1],end)-nodes[i];
+      if(ds<=0.)continue;
+      if(i<3)ds=min(ds,32.*reach);
+      float d = nodes[i] + 0.5*ds;
+      vec3 p = eye + ray*d;
+      float base = field(p,0.);
+      if(base<=emptyField)continue;
+    #elif defined(CHORDS)
+    vec4 chords = texelFetch(tChords, ivec2(gl_FragCoord.xy), 0);
+    if (chords.r <= 0.) return;
+    // Snap the interval starts outward on the same grid for every puff.
+    // Crossing between two overlapping bounds mustn't move a visible sample.
+    float spacing = 8.;
+    vec3 starts = floor((1. / max(chords.rgb, vec3(1e-7)) - 2.) / spacing) * spacing;
+    t = max(t, starts.x);
+    end = min(end, chords.a + 4.);
+    for (int i = 0; i < 192; ++i) {
+      if (t >= 1000.) t = max(t, starts.z);
+      else if (t >= 200.) t = max(t, starts.y);
+      if (t >= end || through < 0.004) break;
+      float distant = smoothstep(1250., 4200., t);
+      float highBank = smoothstep(800., 1630., eye.y + t * ray.y) * smoothstep(125., 790., t);
+      float ds = spacing * (1. + distant) * (1. + highBank);
+      ds *= 1. + 1.74 * (1. - smoothstep(0., 0.60, through));
+      ds = min(ds, end - t);
+      float d = t + ds * 0.5;
+      vec3 p = eye + ray * d;
+      float base = field(p, 0.);
+      t += ds;
+      if (base <= emptyField) {
+        float skip = (4. + 4. * distant) * (1. - smoothstep(0.03, 0.24, base));
+        t += floor(skip) * spacing;
+        continue;
+      }
+    #else
     for (int i = 0; i < 280; ++i) {
       if (t >= end || through < 0.004) break;
       // The upper sheets have a much longer mean free path. Grow the
@@ -185,6 +239,7 @@ const march = /* glsl */ `
         continue;
       }
       t += ds;
+    #endif
       vec2 region = textureLod(tPuffSoft, ((p - puffMin) / (puffMax - puffMin)).yxz, 0.).rg;
       float soft = region.r;
       float detail = 1. - smoothstep(700., 2350., d);
@@ -558,6 +613,9 @@ export class CloudVolume implements VolumeRenderer {
     count: 3, type: THREE.HalfFloatType, depthBuffer: false,
   });
   private readonly pass: ShaderPass;
+  private readonly chords?: CloudChords;
+  private readonly analytic?: ShaderPass;
+  useChords = false;
   private readonly body: ShaderPass;
   private readonly paint = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
   readonly colourShift = this.paint.texture;
@@ -590,7 +648,7 @@ export class CloudVolume implements VolumeRenderer {
         skyBrushwork: clouds.uniforms.get('skyBrushwork')!, textureStrength: clouds.uniforms.get('textureStrength')!,
       },
     }));
-    this.pass = new ShaderPass(new THREE.ShaderMaterial({
+    const original = new THREE.ShaderMaterial({
       depthWrite: false, depthTest: false, vertexShader,
       fragmentShader: march,
       uniforms: {
@@ -598,7 +656,19 @@ export class CloudVolume implements VolumeRenderer {
         tShape: clouds.field.uniforms.tShape, tDetail: clouds.field.uniforms.tDetail,
         stepScale: this.stepScale, detailed: this.detailed,
       },
-    }));
+    });
+    this.pass = new ShaderPass(original);
+    const mode = new URLSearchParams(location.search).get('clouds');
+    if (mode === 'chords' || mode === 'shells') {
+      this.useChords = true;
+      const shells = mode === 'shells';
+      this.chords = new CloudChords(clouds, shells);
+      this.analytic = new ShaderPass(new THREE.ShaderMaterial({
+        depthWrite: false, depthTest: false, vertexShader, fragmentShader: march,
+        defines: shells ? { CHORDS: 1, PUFF_SHELLS: 1 } : { CHORDS: 1 },
+        uniforms: { ...original.uniforms, tChords: { value: this.chords.texture } },
+      }));
+    }
   }
 
   setQuality(quality: Quality) {
@@ -619,7 +689,10 @@ export class CloudVolume implements VolumeRenderer {
     }
     this.canopy.update(renderer);
     this.target.setSize(Math.ceil(width * this.scale), Math.ceil(height * this.scale));
-    this.pass.render(renderer, null, this.target);
+    if (this.useChords && this.chords && this.analytic) {
+      this.chords.draw(renderer, this.target.width, this.target.height);
+      this.analytic.render(renderer, null, this.target);
+    } else this.pass.render(renderer, null, this.target);
     // Increase only the colour resolution. No extra optical rays or
     // resampling of depth. Limit the small stroke buffer to page size.
     this.paint.setSize(Math.min(width, 2 * this.target.width), Math.min(height, 2 * this.target.height));
@@ -629,6 +702,8 @@ export class CloudVolume implements VolumeRenderer {
 
   dispose() {
     this.canopy.dispose();
+    this.chords?.dispose();
+    this.analytic?.dispose();
     this.pass.dispose();
     this.target.dispose();
     this.paint.dispose();

@@ -34,6 +34,13 @@ Follow [Soar’s installation instructions](../soar/README.md) once. Both render
 
 On the original Soar server, use [`?renderer=soar2`](http://localhost:5181/?renderer=soar2) to try the forward renderer with your current browser settings. Browsers keep local storage separate across ports. On the demo site, `/soar/` and `/soar2/` share an origin. Append `&renderer=soar2` to a link that already has a query string to compare an exact camera position.
 
+### Experimental cloud intersections
+
+Both experiments keep the High cloud grid, lighting and brush passes. Open the [standard High renderer](http://localhost:5182/?performance=high) to compare. The default renderer is unchanged.
+
+- [Grouped ellipsoids](http://localhost:5182/?performance=high&clouds=chords) surround occupied regions of the baked cloud field. A ray intersects those bounds first, then samples the existing density field within them. Near the camera, the initial spacing increases from about 3.1 m to 8 m. Most of the measured speedup in flight comes from this wider spacing. Thin folds can change.
+- [Six samples](http://localhost:5182/?performance=high&clouds=shells) uses four concentric shells on each large puff to place up to six samples along a ray. It avoids the long march but leaves visible rings where puffs meet. Use this for comparison only.
+
 ## Compare the renderers
 
 [Compare cloud blending](http://localhost:5182/compare/?pair=soft-billows#billows) in eight matching flight views. [At cloud level](http://localhost:5182/compare/?pair=soft-billows#crossing), look for small curls flowing into the larger bank and a sharper line between its sunlit top and shaded folds.
