@@ -459,24 +459,26 @@ try {
       const figure = i => mask[i + 1] === 255 && mask[i + 2] === 255;
       if (!mask.some((b, i) => i % 4 === 2 && b === 255 && mask[i - 1] === 0))
         throw Error('No garden samples in the rooftop mask');
-      let inside = false, outside = false;
+      let inside = false;
       for (let i = 4; i < mask.length; i += 4) {
         if ((i / 4) % width === 0 || figure(i) === figure(i - 4)) continue;
         const fey = figure(i) ? i : i - 4;
         const other = figure(i) ? i - 4 : i;
-        inside ||= Math.abs(half(plain[fey]) - half(painted[fey])) > 0.01;
-        outside ||= Math.abs(half(plain[other]) - half(painted[other])) > 0.01;
-        if (inside && outside) break;
+        for (let c = 0; c < 3; c++) {
+          inside ||= Math.abs(half(plain[fey + c]) - half(painted[fey + c])) > 0.01;
+          if (plain[other + c] !== painted[other + c]) throw Error('Brush escaped Fey’s silhouette');
+        }
       }
-      if (!inside || !outside) throw Error('Brush did not cross both sides of Fey’s silhouette');
+      if (!inside) throw Error('Missing stroke on Fey’s silhouette');
       // A distant wall must hold a narrow edge. Draw the same depth
       // step with a constant fill, then a four-pixel colour transition.
       // The flat fill must stay quiet. On the transition the brush
       // should vary along the contour and keep the two sides distinct.
       const u = pass.fullscreenMaterial.uniforms;
-      const saved = Object.fromEntries(['tActors', 'tGuide', 'inputBuffer', 'pixel', 'invSize', 'pressure', 'reset']
+      const saved = Object.fromEntries(['tActors', 'tGuide', 'tOpaque', 'inputBuffer', 'pixel', 'invSize', 'pressure', 'reset']
         .map(k => [k, u[k].value]));
       const priorTarget = renderer.getRenderTarget(), gl = renderer.getContext();
+      const depth = renderer.state.buffers.depth, reversed = depth.getReversed();
       const buffers = Array.from({ length: 4 }, () => targets.history.clone());
       const [source, result, blank, wall] = buffers;
       const fill = (target, x, rgba) => {
@@ -487,7 +489,11 @@ try {
         renderer.setRenderTarget(null);
       };
       try {
+        depth.setReversed(!!picture.worldCamera);
         for (const target of buffers) target.setSize(96, 64);
+        // Depth probes must select a side of the boundary just as in flight.
+        wall.texture.minFilter = saved.tGuide.minFilter;
+        wall.texture.magFilter = saved.tGuide.magFilter;
         fill(blank, 0, [0, 0, 0, 0]);
         fill(wall, 0, [0, 0, 850, 0]);
         fill(wall, 48, [0, 0, -15000, 0]);
@@ -511,8 +517,104 @@ try {
         const rim = column(47);
         if (mean(49) - mean(46) < 0.36 || Math.max(...rim) - Math.min(...rim) < 0.01)
           throw Error('Lost the narrow, broken edge of a distant building');
+
+        // Isolate pencil colour from antialiasing on both figure masks.
+        // Include a shadowed flipper against sky. Tints of equal
+        // lightness alone cannot detect a dark rim on that boundary.
+        // Put the resolved depth in red. Hold the coarse guide in blue
+        // fixed so only the figure's own distance can change its width.
+        u.tOpaque.value = wall.texture;
+        const placeFigure = distance => {
+          const p = camera.projectionMatrix.elements;
+          const z = renderer.capabilities.logarithmicDepthBuffer
+            ? Math.log2(1 + distance) / u.logFar.value
+            : 0.5 * (1 - p[10] + p[14] / distance);
+          fill(wall, 0, [depth.getReversed() ? 1 - z : z, 0, 0.5, 0]);
+        };
+        placeFigure(0.5);
+        for (const npc of [0, 1]) {
+          // The tusk tip is one pixel wide, exposed on both sides.
+          const start = npc ? 47 : 0;
+          if (npc) fill(blank, 0, [0, 0, 0, 0]);
+          fill(blank, start, [npc, 1, 1, 1]);
+          fill(blank, 48, [0, 0, 0, 0]);
+          const grey = [0.5, 0.5, 0.5, 1];
+          const shade = [0.1875, 0.0625, 0.0625, 1], sky = [0.625, 0.8125, 1, 1];
+          for (const [body, background] of [
+            [grey, grey], [grey, [0.125, 0.5, 0.875, 1]], [grey, [0.875, 0.5, 0.125, 1]],
+            [shade, sky], [sky, shade],
+          ]) {
+            const flat = body.every((v, c) => v === background[c]);
+            if (npc) fill(source, 0, background);
+            fill(source, start, body);
+            fill(source, 48, background);
+            pressure.value = 0;
+            pass.render(renderer, source, result);
+            const base = read(result, 0);
+            pressure.value = 0.8;
+            pass.render(renderer, source, result);
+            const stroke = read(result, 0);
+            for (let i = 0; i < stroke.length; i += 4) {
+              const x = (i / 4) % 96;
+              if (flat || x < start || x < 46 || x >= 48) {
+                for (let c = 0; c < 3; c++)
+                  if (stroke[i + c] !== base[i + c])
+                    throw Error('Contour painted flat colour or left the figure edge at x=' + x);
+                continue;
+              }
+              // The pencil must move all three channels toward the
+              // sampled scene colour by the same fraction.
+              const red = half(base[i]);
+              const amount = (half(stroke[i]) - red) / (background[0] - red);
+              const blue = half(stroke[i + 2]) - half(base[i + 2]);
+              if (!(amount >= 0 && amount <= 1) || (x === 47 && Math.abs(blue) < 0.08))
+                throw Error('Missing surrounding colour in the pencil core at row ' + Math.floor(i / (96 * 4)));
+              for (let c = 1; c < 3; c++) {
+                const from = half(base[i + c]);
+                if (Math.abs(half(stroke[i + c]) - from - amount * (background[c] - from)) > 0.002)
+                  throw Error('Pencil changed the hue or brightness of the surrounding paint');
+              }
+            }
+          }
+        }
+        // The stencil can end one pixel before multisample coverage.
+        // Stepping over this quarter-lit pixel to pick up bright sky
+        // must not leave a darker stripe outside the pencil.
+        fill(blank, 0, [0, 1, 1, 1]);
+        fill(blank, 48, [0, 0, 0, 0]);
+        fill(source, 0, [0.125, 0.125, 0.125, 1]);
+        fill(source, 48, [0.25, 0.25, 0.25, 1]);
+        fill(source, 49, [0.625, 0.625, 0.625, 1]);
+        pass.render(renderer, source, result);
+        const fringe = read(result, 0);
+        for (let y = 0; y < 64; y++) {
+          const i = 4 * (96 * y + 47);
+          if (half(fringe[i]) < 0.18 || half(fringe[i]) > half(fringe[i + 4]) + 0.002)
+            throw Error('Pencil broke the antialiased transition to the sky');
+        }
+        // A fixed, straight silhouette isolates line weight from the
+        // changing circumference of a figure moving away from the camera.
+        fill(source, 0, [0.5, 0.5, 0.5, 1]);
+        fill(source, 48, [0.875, 0.5, 0.125, 1]);
+        pressure.value = 0;
+        pass.render(renderer, source, result);
+        const bare = read(result, 0);
+        pressure.value = 0.8;
+        const lineWeight = distance => {
+          placeFigure(distance);
+          pass.render(renderer, source, result);
+          const stroke = read(result, 0);
+          let weight = 0;
+          for (let i = 0; i < stroke.length; i += 4)
+            if ((i / 4) % 96 < 48) weight += half(stroke[i]) - half(bare[i]);
+          return weight;
+        };
+        const near = lineWeight(0.2), chase = lineWeight(0.6), far = lineWeight(1.2);
+        if (!(near > chase * 1.15 && chase > far * 1.15 && far > 0))
+          throw Error('Figure stroke did not narrow with distance: ' + [near, chase, far]);
       } finally {
         for (const [k, value] of Object.entries(saved)) u[k].value = value;
+        depth.setReversed(reversed);
         renderer.setRenderTarget(priorTarget);
         for (const target of buffers) target.dispose();
       }

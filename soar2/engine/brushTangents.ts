@@ -1,3 +1,27 @@
+// The brush guide and the full-resolution figure contour use the same
+// conversion from resolved world depth to view-space metres.
+export const STROKE_DEPTH_GLSL = /* glsl */ `
+  uniform sampler2D tOpaque;
+  #ifdef USE_LOGARITHMIC_DEPTH_BUFFER
+    uniform float logFar;
+  #endif
+  float distanceAt(vec2 uv) {
+    float z = textureLod(tOpaque, uv, 0.).r;
+    #ifdef USE_REVERSED_DEPTH_BUFFER
+      z = 1. - z;
+    #endif
+    if (z >= 1.) return 0.;
+    #ifdef USE_LOGARITHMIC_DEPTH_BUFFER
+      // Three writes log2(1 + view distance) / log2(1 + far).
+      // The pass camera is orthographic. Use the gameplay camera's far.
+      return exp2(z * logFar) - 1.;
+    #else
+      vec4 p = clipToView * vec4(uv * 2. - 1., 2. * z - 1., 1.);
+      return -p.z / p.w;
+    #endif
+  }
+`;
+
 // Tangents are world directions projected into pixels, not world normals
 // projected as if they lay on the canvas. Subtracting the ray contribution
 // includes foreshortening at the sides of a wide field of view.

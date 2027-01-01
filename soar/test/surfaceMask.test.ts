@@ -47,10 +47,15 @@ it('separates leaves from Fey in three mask draws without changing the pencil or
 it('selects moving charcoal actors without retagging the station or school', () => {
   const guard = charcoalMaterial(new THREE.MeshLambertMaterial(), 'metal');
   const equipment = charcoalMaterial(new THREE.MeshLambertMaterial(), 'prop');
+  const walrus = charcoalMaterial(new THREE.MeshLambertMaterial(), { kind: 'walrus' });
   const station = charcoalMaterial(new THREE.MeshLambertMaterial(), { kind: 'outpost', edges: true, paint: 'panel' });
   const fish = charcoalMaterial(new THREE.MeshLambertMaterial(), { kind: 'fish', time: new THREE.Uniform(0), lighting: {} });
-  const actor = new THREE.Mesh(new THREE.BufferGeometry(), [guard, equipment, station, fish]);
+  const actor = new THREE.Mesh(new THREE.BufferGeometry(), [guard, equipment, walrus, station, fish]);
+  expect(walrus.defines?.SOAR_MASKED_CONTOUR).toBeUndefined();
   paintCharcoalSurfaces(actor);
   paintCharcoalSurfaces(actor);
-  expect(actor.material.map(m => m.stencilRef)).toEqual([NPC_STENCIL, NPC_STENCIL, CHARCOAL_STENCIL, FISH_STENCIL]);
+  expect(actor.material.map(m => m.stencilRef)).toEqual([NPC_STENCIL, NPC_STENCIL, NPC_STENCIL, CHARCOAL_STENCIL, FISH_STENCIL]);
+  for (const material of actor.material) {
+    expect(material.defines?.SOAR_MASKED_CONTOUR !== undefined).toBe(material.stencilRef === NPC_STENCIL);
+  }
 });

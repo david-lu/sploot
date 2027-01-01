@@ -1,14 +1,17 @@
+import { STROKE_DEPTH_GLSL } from './brushTangents';
+
 // Reproject the painted scene before the final filter. Keep the current
 // alpha and never accumulate history on the player. Each guide holds signed
 // view distance: negative for clouds and sky, positive for the city.
 export const settle = /* glsl */ `
   varying vec2 vUv;
-  uniform sampler2D inputBuffer, tLastPaint, tGuide, tLastGuide, tActors, tEdgePaint, tRef;
+  uniform sampler2D inputBuffer, tLastPaint, tGuide, tLastGuide, tActors, tEdgePaint, tPencil, tRef;
   uniform mat4 clipToView, toLastClip, viewToWorld;
   uniform bool reset;
   uniform vec3 edgePlayer;
   uniform float pressure, oilPower, textureStrength;
   uniform vec2 invSize, pixel;
+  ${STROKE_DEPTH_GLSL}
 
   float solidDepth(vec2 at) {
     float z = textureLod(tGuide, at, 0.).z;
@@ -84,76 +87,100 @@ export const settle = /* glsl */ `
     return max(0., gb.x + gb.y - 1.);
   }
 
-  // A long, narrow oil stroke. Use the mask at full resolution to
-  // turn it along the contour. Depth alone can put the tangent on a
-  // fold or neighbouring wall and leave speckles outside the coat.
-  void figureStroke(inout vec3 colour, vec3 direction, float front, float inside, float npc) {
-    float metres = 2. * front * pixel.y * clipToView[1][1];
-    if (metres >= 0.055) return;
-    float close = 1. - smoothstep(0.004, 0.019, metres);
-    vec2 span = (1.54 + 1.36 * close) * pixel;
-    vec2 x = vec2(span.x, 0.), y = vec2(0., span.y);
-    vec2 norm = vec2(figureAt(vUv - x) - figureAt(vUv + x),
-                     figureAt(vUv - y) - figureAt(vUv + y));
-    float coherence = length(norm);
-    if (coherence < 0.03) return;
-    vec2 n = norm / coherence;
-    vec2 across = n * pixel;
-    vec2 along = vec2(-n.y, n.x) * pixel;
-    float load;
-    if (npc < 0.5) {
-      // Sample just the large pressure shapes in the paint. Project
-      // onto a plane at Fey so the mark follows her through the city.
-      vec3 offset = edgePlayer - viewToWorld[3].xyz;
-      vec3 point = length(offset) * normalize(direction) - offset;
-      vec2 paper = vec2(dot(point, viewToWorld[0].xyz), point.y);
-      vec2 tip = textureLod(tEdgePaint, paper * vec2(0.52, 0.39), 4.1).rb;
-      load = smoothstep(0.432, 0.568, 0.67 * tip.x + 0.33 * tip.y);
-    } else {
-      // Let the stroke roll around moving armour without sampling a
-      // texture that slides past a walking soldier.
-      load = 0.35 + 0.57 * abs(dot(n, vec2(0.87, 0.493)));
+  // The half-size depth guide can miss a thin tusk or a flipper tip.
+  // Protect the adjoining scene pixels even when a scenery brush
+  // sees only sky or a colour change running in the other direction.
+  bool touchesFigure() {
+    vec2 x = vec2(invSize.x, 0.), y = vec2(0., invSize.y);
+    return figureAt(vUv - x) > 0.5 || figureAt(vUv + x) > 0.5 ||
+           figureAt(vUv - y) > 0.5 || figureAt(vUv + y) > 0.5;
+  }
+
+  // Find an actual scene texel across the silhouette. Opposite edges
+  // can cancel in a gradient at a tip, a tight turn or a one-pixel gap.
+  // Test each side independently, nearest first.
+  vec2 pencilEdge(float width) {
+    float diagonal = 1.;
+    for (float r = 1.; r < width + 1.; r += 1.) {
+      vec2 x = vec2(r, 0.), y = x.yx;
+      if (figureAt(vUv + x * invSize) < 0.5) return x;
+      if (figureAt(vUv - x * invSize) < 0.5) return -x;
+      if (figureAt(vUv + y * invSize) < 0.5) return y;
+      if (figureAt(vUv - y * invSize) < 0.5) return -y;
+      // Visit a diagonal only when it is closer than the next axis tap.
+      if (diagonal * sqrt(2.) >= min(width, r) + 1.) continue;
+      vec2 a = vec2(diagonal), b = vec2(diagonal, -diagonal);
+      if (figureAt(vUv + a * invSize) < 0.5) return a;
+      if (figureAt(vUv - a * invSize) < 0.5) return -a;
+      if (figureAt(vUv + b * invSize) < 0.5) return b;
+      if (figureAt(vUv - b * invSize) < 0.5) return -b;
+      diagonal += 1.;
     }
-    // Like Tanda's oil 06, lay the ink down fast, hold it together
-    // through the belly and let the picked-up colour run out slowly.
-    vec2 drag = along * (1.75 + 1.45 * close);
-    vec2 heel = vUv - across * (1.05 + 0.85 * close);
-    float first = figureAt(heel - drag);
-    float last = figureAt(heel + drag);
-    float arc = first * (0.28 + 0.72 * last) * smoothstep(0.08, 0.88, coherence);
-    if (arc <= 0.) return;
-    float width = (0.67 + 1.68 * load) * (0.58 + 0.42 * close);
-    float lip = inside > 0.5 ? 1. - figureAt(vUv + across * width)
-                            : figureAt(vUv - across * (0.24 + 0.83 * load));
-    if (lip <= 0.) return;
+    return vec2(0.);
+  }
+
+  // Hard coloured pencil, entirely on the figure side of the edge.
+  void figureStroke(inout vec3 colour, vec3 direction) {
+    float depth = distanceAt(vUv);
+    float metres = 2. * depth * pixel.y * clipToView[1][1];
+    if (depth <= 0. || metres >= 0.055 || pressure <= 0.) return;
+    // Project a 14.5 mm point with a smooth limit near 1.5 page pixels
+    // in close-ups. Only the last fraction of a texel gets partial coverage.
+    float width = pixel.y / invSize.y * 0.0145 * inversesqrt(metres * metres + 0.0095 * 0.0095);
+    vec2 edge = pencilEdge(width);
+    if (edge == vec2(0.)) return;
+    float coverage = min(1., width + 1. - length(edge));
+
+    // Read the graphite along the centre of the pencil strokes. Anchor
+    // the tooth to the rider and keep a continuous core under the grain.
+    vec3 offset = edgePlayer - viewToWorld[3].xyz;
+    vec3 point = length(offset) * normalize(direction) - offset;
+    vec2 paper = vec2(dot(point, viewToWorld[0].xyz), point.y);
+    vec2 pencil = vec2(dot(paper, vec2(0.39, 0.25)), 0.125);
+    float grain = textureLod(tPencil, pencil, 1.).a;
     float fade = 1. - smoothstep(0.014, 0.055, metres);
-    float pigment = min(1., 1.26 * pressure) * fade * lip * arc;
-    vec3 picked = textureLod(inputBuffer, heel - drag, 0.).rgb;
-    vec3 ink = mix(colour, picked, 0.37) * vec3(0.49, 0.43, 0.69);
-    vec3 paint = mix(picked * vec3(0.82, 0.78, 0.97), ink, inside);
-    colour = mix(colour, paint, pigment * (0.35 + 0.47 * load));
+    // The stencil resolves to one side, but the adjacent colour can
+    // still be part flipper and part sky. Pick up the full scene RGB.
+    // Limit the deposit to the fraction of that colour already visible
+    // next door so the edge cannot jump past it and leave a second rim.
+    vec2 pickup = vUv + edge * invSize;
+    vec2 beyond = pickup + sign(edge) * invSize;
+    vec3 adjacent = textureLod(inputBuffer, pickup, 0.).rgb;
+    vec3 paint = figureAt(beyond) < 0.5 ? textureLod(inputBuffer, beyond, 0.).rgb : adjacent;
+    vec3 gap = paint - colour;
+    float visible = dot(adjacent - colour, gap) / max(dot(gap, gap), 1.e-5);
+    // Ease pressure over high contrast so bright clouds cannot bleach
+    // a shaded edge. Grain and pressure affect coverage alone.
+    float contrast = abs(dot(gap, vec3(0.2126, 0.7152, 0.0722)));
+    float amount = (0.57 + 0.19 * grain) * min(1., pressure) * fade * coverage / (1. + 4. * contrast);
+    colour += clamp(visible, 0., amount) * gap;
   }
 
   // Pull a loaded brush across the actual boundary. The fore and back
   // samples come from this frame, including when the camera cuts.
   float overpaint(inout vec3 colour, vec3 ray, vec4 guide, vec2 contrast, vec3 actors, vec3 feather) {
-    float player = min(actors.g, actors.b);
+    vec3 direction = mat3(viewToWorld) * (ray / -ray.z);
+    if (min(actors.g, actors.b) > 0.5) {
+      figureStroke(colour, direction);
+      return 1.;
+    }
     float z = guide.z;
     vec2 reach = 4.6 * pixel;
     vec4 depths = vec4(solidDepth(vUv - vec2(reach.x,0.)), solidDepth(vUv + vec2(reach.x,0.)),
                        solidDepth(vUv - vec2(0.,reach.y)), solidDepth(vUv + vec2(0.,reach.y)));
     float front = min(z > 0. ? z : 65504., min(min(depths.x,depths.y),min(depths.z,depths.w)));
     if (front > 3600.) {
-      if (z < 0. && z > -4350. && player < 0.5 && (guide.w > 0.01 || dot(contrast, contrast) > 0.044 * 0.044))
+      if (z < 0. && z > -4350. && (guide.w > 0.01 || dot(contrast, contrast) > 0.044 * 0.044)) {
+        if (touchesFigure()) return 1.;
         cloudLip(colour, guide.xy, -z, contrast);
+      }
       return 0.;
     }
     vec4 back = smoothstep(0.04, 0.16, depths / front - 1.);
     vec2 normal = back.yw - back.xz;
     float silhouette = min(length(normal), 1.);
-    // Also catch panel seams and changes of plane inside a prop. Keep
-    // the eyes, mouth and other drawn features on the figure intact.
-    float seam = (1. - player) * (1. - smoothstep(8., 40., front))
+    // Also catch panel seams and changes of plane inside a prop.
+    float seam = (1. - smoothstep(8., 40., front))
       * smoothstep(0.14, 0.34, length(contrast));
     if (max(silhouette, seam) <= 0.01) return 0.;
     vec2 n = silhouette > 0.01 ? normalize(normal) : normalize(contrast);
@@ -162,14 +189,8 @@ export const settle = /* glsl */ `
     vec2 slope = contrast * (dot(contrast, n) < 0. ? -1. : 1.);
     n = normalize(n + 0.72 * slope / max(0.10, length(slope)));
     vec3 surface = textureLod(tActors, vUv - 0.87 * reach * n, 0.).rgb;
-    vec3 direction = mat3(viewToWorld) * (ray / -ray.z);
-    if (player > 0.5 || surface.g + surface.b > 1.5) {
-      if (silhouette > 0.01) {
-        float npc = player > 0.5 ? actors.r : step(0.5, surface.r);
-        figureStroke(colour, direction, front, player, npc);
-      }
-      return 1.;
-    }
+    // Allow half a depth-guide texel beyond the reach of the probe.
+    if (surface.g + surface.b > 1. || figureAt(vUv - (reach + invSize) * n) > 0. || touchesFigure()) return 1.;
     float metal = step(0.5, surface.g) * (1. - step(0.5, surface.r));
     float overlap = silhouette * (1. - step(65000., max(max(depths.x, depths.y), max(depths.z, depths.w))));
     vec3 point = viewToWorld[3].xyz + front * direction;
