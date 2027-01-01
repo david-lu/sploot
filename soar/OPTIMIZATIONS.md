@@ -142,6 +142,49 @@ Expect a different gain on a real GPU, and measure it there. In two views at
 most 9 of 1.4 million channel values changed by more than 2 levels, against
 12 between two unchanged frames.
 
+## Soar2 scene size
+
+`sceneScale` draws the world, contact light, clouds, air and wisps at 0.6 of
+the canvas each way, which is 36% of the pixels. An edge-directed upscale
+then fills the canvas, and the strokes and the paint filter run over that at
+full size. Four samples per scene pixel still resolve the silhouettes, and
+the upscale follows that coverage. It needs no motion vectors, jitter or
+history of its own, so nothing new can ghost.
+
+Three things keep the look of a full-size scene:
+
+- Materials measure texture detail in canvas pixels (`sceneDetail.ts`).
+  Otherwise plaster, moss and cloth lose a level of paint.
+- Bevels, rim strokes, cloud washes, haze blur and building lines scale
+  their reach in pixels with the scene.
+- A small pass rounds the steps that contact light leaves in hair and along
+  ledges, before they are enlarged.
+
+The scene never falls below one pixel per page pixel, so the switch does
+nothing on a 1× display. Try other sizes with `?scene=0.5` or `?scene=0.75`.
+
+Software renderer, one page per view at 3024 × 1964, High. CPU seconds per
+frame, then the mean absolute difference from the full-size scene:
+
+| View | Full size | 0.75 | 0.6 | 0.5 |
+|---|---|---|---|---|
+| spawn | 19.5–22.0 s | 14.4 s, 0.39% | 11.3 s, 0.46% | 7.9 s, 0.62% |
+| figure | 18.4–22.8 s | 14.3 s, 0.28% | 11.6 s, 0.30% | 7.8 s, 0.38% |
+| skyline | 15.9 s | – | 9.8 s, 0.19% | 7.4 s, 0.24% |
+| wall | 25.9 s | 17.6 s, 0.35% | 11.6 s, 0.45% | 12.9 s, 0.54% |
+
+The 0.75 column, spawn at 0.5 and the wall row were measured before the
+bevels followed the scene size. The machine was shared, so single times can
+be off by a fifth.
+
+In a 35 m/s flight the difference between neighbouring frames that isn't
+steady motion fell from 0.29% at full size to 0.26% at 0.6. There is no Mac
+timing yet.
+
+Laying the strokes at the scene's size too changed the mean by only 0.02–0.03%.
+It would leave just the upscale and the paint filter at full size, with
+softer bristles. It is not switched on. Try it with `?strokes=scene`.
+
 ## Candidates not done yet
 
 The estimates are for 1080p flight on Medium, where the GPU sets the frame

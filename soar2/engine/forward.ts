@@ -23,6 +23,9 @@ import { FrameTargets, fresh } from './targets';
 import { WallPrepass } from './wallPrepass';
 import { drawRoofShadow } from './roofShadow';
 import { StrokeField } from './strokes';
+import { roundPass, upscalePass } from './upscale';
+import { SceneDetail } from './sceneDetail';
+import { EDGE_UNIFORMS } from '../../soar/src/city';
 import { paintWind } from './wind';
 import { paintCharcoalSurfaces } from './fibres';
 import { FeyDetail } from './feyDetail';
@@ -181,6 +184,14 @@ export class ForwardRenderer extends RasterScene {
   private readonly brush = new EffectPass(this.camera, this.paint);
   private readonly dabs = new StrokeField(this.camera, this.clouds, this.targets.depth, this.cloudShadows, this.canopy);
   private readonly smooth = new EffectPass(this.camera, this.smaa);
+  private readonly upscale = upscalePass();
+  private readonly round = roundPass();
+  /** Lay the strokes at the scene's size too, leaving only the paint filter at the canvas size. */
+  lowStrokes = new URLSearchParams(location.search).get('strokes') === 'scene';
+  private readonly sceneDetail = new SceneDetail(this.renderer);
+  /** Everything up to the tone curve. The brush work after it stays at the canvas size. */
+  private readonly sceneEffects = [this.illumination, this.tableIllumination, this.sky,
+    this.horizontal, this.vertical, this.shafts, this.glow, this.grade];
   private readonly postEffects = [this.horizontal, this.vertical, this.shafts, this.glow, this.grade, this.brush, this.smooth];
   private readonly effects = [this.illumination, this.tableIllumination, this.sky, ...this.postEffects];
 
@@ -205,6 +216,7 @@ export class ForwardRenderer extends RasterScene {
       ...this.canopy.visibility, soleLines: this.contact.uniforms.get('soleLines')!,
     } });
     onOptimization(key => { if (key === 'sunVolume') rebuildSurfaces(this.scene, { SUN_VOLUME_KEY: +optimized(key) }); });
+    onOptimization(key => { if (key === 'sceneScale') this.resize(); });
     this.clouds.uniforms.set('surfaceShadowLift', this.surfaceShadowLift);
     this.clouds.uniforms.set('shadowSkyRange', this.shadowSkyRange);
     this.clouds.uniforms.set('tSkyView', this.environment.texture);
@@ -306,12 +318,36 @@ export class ForwardRenderer extends RasterScene {
     this.paint.set(radius * this.renderer.getPixelRatio(), from);
   }
 
+  /** The scene's pixels per canvas pixel, each way. */
+  private sceneRatio = 1;
+  private fraction = Number(new URLSearchParams(location.search).get('scene')) || 0.6;
+  get sceneFraction() { return this.fraction; }
+  set sceneFraction(fraction: number) { this.fraction = fraction; this.resize(); }
+
+  // The clouds fill their maps before the world is drawn. Both of them and
+  // the composite measure their brush reach in the scene's own pixels.
+  override render(dt: number) {
+    const ratio = this.clouds.uniforms.get('olRatio')!, canvas = ratio.value;
+    this.canvasRatio = canvas;
+    ratio.value = canvas * this.sceneRatio;
+    try { super.render(dt); } finally { ratio.value = canvas; }
+  }
+  private canvasRatio = 1;
+
   private readonly size = new THREE.Vector2();
   protected resize() {
     const { x, y } = this.renderer.getDrawingBufferSize(this.size);
-    this.targets.resize(x, y);
+    // Never fewer than one scene pixel for each page pixel: a display or a
+    // pacing step that already draws that few has no detail to spare.
+    const density = this.renderer.getPixelRatio();
+    const scale = optimized('sceneScale') ? Math.min(1, Math.max(this.fraction, 1 / density)) : 1;
+    const w = Math.round(x * scale), h = Math.round(y * scale);
+    this.sceneRatio = h / y;
+    this.contact.uniforms.get('sceneRatio')!.value = this.sceneRatio;
+    this.targets.resize(x, y, w, h);
     this.air.resizeShafts(x, y, this.renderer.getPixelRatio(), this.adaptiveShafts);
     for (const pass of this.effects) pass.setSize(x, y);
+    if (w !== x || h !== y) for (const pass of this.sceneEffects) pass.setSize(w, h);
     this.skyRays.resize(x, y, this.renderer.getPixelRatio());
     this.smaa.blendMode.opacity.value = 0.25 * Math.min(1, this.renderer.getPixelRatio());
     this.setPaint(this.radius, this.from);
@@ -324,8 +360,15 @@ export class ForwardRenderer extends RasterScene {
   }
 
   protected draw(dt: number) {
-    const r = this.renderer, { a, b, world } = this.targets;
-    this.figure?.update(this.camera, world.height, this.dabs.detailed);
+    const r = this.renderer, { a: canvas, world } = this.targets, [a, b] = this.targets.scene;
+    const small = a !== canvas;
+    this.sceneDetail.set(this.sceneRatio);
+    if (small) {
+      this.hazeRatio.value *= this.sceneRatio;
+      EDGE_UNIFORMS.resolution.value.set(world.width, world.height);
+      EDGE_UNIFORMS.ratio.value *= this.sceneRatio;
+    }
+    this.figure?.update(this.camera, canvas.height, this.dabs.detailed);
     // The atlas, surface material and contact pass share this frame's pose.
     this.figure?.writeSoles(this.contact.soles);
     this.figure?.writeRider(this.contact.rider);
@@ -339,7 +382,7 @@ export class ForwardRenderer extends RasterScene {
 
     // Read the opaque plant batches now. Drawing wisps later reuses
     // the same scene and replaces its render list with another layer.
-    if (this.brush.enabled) this.dabs.capturePlants(r, this.scene, world);
+    if (this.brush.enabled) this.dabs.capturePlants(r, this.scene, canvas);
 
     // Contact light and air see the opaque depth. The cloud composite needs
     // the lit scene, then translucent geometry tests both cloud and world depth.
@@ -366,8 +409,28 @@ export class ForwardRenderer extends RasterScene {
     const folded = this.brush.enabled && this.smooth.enabled && optimized('foldedSmaa');
     this.paint.setEdgeBlend(folded ? this.smaa.blendMode.opacity.value : 0);
     const last = this.smooth.enabled && !folded ? this.smooth : this.brush.enabled ? this.brush : this.glow.enabled ? this.glow : this.grade;
+    let raised = !small;
+    const raise = (toScreen: boolean) => {
+      const output = this.targets.a;
+      if (!toScreen) fresh(r, output);
+      this.upscale.renderToScreen = toScreen;
+      this.upscale.render(r, input, output);
+      raised = true;
+      input = output;
+    };
+    const smoothSteps = () => {
+      const rounded = input === a ? b : a;
+      fresh(r, rounded);
+      this.round.render(r, input, rounded);
+      input = rounded;
+    };
     for (const pass of this.postEffects) {
       if (!pass.enabled || folded && pass === this.smooth) continue;
+      if (!raised && (pass === this.brush || pass === this.smooth)) {
+        smoothSteps();
+        if (!this.lowStrokes || pass === this.smooth) raise(false);
+      }
+      let [a, b] = raised ? [this.targets.a, this.targets.b] : this.targets.scene;
       // Both tone paths have resolved to a single-sample target by now.
       if (pass === this.brush) {
         const paint = input === a ? b : a;
@@ -377,13 +440,19 @@ export class ForwardRenderer extends RasterScene {
           this.targets.remember(paint);
           input = paint;
         }
+        if (!raised) { raise(false); a = this.targets.a; b = this.targets.b; }
       }
-      pass.renderToScreen = pass === last;
+      pass.renderToScreen = pass === last && raised;
+      if (pass === this.brush) this.clouds.uniforms.get('olRatio')!.value = this.canvasRatio;
       const output = input === a ? b : a;
       // SMAA binds its own targets first, and the canvas starts out clear.
-      if (pass !== last) fresh(r, output);
+      if (!pass.renderToScreen) fresh(r, output);
       pass.render(r, input, output, dt);
       input = output;
+    }
+    if (!raised) {
+      smoothSteps();
+      raise(true);
     }
   }
 }
