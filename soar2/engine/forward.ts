@@ -224,6 +224,12 @@ export class ForwardRenderer extends RasterScene {
     };
     this.setBloom(false);
     this.brush.enabled = false;
+    // Contact light draws its actor mask as it updates. Clear the output after
+    // that, or the cleared pixels make a trip to memory and back.
+    for (const pass of [this.illumination, this.tableIllumination]) {
+      const { scene } = pass as unknown as { scene: THREE.Scene };
+      scene.onBeforeRender = r => { if (optimized('freshTargets')) r.clear(true, false, false); };
+    }
     for (const pass of this.effects) {
       pass.initialize(this.renderer, true, THREE.HalfFloatType);
       if (pass.needsDepthTexture) {
@@ -345,12 +351,8 @@ export class ForwardRenderer extends RasterScene {
     // the lit scene, then translucent geometry tests both cloud and world depth.
     if (optimized('airTable') && this.airTable.usable) {
       this.airTable.prepare(r, world, dt);
-      fresh(r, a);
       this.tableIllumination.render(r, world, a, dt);
-    } else {
-      fresh(r, a);
-      this.illumination.render(r, world, a, dt);
-    }
+    } else this.illumination.render(r, world, a, dt);
     let input = this.multisampleEffects && !optimized('singleSampleEffects') ? world : b;
     this.distantViewCutoff.value = optimized('skipHiddenScenery') ? 0.995 : 1;
     this.air.prepare(r);

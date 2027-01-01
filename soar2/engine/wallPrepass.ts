@@ -10,21 +10,36 @@ export class WallPrepass {
   private readonly group = new THREE.Group();
   private readonly proxies = new Map<THREE.InstancedMesh, THREE.InstancedMesh>();
 
-  private readonly material = new THREE.MeshBasicMaterial({ colorWrite: false });
+  // One pixel of slope further back, on top of the bias in the shader.
+  private readonly material = new THREE.MeshBasicMaterial({ colorWrite: false, polygonOffset: true, polygonOffsetFactor: 1 });
 
   constructor(scene: THREE.Scene) {
     this.group.name = 'Soar2 · wall depth';
+    // Three sorts by the order of the nearest group before anything else.
+    this.group.renderOrder = -1e6;
     this.group.matrixAutoUpdate = this.group.matrixWorldAutoUpdate = false;
     scene.add(this.group);
     this.material.customProgramCacheKey = () => 'soar2:wall-prepass';
     this.material.onBeforeCompile = shader => {
-      // Both passes must land on the same depth, sample for sample.
+      // Both passes work out the same position, and `invariant` asks for the
+      // same bits. Don't depend on it: a wall a rounding error behind its own
+      // depth would leave holes. Lay the depth 0.4% further from the eye.
       shader.vertexShader = 'invariant gl_Position;\nattribute vec4 fade;\nvarying vec3 vSpan;\n'
         + shader.vertexShader.replace('#include <project_vertex>', `
         #include <project_vertex>
         vSpan = mvPosition.xyz * (2.0 / projectionMatrix[1][1]);
+        #ifdef USE_REVERSED_DEPTH_BUFFER
+          gl_Position.z *= 0.996;
+        #else
+          gl_Position.z += 0.004 * (gl_Position.w - gl_Position.z);
+        #endif
         // A storey dissolving between LODs leaves holes for the other one.
-        if (fade.x < 1.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);`);
+        if (fade.x < 1.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);`)
+        .replace('#include <logdepthbuf_vertex>', `
+        #include <logdepthbuf_vertex>
+        #ifdef USE_LOGARITHMIC_DEPTH_BUFFER
+          vFragDepth *= 1.004;
+        #endif`);
       // distantPaint frays the outline from 145 m across the frame. Leave
       // that range out, or its gaps would show nothing behind them. One
       // tower can reach from the camera to the horizon, so cut per pixel.
@@ -36,13 +51,13 @@ export class WallPrepass {
   update(walls: readonly THREE.InstancedMesh[], enabled: boolean) {
     this.group.visible = enabled;
     if (!enabled) return;
+    for (const proxy of this.proxies.values()) proxy.visible = false;
     for (const wall of walls) {
       let proxy = this.proxies.get(wall);
-      const on = wall.visible && wall.count > 0;
-      if (on && !proxy) this.proxies.set(wall, proxy = this.add(wall));
-      if (!proxy) continue;
-      proxy.visible = on;
-      if (!on) continue;
+      if (!wall.visible || !wall.count) continue;
+      if (!proxy) this.proxies.set(wall, proxy = this.add(wall));
+      proxy.visible = true;
+      proxy.geometry = wall.geometry;
       proxy.count = wall.count;
       proxy.instanceMatrix = wall.instanceMatrix;
       proxy.matrixWorld.copy(wall.matrixWorld);
@@ -50,11 +65,9 @@ export class WallPrepass {
   }
 
   private add(wall: THREE.InstancedMesh) {
-    const { geometry } = wall;
-    const proxy = new THREE.InstancedMesh(geometry, this.material, 0);
+    const proxy = new THREE.InstancedMesh(wall.geometry, this.material, 0);
     proxy.frustumCulled = false;
     proxy.matrixAutoUpdate = proxy.matrixWorldAutoUpdate = false;
-    proxy.renderOrder = -1e6;
     proxy.raycast = () => {};
     this.group.add(proxy);
     return proxy;

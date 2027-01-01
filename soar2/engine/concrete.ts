@@ -654,7 +654,7 @@ export class Concrete {
     shader.uniforms.footingCount = this.footings.count;
     shader.uniforms.footings = this.footings.bases;
     const pipe = 'varying float vServicePipe;\n';
-    // Match the depth of WallPrepass exactly.
+    // Match the position of WallPrepass.
     shader.vertexShader = 'invariant gl_Position;\nattribute float servicePipe;\n' + pipe + shader.vertexShader
       .replace('#include <begin_vertex>', '#include <begin_vertex>\n    vServicePipe = servicePipe;');
     if (shader.defines && 'WALL_FAR' in shader.defines) {

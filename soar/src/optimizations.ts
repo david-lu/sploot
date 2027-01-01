@@ -81,7 +81,7 @@ export const OPTIMIZATIONS = {
   },
   freshTargets: {
     label: 'Soar2: clear targets before filling them',
-    tip: 'Clear each full-screen target just before a pass covers all of it. Tile-based GPUs otherwise read the old contents back from memory first. The same picture.',
+    tip: 'Clear each full-screen target just before a pass covers all of it, and drop depth and colour that nothing reads again. Tile-based GPUs otherwise read the old contents back from memory first and write the unused ones out. The same picture.',
   },
   leanKuwahara: {
     label: 'Soar2: compact Kuwahara filter',
