@@ -485,7 +485,8 @@ const lighting = /* glsl */ `
     if (shelter > 0.) shelter *= 1. - 0.88 * openSide();
     float fade = smoothstep(0.35, 1., distanceM / max(1., windowFadeDistance));
     float access = 1. - mix(windowDepth, 0.46, fade) * shelter;
-    vec3 occlusion = wallAO * wallAO * (access * stone.cavity);
+    // wallAO already gives the fraction of skylight that reaches the joint.
+    vec3 occlusion = wallAO * (access * stone.cavity);
     vec3 sky = max(shGetIrradianceAt(n, lightProbe), 0.) * skyAccess;
     // Open surfaces see a broad, coloured sky. The sheltered concrete
     // under a ledge receives softer light reflected off the cloud deck.
