@@ -88,7 +88,7 @@ export class CloudFill {
   }) }));
   private readonly camera = new THREE.OrthographicCamera();
   private readonly quad: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
-  readonly tolerance = new THREE.Vector4(0.012, 0.04, 0.02, 0.06);
+  private readonly tolerance = new THREE.Vector4();
 
   constructor(bank0: THREE.Texture) {
     this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
@@ -107,6 +107,8 @@ export class CloudFill {
   render(renderer: THREE.WebGLRenderer, target: THREE.WebGLRenderTarget, step: number) {
     const u = this.quad.material.uniforms;
     u.rayStep.value = step;
+    // A detail lost on the coarsest grid is lost on all. Trust it less.
+    this.tolerance.set(0.0072, 0.024, 0.012, 0.036).multiplyScalar(step > 1 ? 0.3 : 1);
     [u.tSparse0.value, u.tSparse1.value, u.tSparse2.value] = this.grids.find(g => g.step === 2 * step)!.target.textures;
     renderer.setRenderTarget(target);
     renderer.clear(false, false, true);
