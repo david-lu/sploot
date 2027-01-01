@@ -1088,14 +1088,58 @@ try {
       target.setSize(64, 32);
       change.setSize(target.width, target.height);
       skyBrushwork.value = textureStrength.value = colourWidth.value = 1;
-      // Hold the cloud colour and coverage fixed on a ray near the
-      // horizon. Only the fraction of sunlight reaching the fold varies.
       const output = change.clone();
       const contrast = picture.clouds.uniforms.get('distantCloudContrast'), savedContrast = contrast.value;
       const upper = picture.clouds.uniforms.get('upperHaze').value, savedUpper = upper.clone();
       try {
         renderer.setRenderTarget(change);
         gl.clearBufferfv(gl.COLOR, 0, new Float32Array(4));
+        // Look level across the deck at a wall 800 m away. Changing the
+        // hidden side of a cloud/wall pair must leave the pixel unchanged.
+        const { sky: composite, camera, worldCamera } = picture;
+        const view = picture.clouds.uniforms.get('ccViewInv').value, savedView = view.clone();
+        const depth = renderer.state.buffers.depth, reversed = depth.getReversed();
+        const priorDepth = composite.getDepthTexture(), wall = change.clone(), distance = change.clone();
+        try {
+          for (const t of [wall, distance, output]) t.setSize(1, 1);
+          depth.setReversed(!!worldCamera);
+          view.identity();
+          const p = camera.projectionMatrix.elements;
+          const z = worldCamera ? 0.5 * (1 + p[10] - p[14] / 800)
+            : Math.log2(801) / Math.log2(camera.far + 1);
+          renderer.setRenderTarget(distance);
+          gl.clearBufferfv(gl.COLOR, 0, new Float32Array([z, 0, 0, 0]));
+          composite.setDepthTexture(distance.texture);
+          const sample = (farMetres, cloud, stone, nearShare = 0) => {
+            // The first distance texture holds the weighted mean of both banks.
+            fill(0, farMetres * (1 - nearShare) + 400 * nearShare, cloud, 1, 0);
+            if (nearShare) gl.clearBufferfv(gl.COLOR, 2, new Float32Array([400 * nearShare, nearShare, 0, 0]));
+            renderer.setRenderTarget(wall);
+            gl.clearBufferfv(gl.COLOR, 0, new Float32Array([stone, stone, stone, 0.5]));
+            composite.render(renderer, wall, output, 0);
+            const pixel = new Uint16Array(4);
+            renderer.readRenderTargetPixels(output, 0, 0, 1, 1, pixel);
+            return new Float16Array(pixel.buffer)[0];
+          };
+          const dark = sample(1000, 1, 0.02);
+          if (dark !== sample(1000, 0.1, 0.02) || dark !== sample(840, 1, 0.02))
+            throw Error('Cloud behind a tower showed through the wall');
+          if (sample(760, 1, 0.02) !== sample(760, 1, 0.5))
+            throw Error('Tower showed through a dense foreground cloud');
+          // One quarter at 400 m and three quarters at 1,000 m.
+          const veiled = sample(1000, 1, 0.02, 0.25);
+          if (!(dark < veiled && veiled < sample(1000, 1, 0.5, 0.25)))
+            throw Error('A thin foreground cloud should veil the wall between banks');
+        } finally {
+          view.copy(savedView);
+          composite.setDepthTexture(priorDepth);
+          depth.setReversed(reversed);
+          wall.dispose();
+          distance.dispose();
+          output.setSize(change.width, change.height);
+        }
+        // Hold the cloud colour and coverage fixed on a ray near the
+        // horizon. Only the fraction of sunlight reaching the fold varies.
         const brightness = (metres, shade, value = 1) => {
           fill(0, metres, value, 1, 0);
           gl.clearBufferfv(gl.COLOR, 1, new Float32Array([metres, 21, shade, 1]));

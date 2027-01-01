@@ -3967,23 +3967,6 @@ const COMPOSITE_GLSL = /* glsl */ `
     if (coverage > 0.0 && opacity > 0.0) {
       float back, span = max(data.y / max(data.a, 0.001), 1.0);
       visible = mix(cloudContact(uv, data, layers, here, span, back), 1.0, fade);
-      #ifdef CLOUD_VOLUME
-        // Let the low bank tint a wall rising out of it. Height above
-        // the local deck controls the falloff, but a distant bank behind
-        // a detached tower cannot colour it. Use each layer's own depth.
-        vec3 foot = ccViewInv[3].xyz + ray * here;
-        if (seaOn && here > 65. && visible < 1. && foot.y < seaBase + relief + 240.
-            && min(layers.x, layers.y) < here + 620.) {
-          float top = seaBase + relief * textureLod(tSea, foot.xz / seaSize + 0.5, 2.).r;
-          float collar = 1. - smoothstep(-18., 240., foot.y - top);
-          float reach = smoothstep(65., 610., here);
-          vec2 gap = layers.xy - here;
-          vec2 wash = 1. - smoothstep(vec2(0.), vec2(620.), gap);
-          float share = dot(wash, layers.zw) * (0.92 * reach * collar);
-          // Preserve actual foreground coverage and count it only once.
-          visible = max(visible, share);
-        }
-      #endif
       // If all nearby depths belong to the masked background, a surviving sample is in front.
       if (coverage < 1.0 && back > 0.0 && here > back) {
         visible = 0.0;
