@@ -15,7 +15,6 @@ import type { CloudBake } from './cloudBake';
 import type { SchoolLight } from './fishLight';
 import type { Look } from './looks';
 import { CloudField, CloudShadowEffect, CloudsEffect } from './cloudvol';
-import { optimized } from './optimizations';
 import { cloudHazeDensity, type CloudHaze } from './cloudHaze';
 import { HazeBlur, type HazeProfile, type ViewHaze } from './haze';
 import { FADE_FROM, FADE_TO, PAINTED_SKY_GLSL, PaintedSky, paintedCards } from './paintsky';
@@ -268,33 +267,6 @@ function pencilDepthMask() {
   mesh.layers.set(EDGE_LAYER);
   mesh.frustumCulled = false;
   return mesh;
-}
-
-// A free bit beside the actor masks in actorShadows.ts. An actor drawn on
-// top replaces it. Cleared before the depth and stencil are copied.
-const CLOUD_STENCIL = 16;
-
-/** Opaque cloud drawn ahead of the world leaves its own depth in front of
- * the walls it blanked. Put open sky back there, or the composite, strokes
- * and contact light would read a surface in the bank. The occluder tags its
- * samples. Here it draws again a little nearer and drops the tag where a
- * closer wall covers it. A wall that near the back of the bank is hidden. */
-function restoreSkyDepth(occluder: THREE.Mesh<THREE.BufferGeometry, THREE.Material>) {
-  const clear = pencilDepthMask();
-  clear.layers.set(0);
-  const group = new THREE.Group();
-  for (const [order, mesh] of [occluder, clear].entries()) {
-    // Follow the transparent draws too. They still test the cloud.
-    mesh.renderOrder = 1e9 + order;
-    Object.assign(mesh.material, {
-      transparent: true, blending: THREE.NoBlending, colorWrite: false, stencilWrite: true, stencilFunc: THREE.EqualStencilFunc,
-      stencilRef: CLOUD_STENCIL, stencilFuncMask: CLOUD_STENCIL, stencilWriteMask: CLOUD_STENCIL,
-    });
-    group.add(mesh);
-  }
-  occluder.material.stencilZFail = THREE.ZeroStencilOp;
-  clear.material.stencilZPass = THREE.ZeroStencilOp;
-  return group;
 }
 
 /** The composer copies depth and stencil immediately after the world.
@@ -848,10 +820,7 @@ export abstract class RasterScene extends Lighting {
     const view = this.worldCamera ?? camera;
     scene.add(pencilDepthMask());
     this.edges = new LayerPass(scene, view, EDGE_LAYER, this.clouds);
-    scene.add(this.occluder = this.clouds.makeOccluder(renderer.capabilities.logarithmicDepthBuffer, view));
-    Object.assign(this.occluder.material, { stencilRef: CLOUD_STENCIL, stencilWriteMask: CLOUD_STENCIL, stencilZPass: THREE.ReplaceStencilOp });
-    this.skyDepth = restoreSkyDepth(this.clouds.makeOccluder(renderer.capabilities.logarithmicDepthBuffer, view, true));
-    scene.add(this.skyDepth);
+    scene.add(this.clouds.makeOccluder(renderer.capabilities.logarithmicDepthBuffer, view));
     this.actors = new ActorShadows(renderer);
     this.cloudShadows.u('tPlayer').value = this.actors.target.depthTexture;
     this.cloudShadows.u('soldierViewProj').value = this.actors.soldierViewProj;
@@ -864,9 +833,6 @@ export abstract class RasterScene extends Lighting {
     this.setFrameSettings(resolveFrameSettings({ quality, nearCloudRange, cloudSharp: this.clouds.sharp }, 'webgl'));
   }
 
-  /** Blanks the world behind fully opaque cloud. */
-  private readonly occluder: ReturnType<CloudsEffect['makeOccluder']>;
-  private readonly skyDepth: THREE.Group;
   private sized = { w: 0, h: 0, ratio: 0 };
   private depthRange = { near: 0, far: 0 };
 
@@ -1040,12 +1006,6 @@ export abstract class RasterScene extends Lighting {
         cs.get('playerOn')!.value = 1;
       }
     }
-    // The cloud layer is complete before the world draws. Put its depth
-    // down first and the same pixels stay blank without shading a wall.
-    const first = this.naturalLight && optimized('cloudsFirst');
-    this.occluder.renderOrder = first ? -Infinity : Infinity;
-    this.occluder.material.depthWrite = this.occluder.material.stencilWrite = first;
-    this.skyDepth.visible = first;
     // Adaptive resolution may change the pixel ratio without resizing the page.
     r.getSize(SIZE);
     const ratio = r.getPixelRatio();
