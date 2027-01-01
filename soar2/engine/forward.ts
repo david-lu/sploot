@@ -5,6 +5,7 @@ import type { CloudHaze } from '../../soar/src/cloudHaze';
 import { bindSunFilter, surfaceShadows } from '../../soar/src/shadowColour';
 import { HazeBlur } from '../../soar/src/haze';
 import { conventionalDepth, PaintEffect, RasterScene } from '../../soar/src/takram';
+import { AirTable } from './airTable';
 import { ContactLight } from './contact';
 import { CloudLight } from './cloudLight';
 import { optimized } from '../../soar/src/optimizations';
@@ -14,6 +15,7 @@ import { Concrete } from './concrete';
 import { SkyEnvironment } from './sky';
 import { EnvironmentLighting } from './lighting';
 import type { Look } from '../../soar/src/looks';
+import { SkyRays } from './skyRays';
 import { Sunlight } from './sunlight';
 import { SURFACE_LIGHT_GLSL } from './surfaceLight';
 import { FrameTargets } from './targets';
@@ -156,7 +158,10 @@ export class ForwardRenderer extends RasterScene {
   private readonly smaa = new SMAAEffect();
   private readonly contact = new ContactLight(this.camera, this.ao, this.clouds, this.highlights, this.cloudShadows, this.canopy);
   private readonly illumination = new EffectPass(this.camera, this.contact, this.aerial);
+  private readonly airTable = new AirTable(this.aerial, this.camera, this.clouds.uniforms.get('sunWorld')!);
+  private readonly tableIllumination = new EffectPass(this.camera, this.contact, this.airTable);
   private readonly sky = new EffectPass(this.camera, this.clouds);
+  private readonly skyRays = new SkyRays(this.camera, this.clouds);
   private readonly distantViewCutoff = new THREE.Uniform(1);
   private readonly horizontal = new EffectPass(this.camera, new HazeBlur(true, this.hazeRatio));
   private readonly vertical = new EffectPass(this.camera, new HazeBlur(false, this.hazeRatio));
@@ -168,7 +173,7 @@ export class ForwardRenderer extends RasterScene {
   private readonly dabs = new StrokeField(this.camera, this.clouds, this.targets.depth, this.cloudShadows, this.canopy);
   private readonly smooth = new EffectPass(this.camera, this.smaa);
   private readonly postEffects = [this.horizontal, this.vertical, this.shafts, this.glow, this.grade, this.brush, this.smooth];
-  private readonly effects = [this.illumination, this.sky, ...this.postEffects];
+  private readonly effects = [this.illumination, this.tableIllumination, this.sky, ...this.postEffects];
 
   private multisampleEffects = false;
   private adaptiveShafts = false;
@@ -207,6 +212,7 @@ export class ForwardRenderer extends RasterScene {
         if (this.worldCamera) conventionalDepth(pass);
       }
     }
+    this.skyRays.pass.initialize(this.renderer, true, THREE.HalfFloatType);
     this.edges.setDepthTexture(this.targets.depth);
     this.wisps.setDepthTexture(this.targets.depth);
   }
@@ -286,12 +292,14 @@ export class ForwardRenderer extends RasterScene {
     this.targets.resize(x, y);
     this.air.resizeShafts(x, y, this.renderer.getPixelRatio(), this.adaptiveShafts);
     for (const pass of this.effects) pass.setSize(x, y);
+    this.skyRays.resize(x, y, this.renderer.getPixelRatio());
     this.smaa.blendMode.opacity.value = 0.25 * Math.min(1, this.renderer.getPixelRatio());
     this.setPaint(this.radius, this.from);
   }
 
   protected updateCamera() {
     for (const pass of this.effects) pass.mainCamera = this.camera;
+    this.skyRays.pass.mainCamera = this.camera;
   }
 
   protected draw(dt: number) {
@@ -311,10 +319,14 @@ export class ForwardRenderer extends RasterScene {
 
     // Contact light and air see the opaque depth. The cloud composite needs
     // the lit scene, then translucent geometry tests both cloud and world depth.
-    this.illumination.render(r, world, a, dt);
+    if (optimized('airTable') && this.airTable.usable) {
+      this.airTable.prepare(r, world, dt);
+      this.tableIllumination.render(r, world, a, dt);
+    } else this.illumination.render(r, world, a, dt);
     let input = this.multisampleEffects ? world : b;
     this.distantViewCutoff.value = optimized('skipHiddenScenery') ? 0.995 : 1;
     this.air.prepare(r);
+    if (optimized('skyRays')) this.skyRays.render(r, a, dt);
     this.sky.render(r, a, input, dt);
     if (this.wisps.enabled) this.wisps.render(r, input);
 

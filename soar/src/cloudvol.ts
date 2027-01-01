@@ -639,7 +639,11 @@ export class CloudsEffect extends Effect {
       && ramps.x === 0 && ramps.y === 0 && h.hazeCount.value === 6 && h.hazeBlend.value === 0
       && h.hazeAwayCount.value < 0 && !h.hazeHasBlur.value && h.hazeHeightRate.value === 0
       && h.upperHaze.value.y === 0;
-    if (sharedAir === this.defines.has('SHARED_AIR') && sixStops === this.defines.has('SIX_STOP_HAZE')) return;
+    const rays = optimized('skyRays') && this.uniforms.has('tRaySky');
+    if (sharedAir === this.defines.has('SHARED_AIR') && sixStops === this.defines.has('SIX_STOP_HAZE')
+      && rays === this.defines.has('SKY_RAYS')) return;
+    if (rays) this.defines.set('SKY_RAYS', '1');
+    else this.defines.delete('SKY_RAYS');
     if (sharedAir) this.defines.set('SHARED_AIR', '1');
     else this.defines.delete('SHARED_AIR');
     if (sixStops) this.defines.set('SIX_STOP_HAZE', '1');
@@ -2915,7 +2919,7 @@ const OCCLUDER_FRAG = /* glsl */ `
   }`;
 
 /** Light the haze at the depth of each contributor before resolving silhouettes. */
-const COMPOSITE_GLSL = /* glsl */ `
+export const COMPOSITE_GLSL = /* glsl */ `
   uniform highp sampler2D tClouds, tBasePigment;
   uniform highp sampler2D tSkyline, tEdgeBounds;
   ${NEAR_DETAIL_GLSL}
@@ -2928,6 +2932,9 @@ const COMPOSITE_GLSL = /* glsl */ `
   uniform vec3 hazeColour, sunWorld;
   #ifdef CLOUD_VOLUME
     uniform sampler2D tSkyView;
+    #ifdef SKY_RAYS
+      uniform sampler2D tRaySky, tRayMist;
+    #endif
     uniform float skyAzimuth;
     uniform float distantViewCutoff;
     uniform vec3 atmosphereTint;
@@ -3837,10 +3844,13 @@ const COMPOSITE_GLSL = /* glsl */ `
   }
   #endif
 
-  void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth, out vec4 outputColor) {
-    // Sample the same sky behind clouds and city. Only open sky sees the disc.
+  // The sky behind everything and the light of the mist across a whole ray
+  // depend on its direction alone.
+  vec3 rayAt(vec2 uv) {
     vec4 vp = ccProjInv * vec4(uv * 2.0 - 1.0, 1.0, 1.0);
-    vec3 ray = normalize((ccViewInv * vec4(vp.xyz / vp.w, 0.0)).xyz);
+    return normalize((ccViewInv * vec4(vp.xyz / vp.w, 0.0)).xyz);
+  }
+  vec3 skyAlong(vec3 ray) {
     vec3 skyCol = hazeColour;
     if (paintOn > 0.5) skyCol = mix(hazeColour, paintedGradient(ray, vec3(0.0, 1.0, 0.0), sunWorld), paintDay);
 
@@ -3852,6 +3862,31 @@ const COMPOSITE_GLSL = /* glsl */ `
         skyCol *= atmosphereTint;
         skyCol = skyWithEdits(skyCol, ray, vec3(0., 1., 0.), sunWorld, h);
       }
+    #endif
+    return skyCol;
+  }
+  HazeView viewAlong(vec3 ray, vec3 skyCol) {
+    HazeView v = hazeView(ray, skyCol);
+    #ifdef CLOUD_VOLUME
+      // Sky irradiance supplies the diffuse mist light. The ray march
+      // already accounts for the warm light scattered by the sun.
+      // The low deck reflects illumination from both hemispheres.
+      // A vertical view through mist sees little of the bright horizon.
+      vec3 fill = (0.61 * hazeFill + 0.39 * hazeBelow) / hazeExposure;
+      v.bank = mix(fill, cloudStop(1, 0.), 0.43);
+      v.bank = mix(v.bank, cloudHazeTint.rgb / hazeExposure, 0.045 * cloudHazeTint.a);
+      v.upper = v.sky;
+    #endif
+    return v;
+  }
+
+  void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth, out vec4 outputColor) {
+    // Sample the same sky behind clouds and city. Only open sky sees the disc.
+    vec3 ray = rayAt(uv);
+    #ifdef SKY_RAYS
+      vec3 skyCol = textureLod(tRaySky, uv, 0.).rgb;
+    #else
+      vec3 skyCol = skyAlong(ray);
     #endif
     float coverage = inputColor.a;
     float surfaceShade = 0.;
@@ -3999,17 +4034,7 @@ const COMPOSITE_GLSL = /* glsl */ `
     // setting can dissolve them into its colour before horizonStart.
     // The two fades in cloudContrastAt bottom out at contrast squared.
     // At 0.35 or more this stays above cloudAtHorizon's 0.12 dissolve.
-    HazeView v = hazeView(ray, skyCol);
-    #ifdef CLOUD_VOLUME
-      // Sky irradiance supplies the diffuse mist light. The ray march
-      // already accounts for the warm light scattered by the sun.
-      // The low deck reflects illumination from both hemispheres.
-      // A vertical view through mist sees little of the bright horizon.
-      vec3 fill = (0.61 * hazeFill + 0.39 * hazeBelow) / hazeExposure;
-      v.bank = mix(fill, cloudStop(1, 0.), 0.43);
-      v.bank = mix(v.bank, cloudHazeTint.rgb / hazeExposure, 0.045 * cloudHazeTint.a);
-      v.upper = v.sky;
-    #endif
+    HazeView v = viewAlong(ray, skyCol);
     vec4 mist = vec4(0.0);
     bool background = coverage < 1.0 || fade > 0.0;
     float seaCutoff = 1.0;
@@ -4032,7 +4057,11 @@ const COMPOSITE_GLSL = /* glsl */ `
       needsHorizon = needsHorizon || (opacity > 0.0 && max(layers.x, layers.y) > horizonStart);
     #endif
     if ((background && opacity < seaCutoff) || (needsHorizon && !hidesHorizon && (background || here > horizonStart)))
-      mist = skyMist(v, ray);
+      #ifdef SKY_RAYS
+        mist = textureLod(tRayMist, uv, 0.);
+      #else
+        mist = skyMist(v, ray);
+      #endif
     vec4 horizon = vec4(mix(skyCol, mist.rgb, mist.a), band);
     vec4 farCloud = vec4(0.0), nearCloud = vec4(0.0);
     if (coverage < 1.0 || visible > 0.0) {
