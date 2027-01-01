@@ -1,4 +1,5 @@
 import { requestWebGPU, SplootViewer } from '../src';
+import stageHtml from './stage.html?raw';
 import { sceneSession } from './scene-session';
 import { sampleScenes } from './scenes';
 import { buildCameraUI } from './camera-ui';
@@ -9,6 +10,8 @@ import { viewerFullscreen, screenshotButton, statusLine } from './stage-buttons'
 import { togglePopup } from './popup';
 import { buildVisualPanel, dockPanel, el, frameRate, isSkyFile, openSections, rememberOpen, rendererChoice, startPreset } from './visual-panel';
 
+document.body.insertAdjacentHTML('afterbegin', stageHtml);
+document.querySelector<HTMLImageElement>('#about .logo')!.src = document.querySelector<HTMLLinkElement>('link[rel=icon]')!.href;
 const stage = document.getElementById('stage')!;
 const statusEl = document.getElementById('status')!;
 const controlsEl = document.getElementById('controls')!;
@@ -70,7 +73,10 @@ const loading = (() => {
   };
 })();
 
-const scenes = sampleScenes('thumbs/');
+const mesh = document.body.hasAttribute('data-mesh')
+  ? (await import('../mesh/page')).meshPage(viewer, () => panel.getLook(), settings.showStats, loading.error.bind(loading))
+  : undefined;
+const scenes = mesh?.scenes ?? sampleScenes('thumbs/');
 
 // ---------- Controls ----------
 
@@ -85,9 +91,12 @@ function buildAbout() {
   github.append('sploot on GitHub');
   const about = el('div', { className: 'about' },
     p('A ', el('b', { textContent: 'sploot' }), ' is a Gaussian splat painted as a brush stroke, with the splat\'s place, size, angle and colour. Millions of them make a 3D scene a painting, live as you move.'),
-    p('Pick a scene at the top left or drop in a .ply, .splat, .spz or SOG file. A preset sets the look; the sections below change it.'),
-    p('Drag to look and use WASD or the arrows to move. Press Tab or F for fullscreen mouse look. The Camera menu at the bottom left has the rest.'),
+    mesh ? p('Choose a model or drop a GLB, glTF or OBJ. Drag to orbit and scroll to zoom. Compare the paint, mesh and outlines in the Mesh section.')
+      : p('Pick a scene at the top left or drop in a .ply, .splat, .spz or SOG file. A preset sets the look and the sections below change it.'),
+    p((mesh ? '' : 'Drag to look around. ') + 'Use WASD or the arrows to move. Press Tab or F for fullscreen mouse look. The Camera menu at the bottom left has the rest.'),
+    p(mesh ? link('../', 'Open the Gaussian splat viewer') : link('./mesh/', 'Paint a 3D mesh')),
     el('div', { className: 'about-links' }, github, link('https://david-lu.com', 'david-lu.com')));
+  if (mesh) about.lastElementChild!.before(mesh.credits());
   const button = document.getElementById('about') as HTMLButtonElement;
   button.onclick = () => togglePopup(button, el('div', { className: 'help-pop', role: 'dialog', ariaLabel: 'sploot' }, about), { width: 300 });
 }
@@ -108,10 +117,14 @@ const panel = buildVisualPanel({
   look: { get: () => simplifyUI.get(), set: (l, prepared) => simplifyUI.set(l, prepared) },
   onSplatsChanged: settings.drawStats,
   // A settings file carries the Camera menu's settings too (see camera-ui.ts).
-  settings: { get: () => ({ camera: cameraUI.getSettings() }), apply: (st) => cameraUI.applySettings(st.camera) },
+  settings: {
+    get: () => ({ camera: cameraUI.getSettings(), mesh: mesh?.options }),
+    apply: (st) => { cameraUI.applySettings(st.camera); mesh?.apply(st.mesh); },
+  },
 });
+mesh?.build(panel.section);
 const session = sceneSession({
-  viewer, panel, settings, scenes,
+  viewer, panel, settings, scenes, mesh,
   start(name) {
     status('');
     loading.show(`Loading ${name}…`);
@@ -128,6 +141,9 @@ const session = sceneSession({
   },
 });
 document.getElementById('scene-slot')!.replaceWith(session.el);
+session.el.querySelector('.scene-own')!.append(el('a', {
+  href: mesh ? '../' : './mesh/', textContent: mesh ? 'Open Gaussian splats' : 'Paint a 3D mesh', className: 'tip',
+}));
 const cameraUI = buildCameraUI(viewer, document.getElementById('camera-panel')!, el, session, openSections.Camera ?? false, (on) => rememberOpen('Camera', on));
 panel.section('Stats', false, false).append(settings.stats);
 // Opened with a preset of yours: its look too (but ?simplify= and ?smooth= win).
@@ -170,7 +186,7 @@ stage.addEventListener('drop', (e) => {
 /** A link to this scene, from this view, with every setting: false if the scene is a file of yours (the link has the rest). */
 async function shareLink(u = new URL(location.pathname, location.origin)): Promise<{ url: string; withScene: boolean }> {
   const withScene = session.writeView(u.searchParams);
-  await writeLook(u, panel.shareState());
+  await writeLook(u, { ...panel.shareState(), mesh: mesh?.options });
   return { url: u.href, withScene };
 }
 
@@ -194,9 +210,12 @@ async function shareLink(u = new URL(location.pathname, location.origin)): Promi
   };
 }
 
-if (shared) panel.applyShareState(shared);
+if (shared) {
+  panel.applyShareState(shared);
+  mesh?.apply(shared.mesh);
+}
 else if (look) console.warn("sploot: couldn't read the look in this link");
-void session.initial(params, 'utrecht', !!shared || params.get('preset') === start.value);
+void session.initial(params, mesh ? scenes[0].id : 'utrecht', !!shared || params.get('preset') === start.value);
 
 // ---------- Full screen and screenshot (see stage-buttons.ts) ----------
 

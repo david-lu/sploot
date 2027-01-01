@@ -26,6 +26,10 @@ npm run dev
 
 `npm run typecheck` checks the TypeScript code. `npm run build:demo` builds the static site. [All scripts and tests](docs/reference.md#scripts)
 
+## Mesh painting
+
+Run `npm run dev:mesh` or open `/mesh/` on the dev server. Drop a GLB, glTF or OBJ, or pick one of seven examples. The [mesh viewer](mesh/README.md) uses Sploot's brushes, clips strokes to the visible part of the model and can draw outlines on their own or over the paint.
+
 ## Soar
 
 [Play Soar2](https://gsploot.com/soar2) or [play the original Soar](https://gsploot.com/soar). Both run the same wingsuit game. [Soar2](soar2/README.md) uses a WebGL2 forward renderer. Start it locally with `npm run dev:soar2` after installing [Soar’s dependencies](soar/README.md).

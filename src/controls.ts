@@ -58,6 +58,8 @@ export class OrbitControls {
   drag: DragMode = 'look';
   /** What a drag does while keys move the camera: as `drag` (default `'look'`). */
   dragMoving: DragMode = 'look';
+  /** Rotate around the target on drag, keeping first-person mouse look independent. */
+  orbit = false;
   /** Fly speed, in units of the orbit distance per second. */
   moveSpeed = 0.6;
   /**
@@ -284,6 +286,10 @@ export class OrbitControls {
    * of the picture.
    */
   private look(dx: number, dy: number) {
+    if (this.orbit && !this.firstPerson) {
+      this.set({ yaw: this.yaw - dx * this.rotateSpeed, pitch: this.pitch + dy * this.rotateSpeed });
+      return;
+    }
     const grab = !this.firstPerson && (this.keyDir().some(Boolean) ? this.dragMoving : this.drag) === 'grab';
     const k = grab
       ? -(this.rotateSpeed / TURN_SPEED) * 2 * Math.tan(this.fov / 2) / Math.max(this.el.clientHeight, 1)

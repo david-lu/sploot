@@ -42,6 +42,7 @@ const fmtCount = (n: number) => (n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) 
  */
 export function scenePicker(opts: {
   scenes: SceneInfo[];
+  mesh?: boolean;
   onScene: (id: string) => void;
   onOpen: (src: string | File) => void;
 }) {
@@ -90,7 +91,7 @@ export function scenePicker(opts: {
   }
 
   // --- Your own.
-  const fileInput = el('input', { type: 'file', accept: '.ply,.splat,.spz,.json' });
+  const fileInput = el('input', { type: 'file', accept: opts.mesh ? '.glb,.gltf,.obj' : '.ply,.splat,.spz,.json' });
   fileInput.onchange = () => {
     const f = fileInput.files?.[0];
     if (!f) return;
@@ -107,7 +108,9 @@ export function scenePicker(opts: {
       el('li', { textContent: 'Hugging Face: a file’s page, …/blob/main/scene.ply' }),
       el('li', { textContent: 'GitHub: a file’s page, github.com/…/blob/main/scene.spz (Git LFS too)' })),
     el('p', { textContent: 'StorySplat and SplatMart don’t let other sites read their scenes, so their links can’t open here. A file you’ve downloaded opens with the button above, or by dropping it on the page.' })));
-  const urlForm = el('form', { className: 'scene-urlform' }, urlInput, el('button', { type: 'submit', className: 'small-button', textContent: 'Load' }), urlHelp);
+  if (opts.mesh) urlInput.title = 'A direct GLB, glTF or OBJ URL that permits cross-origin requests';
+  const urlForm = el('form', { className: 'scene-urlform' }, urlInput, el('button', { type: 'submit', className: 'small-button', textContent: 'Load' }),
+    opts.mesh ? helpButton('a mesh URL opens', el('p', { textContent: urlInput.title })) : urlHelp);
   urlForm.onsubmit = (e) => {
     e.preventDefault();
     const u = urlInput.value.trim();
@@ -118,10 +121,11 @@ export function scenePicker(opts: {
   const flip = el('input', { type: 'checkbox' });
   const own = el('div', { className: 'scene-own' },
     el('div', { className: 'scene-own-head', textContent: 'Your own' }),
-    el('label', { className: 'file' }, 'Open a .ply, .splat or .spz file', fileInput),
+    el('label', { className: 'file' }, opts.mesh ? 'Open a GLB, glTF or OBJ file' : 'Open a .ply, .splat or .spz file', fileInput),
     urlForm,
-    el('label', { className: 'check', title: 'Captures from the reference 3DGS trainer and COLMAP are usually upside down otherwise' }, flip, 'Scene is Y-down (3DGS / COLMAP)'),
-    el('p', { className: 'tip', textContent: 'You can also drop a file onto the picture.' }));
+    el('label', { className: 'check', title: opts.mesh ? '' : 'Captures from the reference 3DGS trainer and COLMAP are usually upside down otherwise' },
+      flip, opts.mesh ? 'Model is Y-down' : 'Scene is Y-down (3DGS / COLMAP)'),
+    el('p', { className: 'tip', textContent: opts.mesh ? 'Drop a self-contained model onto the picture. OBJ uses geometry and vertex colours.' : 'You can also drop a file onto the picture.' }));
   const pop = el('div', { className: 'scene-pop', hidden: true }, list, own);
 
   // --- Levels of detail.

@@ -170,6 +170,30 @@ vec3 castShadow(vec3 p, uvec4 t1, vec3 c) {
 }
 `;
 
+// Projection, Gaussian colour sampling and painting share the visible surface.
+// Row zero is at the bottom on both renderers. The Gaussian pass and WebGPU
+// resolution bands may have a different pixel grid from the surface.
+const surfaceRead = /* glsl */ `
+uniform highp usampler2D uSurface;
+uniform vec4 uClip; // raster to surface scale, depth tolerance, mode (0 off, 1 silhouette, 2 parts)
+bool outsideSurface(vec2 owner) {
+  uvec2 hit = texelFetch(uSurface, ivec2(gl_FragCoord.xy * uClip.xy), 0).xy;
+  if (hit.x == 0u) return true;
+  if (uClip.w < 2.0) return false;
+  return float(hit.x) != owner.x || abs(uintBitsToFloat(hit.y) - owner.y) > uClip.z;
+}
+`;
+const surfaceVertex = /* glsl */ `
+uniform highp usampler2D uSurfacePoints;
+uniform vec4 uClipAxis;
+uniform vec4 uClip;
+vec2 surfacePoint(ivec2 tc) {
+  if (uClip.w < 2.0) return vec2(0.0);
+  uvec4 point = texelFetch(uSurfacePoints, tc, 0);
+  return vec2(float(point.w), dot(uClipAxis, vec4(uintBitsToFloat(point.xyz), 1.0)));
+}
+`;
+
 /**
  * Pass 1, once per splat per frame: a fragment per splat (1024 per row)
  * projects it, picks its brush and works out its stroke in screen space,
@@ -318,6 +342,10 @@ float colourRnd(vec3 c, uint k) {
 
 void cull() { o0 = uvec4(0u); o1 = uvec4(0u); }
 
+uniform highp usampler2D uSurface;
+uniform highp usampler2D uSurfacePoints;
+uniform vec4 uClip;
+uint surfaceId;
 // How much of a point at depth z at this NDC position shows through in the
 // Gaussian render: 1 minus the opacity in front of it, modelling the
 // pixel's opacity as spread normally around its mean depth. Also returns
@@ -328,7 +356,14 @@ float visible(vec2 ndc, float z, out vec4 colour) {
   // clamps): treating off-screen as "seen" made strokes at the edge blink
   // as their samples crossed it.
   vec2 uv = ndc * 0.5 + 0.5;
-  colour = texture(uGauss, uv);
+  if (uClip.w >= 2.0) {
+    // A bilinear tap on a seam can pick up another part's paint. Match
+    // the sample at the Gaussian texel's centre to its actual owner.
+    ivec2 p = clamp(ivec2(uv * uDepthSize), ivec2(0), ivec2(uDepthSize) - 1);
+    ivec2 q = ivec2((vec2(p) + 0.5) * vec2(textureSize(uSurface, 0)) / uDepthSize);
+    if (texelFetch(uSurface, q, 0).x != surfaceId) return 0.0;
+    colour = texelFetch(uGauss, p, 0);
+  } else colour = texture(uGauss, uv);
   vec4 m = texture(uDepth, uv);
   if (m.a < 0.01) return 1.0;
   // Mean and spread of the pixel's inverse depth (see occludeFrag).
@@ -633,6 +668,7 @@ ${ellipseAxesGlsl}
     // Colour sampling (this brush's sampleColor; 0 with it turned off).
     float colorMix = gaussianMix(sampling.x, sampling.z, i, 50u);
     if (colorMix > 0.0) {
+      if (uClip.w >= 2.0) surfaceId = texelFetch(uSurfacePoints, ivec2(int(i & 1023u), int(i >> 10)), 0).w;
       vec4 g0, g1, g2, g3, g4;
       float v0 = visible(c, z, g0);
       float v1 = 0.6 * visible(c + e1, z, g1);
@@ -929,6 +965,8 @@ precision highp int;
 precision highp usampler2D;
 
 uniform usampler2D uStroke0;
+${surfaceVertex}
+flat out vec3 vSurface; // part, view depth, WebGPU resolution blend
 uniform usampler2D uStroke1;
 uniform usampler2D uOrder;
 #ifdef S_DABS
@@ -1040,6 +1078,7 @@ void main() {
   uint aIndex = entry.r;
   ivec2 tc = ivec2(int(aIndex & 1023u), int(aIndex >> 10));
   uvec4 a = texelFetch(uStroke0, tc, 0);
+  vSurface = vec3(surfacePoint(tc), 0.0);
   uvec4 b = texelFetch(uStroke1, tc, 0);
   vec2 size = unpackHalf2x16(b.z);
   if (!(size.y > 0.0)) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }
@@ -1233,6 +1272,8 @@ export function strokeFragWith(defines: string[]) {
 export const strokeFrag = /* glsl */ `#version 300 es
 precision highp float;
 precision highp int;
+${surfaceRead}
+flat in vec3 vSurface;
 
 // Each brush's paint, by slot (1-8: the rules; 0: the default brush).
 uniform vec4 uPaintA[9];  // bristles, bristle density, roughness, dryness
@@ -1845,6 +1886,7 @@ vec4 paint() {
 }
 
 void main() {
+  if (uClip.w > 0.0 && outsideSurface(vSurface.xy)) discard;
 #ifdef SCAN_SHARP
   // Only scanned tips, with neither volumetric blur nor dab effects.
   fragColor = textured(paint());
@@ -2107,6 +2149,8 @@ out float vWhole;
 out float vZ;
 out vec3 vColor;
 flat out int vBack;
+${surfaceVertex}
+flat out vec2 vOwner;
 
 void main() {
   gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
@@ -2116,6 +2160,7 @@ void main() {
   uvec2 entry = texelFetch(uOrder, ivec2(slot & 4095, slot >> 12), 0).rg;
   if (entry.g == 0xffffffffu) return;  // left out by the GPU sort
   uint i = entry.r;
+  vOwner = surfacePoint(ivec2(int(i & 1023u), int(i >> 10)));
   float detail = detailWeight(i);
   if (detail <= 0.0) return;
   ivec2 tc = ivec2(int((i & 1023u) << 1), int(i >> 10));
@@ -2188,6 +2233,9 @@ ${ellipseAxesGlsl}
 
 export const occludeFrag = /* glsl */ `#version 300 es
 precision highp float;
+precision highp int;
+${surfaceRead}
+flat in vec2 vOwner;
 in vec2 vUV;
 in float vAlpha;
 in float vWhole;
@@ -2200,6 +2248,7 @@ layout(location = 1) out vec4 oColor;
 layout(location = 2) out vec4 oWhole;
 #endif
 void main() {
+  if (uClip.w > 0.0 && outsideSurface(vOwner)) discard;
   float g = exp(-0.5 * dot(vUV, vUV));
   float w = vAlpha * g;
   float ww = vWhole * g;
@@ -2459,6 +2508,10 @@ void main() {
 // behind (the paper colour or the sky), gone uBlend px out.
 export const gapCompositeFrag = /* glsl */ `#version 300 es
 precision highp float;
+precision highp int;
+uniform highp usampler2D uSurface;
+uniform vec4 uClip;
+uint part;
 uniform sampler2D uLayer;
 uniform sampler2D uMask;  // with uEnclosed: what enclosedOnly allows (see gapMaskFrag)
 uniform bool uEnclosed;
@@ -2491,6 +2544,19 @@ float vnoise(vec2 p) {
 // 3 x 3 with tent weights (summing to 16) so it changes smoothly.
 // Premultiplied: its alpha / 16 is how covered the paper is round about.
 vec4 tent(float r) {
+  // Mip levels already mix the two sides of a boundary. In part mode
+  // gather from the original paint, rejecting other owners before mixing.
+  if (uClip.w >= 2.0) {
+    vec4 same = vec4(0.0);
+    ivec2 hi = textureSize(uSurface, 0) - 1;
+    for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {
+      ivec2 p = clamp(ivec2(gl_FragCoord.xy + vec2(x, y) * (0.5 * r)), ivec2(0), hi);
+      if (texelFetch(uSurface, p, 0).x != part) continue;
+      float w = float((3 - abs(x)) * (3 - abs(y)));
+      same += w * texelFetch(uLayer, p, 0);
+    }
+    return same * (16.0 / 81.0);
+  }
   vec2 px = 1.0 / vec2(textureSize(uLayer, 0));
   float level = min(log2(max(r, 1.0)), uMaxLevel);
   vec4 sum = vec4(0.0);
@@ -2513,6 +2579,10 @@ vec4 paintAround(float r) {
 }
 
 void main() {
+  if (uClip.w > 0.0) {
+    part = texelFetch(uSurface, ivec2(gl_FragCoord.xy), 0).x;
+    if (part == 0u) discard;
+  }
   vec4 layer = textureLod(uLayer, vUV, 0.0);
   // Covered: nothing to fill.
   if (layer.a > 254.5 / 255.0) { fragColor = layer; return; }
@@ -2540,6 +2610,12 @@ void main() {
   vec4 back = vec4(0.0);
   if (uBackfill == 1) {
     vec4 g = texture(uGauss, vUV);
+    if (uClip.w >= 2.0) {
+      ivec2 size = textureSize(uGauss, 0);
+      ivec2 p = min(ivec2(vUV * vec2(size)), size - 1);
+      ivec2 q = ivec2((vec2(p) + 0.5) * vec2(textureSize(uSurface, 0)) / vec2(size));
+      g = texelFetch(uSurface, q, 0).x == part ? texelFetch(uGauss, p, 0) : vec4(0.);
+    }
     // Where gap and hole meet, the gap fill (at uOpacity) fades out as this
     // fades in: their sum steps evenly from uOpacity to whole, no paler seam.
     float left = (1.0 - layer.a) * (1.0 - gap);

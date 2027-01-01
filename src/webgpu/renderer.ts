@@ -5,6 +5,7 @@ import type { PackedSplats } from '../pack';
 import { RANK_TABLE, type Layer } from '../layers';
 import { GaussianCache, rankTable, strokeFeatures, type FrameParams } from '../renderer';
 import type { BrushSettings } from '../types';
+import { clipParams, type SurfaceMap } from '../surface';
 import type { SkyImage } from '../sky';
 import { brushTips, type BrushTips } from '../brushes/packing';
 import layout from '../brushes/layout.json';
@@ -234,7 +235,8 @@ export class WebGPURenderer {
       const bind = p.render(
         underpaint ? 'gaussWhole' : 'gauss',
         targets.map((t) => t.tex.format),
-        { uDrawCount: this.drawCount, uReverse: +this.gaussiansFrontToBack, uViewport: [w, h] },
+        { uDrawCount: this.drawCount, uReverse: +this.gaussiansFrontToBack, uViewport: [w, h],
+          uClip: clipParams(f, w, h), uClipAxis: values.uClipAxis },
         res,
         this.gaussiansFrontToBack ? 'under' : 'over',
         depth ? 'test' : undefined
@@ -265,7 +267,7 @@ export class WebGPURenderer {
     return targets[2]?.view;
   }
 
-  private scene(f: FrameParams, target: Target, gaps: boolean) {
+  private scene(f: FrameParams, target: Target, gaps: boolean, map?: SurfaceMap<GPUTextureView>) {
     const p = this.p,
       t = this.textures,
       tex = t.views;
@@ -316,11 +318,16 @@ export class WebGPURenderer {
         !!bands,
         gaussian && !reuse ? { order, trim, reverse: this.gaussiansFrontToBack, marks: gaussMarks } : null
       );
-    const map = f.castShadow?.map;
-    const shadow = map instanceof GPUTexture ? externalShadow(p, map) : models.shadow;
+    const shadowMap = f.castShadow?.map;
+    const shadow = shadowMap instanceof GPUTexture ? externalShadow(p, shadowMap) : models.shadow;
     const values = common(f.castShadow && !shadow ? { ...f, castShadow: null } : f, this.detail);
+    const v = f.view;
+    values.uClipAxis = [-v[2], -v[6], -v[10], -v[14]];
+    values.uClip = clipParams(f);
     const res: Bindings = {
       ...tex,
+      uSurface: map?.pixels ?? tex.uDetail,
+      uSurfacePoints: map?.points ?? tex.uDetail,
       order,
       ranges: this.draws.ranges,
       uShadowMap: shadow ?? tex.blank,
@@ -376,6 +383,8 @@ export class WebGPURenderer {
     const shader = variant === 'scan' && sharp ? 'scanSharp' : programs[variant] ? variant : base;
     const stroke = {
       ...tips.stroke,
+      uClip: values.uClip,
+      uClipAxis: values.uClipAxis,
       uBrushSet: brushSet,
       uPencilSet: pencilSet,
       uDrawCount: this.drawCount,
@@ -400,9 +409,8 @@ export class WebGPURenderer {
     }
     if (bands) {
       const into = surface(target);
-      const v = f.view;
-      const axis = [-v[2], -v[6], -v[10], -v[14]];
-      let load = !ftb && !gaps;
+      const hits = f.surface?.source.mode === 2 ? map?.pixels : undefined;
+      let load = !ftb && !gaps && !map;
       type Band = (typeof bands)[number];
       // A transition and its adjacent core can reuse the same scratch
       // texture: resolve it to mip zero before starting the next interval.
@@ -417,7 +425,8 @@ export class WebGPURenderer {
         const bind = p.render(shader, targets.map(t => t.tex.format), {
           ...stroke,
           uViewport: [width / 2, height / 2],
-          uBandAxis: axis,
+          uBandAxis: values.uClipAxis,
+          uClip: clipParams(f, width, height),
           uBandFade: transition && [transition.start, transition.end],
         }, res, mode, mask ? 'test' : undefined);
         let pass = p.pass(targets, direct && load, mask, true);
@@ -432,6 +441,11 @@ export class WebGPURenderer {
           this.draws.draw(pass, 4 + interval * batches + i);
         }
         pass.end();
+        if (hits && !full) {
+          const resolved = transition ? p.target('surface band ' + index, f.width, f.height) : into;
+          p.screen('surfaceBlit', resolved, {}, { image: color.view, hits }, !transition && load ? mode : undefined);
+          return { color: resolved, weight };
+        }
         return { color, weight };
       };
       for (let i = 0; i <= cuts.length; i++) {
@@ -470,7 +484,7 @@ export class WebGPURenderer {
       own.draw = (pass) => draw(pass, this.draws.indices);
     }
     const into = surface(target);
-    let pass = p.pass([into], !ftb && !gaps, depth, !models.depth);
+    let pass = p.pass([into], !ftb && !gaps && !map, depth, !models.depth);
     for (let i = 0; i < parts.length; i++) {
       if (bind) {
         bind(pass);
@@ -526,12 +540,18 @@ export class WebGPURenderer {
         t.views,
         under ? 'under' : undefined
       );
-    if (!hasScene || gaps || !this.frontToBack) paper(false);
+    const map = f.surface?.source.webgpu(p, f, f.surface.data);
+    if (!hasScene || gaps || !this.frontToBack || map) paper(false);
     if (hasScene) {
-      const target = gaps ? p.target('paint', w, h, 'rgba16float', true) : low;
-      const whole = this.scene(f, target, gaps);
-      if (gaps) fillGaps(p, f, target, low, whole);
-      else if (this.frontToBack) paper(true);
+      const paint = map ? p.target('surface paint', w, h) : low;
+      const target = gaps ? p.target('paint', w, h, 'rgba16float', true) : paint;
+      const whole = this.scene(f, target, gaps, map);
+      if (gaps) {
+        if (map) p.pass([paint], false).end();
+        fillGaps(p, f, target, paint, whole, map?.pixels ?? t.views.uDetail as GPUTextureView);
+      }
+      if (map) map.composite(paint, low);
+      else if (!gaps && this.frontToBack) paper(true);
     }
     const out = p.target('frame' + this.swap, frame.width, frame.height, 'rgba8unorm');
     this.swap = 1 - this.swap;

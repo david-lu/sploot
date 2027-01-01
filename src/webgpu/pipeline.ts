@@ -32,6 +32,35 @@ for (const name of ['blit', 'present'])
     fragment: name === 'blit' ? blit : blit.replace('linear, uv', 'linear, vec2f(uv.x,1-uv.y)'),
   };
 
+// A filtered blit across a part boundary would undo per-fragment clipping.
+// Compare each tap with the full-resolution part under its sample centre.
+programs.surfaceBlit = {
+  fields: {},
+  bindings: { image: 1, hits: 2 },
+  words: 0,
+  fragment: /* wgsl */ `
+@group(0) @binding(1) var image: texture_2d<f32>;
+@group(0) @binding(2) var hits: texture_2d<u32>;
+@fragment fn main(@location(0) uv:vec2f, @builtin(position) pos:vec4f) -> @location(0) vec4f {
+  let id = textureLoad(hits, vec2i(pos.xy), 0).x;
+  let size = vec2f(textureDimensions(image));
+  let scale = vec2f(textureDimensions(hits)) / size;
+  let p = uv * size - 0.5;
+  var sum = vec4f(0);
+  var weight = 0.0;
+  for (var i = 0; i < 4; i++) {
+    let q = floor(p) + vec2f(f32(i & 1), f32(i >> 1));
+    let xy = clamp(q, vec2f(0), size - 1.0);
+    if (textureLoad(hits, vec2i((xy + 0.5) * scale), 0).x == id) {
+      let a = 1.0 - abs(q - p);
+      weight += a.x * a.y;
+      sum += a.x * a.y * textureLoad(image, vec2i(xy), 0);
+    }
+  }
+  return sum / max(weight, 1e-6);
+}`,
+};
+
 // Resolve each overlap once. The weights of the visible fragments are
 // premultiplied by coverage. Both estimates matter at subpixel silhouettes
 // where only one of the two sampling grids may have hit a stroke.

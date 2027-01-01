@@ -8,6 +8,8 @@ import type { Volumetric } from './volumetric';
  */
 export interface SplatData {
   count: number;
+  /** Optional nonzero surface IDs. Simplification and colour smoothing keep parts separate. */
+  surfaceIds?: Uint32Array;
   /** xyz per splat, world units. */
   positions: Float32Array;
   /** Per-axis standard deviation (linear, not log), xyz per splat. */

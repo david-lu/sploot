@@ -1,4 +1,5 @@
 import { animationUniforms } from '../animation';
+import { clipParams } from '../surface';
 import { shadowMatrix } from './shadow';
 import type { BrushTips } from '../brushes/packing';
 import { ruleUniforms, SHAPES } from '../brushes/packing';
@@ -74,7 +75,7 @@ export function projection(f: FrameParams, t: BrushTips, jitterByColour: boolean
   };
 }
 
-export function fillGaps(p: Pipeline, f: FrameParams, paint: Target, out: Target, gauss: GPUTextureView | undefined) {
+export function fillGaps(p: Pipeline, f: FrameParams, paint: Target, out: Target, gauss: GPUTextureView | undefined, surface: GPUTextureView) {
   const b = f.fill!,
     r = Math.min(b.gaps * f.pxScale, 512);
   const blend = clamp((b.backgroundBlend ?? 0) * f.pxScale, 0, 1024);
@@ -120,6 +121,7 @@ export function fillGaps(p: Pipeline, f: FrameParams, paint: Target, out: Target
     'gapComposite',
     out,
     {
+      uClip: clipParams(f),
       uBackfill: +!!(b.backfill && gauss),
       uEnclosed: +!!b.enclosedOnly,
       uGap: r,
@@ -131,7 +133,7 @@ export function fillGaps(p: Pipeline, f: FrameParams, paint: Target, out: Target
       uPx: f.pxScale,
       uBlend: blend,
     },
-    { uLayer: layer, uMask: mask, uGauss: gauss ?? layer, uNear: near },
+    { uLayer: layer, uMask: mask, uGauss: gauss ?? layer, uNear: near, uSurface: surface },
     'over'
   );
 }

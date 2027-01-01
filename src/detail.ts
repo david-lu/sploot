@@ -123,6 +123,7 @@ export function buildDetail(
     const data: SplatData = {
       count: total,
       positions,
+      surfaceIds: near.surfaceIds && far.surfaceIds ? join(near.surfaceIds, far.surfaceIds, n, m) : undefined,
       scales: join(near.scales, far.scales, n * 3, m * 3),
       rotations: join(near.rotations, far.rotations, n * 4, m * 4),
       colors: join(near.colors, far.colors, n * 4, m * 4),
@@ -140,7 +141,7 @@ export function buildDetail(
   }
 }
 
-function join<T extends Float32Array | Uint8Array>(a: T, b: T, na: number, nb: number): T {
+function join<T extends Float32Array | Uint8Array | Uint32Array>(a: T, b: T, na: number, nb: number): T {
   const out = new (a.constructor as { new (n: number): T })(na + nb);
   out.set(a.subarray(0, na));
   out.set(b.subarray(0, nb), na);

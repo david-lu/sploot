@@ -41,6 +41,7 @@ export { SplootViewer, defaultAnimation, type ViewerOptions, type LoadOptions, t
 export { defaultVolumetric, cloneVolumetric, sampleVolumetric, bakeVolumetric, hexToRgb, rgbToHex, VOLUMETRIC_SAMPLES, VOLUMETRIC_MAX_BLUR, type Volumetric, type VolumetricKey, type VolumetricBlend } from './volumetric';
 export { OrbitControls, type OrbitState, type DragMode } from './controls';
 export { StrokeRenderer, CAST_SHADOW_BLENDS, type FrameParams, type CastShadow, type CastShadowBlend } from './renderer';
+export type { SplatSurface, SurfaceMap } from './surface';
 export { DepthSorter } from './sorter';
 export {
   defaultDepthResolution, DEFAULT_RESOLUTION_BLEND, MAX_RESOLUTION_KEYS,

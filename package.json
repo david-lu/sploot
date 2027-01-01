@@ -18,6 +18,7 @@
   "sideEffects": false,
   "scripts": {
     "dev": "vite",
+    "dev:mesh": "vite --open /mesh/",
     "dev:soar2": "npm run dev --prefix soar -- --mode soar2",
     "build": "vite build && tsc -p tsconfig.build.json",
     "build:demo": "vite build --mode demo && vite build monet --mode site && npm ci --prefix soar && npm run build --prefix soar -- --mode site && npm run build --prefix soar -- --mode soar2-site",
@@ -26,6 +27,8 @@
     "test:camera": "node scripts/test-camera.mjs",
     "test:loaders": "npm run build && node scripts/test-loaders.mjs",
     "test:scenes": "node scripts/test-scenes.mjs",
+    "test:mesh": "node mesh/test.mjs",
+    "compare:mesh": "node mesh/benchmark.mjs",
     "test:performance": "npm run build && node scripts/test-performance.mjs",
     "shaders:webgpu": "node scripts/compile-webgpu.mjs",
     "test:webgpu": "npm run build && node scripts/test-webgpu.mjs"
@@ -39,6 +42,7 @@
     "brush"
   ],
   "devDependencies": {
+    "@types/three": "^0.187.0",
     "@webgpu/glslang": "0.0.15",
     "@webgpu/types": "0.1.74",
     "ag-psd": "^34.2.8",

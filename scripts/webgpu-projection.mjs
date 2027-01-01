@@ -138,22 +138,19 @@ export function featherStroke(source, stage) {
 uniform usampler2D uSplats;
 uniform vec4 uBandAxis;
 uniform vec2 uBandFade;
-flat out float vBandWeight;
-` + source.replace('  uvec4 a = texelFetch(uStroke0, tc, 0);', `
-  vBandWeight = 0.0;
+` + source.replace('  vSurface = vec3(surfacePoint(tc), 0.0);', `
+  vSurface = vec3(surfacePoint(tc), 0.0);
   if (uBandFade.y > uBandFade.x) {
     vec3 pos = uintBitsToFloat(texelFetch(uSplats, ivec2(2 * tc.x, tc.y), 0).xyz);
     float depth = dot(pos, uBandAxis.xyz) + uBandAxis.w;
-    vBandWeight = smoothstep(uBandFade.x, uBandFade.y, depth);
-  }
-  uvec4 a = texelFetch(uStroke0, tc, 0);`);
+    vSurface.z = smoothstep(uBandFade.x, uBandFade.y, depth);
+  }`);
   }
   return `
-flat in float vBandWeight;
 layout(location = 1) out vec4 bandWeight;
 ` + source.replace('void main()', 'void paintStroke()') + `
 void main() {
   paintStroke();
-  bandWeight = vec4(fragColor.a * vBandWeight, 0.0, 0.0, fragColor.a);
+  bandWeight = vec4(fragColor.a * vSurface.z, 0.0, 0.0, fragColor.a);
 }`;
 }
