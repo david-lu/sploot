@@ -1,9 +1,12 @@
+import type { DeckPart } from './blockEquipment';
+
 /** A local design for a single authored box. The broad side is X. Heights and
  * footprints are in metres, including the outermost ribs and roof hardware.
  * Only these large masses contribute landing sites. The smaller parts that
  * dress them are generated at mesh time by blockDetail.ts. */
 export interface Foot { x: number; z: number; w: number; d: number; round?: boolean }
-type Face = 'plinth' | 'fins' | 'plates' | 'riser' | 'drum' | 'stilts' | 'bridge' | 'head' | 'plant' | 'slope' | 'mantle' | 'spine' | 'transfer' | 'ascent';
+type Face = 'plinth' | 'fins' | 'plates' | 'riser' | 'drum' | 'stilts' | 'bridge' | 'head' | 'plant' | 'plenum'
+  | 'cowl' | 'slope' | 'mantle' | 'spine' | 'transfer' | 'ascent' | 'conduit' | DeckPart | 'access';
 export interface KitBlock extends Foot {
   face: Face;
   y0: number;
@@ -12,6 +15,27 @@ export interface KitBlock extends Foot {
   corner: number;
   /** Upper footprint of a raked crown or a transfer between two shafts. */
   pad?: Foot;
+  /** Mount the exchanger and both pipe pairs on this rear wall. */
+  ports?: boolean;
+  /** Depth of the curb available to an intake against this wall. */
+  sill?: number;
+}
+
+/** Shared by the finishing pours and the machinery clearance test. */
+export function roofCourses(b: KitBlock) {
+  const { x, z, w, d } = b.pad ?? b;
+  const axis: 0 | 1 = w > d ? 0 : 1, span = Math.max(w, d), breadth = Math.min(w, d);
+  const count = b.round ? 1 : Math.min(5, Math.max(1, Math.floor(span / 12)));
+  const inspection = Math.floor(count / 2);
+  const reach = Math.min(5.2, breadth * 0.23), half = Math.min(3.2, span / count * 0.34, breadth * 0.15);
+  const offset = span * ((inspection + 0.5) / count - 0.5);
+  const covers: Foot[] = [];
+  if (count >= 2 && breadth >= 13) for (const s of [-1, 1]) {
+    const v = s * (breadth / 2 - reach * 0.66);
+    covers.push(axis ? { x: x + v, z: z + offset, w: reach * 0.46, d: 2 * half }
+      : { x: x + offset, z: z + v, w: 2 * half, d: reach * 0.46 });
+  }
+  return { axis, span, breadth, count, inspection, reach, covers };
 }
 
 export function rng(seed: number) {

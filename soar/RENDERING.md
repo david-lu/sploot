@@ -611,6 +611,13 @@ well as triangle counts before replacing the game asset.
    distance blur, bloom, tone mapping and paint. Keep texture at colour
    boundaries and broad areas quiet as distant contrast falls.
 
+**Updraft wisps.** Keep the painted stroke translucent. Where sunlight
+reaches the strand through the city and clouds, scatter some of the sun's
+colour toward the eye. The highlight peaks when looking along a shaft
+toward the sun and fades as the view turns across it. Check the same
+updraft facing into the sun, across it and away from it. A bright sky
+behind a shaded strand should leave the paint alone.
+
 **Rain.** Wet surfaces reflect the sky probe more strongly at grazing angles.
 The direct highlight follows the visible sun and the same shadow coverage as
 the underlying paint. **Specularity** scales both reflections, dry building

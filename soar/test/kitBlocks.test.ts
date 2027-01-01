@@ -1,13 +1,15 @@
 import { type BufferGeometry, DoubleSide, Mesh, MeshBasicMaterial, Raycaster, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
 import { detailBlock, supportOf } from '../src/blockDetail';
+import { blockedBy, drawEquipment, fitGrille, isDeckPart, wallCooling, type Equipment } from '../src/blockEquipment';
 import { cutterFaces, cutPour } from '../src/blockCuts';
 import { bayCost, brokenBays, slabBreak, type Wall } from '../src/ruinBays';
 import { damageRuns } from '../src/ruinEdges';
 import { DebrisBed } from '../src/debrisBed';
-import { designKit, type KitBlock } from '../src/kitBlocks';
+import { designKit, roofCourses, type KitBlock } from '../src/kitBlocks';
 import { buildMap, parseMap, sampleMap, type RuinMap } from '../src/ruinMap';
 import { indexedRuin, kindGeometry } from '../src/ruinMeshes';
+import { addRoofConcrete, stationSize } from '../src/roofConcrete';
 import { DEFAULT_DESTRUCTION, inCut3, RuinCity, type Plane, type RuinPrism } from '../src/ruins';
 
 const map: RuinMap = {
@@ -323,6 +325,362 @@ describe('sci-fi brutalist blocks', () => {
     expect(runs).toBeGreaterThan(3);
   });
 
+  it('fits seeded hardware within the panel envelope and drops it beyond the near mesh', () => {
+    const types = new Set<string>(), walls = new Set<string>();
+    let outside = 0;
+    for (let seed = 1; seed <= 24; seed++) {
+      for (const b of designKit(seed, 54, 46, 188, 'scifi', false)) {
+        const units = (lod: number) => {
+          const parts: Equipment[] = [];
+          detailBlock(b, seed, lod, () => {}, undefined, part => parts.push(part));
+          return parts;
+        };
+        const close = units(0);
+        expect(close).toEqual(units(0));
+        expect(units(1)).toHaveLength(0);
+        expect(units(2)).toHaveLength(0);
+        for (const unit of close) {
+          types.add(unit.kind);
+          walls.add(unit.normal.join());
+          let back = Infinity, front = -Infinity;
+          drawEquipment(unit, [], points => {
+            for (const [x, y, z] of points) {
+              const n = (x - unit.mount[0]) * unit.normal[0] + (z - unit.mount[2]) * unit.normal[1];
+              back = Math.min(back, n);
+              front = Math.max(front, n);
+              if (Math.abs(x - b.x) > b.w / 2 || Math.abs(z - b.z) > b.d / 2 || y < b.y0 || y > b.y1) outside++;
+            }
+          });
+          expect(back).toBeLessThan(0);
+          expect(front).toBeCloseTo(unit.depth);
+        }
+      }
+    }
+    expect(outside).toBe(0);
+    expect(walls.size).toBe(4);
+    expect(types).toEqual(new Set(['duct', 'grille', 'single', 'pair', 'bank', 'header',
+      'filter', 'shutter', 'exchanger', 'brace', 'coolingLoop', 'coolingRiser', 'filterBank']));
+  });
+
+  it('chooses a circuit by the shape and depth of the recess and keeps both pipe ends seated', () => {
+    const slot = { mount: [0, 0, 0] as [number, number, number], normal: [0, 1] as [number, number],
+      width: 6, height: 24, depth: 2 };
+    expect(wallCooling({ ...slot, depth: 0.2 })).toBeUndefined();
+    expect(wallCooling({ ...slot, height: 4 })).toBeUndefined();
+    for (const mirrored of [false, true]) {
+      const tall = wallCooling(slot, mirrored)!;
+      expect(tall).toMatchObject({ kind: 'coolingLoop', mirrored, width: 6, height: 24 });
+      const wide = wallCooling({ ...slot, width: 24, height: 4 })!;
+      expect(wide.kind).toBe('filterBank');
+      const riser = wallCooling({ ...slot, height: 60 }, mirrored)!;
+      expect(riser.kind).toBe('coolingRiser');
+      for (const unit of [tall, wide, riser]) {
+        const { width, height, depth } = unit;
+        const faces: number[][][] = [];
+        drawEquipment(unit, [], face => faces.push(face));
+        const points = faces.flat();
+        expect(points.every(([x, y, z]) => Math.abs(x) <= width / 2 + 1e-6 &&
+          y >= -1e-6 && y <= height + 1e-6 && z <= depth + 1e-6)).toBe(true);
+        // Each six-sided pipe cap should end inside one of the castings.
+        // Look for the solid's two opposing faces bracketing that point.
+        const caps = faces.filter(f => f.length === 6 && f.every(p => p[2] > depth * 0.15 && p[2] < depth * 0.83));
+        expect(caps).toHaveLength(4);
+        for (const cap of caps) {
+          const [x, y, z] = [0, 1, 2].map(i => cap.reduce((sum, p) => sum + p[i], 0) / cap.length);
+          for (const side of [-1, 1]) {
+            expect(faces.some(f => f.length === 4 && f.every(p => (p[2] - z) * side > 0) &&
+              f.some(p => p[0] < x) && f.some(p => p[0] > x) && f.some(p => p[1] < y) && f.some(p => p[1] > y))).toBe(true);
+          }
+        }
+      }
+    }
+  });
+
+  it('keeps air clear in front of flat grates and takes both lines out when either end is cut', () => {
+    for (const [width, height] of [[6, 24], [24, 4], [6, 60]]) {
+      const unit = wallCooling({ mount: [0, 0, 0], normal: [0, 1], width, height, depth: 3 })!;
+      const wing: KitBlock = { face: 'spine', x: 0, z: unit.depth * 1.5, w: 1, d: 0.1,
+        y0: 0, y1: height, corner: 0 };
+      expect(blockedBy(unit, wing)).toBe(true);
+      expect(blockedBy(unit, { ...wing, z: unit.depth * 2 + 1 })).toBe(false);
+      for (const side of [-1, 1]) {
+        const x = width * 0.4 * side, y = height * (0.5 + 0.4 * side);
+        const cut = { x0: x - 0.2, x1: x + 0.2, y0: y - 0.2, y1: y + 0.2, z0: -1, z1: 1 };
+        let faces = 0;
+        drawEquipment(unit, [{ cut }], () => faces++);
+        expect(faces).toBe(0);
+      }
+    }
+  });
+
+  it('fits the sloped grille only along an inside edge and turns its foot onto that surface', () => {
+    const slot = { mount: [0, 4, 10] as [number, number, number], normal: [0, 1] as [number, number],
+      width: 10, height: 8, depth: 4 };
+    expect(fitGrille(slot, {})).toBeUndefined();
+    expect(fitGrille(slot, { left: 0.1, sill: 0.04 })).toBeUndefined();
+    for (const seat of ['left', 'right', 'sill'] as const) {
+      const unit = fitGrille(slot, { left: 1, right: 1, sill: 1, [seat]: 3 })!;
+      expect(unit).toMatchObject({ kind: 'grille', seat, depth: 3 });
+      const points: number[][] = [];
+      drawEquipment(unit, [], face => points.push(...face));
+      const atFoot = points.filter(([x, y]) => Math.abs(seat === 'sill' ? y - 4 : x - (seat === 'left' ? -5 : 5)) < 1e-6);
+      // The broad end of the wedge, not its thin brow, touches the return.
+      expect(Math.max(...atFoot.map(p => p[2]))).toBeCloseTo(13);
+      expect(Math.min(...atFoot.map(p => p[2]))).toBeLessThan(10);
+      const wing: KitBlock = { face: 'spine', x: 0, z: 15, w: 10, d: 1, corner: 0, y0: 0, y1: 14 };
+      expect(blockedBy(unit, wing)).toBe(true);
+      expect(blockedBy(unit, { ...wing, z: 18 })).toBe(false);
+    }
+  });
+
+  it('supports the back and bearing faces of the hardware with real pours, even on rotated walls', () => {
+    let corners = 0, sills = 0;
+    const mounted = new Set<string>();
+    for (let seed = 1; seed <= 12; seed++) {
+      for (const block of designKit(seed, 54, 46, 188, 'scifi', false)) {
+        const parts: Equipment[] = [];
+        const solids: { base: number[][]; y0: number; y1: number }[] = [];
+        detailBlock(block, seed, 0, (base, y0, y1, _, top, _lap, panel) => {
+          if (!top) solids.push({ base: panel ? [...base].reverse() : base, y0, y1 });
+        }, undefined, part => parts.push(part));
+        for (const unit of parts) {
+          if (!['grille', 'shutter', 'brace', 'filter', 'exchanger', 'coolingLoop', 'coolingRiser', 'filterBank'].includes(unit.kind)) continue;
+          mounted.add(unit.kind);
+          const { mount: [x, y, z], normal: [nx, nz], width, height, depth } = unit;
+          const filled = (u: number, v: number, n: number) => {
+            const a = x + nz * u + nx * n, b = z - nx * u + nz * n;
+            return solids.some(({ base, y0, y1 }) => y0 <= y + v && y1 >= y + v && base.every(([l, r], i) => {
+              const [p, q] = base[(i + 1) % base.length];
+              return (p - l) * (b - r) <= (q - r) * (a - l) + 1e-6;
+            }));
+          };
+          for (const t of [0.03, 0.5, 0.97]) {
+            const u = (t - 0.5) * width, v = t * height;
+            expect(filled(u, v, -0.01)).toBe(true);
+            if (unit.kind === 'shutter' || (unit.kind === 'grille' && unit.seat === 'sill')) {
+              expect(filled(u, -0.01, depth * 0.95)).toBe(true);
+            } else if (unit.kind === 'grille') {
+              expect(filled((unit.seat === 'left' ? -1 : 1) * (width / 2 + 0.01), v, depth * 0.95)).toBe(true);
+            }
+            expect(filled(u, v, depth * 0.5)).toBe(false);
+          }
+          if (unit.kind === 'grille') {
+            if (unit.seat === 'sill') sills++; else corners++;
+          }
+          if (unit.kind === 'brace') {
+            // Both pistons must meet the two interrupted concrete fins.
+            for (const sign of [-1, 1]) for (const v of [-0.01, height + 0.01]) {
+              expect(filled(sign * 0.19 * width, v, depth * 0.8)).toBe(true);
+            }
+          }
+          if (unit.kind === 'filter') {
+            const bank = parts.find(p => p.kind === 'bank' && p.normal[0] === nx && p.normal[1] === nz)!;
+            expect(bank.mount[1]).toBeCloseTo(y);
+            expect(Math.abs((x - bank.mount[0]) * nz - (z - bank.mount[2]) * nx)).toBeGreaterThan((width + bank.width) / 2);
+          }
+        }
+      }
+    }
+    expect(corners).toBeGreaterThan(0);
+    expect(sills).toBeGreaterThan(0);
+    expect(mounted).toEqual(new Set(['grille', 'filter', 'shutter', 'exchanger', 'brace', 'coolingLoop', 'coolingRiser', 'filterBank']));
+  });
+
+  const stations = ['uplink', 'repeater', 'chillers', 'relay', 'switchroom', 'manifold', 'scrubber', 'pump', 'rectifier'] as const;
+  it('supports every station fitting and leaves its neighbours and rear ports clear', () => {
+    const { plan } = buildMap(map);
+    for (const form of stations) {
+      const size = stationSize(form);
+      addRoofConcrete(plan, [{ building: 0, part: { form, size, foot: [0, 0, 0], yaw: 0 } }]);
+      const blocks = plan.kinds[plan.kinds.length - 1].blocks!, base = blocks[0];
+      for (const b of blocks) {
+        const fittings: Equipment[] = [];
+        detailBlock(b, 0, 0, () => {}, undefined, unit => fittings.push(unit));
+        if (isDeckPart(b.face) || b.face === 'cowl') {
+          expect(blocks.some(s => s.y1 === b.y0 && Math.abs(s.x - b.x) + b.w / 2 <= s.w / 2 + 1e-6 &&
+            Math.abs(s.z - b.z) + b.d / 2 <= s.d / 2 + 1e-6)).toBe(true);
+          expect(fittings[0].kind).toBe(b.face);
+        }
+        if (b.face === 'access') expect(fittings[0].kind).toBe('shutter');
+        if (b.ports) expect(fittings.slice(-3).map(p => p.kind)).toEqual(['exchanger', 'pair', 'pair']);
+        for (const unit of fittings) {
+          expect(blocks.some(s => s !== b && blockedBy(unit, s)), form + ' ' + unit.kind).toBe(false);
+          const points: number[][] = [];
+          drawEquipment(unit, [], face => points.push(...face));
+          expect(points.every(([x, y, z]) => Math.abs(x) < base.w / 2 && Math.abs(z) < base.d / 2 &&
+            y >= base.y1 - 1e-6 && y <= size[1] + 1e-6)).toBe(true);
+          if (unit.kind !== 'exchanger') expect(Math.min(...points.map(p => p[1]))).toBeCloseTo(b.y0);
+          if ((form === 'chillers' || form === 'scrubber') && unit.kind === 'pair') {
+            const [x, y, z] = unit.mount;
+            const branch = blocks.find(s => s.face === 'conduit' && s.x === x && s.y0 === y)!;
+            expect(branch.z + branch.d / 2).toBeCloseTo(z - unit.depth);
+            expect(blocks.some(s => s.face === 'conduit' && s.w === base.w &&
+              Math.abs(s.z - (branch.z - branch.d / 2)) < 1e-6)).toBe(true);
+          }
+          if (b.sill && unit.normal[1] === 1) {
+            expect(unit.mount[2]).toBeCloseTo(b.z + b.d / 2);
+            expect(unit.depth).toBeLessThanOrEqual(b.sill);
+          } else if (unit.kind === 'pair' || unit.kind === 'exchanger') {
+            expect(unit.normal).toEqual([0, -1]);
+            expect(Math.max(...points.map(p => p[2]))).toBeGreaterThan(b.z - b.d / 2);
+          }
+        }
+      }
+    }
+  });
+
+  it('lands the pitched covers and packs against the rail and seats both terminal feeds', () => {
+    const { plan } = buildMap(map);
+    for (const form of ['pump', 'rectifier', 'lift'] as const) {
+      const size: [number, number, number] = form === 'lift' ? [12, 6, 8] : stationSize(form);
+      addRoofConcrete(plan, [{ building: 0, part: { form, size, foot: [0, 0, 0], yaw: 0 } }]);
+      const blocks = plan.kinds[plan.kinds.length - 1].blocks!;
+      const covers = blocks.filter(b => b.face === 'hatch' || b.face === 'powerPack' || b.face === 'feeder');
+      expect(covers.map(b => b.face)).toEqual(form === 'pump' ? ['hatch', 'feeder', 'feeder'] : ['powerPack', 'powerPack']);
+      for (const cover of covers) {
+        expect(blocks.some(b => b.face === 'spine' && b.y0 === cover.y0 &&
+          Math.abs(b.x - cover.x) + cover.w / 2 <= b.w / 2 &&
+          Math.abs(b.z + b.d / 2 - (cover.z - cover.d / 2)) < 1e-6)).toBe(true);
+        expect(cover.y1).toBeLessThanOrEqual(size[1]);
+      }
+      const towers = blocks.filter(b => b.face === 'terminal');
+      expect(towers).toHaveLength(form === 'lift' ? 0 : 2);
+      for (const tower of towers) {
+        expect(tower.z + tower.d / 2).toBeLessThanOrEqual(size[2] / 2 - 0.18 + 1e-6);
+        const leads = blocks.filter(b => b.face === 'conduit' && Math.abs(tower.x - b.x) < tower.w / 2);
+        expect(leads).toHaveLength(2);
+        for (const p of leads) {
+          expect(p.z + p.d / 2).toBeCloseTo(tower.z - tower.d / 2);
+          expect(blocks.some(b => b.face === 'spine' && p.y0 >= b.y0 && p.y1 <= b.y1 &&
+            Math.abs(p.x - b.x) + p.w / 2 <= b.w / 2 &&
+            Math.abs(p.z - p.d / 2 - (b.z + b.d / 2)) < 1e-6)).toBe(true);
+        }
+      }
+    }
+  });
+
+  it('lines up the two antenna bays across a clear route to the shutter', () => {
+    const { plan } = buildMap(map);
+    addRoofConcrete(plan, [{ building: 0, part: { form: 'uplink', size: stationSize('uplink'), foot: [0, 0, 0], yaw: 0 } }]);
+    const blocks = plan.kinds[plan.kinds.length - 1].blocks!;
+    const door = blocks.find(b => b.face === 'access')!;
+    const masts = blocks.filter(b => b.face === 'aerial');
+    expect(masts).toHaveLength(2);
+    expect(masts[1]).toMatchObject({ x: -masts[0].x, y0: masts[0].y0, z: masts[0].z, y1: masts[0].y1 });
+    for (const m of masts) {
+      const wall = blocks.find(b => b.ports && b.x === m.x)!;
+      const cooler = blocks.find(b => b.face === 'cooler' && b.x === m.x)!;
+      expect(wall.z).toBe(m.z);
+      expect(cooler.z - cooler.d / 2).toBeCloseTo(wall.z + wall.d / 2);
+    }
+    expect(door.x).toBe(0);
+    expect(blocks.some(b => b.y1 > door.y0 && b.y0 < door.y1 && b.z + b.d / 2 > door.z + door.d / 2 &&
+      Math.abs(b.x) - b.w / 2 < door.w / 2 - 1e-6)).toBe(false);
+  });
+
+  it('steps the relay masts down on one beam and connects the cooling wing across the gap', () => {
+    const { plan } = buildMap(map);
+    addRoofConcrete(plan, [{ building: 0, part: { form: 'relay', size: stationSize('relay'), foot: [0, 0, 0], yaw: 0 } }]);
+    const blocks = plan.kinds[plan.kinds.length - 1].blocks!;
+    const room = blocks.find(b => b.face === 'access')!;
+    const [tall, short] = blocks.filter(b => b.face === 'aerial');
+    expect(tall.y1).toBeGreaterThan(short.y1);
+    expect(tall.y0).toBe(short.y0);
+    for (const mast of [tall, short]) expect(Math.abs(mast.x - room.x) + mast.w / 2).toBeLessThan(room.w / 2);
+    const bank = blocks.find(b => b.ports)!;
+    const [a, b] = blocks.filter(b => b.face === 'trunk');
+    expect(a.d).toBeLessThan(b.d);
+    for (const duct of [a, b]) {
+      expect(duct.z - duct.d / 2).toBeCloseTo(bank.z + bank.d / 2);
+      expect(duct.x - duct.w / 2).toBeGreaterThan(room.x + room.w / 2);
+    }
+    const pipes = blocks.filter(b => b.face === 'conduit' && b.w > b.d);
+    expect(pipes).toHaveLength(2);
+    for (const pipe of pipes) {
+      expect(pipe.x - pipe.w / 2).toBeCloseTo(room.x + room.w / 2);
+      expect(pipe.x + pipe.w / 2).toBeCloseTo(bank.x - bank.w / 2);
+      expect(pipe.y1).toBeLessThan(Math.min(room.y1, bank.y1));
+    }
+  });
+
+  it('plumbs each staggered pressure column into the tank main', () => {
+    const { plan } = buildMap(map);
+    addRoofConcrete(plan, [{ building: 0, part: { form: 'manifold', size: stationSize('manifold'), foot: [0, 0, 0], yaw: 0 } }]);
+    const blocks = plan.kinds[plan.kinds.length - 1].blocks!;
+    const [base, main] = blocks;
+    const columns = blocks.filter(b => b.face === 'vessel');
+    expect(columns).toHaveLength(2);
+    expect(columns[0].z).toBeLessThan(columns[1].z);
+    expect(columns[0].y1).toBeGreaterThan(columns[1].y1);
+    for (const column of columns) {
+      const pipes = blocks.filter(p => p.face === 'conduit' && Math.abs(p.x - column.x) < column.w / 2);
+      expect(pipes).toHaveLength(2);
+      for (const p of pipes) {
+        expect(p.z - p.d / 2).toBeCloseTo(main.z + main.d / 2);
+        expect(p.z + p.d / 2).toBeCloseTo(column.z - column.d / 2);
+        expect(p.y0).toBeGreaterThan(base.y1);
+        expect(p.y1).toBeLessThan(main.y1);
+      }
+    }
+  });
+
+  it('omits the exchanger and pipes when a neighbour blocks the housing', () => {
+    const { plan } = buildMap(map);
+    addRoofConcrete(plan, [{ building: 0, part: { form: 'chillers', size: stationSize('chillers'), foot: [0, 0, 0], yaw: 0 } }]);
+    const station = plan.kinds[plan.kinds.length - 1];
+    const base = station.blocks![0], housing = station.blocks!.find(b => b.face === 'compressor')!;
+    const blocker: KitBlock = { ...base, w: 1, d: 1, x: housing.x, z: housing.z + housing.d / 2, y0: base.y1, y1: 2 };
+    const metal = (blocks: KitBlock[]) => kindGeometry({ ...station, blocks }, 0, false).building.getAttribute('servicePipe');
+    expect(metal([base, housing])).toBeDefined();
+    expect(metal([base, housing, blocker])).toBeUndefined();
+  });
+
+  it('seats both vented cowls on the exhaust stacks and preserves their height at distance', () => {
+    const { plan } = buildMap(map);
+    addRoofConcrete(plan, [{ building: 0, part: { form: 'exhaust', foot: [0, 0, 0], yaw: 0, size: [12, 6, 8] } }]);
+    const k = plan.kinds[plan.kinds.length - 1];
+    const caps = k.blocks!.filter(b => b.face === 'cowl');
+    expect(caps).toHaveLength(2);
+    for (const cap of caps) {
+      const stack = k.blocks!.find(b => b.x === cap.x && b.y1 === cap.y0)!;
+      expect(stack).toMatchObject({ face: 'fins', z: cap.z, w: cap.w, d: cap.d });
+      const points: number[][] = [];
+      detailBlock(cap, 1, 0, () => {}, undefined, unit => {
+        expect(k.blocks!.some(b => b !== cap && blockedBy(unit, b))).toBe(false);
+        drawEquipment(unit, [], face => points.push(...face));
+      });
+      expect(Math.min(...points.map(p => p[1]))).toBeCloseTo(stack.y1);
+      expect(Math.max(...points.map(p => p[1]))).toBeCloseTo(cap.y1);
+    }
+    for (const lod of [0, 1, 2]) {
+      const g = kindGeometry(k, lod).building;
+      checkClosed(g, 0, g.attributes.position.count);
+      expect(g.boundingBox!.max.y).toBeCloseTo(k.size[1]);
+    }
+  });
+
+  it('removes a whole pipe assembly when a cut reaches it and keeps the opposite wall intact', () => {
+    const k = kind(map);
+    const wall: KitBlock = { face: 'plates', x: 0, z: 0, w: 48, d: 40, y0: 0, y1: 164, corner: 3 };
+    k.blocks = [wall];
+    const parts: Equipment[] = [];
+    detailBlock(wall, k.seed, 0, () => {}, undefined, part => parts.push(part));
+    const run = parts.find(p => p.kind === 'pair' || p.kind === 'single')!;
+    const [x, y, z] = run.mount;
+    const centre = y + run.height / 2;
+    const countMetal = () => {
+      const g = kindGeometry(k, 0, false).building;
+      checkClosed(g, 0, g.attributes.position.count);
+      return Array.from(g.attributes.servicePipe.array).filter(Boolean).length;
+    };
+    const before = countMetal();
+    let lost = 0;
+    drawEquipment(run, [], p => { lost += (p.length - 2) * 3; });
+    k.cuts = [{ x0: x - 1, x1: x + 1, y0: centre - 1, y1: centre + 1, z0: z - 1, z1: z + 1 }];
+    expect(before).toBeGreaterThan(lost);
+    expect(countMetal()).toBe(before - lost);
+  });
+
   it('fills the requested envelope, from small podiums to broad towers', () => {
     for (let seed = 1; seed <= 300; seed++) {
       const w = 6 + (seed * 37) % 90, d = 6 + (seed * 53) % 50, h = 6 + seed * 1.4;
@@ -342,6 +700,49 @@ describe('sci-fi brutalist blocks', () => {
         expect(Math.abs(b.z) + b.d / 2).toBeLessThanOrEqual(d / 2 + 1e-6);
       }
       expect(outside, `seed ${seed}`).toBe(0);
+    }
+  });
+
+  it('keeps the inspection covers accessible under rotated roof layouts', () => {
+    let checked = 0;
+    for (let seed = 1; seed <= 32; seed++) {
+      const { plan } = buildMap({ ...map, seed, blocks: [{ min: [-29, 0, -22], max: [29, 164, 22] }] });
+      const host = plan.sections[0], k = plan.kinds[host.kind];
+      const angle = host.turn * Math.PI / 2, c = Math.cos(angle), s = Math.sin(angle);
+      for (const b of k.blocks!.filter(b => b.y1 === k.roof)) for (const cover of roofCourses(b).covers) {
+        for (const part of plan.sections) {
+          const item = plan.kinds[part.kind];
+          if (item.plinthCorner === undefined || Math.abs(part.pos[1] - 164) > 0.01) continue;
+          const dx = part.pos[0] - host.pos[0], dz = part.pos[2] - host.pos[2];
+          const u = c * dx - s * dz, v = s * dx + c * dz;
+          const a = item.size[0] * part.scale[0] / 2, d = item.size[2] * part.scale[2] / 2;
+          const swap = Math.abs(Math.round(part.turn - host.turn)) % 2;
+          expect(Math.abs(u - cover.x * host.scale[0]) >= (swap ? d : a) + cover.w * host.scale[0] / 2 ||
+            Math.abs(v - cover.z * host.scale[2]) >= (swap ? a : d) + cover.d * host.scale[2] / 2, 'seed ' + seed).toBe(true);
+          checked++;
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(40);
+  });
+
+  it('keeps roof channels shallow and the beds, feed lines and kit housings closed', () => {
+    const { plan } = buildMap({ ...map, seed: 20, blocks: [{ min: [-29, 0, -22], max: [29, 164, 22] }] });
+    const k = plan.kinds[plan.sections[0].kind];
+    const g = kindGeometry(k, 0, false).building;
+    checkClosed(g, 0, g.attributes.position.count);
+    const top = k.roof!, ys = g.attributes.position;
+    expect(g.boundingBox!.max.y).toBeCloseTo(top);
+    expect(Array.from({ length: ys.count }, (_, i) => ys.getY(i)).filter(y => y < top - 0.01 && y > top - 0.07).length)
+      .toBeGreaterThan(20);
+    const first = plan.kinds.length;
+    addRoofConcrete(plan, ([...stations, 'generator', 'tanks', 'turbine', 'lift'] as const).map(form => ({
+      building: 0, part: { form, foot: [0, 0, 0], size: [12, 6, 8], yaw: 0 },
+    })));
+    for (const item of plan.kinds.slice(first)) for (const lod of [0, 1, 2]) {
+      const mesh = kindGeometry(item, lod, false).building;
+      checkClosed(mesh, 0, mesh.attributes.position.count);
+      expect(mesh.boundingBox!.max.y).toBeLessThanOrEqual(item.size[1] + 1e-5);
     }
   });
 

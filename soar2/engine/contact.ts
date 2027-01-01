@@ -3,6 +3,7 @@ import { BlendFunction, Effect, EffectAttribute } from 'postprocessing';
 import { CITY_CASCADE_GLSL } from '../../soar/src/pcf';
 import { CITY_SHADOW_GLSL } from '../../soar/src/cityShadow';
 import { TOWER_SHADOW_GLSL } from './skyline';
+import { SOFT_ACTORS_GLSL } from './surfaceLight';
 import { ACTOR_SHADOW_GLSL } from '../../soar/src/actorShadows';
 import type { CloudsEffect, CloudShadowEffect } from '../../soar/src/cloudvol';
 import type { OcclusionEffect } from '../../soar/src/takram';
@@ -18,18 +19,18 @@ export class ContactLight extends Effect {
   constructor(camera: THREE.PerspectiveCamera, controls: OcclusionEffect, clouds: CloudsEffect,
     luminous: THREE.Uniform<boolean>, private readonly shadows: CloudShadowEffect, canopy: CloudLight) {
     const casts = ['tActorMask', 'tPlayer', 'playerViewProj', 'soldierViewProj', 'playerOn', 'soldiersOn',
-      'playerBias', 'sunShare', 'tCityNear', 'cityNearOn', 'cityNearBias', 'cityNearNormalBias',
+      'playerBias', 'sunShare', 'shadowBrushSoft', 'shadowBrushAmount',
+      'tCityNear', 'cityNearOn', 'cityNearBias', 'cityNearNormalBias',
       'cityNearMatrix', 'tCityWide', 'cityWideOn', 'cityWideBias', 'cityWideNormalBias', 'cityWideMatrix'];
     const baked = ['tCityBaked', 'cityBakedOn', 'cityBakedRange', 'cityBakedMatrix', 'cityBakedBias'];
     const soles = new THREE.Matrix4();
     super('ContactLight', /* glsl */ `
       uniform mat4 clipToView, worldToView, viewToWorld;
-      uniform mat4 soleLines;
       uniform vec3 sunWorld, directLight;
       uniform vec3 skyLight[9];
       uniform float shadowStrength;
       uniform float aoIntensity, aoRadius;
-      uniform float brushwork;
+      uniform float brushwork, shadowBrushSoft, shadowBrushAmount;
       uniform bool luminous;
       // Every horizon and contact tap uses the same perspective camera.
       // Only x and y scale with screen position. Keep the off-axis offsets
@@ -58,6 +59,7 @@ export class ContactLight extends Effect {
       }
 
       ${ACTOR_SHADOW_GLSL}
+      ${SOFT_ACTORS_GLSL}
       ${CLOUD_SUN_GLSL}
       ${CITY_CASCADE_GLSL}
       ${CITY_SHADOW_GLSL}
@@ -101,10 +103,9 @@ export class ContactLight extends Effect {
       float soleShade(vec3 p, vec3 heel, vec4 span) {
         vec3 offset = p - heel;
         if (dot(offset, offset) > 0.25) return 0.;
-        float u = clamp(dot(offset.xz, span.xz) * span.w, -0.15, 1.30);
-        vec3 delta = offset - u * span.xyz;
+        vec4 delta = soleOffset(p, heel, span);
         float support = 1. - smoothstep(0.016, 0.13, abs(delta.y));
-        float radius = 0.135 + 0.043 * u;
+        float radius = 0.135 + 0.043 * delta.w;
         float x = dot(delta.xz, delta.xz) / (radius * radius);
         float broad = 1. - smoothstep(0.05, 1., x);
         float core = 1. - smoothstep(0.02, 0.31, x);
@@ -294,7 +295,7 @@ export class ContactLight extends Effect {
         if ((cosine > 0. || rounded > 0.01) && shadowStrength > 0.) {
           visibility = surfaceVisibility(world, normal, distanceM);
           // A blocked beam cannot be further screened by actors or clouds.
-          if (visibility > 0. && playerOn > 0.5 && mask.g < 0.5) visibility = min(visibility, pastActors(world));
+          if (visibility > 0. && playerOn > 0.5 && mask.g < 0.5) visibility = min(visibility, softActors(world));
           if (visibility > 0.) visibility *= cloudSun(world, sunWorld, 0.7).y;
           visibility = mix(1., visibility, shadowStrength);
         }

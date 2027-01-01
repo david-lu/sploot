@@ -1198,6 +1198,12 @@ function dissolving<T extends THREE.Material>(m: T, shelter: Shelter, unpack: TH
       bindPlaster(shader);
       shader.uniforms.paintConcrete = painted.paintConcrete;
       shader.fragmentShader = 'uniform bool paintConcrete;\n' + shader.fragmentShader.replace('#include <color_fragment>', `
+        #ifdef SOAR_SKY_ACCESS
+          // Oxide in the steel atlas and streaks of primer scatter the
+          // highlight. Use the colour before the common undercoat.
+          float oxide = smoothstep(0.01, 0.12, diffuseColor.r - diffuseColor.b);
+          float steelPolish = -0.29 * oxide;
+        #endif
         if (paintConcrete) {
           // Keep the exposed frame just below the value of the concrete.
           // Let the rust show through up close without drawing black bars
@@ -1208,12 +1214,21 @@ function dissolving<T extends THREE.Material>(m: T, shelter: Shelter, unpack: TH
           float wet = brushwork * (1.0 - smoothstep(20.0, 145.0, distanceM));
           if (wet > 0.0) {
             vec3 p = cameraPosition - vViewPosition * mat3(viewMatrix);
-            vec2 streak = texture(plaster, vec2(p.x - p.z, p.y) / 5.0).rg - 0.5;
+            vec4 streak = texture(plaster, vec2(p.x - p.z, p.y) / 5.0) - 0.5;
+            #ifdef SOAR_SKY_ACCESS
+              steelPolish += wet * (0.31 * streak.a - 0.16 * streak.b);
+            #endif
             vec3 rust = vec3(0.168, 0.142, 0.119) * (1.0 + streak.r + vec3(0.64, 0.12, -0.48) * streak.g);
             diffuseColor.rgb = mix(diffuseColor.rgb, diffuse * rust, 0.72 * wet);
           }
         }
-        #include <color_fragment>`);
+        #include <color_fragment>`).replace('#include <opaque_fragment>', `
+        #if defined(SOAR_SKY_ACCESS) && NUM_DIR_LIGHTS > 0
+          float roughness = mappedRoughness(0.47, steelPolish + 0.07 * surfaceWetness);
+          float shine = paintedHighlight(normal, geometryViewDir, directionalLights[0].direction, roughness);
+          outgoingLight += reflectedLight.directDiffuse * (0.14 * buildingSpecular * surfaceSpecularity * shine);
+        #endif
+        #include <opaque_fragment>`);
     }
   };
   return m;

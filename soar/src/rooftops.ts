@@ -7,6 +7,7 @@ import type { Block, Solid, Vec3 } from './world';
 
 export type { PropKind } from './outpost';
 export interface Prop { kind: PropKind; foot: Vec3; yaw: number; scale: number }
+type Footprint = { x: number; z: number; w: number; d: number };
 export interface Roof {
   /** A camp's roof; for a ruin's own equipment (decor), the box its pieces stand in. */
   block: Block;
@@ -16,6 +17,8 @@ export interface Roof {
   decor?: Vec3;
   section?: number;
   starts?: Vec3[];
+  /** Permanent machinery already occupying part of this crew's roof. */
+  reserved?: Footprint[];
   props: Prop[];
   release: (() => void)[];
   releaseLid?: () => void;
@@ -60,8 +63,7 @@ function layout(roof: Roof, solid?: Solid) {
   const { plan, turn, mirror } = outpost(block);
   const span = Math.min(block.max[0] - block.min[0], block.max[2] - block.min[2]);
   const spacing = Math.min(1, Math.max(0.8, (span - 0.8) / 36.8));
-  type Footprint = { x: number; z: number; w: number; d: number };
-  const occupied: Footprint[] = [];
+  const occupied: Footprint[] = roof.reserved?.slice() ?? [];
   const across = turn % 2 !== 0;
 
   // A break at the side of the yard needn't close the entrance. Test the
@@ -132,6 +134,9 @@ function layout(roof: Roof, solid?: Solid) {
 
   const chest = props.find(p => p.kind === 'chest');
   const needsPallet = props.length === 1;
+  // A crew guarding a working plant brings its stores. Leave the
+  // maintenance lane open instead of building a second compound here.
+  if (roof.reserved?.length) return;
 
   // Give the defining building first choice of a smaller plot if its
   // original one is missing. Never scatter its accessories around the roof.
@@ -224,11 +229,17 @@ export class Rooftops {
     // (Crews posted by name keep a bare roof, and a post with nobody on it, such as a roof a mech holds alone,
     // has no camp to furnish.)
     if (npcs.camps) for (const [block, crew] of npcs.rooftops) if (crew.length) this.roofs.push({ block, crew, props: [], release: [], active: false, distance: Infinity, entered: 0 });
-    // The ruins' own roof equipment, but not on a roof a camp has (its own is laid out round the crew).
+    // A camp can replace loose furniture, but removing a bolted machine
+    // would leave its pipes and concrete sockets behind. Keep a working
+    // gap around the plinth even before the contacts have streamed in.
+    for (const roof of this.roofs) {
+      roof.reserved = npcs.machinery.get(roof.block)?.map(p => ({ ...p, w: p.w + 3, d: p.d + 3 }));
+    }
     const camped = this.roofs.map(r => r.block);
     for (const site of npcs.world.ruins?.roofSites ?? []) {
       const [x, y, z] = site.centre;
-      if (camped.some(b => x > b.min[0] && x < b.max[0] && z > b.min[2] && z < b.max[2] && Math.abs(y - b.max[1]) < 4)) continue;
+      if (!site.props.some(p => p.foot[1] > y) &&
+        camped.some(b => x > b.min[0] && x < b.max[0] && z > b.min[2] && z < b.max[2] && Math.abs(y - b.max[1]) < 4)) continue;
       const props = site.props.map(p => ({ ...p, scale: 1 }));
       const block: Block = { kind: 'tower', min: [x, y - 1, z], max: [x, y, z] };
       for (const { kind, foot } of props) {

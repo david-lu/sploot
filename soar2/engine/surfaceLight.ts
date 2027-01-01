@@ -1,5 +1,61 @@
 import { CLOUD_SUN_GLSL } from './cloudLight';
 
+// Eight opposite pairs keep the centre of the shadow fixed. Spread the
+// pairs over equal areas of a disc, rotating by a golden fraction of π.
+const pairs = Array.from({ length: 8 }, (_, i) => {
+  const angle = i * Math.PI * (3 - Math.sqrt(5)) / 2;
+  const r = Math.sqrt((i + 0.5) / 8);
+  return `vec2(${(r * Math.cos(angle)).toFixed(6)}, ${(r * Math.sin(angle)).toFixed(6)})`;
+});
+
+// Share the footprint with the contact pass, which also uses the
+// remaining beam to tint surfaces and estimate light in the haze.
+export const SOFT_ACTORS_GLSL = /* glsl */ `
+  uniform vec3 castCentre;
+  uniform mat4 soleLines;
+
+  // Measure from the nearest point on the posed boot, including its
+  // height above the ground when Fey lifts a foot.
+  vec4 soleOffset(vec3 p, vec3 heel, vec4 span) {
+    vec3 offset = p - heel;
+    float t = clamp(dot(offset.xz, span.xz) * span.w, -0.15, 1.30);
+    return vec4(offset - t * span.xyz, t);
+  }
+
+  float softActors(vec3 p) {
+    float load = min(1., 2. * brushwork * shadowBrushAmount);
+    if (load <= 0.) return pastActors(p);
+    float crew = pastSoldiers(p);
+    vec3 sc = (playerViewProj * vec4(p, 1.)).xyz * 0.5 + 0.5;
+    if (any(lessThan(sc, vec3(0.))) || any(greaterThan(sc, vec3(1.)))) return crew;
+
+    // The movement park has no posed sole lines. Use the player's
+    // centre there and allow for the height of the hips.
+    float gap;
+    if (soleLines[0].w > 0.) {
+      vec3 a = soleOffset(p, soleLines[0].xyz, soleLines[1]).xyz;
+      vec3 b = soleOffset(p, soleLines[2].xyz, soleLines[3]).xyz;
+      gap = max(0., sqrt(min(dot(a, a), dot(b, b))) - 0.09);
+    } else gap = max(0., distance(p, castCentre) - 0.89);
+
+    // One texel at contact. Open continuously along the cast, easing
+    // towards a limit for very low sun. Half the atlas spans 8 metres.
+    float texel = 1. / float(textureSize(tPlayer, 0).x);
+    float spread = gap / (gap + 2.4);
+    float radius = mix(4. * texel, texel + (0.20 / 16.) * shadowBrushSoft * spread, load);
+    float margin = radius + 0.5 * texel;
+    vec2 centre = clamp(sc.xy * 0.5, margin, 0.5 - margin);
+    const vec2 taps[8] = vec2[8](${pairs.join(', ')});
+    float lit = 0.;
+    for (int i = 0; i < 8; i++) {
+      vec2 delta = radius * taps[i];
+      lit += texture(tPlayer, vec3(centre + delta, sc.z - playerBias));
+      lit += texture(tPlayer, vec3(centre - delta, sc.z - playerBias));
+    }
+    return min(crew, lit / 16.);
+  }
+`;
+
 // Shared by Lambert scenery, concrete, characters and vegetation. The
 // material still has the diffuse, specular and emissive terms available
 // separately when these visibility functions are evaluated.
@@ -8,29 +64,45 @@ export const SURFACE_LIGHT_GLSL = /* glsl */ `
   ${CLOUD_SUN_GLSL}
   uniform vec3 beamDirection;
   #ifdef SOAR_CAST_RECEIVER
-    // A firm stroke and a thinner translucent shoulder. Coverage comes
-    // from the shadow maps, before cloud, strength and facing terms.
-    // A fully blocked ray stays blocked, a clear ray stays clear.
-    float pressCast(float cover, float pigment, float edgeWidth, float load) {
-      float pull = clamp(pigment, -0.24, 0.24) * shadowBrushVariation;
-      float dragged = cover + 4. * cover * (1. - cover) * pull;
-      float halfWidth = min(0.49, max(0.073 + 0.107 * shadowBrushSoft, 0.64 * edgeWidth));
-      float cut = smoothstep(0.5 - halfWidth, 0.5 + halfWidth, dragged);
-      return mix(cover, mix(dragged, cut, 0.89), min(1., load));
+    ${SOFT_ACTORS_GLSL}
+    // A real filtered edge contributes cover * (1 - cover). Distance
+    // fades can also make coverage partial, but supply no boundary.
+    // Keep pressure constant across a real edge to avoid a second rim.
+    float castPressure(float cover, float boundary) {
+      return min(1., boundary / max(1.e-5, cover * (1. - cover)));
+    }
+
+    // Lay a translucent wash and a shorter, loaded brush over the same
+    // footprint. Each pulls a different amount of shade across the
+    // contour. Both leave the solid colours and cloud light untouched.
+    float washCast(float cover, float pool, float stroke, float edgeWidth, float load) {
+      float soft = shadowBrushSoft;
+      float wet = soft + soft * (1. - soft) * shadowBrushVariation * clamp(7. * (stroke - pool), -1., 1.);
+      float edge = 4. * cover * (1. - cover) * shadowBrushVariation;
+      float wash = cover + edge * clamp(1.65 * pool, -0.23, 0.23);
+      // Move the tip across the wash with each dab. Reserve enough
+      // room on both sides to finish the stroke within the penumbra.
+      float width = min(0.5, max(0.065 + 0.19 * wet * wet, 0.68 * edgeWidth));
+      float pull = clamp(4. * pool + 6.5 * stroke, -1., 1.);
+      float centre = 0.5 - (0.5 - width) * shadowBrushVariation * pull;
+      float tip = smoothstep(centre - width, centre + width, cover);
+      return mix(cover, mix(tip, wash, 0.11 + 0.62 * wet), min(1., load));
     }
 
     // Compress the lookup along the shadow ray. On a curved receiver
     // this stretches the wash along the ray's tangent projection, with
     // round marks at normal incidence and no seams at changes of plane.
     float objectCast(float cover, float boundary, vec3 p, float range) {
-      float load = 1.86 * brushwork * shadowBrushAmount * smoothstep(0., 0.12, boundary)
+      float load = 1.86 * brushwork * shadowBrushAmount * castPressure(cover, boundary)
         * (1. - smoothstep(11., 42., range));
       float edgeWidth = fwidth(cover);
       vec3 dx = dFdx(p), dy = dFdy(p);
       if (load <= 0.) return cover;
       mat3 frame = (mat3(1.) - 0.82 * outerProduct(beamDirection, beamDirection)) * (2.1 / max(0.25, shadowBrushSize));
-      float ink = textureGrad(tDabs, frame * p, frame * dx, frame * dy).r - 0.502;
-      return pressCast(cover, ink * 0.74, edgeWidth, load);
+      vec3 q = frame * p, sx = frame * dx, sy = frame * dy;
+      float pool = textureGrad(tDabs, q * 0.37, sx * 0.37, sy * 0.37).r - 0.502;
+      float stroke = textureGrad(tDabs, q, sx, sy).r - 0.502;
+      return washCast(cover, 0.60 * pool, stroke, edgeWidth, load);
     }
   #endif
   float sunTransmission(vec3 p) {
@@ -39,18 +111,35 @@ export const SURFACE_LIGHT_GLSL = /* glsl */ `
   float skyTransmissionAt(vec3 p) {
     return cloudSky(p, beamDirection.y);
   }
+
+  // The material supplies a signed polish map in its own coordinates.
+  // Neutral paint returns to the dry finish as the texture mips out.
+  float mappedRoughness(float base, float polish) {
+    return clamp(base - polish, 0.32, 0.96);
+  }
+
+  // A broad Blinn lobe for painted surfaces. Normalise relative to
+  // roughness 0.5 (power 10) so a wider highlight also has a lower peak.
+  float paintedHighlight(vec3 n, vec3 v, vec3 l, float roughness) {
+    vec3 h = v + l;
+    float nh = dot(n, h) * inversesqrt(max(1.e-6, dot(h, h)));
+    float power = 2.5 / (roughness * roughness);
+    return (power + 2.) / 12. * pow(clamp(nh, 0., 1.), power);
+  }
+
   #if defined(CHARCOAL_PLAYER) || defined(GARDEN_SURFACE)
     #define SOAR_FIBRES
     // Thin surfaces scatter light through the back as well as
     // reflecting it. Return a rough sheen and a forward lobe in
     // inverse steradians. The caller supplies the fibre colour.
-    vec2 fibreResponse(vec3 n, vec3 v, vec3 l) {
+    vec2 fibreResponse(vec3 n, vec3 v, vec3 l, float roughness) {
       vec3 h = v + l;
       float nh = dot(n, h) * inversesqrt(max(0.0001, dot(h, h)));
       float nl = max(0., dot(n, l));
       float nv = clamp(abs(dot(n, v)), 0., 1.);
-      // Charlie distribution with inverse roughness 2.
-      float d = 0.63662 * max(0., 1. - nh * nh);
+      // Charlie sheen. The transmitted light is independent of the nap.
+      float inv = 1. / roughness;
+      float d = (2. + inv) * 0.159155 * pow(max(0., 1. - nh * nh), 0.5 * inv);
       // The normal-incidence reflectance is low for dyed cloth. Keep
       // the underlying pigment visible in front light.
       float hv = clamp(0.5 * length(h), 0., 1.);

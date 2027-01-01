@@ -98,7 +98,7 @@ add `-- --passes` to rank the passes.
 | `wallRanges`, `wallOrder`, `cloudsFirst` | A short program for the skyline, near walls first, and fully opaque cloud in the depth buffer before the city. | Unclear: in the full game the world pass took 765 ms against 1139 at side, and 1478 against 1294 at skyline | ≤0.011% |
 | `idleCity` | Takes buildings out of view out of the scene every pass walks through. | Script per frame 23.5 → 18.3 ms on a slow core | Same |
 | `airTable`, `skyRays`, `airVolume` | Physical air, open sky and lit haze from coarse grids, read at each pixel's own distance. | Atmosphere 50–60% less | 0.015–0.063% |
-| `sunVolume` | Stores the sun through low clouds. Walls, contact light and shafts read it once instead of walking six steps. | Shafts about 60% less | 0.1–0.2 of full light can differ at cloud shadow edges 60–200 m up |
+| `sunVolume` | Stores the sun through low clouds. Walls, contact light, wisps and shafts read it once instead of walking six steps. | Shafts about 60% less | 0.1–0.2 of full light can differ at cloud shadow edges 60–200 m up |
 | `singleSampleEffects`, `freshTargets` | Air, wisps and rain at one sample per pixel. Targets are cleared before they are covered. | Not visible in software | ≤0.02% |
 | `tightWisps` | Trims updraft ribbons to their strokes. | Wisps 39–61% less | At the noise |
 | `leanKuwahara`, `foldedSmaa`, `strokesTogether` | Fewer samples in the paint filter, edge smoothing in the paint pass, both stroke sizes in one visit. | Three fewer full-screen passes | 0.01–0.06% together |

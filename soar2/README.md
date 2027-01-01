@@ -112,6 +112,21 @@ With one palette and six linear haze stops, the atmosphere shader can locate the
 
 Soar2 skips the old surface shadow tints, painted light overrides, pencil outlines and separate Away settings. Original Soar can still read them from a shared save. You can still pin a sky colour at a chosen elevation or switch on **Single colour**. Clear pinned stops with **Reset** and turn off **Single colour** to see the atmosphere.
 
+## Roughness maps
+
+Smoother patches catch a narrower, brighter reflection. Rougher patches spread the same light over a wider area. Soar2 reads roughness from [existing texture channels](engine/surfaceLight.ts) in the material shaders, so the pattern moves with each surface and needs no extra texture units.
+
+| Surface | What varies the finish |
+| --- | --- |
+| Concrete and pipes | The blue channel of the concrete weather map smooths damp patches and picks out pores. Pipes use the steel layer for scratches and rust |
+| Broken slabs and exposed steel | The gravel and fracture masks, rust colour, and the wear and gloss channels of the plaster map |
+| Panels, cases and dishes | Enamel wear at seams, stains and rust. Each finish has its own starting roughness |
+| Armour, equipment and animals | Broad charcoal marks in the model’s rest pose |
+| [Fey](engine/feyPaint.ts) | Brush pressure along hair and cloth, with smoother brass and turquoise and a matte finish on skin |
+| Rooftop gardens | Moss height and nap, folds along leaves and the brush marks on each petal |
+
+Try **Clear day** and **Sunshower** from the same roof. Under **Style → General → Weather**, **Surface wetness** adds the rain film and **Specularity** controls the strength of the highlights. **Picture → Brushwork** controls how much of the painted texture comes through.
+
 ## Concrete and moss
 
 ![Climbing wall, rooftop garden and concrete in raking light before and after the change](surfaces.jpg)
@@ -137,7 +152,7 @@ Earlier comparisons show the [first volume renderer](lighting.jpg) and [painted 
 3. [ContactLight](engine/contact.ts) estimates how much of the sky nearby surfaces block, samples the sky toward openings and returns some of the neighbours’ reflected colour to the shade. It traces short rays toward the sun for shadows under feet, leaves and ledges. It estimates rounded highlights at convex edges from the visible depth buffer. These effects can only see surfaces in the current view. Light from nearby clouds uses the world volume and stays in place as the camera moves.
 4. [CloudLight](engine/cloudLight.ts) projects the upper banks along the sun direction. It caches transmission for the narrow beam and wider scattered light, the average cloud height and a vertical estimate of sky cover. [Surface lighting](engine/surfaceLight.ts) uses these values while the materials can still shade sunlight, skylight and reflections separately. Light also passes through thin leaves and fibres.
 5. [CloudVolume](engine/clouds.ts) integrates opacity and scattered light front to back through the game's 3D field. On desktop High and Ultra, [CloudMesh](engine/cloudMesh.ts) finds the visible intervals. Each group of four density samples shares a probe toward the sun and samples skylight from above. Two broader scattering contributions soften shadows inside each cloud. Density varies in world coordinates even deep inside a bank. A separate foreground depth and opacity keep objects between banks visible.
-6. [Sunlight](engine/sunlight.ts) samples the city shadows, clouds and mist along each view ray. It accumulates the narrow beam, broader glow and loss of visibility independently at 160, 580, 1580 and 4600 metres. At 1× and above this uses one ray per 4 × 4 CSS pixels. Below 1× it uses one ray per 4 × 4 drawing buffer pixels. Cloud and scene depths limit the visible length of the ray at full resolution. **Haze shadows** adjusts the total from 24 to 40 samples per ray.
+6. [Sunlight](engine/sunlight.ts) samples the city shadows, clouds and mist along each view ray. It accumulates the narrow beam, broader glow and loss of visibility independently at 160, 580, 1580 and 4600 metres. At 1× and above this uses one ray per 4 × 4 CSS pixels. Below 1× it uses one ray per 4 × 4 drawing buffer pixels. Cloud and scene depths limit the visible length of the ray at full resolution. **Haze shadows** adjusts the total from 24 to 40 atmospheric steps per ray. Within each step, a directional filter averages building shadow comparisons along the ray's projection on the shadow maps. Each comparison uses its own depth, with at most 42 metres between checks. This keeps the shadow connected to the tower without repeating its outline in the mist.
 7. The renderer adds shafts in HDR before bloom and tone mapping. With bloom off, one pass combines the shafts and tone curve. A soft roll-off near the display limit preserves the colour of bright highlights.
 
 The atmosphere reuses the current frame’s shaft lighting. Each pixel interpolates the accumulated beam and loss at its own depth. Their ratio estimates how much sun reaches the air. This can shift the brightness of haze near a shadow. The shared lighting toggle leaves cloud density, in-cloud lighting, mist thickness and brushwork unchanged. To compare with the independent lighting calculation, load the same view with `?opt=sharedAir:0`.

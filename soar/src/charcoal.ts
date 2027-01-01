@@ -275,6 +275,10 @@ const shade = /* glsl */ `
     // Lift only the missing light, keeping the two shadow tones distinct.
     vec3 shadedPaint = diffuseColor.rgb * shadow * fill * (1.5 * RECIPROCAL_PI);
     outgoingLight += 0.46 * skyWeight * max(shadedPaint - outgoingLight, 0.0);
+    float roughness = 0.5;
+    #ifdef SOAR_PANEL
+      roughness = mappedRoughness(panelRoughness, panelPolish);
+    #endif
     #if defined(SOAR_PANEL) && defined(OUTPOST_EDGES)
       // Block the reflected sky into two broad strokes over a curved
       // shoulder. On upright plates draw it down from the top instead.
@@ -391,16 +395,42 @@ const shade = /* glsl */ `
         #endif
         float rim = pow(1. - clamp(facing, 0., 1.), 3.);
         float alignment = clamp(dot(ray, directionalLights[0].direction), 0., 1.);
-        float glint = pow(alignment, 14.) * max(light, 0.) * max(0., 1. + 2.2 * grain);
+        // Keep the original width and peak at the dry panel finish.
+        float focus = 0.48 * 0.48 / (roughness * roughness);
+        float glint = focus * pow(alignment, 14. * focus) * max(light, 0.) * max(0., 1. + 2.2 * grain);
         outgoingLight += sheen * RECIPROCAL_PI * (env * (0.033 + 0.115 * rim)
           + directionalLights[0].color * (0.32 * glint));
       }
+    #elif defined(SOAR_SKY_ACCESS) && defined(CHARCOAL_METAL)
+      // The metal batches also carry the animals. Use the broad marks
+      // in the rest pose, keeping the fine graphite off the reflection.
+      #ifndef SOAR_PANEL
+        #if defined(CHARCOAL_WALRUS)
+          float finish = mix(0.42, 0.71, hide);
+        #elif defined(CHARCOAL_WHALE)
+          float finish = 0.66;
+        #elif defined(CHARCOAL_FISH)
+          float finish = 0.41;
+        #elif defined(CHARCOAL_PROP)
+          float finish = 0.58;
+        #else
+          float finish = 0.49;
+        #endif
+        roughness = mappedRoughness(finish, brushwork * (0.23 * smudge + 0.14 * stroke));
+      #endif
+      // Reflect only the sunlight that reached the surface. A mossy
+      // foot loses the metal highlight as well as the rain film below.
+      float shine = paintedHighlight(normal, geometryViewDir, directionalLights[0].direction, roughness);
+      #ifdef OUTPOST_MOSS
+        shine *= bareMetal;
+      #endif
+      outgoingLight += reflectedLight.directDiffuse * (0.13 * surfaceSpecularity * shine);
     #endif
     #ifdef SOAR_FIBRES
       // Silvery hair and rough cloth catch grazing light. Modulate the
       // width with the existing strands, leaving the drawn face alone.
       vec3 l = directionalLights[0].direction;
-      vec2 fibre = fibreResponse(normal, geometryViewDir, l);
+      vec2 fibre = fibreResponse(normal, geometryViewDir, l, roughness);
       float grazing = pow(1. - clamp(facing, 0., 1.), 2.5);
       float fibres = (1. - 0.91 * skin) * (0.65 + 0.60 * hair) * (1. + 0.35 * stroke);
       vec3 incident = directionalLights[0].color * (1. - soarCast);
@@ -423,7 +453,7 @@ const shade = /* glsl */ `
       float visibility = clamp(light / max(0.001, dot(normal, directionalLights[0].direction)), 0.0, 1.0);
       float dab = reflectionDabs(vPaper, max(length(dFdx(vPaper)), length(dFdy(vPaper))));
       outgoingLight += wetReflection(normal * mat3(viewMatrix), geometryViewDir * mat3(viewMatrix),
-        sky, directionalLights[0].color * visibility, gloss, dab * (1.0 - 0.75 * skin));
+        sky, directionalLights[0].color * visibility, gloss, dab * (1.0 - 0.75 * skin), roughness);
     }
   #endif
   // Draw the grain and contour over the reflected light too.

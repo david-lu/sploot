@@ -368,7 +368,7 @@ const SURFACE_PAINT_GLSL = /* glsl */ `
   }
   // A thin film catches the sky at grazing angles even under a cast shadow.
   // Only the directional highlight needs a clear path to the sun.
-  vec3 wetReflection(vec3 n, vec3 eye, vec3 sky, vec3 beam, float gloss, float dab) {
+  vec3 wetReflection(vec3 n, vec3 eye, vec3 sky, vec3 beam, float gloss, float dab, float roughness) {
     vec3 reflected = reflect(-eye, n);
     float edge = 1.0 - clamp(dot(n, eye), 0.0, 1.0);
     float fresnel = 0.044 + 0.72 * edge * edge * edge * edge;
@@ -379,9 +379,12 @@ const SURFACE_PAINT_GLSL = /* glsl */ `
     vec3 shine = max(sky, 0.0) * (0.31831 * fresnel * openSky * (1.0 + 0.85 * skyDab));
     float beamSide = smoothstep(0.0, 0.12, dot(n, wetSun)) * smoothstep(0.0, 0.04, wetSun.y);
     vec3 gap = reflected - wetSun;
-    float lobe = brushedLobe(exp2(-12.0 * dot(gap, gap)), dab);
+    // Water smooths some of the underlying texture. Keep the original
+    // film at 0.5 and spread the core over rougher paint.
+    float focus = 1.5 - roughness;
+    float lobe = brushedLobe(exp2(-12.0 * focus * dot(gap, gap)), dab);
     float core = lobe * lobe * lobe;
-    shine += beam * (beamSide * (0.055 * lobe + 0.46 * core * core) * (1.0 + 3.0 * fresnel) * (1.0 + 0.85 * dab));
+    shine += beam * (beamSide * focus * (0.055 * lobe + 0.46 * core * core) * (1.0 + 3.0 * fresnel) * (1.0 + 0.85 * dab));
     return surfaceSpecularity * surfaceWetness * gloss * shine;
   }
 `;
@@ -465,6 +468,8 @@ export function castShadows(shader: THREE.WebGLProgramParametersWithUniforms) {
           // Use Fey's skinned normals for the walrus and other moving
           // casters. Her own tile would shadow the hair against her face.
           float actorCast = 1.0 - pastSoldiers(castPoint);
+        #elif defined(SOAR_SKY_ACCESS)
+          float actorCast = 1.0 - softActors(castPoint);
         #else
           float actorCast = 1.0 - pastActors(castPoint);
         #endif
@@ -640,7 +645,7 @@ export function surfaceShadows(shader: THREE.WebGLProgramParametersWithUniforms)
               gloss *= mix(1.0, roofGloss(vConcrete.xz, distanceToEye), bareConcrete);
           #endif
           film = wetReflection(n, eye, sky, sunlight * (1.0 - soarCast) * reflectionStrength,
-            gloss * (1.0 - inside), dab);
+            gloss * (1.0 - inside), dab, 0.5);
         }
       }
       outgoingLight = paintShadow(lit, strength, blocked, sky, view, cameraPosition.y + fromEye.y,

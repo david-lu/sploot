@@ -6,22 +6,7 @@ import { puffSoftness } from './cloudSoftness';
 import { optimized } from '../../soar/src/optimizations';
 import { SUN_WALK_GLSL, SunVolume } from './sunVolume';
 
-// Both the suspended haze and droplets scatter the same directional
-// light. Near towers use the live shadow map and far ones use the cache.
-export const SCATTER_LIGHT_GLSL = /* glsl */ `
-  uniform highp sampler2DShadow tCityWide;
-  uniform bool cityWideOn;
-  uniform mat4 cityWideMatrix;
-  uniform float cityWideBias;
-  float citySun(vec3 p, float d) {
-    vec3 q = (cityWideMatrix * vec4(p, 1.)).xyz;
-    float edge = max(abs(q.x - 0.5), abs(q.y - 0.5));
-    float local = cityWideOn && q.z > 0. && q.z < 1. ? 1. - smoothstep(0.38, 0.49, edge) : 0.;
-    float sun = local < 1. ? 1. - bakedCover(p, d) : 1.;
-    if (local > 0.) sun = mix(sun, texture(tCityWide, vec3(q.xy, q.z + cityWideBias)), local);
-    return sun;
-  }
-`;
+export { SCATTER_LIGHT_GLSL } from '../../soar/src/cityShadow';
 
 export const PHASE_GLSL = /* glsl */ `
   // Henyey-Greenstein, normalized to unit mean over the sphere.
@@ -47,16 +32,18 @@ export const DROPLETS_GLSL = /* glsl */ `
     q.x -= lean * q.y;
     vec4 rise = textureLod(tShape,
       q / mix(vec3(584., 461., 692.), vec3(437., 921., 476.), lowDeck), 0.) - vec4(0.465, vec3(128. / 255.));
+    // The upper bank needs a broader second impression to read through
+    // its longer scattering path. The low deck keeps its fine curls.
     vec4 tip = textureLod(tShape,
-      q.zxy / mix(vec3(171., 201., 159.), vec3(201., 209., 174.), lowDeck)
+      q.zxy / mix(vec3(263., 290., 249.), vec3(201., 209., 174.), lowDeck)
       + 0.084 * drift.gba, 0.) - vec4(0.465, vec3(128. / 255.));
     float split = smoothstep(-0.18, 0.16, 0.22 * rise.r + drift.r - 0.5);
     float bite = mix(0.52, 1.0, split);
     vec4 dab;
-    dab.r = (0.24 * rise.r + 0.128 * bite * tip.r + 0.24 * (drift.r - 0.50)) * growth;
+    dab.r = (0.24 * rise.r + mix(0.16, 0.128, lowDeck) * bite * tip.r + 0.24 * (drift.r - 0.50)) * growth;
     // The dab slopes point outwards and the drift gradient points in.
     // Undo the zxy permutation and the shear before lighting the lip.
-    dab.gba = (rise.gba + 0.64 * bite * tip.bag - 0.52 * (drift.bag - 0.5)) * growth;
+    dab.gba = (rise.gba + mix(0.94, 0.64, lowDeck) * bite * tip.bag - 0.52 * (drift.bag - 0.5)) * growth;
     dab.b -= lean * dab.g;
     pull = 3.4 * (drift.r - 0.5) - 1.1 * rise.r;
     return dab;
@@ -156,12 +143,8 @@ export const sunVolumeDefine = () => optimized('sunVolume') ? '#define SUN_VOLUM
 // Visibility between a receiver and the sun, in the air or on the ground.
 // Short cones use the low cloud field. The projected column takes over at
 // the base of the upper layer, so the same droplets never block both rays.
-export const CLOUD_SUN_GLSL = /* glsl */ `
+export const CLOUD_BEAM_GLSL = /* glsl */ `
   ${CANOPY_GLSL}
-  #ifndef CHARCOAL_FISH
-    ${PUFF_FIELD_GLSL}
-    uniform float cloudShade;
-  #endif
   #ifdef SUN_VOLUME
     uniform highp sampler3D tSunVolume;
     uniform vec3 sunVolumeMin, sunVolumeScale;
@@ -185,6 +168,14 @@ export const CLOUD_SUN_GLSL = /* glsl */ `
     #endif
     return mix(vec2(1.), light, cloudShade);
   }
+`;
+
+export const CLOUD_SUN_GLSL = /* glsl */ `
+  #ifndef CHARCOAL_FISH
+    ${PUFF_FIELD_GLSL}
+    uniform float cloudShade;
+  #endif
+  ${CLOUD_BEAM_GLSL}
 `;
 
 // The upper banks are several kilometres from the low ones. Project their
@@ -283,6 +274,7 @@ export class CloudLight {
     this.visibility = {
       ...this.sunVolume.uniforms,
       keyShape: directionality,
+      castCentre: u.get('cloudHazePlayer')!,
       lightFrame: this.uniforms.lightFrame, tCanopy: this.uniforms.tCanopy,
       tPuff: u.get('tPuff')!, densityScale: u.get('densityScale')!,
       puffMin: u.get('puffMin')!, puffMax: u.get('puffMax')!,

@@ -402,11 +402,18 @@ export function gardenMaterial(time: THREE.Uniform<number>, saturation = { value
             } else if (vRoot.z < 0.) {
               centreLight(load, incident, reflectedLight.directDiffuse, reflectedLight.indirectDiffuse);
             } else {
-              vec2 fibre = fibreResponse(normal, geometryViewDir, l);
+              // Leaf folds are stored around mid-grey. Petal strokes
+              // have already been centred by petalStroke.
+              float polish = blade ? stroke.g - 0.5 : stroke.g;
+              float roughness = mappedRoughness(blade ? 0.47 : flower ? 0.66 : 0.83,
+                0.32 * pressure * polish + 0.08 * surfaceWetness);
+              vec2 fibre = fibreResponse(normal, geometryViewDir, l, roughness);
               if (pressure > 0. && (blade || flower)) {
                 gardenLight(normal, geometryViewDir, l, stroke, pressure, vColor.b, fibre,
                   reflectedLight.directDiffuse, reflectedLight.indirectDiffuse);
               }
+              // The painted glints on the tips share the underlying finish.
+              fibre.x *= 1.5 - roughness;
               float through = max(0., -dot(normal, l));
               vec3 pigment = sqrt(max(diffuseColor.rgb, 0.)) * diffuseColor.rgb;
               reflectedLight.directDiffuse += incident * thin * (0.45 + 0.55 * abs(side))

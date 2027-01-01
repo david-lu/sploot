@@ -2,6 +2,14 @@ import * as THREE from 'three';
 import { FIGURE_STENCIL } from '../../soar/src/actorShadows';
 import { pigment } from './pigment';
 
+// The colour atlases have ink and painted shadows baked in. Use the
+// height of the brush marks for polish, with a dry finish per material.
+const dryRoughness: Record<string, number> = {
+  portrait: 0.86, face: 0.86, skin: 0.86, feet: 0.86,
+  hair: 0.46, shawl: 0.62, cord: 0.81, wraps: 0.78, 'woven ends': 0.78,
+  guards: 0.53, toggle: 0.49, 'hammered brass': 0.39, turquoise: 0.35,
+};
+
 // Coordinates come from the undeformed figure. The material, normal and
 // paint travel together when the character turns or the wings unfurl.
 const declarations = /* glsl */ `
@@ -11,7 +19,7 @@ const declarations = /* glsl */ `
   #else
     uniform float skin;
   #endif
-  uniform float acrossWeave;
+  uniform float acrossWeave, feyRoughness;
 
   vec4 feyMark(vec2 uv) {
     return texture2D(tFeyPaint, uv) - 0.502;
@@ -112,6 +120,10 @@ const brush = /* glsl */ `
     across = mix(q.x + 0.43 * q.z, -q.y, horizontal);
     detail = 1. - smoothstep(0.035, 0.21, length(fwidth(q)));
   #endif
+  // Read the nap before thinning the paint at front-facing angles.
+  // Keep skin matte even in the rain.
+  float polish = wet * detail * (0.39 * dab.a + 0.15 * dab.r);
+  float roughness = mappedRoughness(feyRoughness, (1. - 0.88 * skin) * (polish + 0.07 * surfaceWetness));
   #if !defined(SOAR_PORTRAIT)
     // Leave broad cloth and hair planes to the light. Keep the loaded
     // tip on the turn of a fold and where a lock meets the sky.
@@ -294,17 +306,12 @@ const finish = /* glsl */ `
        (0.29 + 0.71 * smoothstep(0.025, 0.14, side)), front);
   #endif
   #if NUM_DIR_LIGHTS > 0
-    // One rough half-vector shared by the various media. A wet costume
-    // loads the brush more heavily without acquiring a sharp mirror core.
-    vec3 h = l + geometryViewDir;
-    h *= inversesqrt(max(dot(h,h), 1.e-6));
-    float nh = clamp(dot(h, normal), 0., 1.);
     float strength = surfaceSpecularity * (1. + 0.42 * surfaceWetness);
     #if defined(SOAR_FIBRES) && (defined(CHARCOAL_HAIR) || defined(SOAR_SHAWL))
       // Pull the highlight along the fibre, with one shared visibility
       // and a rough lobe broad enough to survive the chase camera.
-      float gloss = pow(nh, 10.) * smoothstep(-0.11,0.36,nl);
-      vec2 fibre = fibreResponse(normal, geometryViewDir, l);
+      float gloss = paintedHighlight(normal, geometryViewDir, l, roughness) * smoothstep(-0.11,0.36,nl);
+      vec2 fibre = fibreResponse(normal, geometryViewDir, l, roughness);
       vec3 dye = mix(vec3(1.), sqrt(max(base,0.)),0.56);
       float grazing = (1. - facing) * (1. - facing);
       float gleam = (fibre.x * 0.36 + gloss * sweep * (0.022 + 0.012 * hair)) * strength;
@@ -319,12 +326,16 @@ const finish = /* glsl */ `
       // Diffuse the reflection across the whole lit plane of the skin.
       // Use the smooth form, then tint its shoulder with the brush. Keep
       // the narrower bristle highlights on the costume and jewellery.
-      float soft = smoothstep(0.28, 1., dot(h, broadNormal) + 0.09 * dab.r);
+      vec3 h = l + geometryViewDir;
+      h *= inversesqrt(max(dot(h,h), 1.e-6));
+      float soft = smoothstep(1. - 0.84 * roughness, 1., dot(h, broadNormal) + 0.09 * dab.r);
       soft *= smoothstep(0., 0.78, dot(broadNormal, l));
       float wash = clamp(0.47 + 0.62 * dab.r + 0.34 * dab.g, 0.22, 0.72);
       float gloss = 0.008 * skinLight * soft * wash * surfaceSpecularity;
       float load = smoothstep(0.027,0.155,bristle);
-      float shine = smoothstep(0.77,0.95,nh + 0.26 * bristle) * smoothstep(0.14,0.67,nl);
+      float width = roughness * roughness;
+      float shine = smoothstep(1. - 0.64 * width, 1. - 0.14 * width, dot(h, normal) + 0.26 * bristle)
+                  * smoothstep(0.14,0.67,nl) * (0.36 / width);
       float stroke = mix(0.23, 0.025 + 0.975 * load, wet * detail);
       vec3 pigment = mix(sqrt(max(base, 0.)), vec3(1.,0.75,0.56), 0.36);
       vec3 spec = incident * pigment * mix(0.009 * strength * shine * stroke, gloss, onSkin);
@@ -365,6 +376,7 @@ export function paintFey(material: THREE.MeshLambertMaterial, name: string) {
   material.onBeforeCompile = function (shader, renderer) {
     prepare.call(this, shader, renderer);
     shader.uniforms.tFeyPaint = { value: pigment() };
+    shader.uniforms.feyRoughness = { value: dryRoughness[name] ?? 0.72 };
     shader.uniforms.acrossWeave = { value: /^(sash|cord|wraps|armbands)$/.test(name) ? 1 : 0 };
     shader.fragmentShader = declarations + shader.fragmentShader
       .replace('#include <map_fragment>', ground)

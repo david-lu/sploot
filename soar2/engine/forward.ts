@@ -7,7 +7,7 @@ import { HazeBlur } from '../../soar/src/haze';
 import { conventionalDepth, PaintEffect, RasterScene } from '../../soar/src/takram';
 import { AirTable } from './airTable';
 import { ContactLight } from './contact';
-import { CloudLight, sunVolumeDefine } from './cloudLight';
+import { CLOUD_BEAM_GLSL, CloudLight, sunVolumeDefine } from './cloudLight';
 import { onOptimization, optimized } from '../../soar/src/optimizations';
 import { CloudVolume } from './clouds';
 import { cloudDabs } from './cloudDabs';
@@ -154,6 +154,8 @@ export class ForwardRenderer extends RasterScene {
   set luminous(on: boolean) { this.highlights.value = on; }
 
   private readonly canopy = new CloudLight(this.clouds, this.lighting.directionality);
+  // Wisps receive the same narrow beam as the shafts in the surrounding air.
+  readonly wispSun = { glsl: CLOUD_BEAM_GLSL, uniforms: this.canopy.visibility };
   private readonly volume = new CloudVolume(this.clouds, this.canopy);
   readonly paint = new PaintEffect(this.clouds, true, EDGE_BLEND_GLSL);
   private readonly smaa = new SMAAEffect();
@@ -194,7 +196,9 @@ export class ForwardRenderer extends RasterScene {
     this.paint.uniforms.get('paintTravel')!.value = this.dabs.travel;
     this.aerial.defines.set('SOAR_SUN_COVERAGE', '1');
     this.tone.defines.set('SOFT_GAMUT', '1');
-    bindSunFilter({ get glsl() { return sunVolumeDefine() + SURFACE_LIGHT_GLSL; }, uniforms: this.canopy.visibility });
+    bindSunFilter({ get glsl() { return sunVolumeDefine() + SURFACE_LIGHT_GLSL; }, uniforms: {
+      ...this.canopy.visibility, soleLines: this.contact.uniforms.get('soleLines')!,
+    } });
     onOptimization(key => { if (key === 'sunVolume') rebuildSurfaces(this.scene, { SUN_VOLUME_KEY: +optimized(key) }); });
     this.clouds.uniforms.set('surfaceShadowLift', this.surfaceShadowLift);
     this.clouds.uniforms.set('shadowSkyRange', this.shadowSkyRange);
@@ -317,13 +321,14 @@ export class ForwardRenderer extends RasterScene {
   protected draw(dt: number) {
     const r = this.renderer, { a, b, world } = this.targets;
     this.figure?.update(this.camera, world.height, this.dabs.detailed);
+    // The atlas, surface material and contact pass share this frame's pose.
+    this.figure?.writeSoles(this.contact.soles);
     const region = this.roofShadowBounds, sun = this.clouds.shadowLight;
     this.roofShadowBounds = undefined;
     const camera = this.worldCamera ?? this.camera;
     if (region && sun?.castShadow && r.shadowMap.enabled && r.shadowMap.type !== THREE.VSMShadowMap) {
       drawRoofShadow(sun.shadow, region, () => this.targets.drawWorld(r, this.scene, camera));
     } else this.targets.drawWorld(r, this.scene, camera);
-    this.figure?.writeSoles(this.contact.soles);
 
     // Read the opaque plant batches now. Drawing wisps later reuses
     // the same scene and replaces its render list with another layer.

@@ -307,8 +307,66 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
         meta?.cloud.push(ci);
       }
     }
+    // Keep the paint indices of the shoulders, too. Only broad floating
+    // heaps have room for another pair of rising heads.
+    for (const [ci, b] of clouds.entries()) {
+      if ((b.shape && b.shape !== 'heap') || b.min[1] < 850 || out[starts[ci]].rx < 128) continue;
+      const rolls = out.slice(starts[ci], starts[ci + 1]);
+      const rnd = random(seed + 8 + (b.seed ?? ci * 7919));
+      for (const p of risingHeads(rolls, b, rnd)) {
+        out.push(p);
+        meta?.cloud.push(ci);
+      }
+    }
   }
   return out;
+}
+
+// Grow from a substantial upper roll. Leave the highest plumes alone
+// so that the gaps between peaks stay open.
+function risingHeads(rolls: readonly Puff[], bank: Cloud, rnd: () => number): Puff[] {
+  const core = rolls[0], floor = bank.min[1];
+  const radius = Math.min(180, 0.46 * core.rx, 2.1 * core.ry);
+  let root = core;
+  for (const p of rolls) {
+    if (p.rx > 0.76 * radius && p.y + 0.4 * p.ry > root.y + 0.4 * root.ry) root = p;
+  }
+  const room = 1.52 - (root.y + root.ry - floor) / (bank.max[1] - floor);
+  if (room < 0.24 || root.y - floor < 1.3 * radius) return [];
+
+  const heads: Puff[] = [];
+  const lobe = (parent: Puff, angle: number, offset: number, rise: number, r: number) => {
+    const x = parent.x + offset * Math.cos(angle), z = parent.z + offset * Math.sin(angle);
+    const y = parent.y + rise;
+    // Leave clearance below even when the density field swells the lobe.
+    const ry = Math.min(r * (0.96 + 0.30 * rnd()), (y - floor) / 1.2);
+    const p = { x, y, z, rx: r, ry, rz: r };
+    heads.push(p);
+    return p;
+  };
+  const angle = 2 * Math.PI * rnd();
+  const size = radius * (0.82 + 0.19 * rnd());
+  const lift = Math.min(1.21, 0.45 + room * (0.96 + 0.72 * rnd()));
+  for (let j = 0; j < 2; j++) {
+    // A tall head near the centre and a shorter one leaning out to the side.
+    const a = angle + j * (2.1 + 1.2 * rnd());
+    const foot = lobe(root, a, (j ? 0.84 : 0.25) * root.rx, (j ? 0.1 : 0.36) * root.ry, size * (j ? 0.82 : 1));
+    const head = lobe(foot, a + 0.58, foot.rx * (0.15 + 0.25 * rnd()),
+      (j ? 0.65 : 1) * lift * foot.ry, foot.rx * (0.70 + 0.22 * rnd()));
+    // Turn small folds around the upper half of each roll. A second
+    // curl only reads on folds wider than a cell of the cloud field.
+    for (const p of [foot, head]) {
+      const turn = a + 2 * rnd();
+      for (let k = 0; k < 6; k++) {
+        const theta = turn + k * 2.4 + rnd() * 0.74;
+        const up = 0.03 + 0.9 * rnd(), side = 0.89 * Math.sqrt(1 - up * up);
+        const r = Math.max(36, p.rx * (0.43 + 0.26 * rnd()));
+        const fold = lobe(p, theta, p.rx * side, up * p.ry, r);
+        if (r > 55) lobe(fold, theta + 0.9, r * 0.62, fold.ry * 0.59, r * (0.50 + 0.16 * rnd()));
+      }
+    }
+  }
+  return heads;
 }
 
 // The high cloud field samples the bank about every 38 m across. Give

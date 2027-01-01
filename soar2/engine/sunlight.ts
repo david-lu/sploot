@@ -38,13 +38,6 @@ const scatter = /* glsl */ `
   layout(location = 1) out vec4 extinction;
   layout(location = 2) out vec4 scattered;
 
-  vec2 directSun(vec3 p, float d, float lod) {
-    if (hazeShadowStrength <= 0.) return vec2(1.);
-    vec2 light = vec2(citySun(p, d));
-    if (light.x > 0.) light *= cloudSun(p, sunWorld, lod);
-    return mix(vec2(1.), light, hazeShadowStrength);
-  }
-
   // Use the same bank height, player distance and density falloff as
   // the painted mist. Only droplets in the air above the deck scatter.
   float mistDensity(vec3 p) {
@@ -60,6 +53,12 @@ const scatter = /* glsl */ `
     vec3 view = (ccProjInv * vec4(vUv * 2. - 1., 0., 1.)).xyz;
     vec3 ray = mat3(ccViewInv) * normalize(view);
     vec3 eye = ccViewInv[3].xyz;
+    // Both shadow maps are orthographic. Project the view ray once, including
+    // its depth slope so each comparison starts in shadow only past the caster.
+    vec3 liveEye = (cityWideMatrix * vec4(eye, 1.)).xyz;
+    vec3 bakedEye = (cityBakedMatrix * vec4(eye, 1.)).xyz;
+    vec3 liveRay = mat3(cityWideMatrix) * ray;
+    vec3 bakedRay = mat3(cityBakedMatrix) * ray;
     float through = 1., start = 0., previous = 0.;
     vec2 lit = vec2(0.);
     int samples = 4 + hazeSamples;
@@ -67,6 +66,11 @@ const scatter = /* glsl */ `
     for (int i = 0; i < 4; ++i) {
       float end = airEnds[i];
       float ds = (end - start) / float(samples);
+      // Box filter along the segment's projection on the city maps. Keep
+      // the near steps intact and limit wider gaps to 42 m (eight taps
+      // across a 302 m step). Density and cloud light still run once.
+      int taps = int(ceil(ds / 42.));
+      float spacing = ds / float(taps);
       // The projected length of one step determines the footprint on
       // the shadow map. Keep fine splits when looking along a shaft.
       vec2 footprint = (ray * lightFrame).xy * ds * vec2(textureSize(tCanopy, 0)) / vec2(19200., 12800.);
@@ -83,7 +87,18 @@ const scatter = /* glsl */ `
         float tau = ds * (density + 0.33 * mistDensity(p)) * (1. - smoothstep(0.9 * hazeFar, hazeFar, d));
         if (tau <= 0.) continue;
         float stepT = exp(-tau);
-        lit += through * (1. - stepT) * directSun(p, d, lod);
+        vec2 beam = vec2(1.);
+        if (hazeShadowStrength > 0.) {
+          float sun = 0.;
+          for (int k = 0; k < taps; ++k) {
+            float t = d + (float(k) + 0.5) * spacing - 0.5 * ds;
+            sun += citySunAt(liveEye + t * liveRay, bakedEye + t * bakedRay, t);
+          }
+          vec2 light = vec2(sun / float(taps));
+          if (sun > 0.) light *= cloudSun(p, sunWorld, lod);
+          beam = mix(beam, light, hazeShadowStrength);
+        }
+        lit += through * (1. - stepT) * beam;
         through *= stepT;
       }
       light[i] = lit.x;

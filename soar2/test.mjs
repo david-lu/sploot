@@ -192,6 +192,13 @@ try {
     if (!tile?.isDataArrayTexture || tile.image.depth !== 3 || !tile.generateMipmaps || !material.naturalLight.value) return false;
     if (material.tCanopy !== picture.canopy.uniforms.tCanopy
       || material.tPuff !== picture.clouds.uniforms.get('tPuff')) return false;
+    // The contact pass must widen the same shadow as the roof, even
+    // when a saved look changes the brush or the player moves.
+    const contact = picture.contact.uniforms;
+    for (const key of ['castCentre', 'soleLines', 'shadowBrushAmount', 'shadowBrushSoft']) {
+      if (!material[key] || material[key] !== contact.get(key)) throw Error('Shadow mismatch for ' + key);
+    }
+    if (material.castCentre !== picture.clouds.uniforms.get('cloudHazePlayer')) return false;
     const { data, width, height } = tile.image;
     const stride = 4 * width * height;
     const bed = data.subarray(2 * stride);
@@ -214,19 +221,22 @@ try {
       const gl = renderer.getContext();
       const types = new Set([gl.SAMPLER_2D, gl.SAMPLER_2D_ARRAY, gl.SAMPLER_3D, gl.SAMPLER_CUBE,
         gl.SAMPLER_2D_SHADOW, gl.SAMPLER_2D_ARRAY_SHADOW, gl.SAMPLER_CUBE_SHADOW]);
-      const counts = { city: [], fey: [], metal: [] };
+      const counts = { city: [], fey: [], metal: [], props: [], garden: [] };
       for (const { program } of renderer.info.programs) {
         if (!program) continue;
-        const city = gl.getUniformLocation(program, 'tCast') !== null;
-        const metal = !city && gl.getUniformLocation(program, 'tWeather') !== null;
-        if (!city && !metal && gl.getUniformLocation(program, 'tFeyPaint') === null) continue;
+        const active = name => gl.getUniformLocation(program, name) !== null;
+        const surface = active('tCast') ? 'city' : active('tFeyPaint') ? 'fey'
+          : active('tWeather') ? 'metal' : active('panelRoughness') ? 'props' : active('leafStroke') ? 'garden' : null;
+        if (!surface) continue;
+        if (surface === 'metal' && !active('panelRoughness')) throw Error('Missing roughness on weathered steel');
+        if (surface === 'fey' && !active('feyRoughness')) throw Error('Missing roughness on a figure material');
         let count = 0;
         const n = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS);
         for (let i = 0; i < n; i++) {
           const u = gl.getActiveUniform(program, i);
           if (types.has(u.type)) count += u.size;
         }
-        (city ? counts.city : metal ? counts.metal : counts.fey).push(count);
+        counts[surface].push(count);
       }
       return counts;
     });
@@ -1085,14 +1095,58 @@ try {
       target.setSize(64, 32);
       change.setSize(target.width, target.height);
       skyBrushwork.value = textureStrength.value = colourWidth.value = 1;
-      // Hold the cloud colour and coverage fixed on a ray near the
-      // horizon. Only the fraction of sunlight reaching the fold varies.
       const output = change.clone();
       const contrast = picture.clouds.uniforms.get('distantCloudContrast'), savedContrast = contrast.value;
       const upper = picture.clouds.uniforms.get('upperHaze').value, savedUpper = upper.clone();
       try {
         renderer.setRenderTarget(change);
         gl.clearBufferfv(gl.COLOR, 0, new Float32Array(4));
+        // Look level across the deck at a wall 800 m away. Changing the
+        // hidden side of a cloud/wall pair must leave the pixel unchanged.
+        const { sky: composite, camera, worldCamera } = picture;
+        const view = picture.clouds.uniforms.get('ccViewInv').value, savedView = view.clone();
+        const depth = renderer.state.buffers.depth, reversed = depth.getReversed();
+        const priorDepth = composite.getDepthTexture(), wall = change.clone(), distance = change.clone();
+        try {
+          for (const t of [wall, distance, output]) t.setSize(1, 1);
+          depth.setReversed(!!worldCamera);
+          view.identity();
+          const p = camera.projectionMatrix.elements;
+          const z = worldCamera ? 0.5 * (1 + p[10] - p[14] / 800)
+            : Math.log2(801) / Math.log2(camera.far + 1);
+          renderer.setRenderTarget(distance);
+          gl.clearBufferfv(gl.COLOR, 0, new Float32Array([z, 0, 0, 0]));
+          composite.setDepthTexture(distance.texture);
+          const sample = (farMetres, cloud, stone, nearShare = 0) => {
+            // The first distance texture holds the weighted mean of both banks.
+            fill(0, farMetres * (1 - nearShare) + 400 * nearShare, cloud, 1, 0);
+            if (nearShare) gl.clearBufferfv(gl.COLOR, 2, new Float32Array([400 * nearShare, nearShare, 0, 0]));
+            renderer.setRenderTarget(wall);
+            gl.clearBufferfv(gl.COLOR, 0, new Float32Array([stone, stone, stone, 0.5]));
+            composite.render(renderer, wall, output, 0);
+            const pixel = new Uint16Array(4);
+            renderer.readRenderTargetPixels(output, 0, 0, 1, 1, pixel);
+            return new Float16Array(pixel.buffer)[0];
+          };
+          const dark = sample(1000, 1, 0.02);
+          if (dark !== sample(1000, 0.1, 0.02) || dark !== sample(840, 1, 0.02))
+            throw Error('Cloud behind a tower showed through the wall');
+          if (sample(760, 1, 0.02) !== sample(760, 1, 0.5))
+            throw Error('Tower showed through a dense foreground cloud');
+          // One quarter at 400 m and three quarters at 1,000 m.
+          const veiled = sample(1000, 1, 0.02, 0.25);
+          if (!(dark < veiled && veiled < sample(1000, 1, 0.5, 0.25)))
+            throw Error('A thin foreground cloud should veil the wall between banks');
+        } finally {
+          view.copy(savedView);
+          composite.setDepthTexture(priorDepth);
+          depth.setReversed(reversed);
+          wall.dispose();
+          distance.dispose();
+          output.setSize(change.width, change.height);
+        }
+        // Hold the cloud colour and coverage fixed on a ray near the
+        // horizon. Only the fraction of sunlight reaching the fold varies.
         const brightness = (metres, shade, value = 1) => {
           fill(0, metres, value, 1, 0);
           gl.clearBufferfv(gl.COLOR, 1, new Float32Array([metres, 21, shade, 1]));
@@ -1337,6 +1391,60 @@ try {
       for (const t of [input, empty, output]) t.dispose();
     }
   }), 'Pigment changed open sky');
+  // The shadow in the air should meet its caster, with no repeated outlines.
+  await page.evaluate(() => {
+    const { renderer, picture: { air, cityShadow } } = window.soar;
+    const gl = renderer.getContext(), previous = renderer.getRenderTarget();
+    const caster = cityShadow.target.clone(), strip = air.shafts.clone();
+    const u = air.pass.fullscreenMaterial.uniforms;
+    const saved = Object.fromEntries(Object.entries(u).map(([k, v]) => [k, v.value]));
+    try {
+      caster.setSize(8, 8);
+      strip.setSize(200, 1);
+      renderer.setRenderTarget(caster);
+      renderer.state.buffers.depth.setMask(true);
+      gl.clearBufferfv(gl.DEPTH, 0, new Float32Array([0.5]));
+      u.tCityBaked.value = caster.depthTexture;
+      u.cityBakedOn.value = true;
+      u.cityWideOn.value = u.seaOn.value = false;
+      u.cityBakedRange.value = u.hazeFar.value = 4600;
+      u.cityBakedBias.value = saved.cityBakedBias.clone().set(0, 0);
+      u.hazeHeightRate.value = u.cloudShade.value = u.hazeCount.value = 0;
+      u.hazeShadowStrength.value = 1;
+      u.hazeBeta.value = 0.0002;
+      // A 60 m wall spans x = 500..560, with light travelling along +Z.
+      // Each pixel increases x/-z by 0.001, starting at 0.14.
+      u.sunWorld.value = saved.sunWorld.clone().set(0, 0, -1);
+      u.ccViewInv.value = saved.ccViewInv.clone().identity();
+      u.ccProjInv.value = saved.ccProjInv.clone().makeScale(0.1, 1, 1).setPosition(0.24, 0, -1);
+      const map = u.cityBakedMatrix.value = saved.cityBakedMatrix.clone().makeScale(1 / 60, 1 / 60, 0.0001);
+      const read = attachment => {
+        const pixels = new Uint16Array(4 * strip.width);
+        renderer.readRenderTargetPixels(strip, 0, 0, strip.width, 1, pixels, undefined, attachment);
+        return new Float16Array(pixels.buffer).filter((_, i) => i % 4 === 3);
+      };
+
+      // Moving the wall from z = -2500 to -2000 moves its shadow edge
+      // from 500/2500 = 0.20 (pixel 60) to 500/2000 = 0.25 (pixel 110).
+      for (const count of [2, 6]) for (const [distance, edge] of [[2500, 60], [2000, 110]]) {
+        map.setPosition(-500 / 60, 0.5, 0.5 + distance * 0.0001);
+        u.hazeSamples.value = count;
+        air.pass.render(renderer, null, strip);
+        const light = read(0), loss = read(1);
+        const shade = loss.map((v, i) => v - light[i]);
+        // Allow one filter spacing for the first hit. All subsequent rays
+        // cross the shaft, even where a single midpoint would miss the wall.
+        if (shade.slice(0, edge).some(x => x > 0.001) || !shade.slice(edge + 6).every(x => x > 0.002)) {
+          throw Error(`Detached or leaking tower shadow at ${distance} m with Haze shadows ${count}`);
+        }
+      }
+    } finally {
+      for (const [k, v] of Object.entries(saved)) u[k].value = v;
+      renderer.setRenderTarget(previous);
+      caster.dispose();
+      strip.dispose();
+    }
+  });
   // Read all three half-float attachments in the actual city. For positive
   // half floats the stored bits sort in the same order as the values.
   const volume = await page.evaluate(() => {

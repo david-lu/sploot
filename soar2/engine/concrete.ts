@@ -42,7 +42,7 @@ const surface = /* glsl */ `
   // Take the shadow ray down the receiving plane. The long axis of
   // the pigment tile points away from the caster on both roof and wall.
   float stoneCast(float cover, float boundary, vec3 n, float range) {
-    float load = 2.02 * brushwork * shadowBrushAmount * smoothstep(0., 0.105, boundary)
+    float load = 2.02 * brushwork * shadowBrushAmount * castPressure(cover, boundary)
       * (1. - smoothstep(13., 54., range));
     vec3 dx = dFdx(vConcrete.xyz), dy = dFdy(vConcrete.xyz);
     float edgeWidth = fwidth(cover);
@@ -53,10 +53,12 @@ const surface = /* glsl */ `
     load *= smoothstep(0.001, 0.025, span);
     along *= inversesqrt(max(0.001, span));
     mat2x3 axes = mat2x3(along / 1.94, cross(n, along) / 0.92) / max(0.25, shadowBrushSize);
-    vec2 uv = vConcrete.xyz * axes;
-    vec4 daub = textureGrad(tWeather, vec3(uv, 1.), dx * axes, dy * axes) - 0.502;
-    float paint = dot(daub.rba, vec3(1.19, 0.83, 0.53));
-    return pressCast(cover, paint, edgeWidth, load);
+    vec2 uv = vConcrete.xyz * axes, sx = dx * axes, sy = dy * axes;
+    // Let the wider stroke carry the contour. Soften its bristles even
+    // up close, keeping the finer marks in the second impression.
+    vec2 pool = textureGrad(tWeather, vec3(uv * 0.29, 1.), sx * 0.5, sy * 0.5).rb - 0.502;
+    vec2 tip = textureGrad(tWeather, vec3(uv * 0.79, 1.), sx, sy).rb - 0.502;
+    return washCast(cover, dot(pool, vec2(0.92, 0.61)), tip.r + 0.75 * tip.g, edgeWidth, load);
   }
 
   struct ConcreteSample {
@@ -217,7 +219,7 @@ const surface = /* glsl */ `
       float age = 1. - smoothstep(110., 420., range);
       result.moisture = age * (0.33 + 0.32 * (grain.r - grain.g));
       result.pigment *= dry + age * (0.21 * (grain.g - 0.5));
-      result.roughness = 0.74 - 0.17 * result.moisture;
+      result.roughness = 0.74 - 0.17 * result.moisture + age * (0.16 * (grain.b - 0.5) - (roof ? 0.03 : 0.));
       result.slope = 0.046 * age * (u * (grain.g - 0.5) + v * (grain.b - 0.5));
       finishCast(result, pos, u, v, uv, dx, dy, span, layer, range, grain, vec4(0.));
       return result;
@@ -422,7 +424,9 @@ const surface = /* glsl */ `
     s.sun *= 1. - 0.29 * contact * smoothstep(0., 0.27, crest);
     s.tips = max(tip, crown);
     s.moss = amount;
-    s.roughness = mix(s.roughness, 0.94, amount);
+    // The nap stays matte. Only the raised tips catch a softer sheen.
+    float nap = mappedRoughness(0.94, 0.09 * leaf + 0.05 * crown);
+    s.roughness = mix(s.roughness, nap, amount);
     s.slope = mix(s.slope, (1.38 - 0.87 * wet) * (u * slope.x + v * slope.y)
       + 0.28 * (u * s.paint.r + v * s.paint.g), amount);
     s.sun = mix(s.sun, 1. - relief * shade * 0.59, amount);
@@ -537,8 +541,9 @@ const lighting = /* glsl */ `
     float soft = 0.28 * stone.moss;
     direct = mix(direct, diffuseColor.rgb * beam * RECIPROCAL_PI
       * max(0., 0.64 * facing + 0.36 * dot(n, sun)), soft);
-    vec3 sheen = stone.moss * stone.tips * (0.012 + 0.095 * edge) * vec3(0.78, 1., 0.46);
-    direct += sheen * beam * max(0., dot(n, sun)) * RECIPROCAL_PI;
+    float napEdge = edge * (1. + (0.9 - stone.roughness) * (2. * edge - 1.));
+    vec3 sheen = stone.moss * stone.tips * (0.012 + 0.095 * napEdge) * vec3(0.78, 1., 0.46);
+    direct += sheen * beam * max(0., dot(n, sun)) * RECIPROCAL_PI * surfaceSpecularity;
     vec3 spec = vec3(0.);
     float gain = surfaceSpecularity * buildingSpecular * (1. - stone.moss);
     if (gain > 0.) {
@@ -558,7 +563,8 @@ const lighting = /* glsl */ `
         // As the reflection swings into view, spread its peak across
         // the stroke so that the bristles do not flash one by one.
         float peak = smoothstep(0.86, 1., dot(reflect(-eye, planeNormal), sun));
-        float width = mix(rough, 0.79 - (0.13 - 0.07 * peak) * ridge, coat);
+        // Keep a quarter of the mapped variation under a full coat.
+        float width = mix(rough, 0.79 - (0.13 - 0.07 * peak) * ridge + 0.25 * (rough - 0.69), coat);
         spec = concreteReflection(facet, eye, beam, sun, width);
         // Dry concrete scatters the beam. Keep its grazing lobe broad
         // and reserve the mirror-bright streaks for the wet film.
@@ -572,7 +578,7 @@ const lighting = /* glsl */ `
       if (surfaceWetness > 0.) {
         float film = 0.32 + 1.25 * (1. - rough);
         if (n.y > 0.85 && distanceM < 55.) film *= roofGloss(vConcrete.xz, distanceM);
-        spec += wetReflection(n, eye, sky * occlusion, beam, film * (1. - stone.moss), 0.);
+        spec += wetReflection(n, eye, sky * occlusion, beam, film * (1. - stone.moss), 0., rough);
       }
     }
     // In sunlight, the cloud deck can fill a whole wall with
