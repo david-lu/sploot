@@ -59,6 +59,10 @@ export const OPTIMIZATIONS = {
     label: 'Soar2: lay both stroke sizes in one visit',
     tip: 'Move the broad and the fine strokes first, then draw both. The picture is loaded from memory and stored once instead of twice.',
   },
+  leanPigment: {
+    label: 'Soar2: fewer samples in the cloud brushwork',
+    tip: 'Mix the two ends of each cloud stroke from the four samples already taken around it, instead of reading the cloud four more times.',
+  },
   cloudIndexOrder: {
     label: 'Cloud triangles in cache order',
     tip: 'Draw each cloud puff mesh\'s triangles in an order that reuses recently lit vertices, so the per-vertex cloud lighting runs fewer times. The same triangles, so the same picture.',

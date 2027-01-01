@@ -8,6 +8,7 @@ import { random, SEA_BASE, SEA_SIZE } from '../../soar/src/world';
 import { SEA_RELIEF } from '../../soar/src/puffs';
 import type { CloudsEffect, VolumeRenderer } from '../../soar/src/cloudvol';
 import { layout } from '../../soar/src/mobile';
+import { onOptimization, optimized } from '../../soar/src/optimizations';
 import type { Quality } from '../../soar/src/quality';
 import { PUFF_FIELD_GLSL } from '../../soar/src/cloudHaze';
 import { CLOUD_SHADOW_GLSL } from '../../soar/src/cloudLighting';
@@ -709,6 +710,7 @@ export class CloudVolume implements VolumeRenderer {
   useMesh = false;
   useChords = false;
   private readonly body: ShaderPass;
+  private readonly ignore: () => void;
   private readonly paint = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
   readonly colourShift = this.paint.texture;
   private readonly stepScale = new THREE.Uniform(1);
@@ -740,6 +742,13 @@ export class CloudVolume implements VolumeRenderer {
         skyBrushwork: clouds.uniforms.get('skyBrushwork')!, textureStrength: clouds.uniforms.get('textureStrength')!,
       },
     }));
+    const lean = () => {
+      const material = this.body.fullscreenMaterial as THREE.ShaderMaterial;
+      material.defines = optimized('leanPigment') ? { LEAN_BODY: 1 } : {};
+      material.needsUpdate = true;
+    };
+    lean();
+    this.ignore = onOptimization(key => { if (key === 'leanPigment') lean(); });
     const original = new THREE.ShaderMaterial({
       depthWrite: false, depthTest: false, vertexShader,
       fragmentShader: march,
@@ -824,6 +833,7 @@ export class CloudVolume implements VolumeRenderer {
     this.pass.dispose();
     this.target.dispose();
     this.paint.dispose();
+    this.ignore();
     this.body.dispose();
     this.streaks.dispose();
   }
