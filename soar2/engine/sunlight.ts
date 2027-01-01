@@ -5,6 +5,7 @@ import { CLOUD_SUN_GLSL, PHASE_GLSL, SCATTER_LIGHT_GLSL, type CloudLight } from 
 import { CITY_SHADOW_GLSL } from '../../soar/src/cityShadow';
 import { AIR_COLUMN_GLSL } from '../../soar/src/hazeLighting';
 import { HAZE_GLSL, UPPER_HAZE_GLSL } from '../../soar/src/haze';
+import { optimized } from '../../soar/src/optimizations';
 import { SEA_BASE, SEA_SIZE } from '../../soar/src/world';
 import { SEA_RELIEF } from '../../soar/src/puffs';
 import type { Look } from '../../soar/src/looks';
@@ -288,7 +289,7 @@ export class Sunlight extends Effect {
       vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }',
       fragmentShader: scatter,
       uniforms: {
-        ...canopy.uniforms, ...view, ...clouds.haze.uniforms,
+        ...canopy.visibility, ...canopy.uniforms, ...view, ...clouds.haze.uniforms,
         ...use('tCityWide', 'cityWideOn', 'cityWideMatrix', 'cityWideBias', 'tCityBaked', 'cityBakedOn',
           'cityBakedMatrix', 'cityBakedRange', 'cityBakedBias', 'cloudHazeLayer', 'cloudHazeRange', 'cloudHazePlayer',
           'hazeBeta', 'hazeFar', 'hazeShadowStrength', 'seaOn', 'tSea', 'hazeSamples', 'cloudShade', 'tPuff', 'puffMin', 'puffMax', 'densityScale'),
@@ -307,6 +308,15 @@ export class Sunlight extends Effect {
   // The atmosphere and the later shaft resolve consume the same columns.
   // Fill them before either pass, once per draw, even during fast turns.
   prepare(renderer: THREE.WebGLRenderer) {
+    const material = this.pass.fullscreenMaterial as THREE.ShaderMaterial;
+    if (optimized('sunVolume') !== 'SUN_VOLUME' in material.defines) {
+      if (optimized('sunVolume')) material.defines.SUN_VOLUME = '1';
+      else delete material.defines.SUN_VOLUME;
+      material.needsUpdate = true;
+    }
+    // A clear spares a tile GPU from loading last frame's columns.
+    renderer.setRenderTarget(this.shafts);
+    renderer.clear(true, false, false);
     this.pass.render(renderer, null, this.shafts);
   }
 
