@@ -15,6 +15,7 @@ import { CLOUD_SUN_GLSL, type CloudLight } from './cloudLight';
  * Sample the painted surface at that horizon for a little reflected colour. */
 export class ContactLight extends Effect {
   readonly soles: THREE.Matrix4;
+  readonly rider: Float32Array;
   private readonly lower = new THREE.Vector3();
   private readonly upper = new THREE.Vector3();
   private readonly pole = new THREE.Vector3();
@@ -27,12 +28,14 @@ export class ContactLight extends Effect {
       'cityNearMatrix', 'tCityWide', 'cityWideOn', 'cityWideBias', 'cityWideNormalBias', 'cityWideMatrix'];
     const baked = ['tCityBaked', 'cityBakedOn', 'cityBakedRange', 'cityBakedMatrix', 'cityBakedBias'];
     const soles = new THREE.Matrix4();
+    const rider = new Float32Array(10 * 4);
     super('ContactLight', /* glsl */ `
       uniform mat4 clipToView, worldToView, viewToWorld;
       uniform vec3 sunWorld, directLight, bankLight;
       uniform vec3 skyLight[9];
       uniform float shadowStrength;
       uniform float aoIntensity, aoRadius;
+      uniform vec4 riderJoints[10];
       uniform float brushwork, shadowBrushSoft, shadowBrushAmount;
       uniform bool luminous;
       // Every horizon and contact tap uses the same perspective camera.
@@ -115,6 +118,27 @@ export class ContactLight extends Effect {
         return support * (0.42 * broad + 0.58 * core);
       }
 
+      // A tapered capsule follows each limb in world space. Let the shade
+      // spread over the hide and fade as the limb lifts away. Take the
+      // strongest contact so overlapping joints never double the shadow.
+      float limbShade(vec3 p, vec4 a, vec4 b) {
+        vec3 span = b.xyz - a.xyz;
+        float t = clamp(dot(p - a.xyz, span) / max(dot(span, span), 1.e-6), 0., 1.);
+        vec4 joint = mix(a, b, t);
+        return 1. - smoothstep(0.6 * joint.w, 3.2 * joint.w + 0.045, distance(p, joint.xyz));
+      }
+
+      float riderShade(vec3 p) {
+        float cover = limbShade(p, riderJoints[0], riderJoints[5]);
+        for (int i = 0; i < 10; i += 5) {
+          cover = max(cover, limbShade(p, riderJoints[i], riderJoints[i+1]));
+          cover = max(cover, limbShade(p, riderJoints[i+1], riderJoints[i+2]));
+          cover = max(cover, limbShade(p, riderJoints[i+2], riderJoints[i+3]));
+          cover = max(cover, limbShade(p, riderJoints[i+4], riderJoints[i+4]));
+        }
+        return cover;
+      }
+
       // A short, fixed ray fills the shadow-map bias at feet, leaves
       // and narrow ledges. Quantize taps to texel centres and reject a
       // surface behind the local horizon or too far in front of the ray.
@@ -187,10 +211,9 @@ export class ContactLight extends Effect {
         // them into black seams. Leave the roof under them on the full
         // path so a stem still blocks the light reaching the moss.
         if (mask.b > 0.5 && mask.g < 0.5) return;
-        bool onFigure = mask.g + mask.b > 1.;
-        // White NPCs receive the same lighting as green charcoal.
-        // Only the outline pass needs to separate them from props.
-        if (mask.b > 0.5 && mask.r > 0.5) mask.rb = vec2(0.);
+        // Remember white NPCs before giving them the same lighting as green charcoal.
+        bool npc = mask.b > 0.5 && mask.r > 0.5;
+        if (npc) mask.rb = vec2(0.);
         bool fey = mask.b > 0.5;
         bool ambient = radius >= 1.5 && aoIntensity > 0. && -p.z < 400.;
         float footprint = mask.g > 0.5 && mask.r < 0.5 && !fey ? metres : 0.;
@@ -235,13 +258,11 @@ export class ContactLight extends Effect {
             float elevation = max((dot(n, ray) - 0.25 * metres) / d - threshold, 0.0);
             float block = elevation * (1.0 - smoothstep(0.06 * reach, 1.08 * reach, d));
             if (block > horizon) {
-              // A fixed horizon tap can stamp an offset copy of a leg
-              // onto the floor, including its reflected colour. Actors
-              // already have a sun map, contact rays and posed feet.
-              // Keep the horizon on scenery and retain self-shading.
-              if (!onFigure) {
-                vec2 tag = texelFetch(tActorMask, ivec2(gl_FragCoord.xy + offset), 0).gb;
-                if (tag.x + tag.y > 1.) continue;
+              // Even the closest tap traces a dark outline around the rider.
+              // Reject Fey on every ring, retaining the NPC's self-shading.
+              if (!fey) {
+                vec3 tag = texelFetch(tActorMask, ivec2(gl_FragCoord.xy + offset), 0).rgb;
+                if (tag.g + tag.b > 1. && (!npc || tag.r < 0.5)) continue;
               }
               horizon = block;
               source = tap;
@@ -314,12 +335,16 @@ export class ContactLight extends Effect {
         vec3 skyFraction = sky / max(0.5 * beam + sky, vec3(1e-6));
         vec3 beamFraction = beam / max(beam + sky, vec3(1e-6));
         vec3 occlusion = (1. - blocked * skyFraction) * (1. - 0.87 * contactShadow * beamFraction);
-        if (!fey && ambient && playerOn > 0.5 && soleLines[0].w > 0. && normal.y > 0.55 && distanceM < 18.) {
-          float planted = max(soleShade(world, soleLines[0].xyz, soleLines[1]),
-                              soleShade(world, soleLines[2].xyz, soleLines[3]));
-          float ground = planted * smoothstep(0.55, 0.90, normal.y) * min(1., aoIntensity)
-            * (1. - smoothstep(8., 18., distanceM));
-          occlusion *= 1. - 0.82 * ground * (0.49 + 0.40 * skyFraction) * vec3(1., 0.94, 0.83);
+        if (!fey && ambient && playerOn > 0.5 && distanceM < 18.) {
+          float strength = min(1., aoIntensity) * (1. - smoothstep(8., 18., distanceM));
+          if (npc && riderJoints[0].w > 0. && distance(world, riderJoints[0].xyz) < 1.6) {
+            occlusion *= 1. - 0.60 * strength * riderShade(world) * skyFraction * vec3(1., 0.94, 0.83);
+          } else if (!npc && soleLines[0].w > 0. && normal.y > 0.55) {
+            float planted = max(soleShade(world, soleLines[0].xyz, soleLines[1]),
+                                soleShade(world, soleLines[2].xyz, soleLines[3]));
+            float ground = planted * smoothstep(0.55, 0.90, normal.y) * strength;
+            occlusion *= 1. - 0.82 * ground * (0.49 + 0.40 * skyFraction) * vec3(1., 0.94, 0.83);
+          }
         }
         if (shade > 0.) {
           vec3 open = normalize(normal + 0.57 * mat3(viewToWorld) * bent);
@@ -407,6 +432,7 @@ export class ContactLight extends Effect {
       uniforms: new Map<string, THREE.Uniform>([
         ['worldToView', new THREE.Uniform(camera.matrixWorldInverse)],
         ['soleLines', new THREE.Uniform(soles)],
+        ['riderJoints', new THREE.Uniform(rider)],
         ['viewToWorld', new THREE.Uniform(camera.matrixWorld)],
         ['directLight', new THREE.Uniform(new THREE.Vector3())],
         ['bankLight', new THREE.Uniform(new THREE.Vector3())],
@@ -424,6 +450,7 @@ export class ContactLight extends Effect {
       ]),
     });
     this.soles = soles;
+    this.rider = rider;
     shadows.useSurfaceMask();
   }
 

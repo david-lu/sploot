@@ -328,6 +328,7 @@ export class ForwardRenderer extends RasterScene {
     this.figure?.update(this.camera, world.height, this.dabs.detailed);
     // The atlas, surface material and contact pass share this frame's pose.
     this.figure?.writeSoles(this.contact.soles);
+    this.figure?.writeRider(this.contact.rider);
     const region = this.roofShadowBounds, sun = this.clouds.shadowLight;
     this.roofShadowBounds = undefined;
     const camera = this.worldCamera ?? this.camera;
