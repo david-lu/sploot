@@ -133,3 +133,9 @@ The **Cloud geometry** and **Cloud lighting** settings control ray resolution an
 ## Verify
 
 Run `npm test --prefix soar2` with Chrome installed to exercise the city, actor mask, quality settings, movement and both versions of the park. The test checks the direction of low sunlight, sky probe, deck bounce, bloom order and separate moss and concrete height fields. It reads the cloud and air textures to check that thinner banks transmit more light and that shadows reduce light while preserving haze density. Set `CHROME_PATH` for another Chrome installation. Run `npm run typecheck --prefix soar` to check both renderers. The standalone build command is `npm run build --prefix soar2`. It writes to `soar2/dist/`.
+
+## Profile native High
+
+Run `npm run benchmark --prefix soar2 -- high` with hardware-accelerated Chrome. This opens an isolated browser profile at 1512 × 982 CSS pixels with a device pixel ratio of 2. It checks the 3024 × 1964 drawing buffer, four MSAA samples, 2027 × 1316 cloud rays and 378 × 246 light grid on every draw. It measures the rooftop, two cloud views, the Walrus call and mounted effects. Frame rates include the final GPU wait.
+
+Run `npm run benchmark --prefix soar2 -- high --profile` for a separate GPU breakdown. The profiler uses WebGL timer queries and synchronizes between passes to isolate their work. Each row shows the median of 15 draws, with the draw call and triangle counts for that sample. These isolated times help locate expensive shaders. Use the ordinary benchmark for frame rates because the synchronization interrupts GPU scheduling.
