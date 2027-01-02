@@ -104,7 +104,7 @@ export const OPTIMIZATIONS = {
     tip: 'Draw the depth of nearby walls before their paint and light, so the sides hidden behind them skip the concrete shader. The same picture.',
   },
   sceneScale: {
-    label: 'Soar2: draw the scene smaller than the paint',
+    label: 'Soar2: lower-resolution scene',
     tip: 'Draw the world, air, clouds and wisps at 0.6 of the canvas each way, rebuild their edges at full size, then lay the strokes and the paint filter over that. Away from sharp displays the scene keeps every pixel.',
   },
   cloudIndexOrder: {

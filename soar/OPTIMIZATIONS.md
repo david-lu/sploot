@@ -171,7 +171,8 @@ Three things keep the look of a full-size scene:
   ledges, before they are enlarged.
 
 The scene never falls below one pixel per page pixel, so the switch does
-nothing on a 1× display. Try other sizes with `?scene=0.5` or `?scene=0.75`.
+nothing on a 1× display. Players can turn it off with **Settings →
+Lower-resolution scene**. Try other sizes with `?scene=0.5` or `?scene=0.75`.
 
 Software renderer, one page per view at 3024 × 1964, High. CPU seconds per
 frame, then the mean absolute difference from the full-size scene:
