@@ -1981,7 +1981,11 @@ canvas.addEventListener('wheel', (e) => { usePadHints(false); zoomBy(e.deltaY * 
 function lookAround(dx: number, dy: number) {
   if (bow.aiming) { cam.yaw -= dx * 0.45; cam.pitch = THREE.MathUtils.clamp(cam.pitch + dy * 0.45, -1.5, 1.55); }
   else if (flyer.mode === 'flying') flightLook.move(dx, dy);
-  else { cam.yaw -= dx; cam.pitch += dy; }
+  else {
+    cam.yaw -= dx;
+    cam.pitch += dy;
+    if (flyer.mode === 'mounted' && dy) eased.settle = 0;
+  }
 }
 function zoomBy(delta: number) {
   cam.zoom = Math.min(4, Math.max(0.4, cam.zoom * Math.exp(delta)));
@@ -2110,12 +2114,18 @@ function placeCamera(dt: number) {
       // Keep the view direction as she leaves the wingsuit for the upright orbit camera.
       const now = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
       cam.yaw = Math.atan2(now.x, now.z); cam.pitch = Math.asin(Math.max(-1, Math.min(1, -now.y)));
+      if (mounted) cam.yaw = chase.rideHeading(camera.quaternion, cam.yaw);
       flightLook.reset(); eased.settle = 2;
     }
     if (!bow.aiming) cam.pitch = THREE.MathUtils.clamp(cam.pitch, -1.2, 1.4);
     // (For a couple of seconds after a flight it comes back to looking a little down on her, from however the flight left it.)
     eased.settle = Math.max(0, eased.settle - dt);
-    if (eased.settle > 0 && !cam.dragging) cam.pitch += (0.25 - cam.pitch) * k(3);
+    if (eased.settle > 0 && (mounted || !cam.dragging)) {
+      // Start the pull out of a dive gently. Pointer lock alone is
+      // idle, while actual pitch input cancels the move in lookAround.
+      const rate = mounted ? 3 * THREE.MathUtils.smoothstep(2 - eased.settle, 0, 0.36) : 3;
+      cam.pitch += (0.25 - cam.pitch) * k(rate);
+    }
     look = orbitDirection();
     target = new THREE.Vector3(at[0], at[1] + fey.stepOffset + chase.lift, at[2]);
   }
@@ -2154,6 +2164,10 @@ function placeCamera(dt: number) {
     camera.lookAt(target);
     camera.rotateZ(-eased.roll);
     flightLook.aim(camera, dt);
+  } else if (mounted && chase.boardView(camera, target, eased.hers, dt)) {
+    camera.up.set(0, 1, 0);
+    eased.hers = false;
+    eased.roll = 0;
   } else {
     // (Whatever tilt the flight left it with is levelled off over a moment, not dropped.)
     const tilted = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion);

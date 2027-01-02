@@ -143,7 +143,7 @@ export class Character {
   private seated = 0;
   private landingLead = 0;
   private landingSide = 1;
-  private boardingFrom?: Pose;
+  private boardingFrom?: { pose: Pose; turn: number; tilt: THREE.Quaternion };
   private lean = 0;
   private speedBefore = 0;
   private gust = 0;
@@ -556,7 +556,16 @@ export class Character {
 
     // Begin the coil or catch from the actual last stride or flight pose.
     if (f.mode === 'mounted' && this.lastMode && this.lastMode !== 'mounted' && f.walrus?.entry) {
-      this.boardingFrom = new Pose(J.length).copy(P.out);
+      // The flight heading can be stale in a vertical dive. Read the
+      // visible shoulder axis and keep the remaining tilt in that frame.
+      const { yaw, entry: { yawOffset } } = f.walrus;
+      const left = this.v3.set(1, 0, 0).applyQuaternion(this.root.quaternion);
+      const angle = Math.atan2(-left.z, left.x) - yaw;
+      let turn = Math.abs(left.y) > 0.95 ? yawOffset : Math.atan2(Math.sin(angle), Math.cos(angle));
+      // Keep the planned direction for a half-turn straddling the seam.
+      if (Math.abs(turn - yawOffset) > 1.9 * Math.PI) turn -= Math.sign(turn) * 2 * Math.PI;
+      const tilt = new THREE.Quaternion().setFromAxisAngle(this.v3.set(0, 1, 0), -yaw - turn).multiply(this.root.quaternion);
+      this.boardingFrom = { pose: new Pose(J.length).copy(P.out), turn, tilt };
     } else if (f.mode !== 'mounted' || !f.walrus?.entry) this.boardingFrom = undefined;
 
     // --- On foot: the blend space by speed (stand → walk → run → sprint), one phase for all three gaits.
@@ -794,7 +803,7 @@ export class Character {
     const elapsed = entry ? (boarding - entry.move.start) * entry.move.duration : 0;
     this.seated = entry ? smooth01(elapsed / blendIn) : mount ? 1 : 0;
     const limbs = elapsed / (blendIn * (entry?.catching ? 1 - 0.48 * this.landingLead : 1));
-    if (this.boardingFrom && limbs < 1) P.out.copy(this.boardingFrom);
+    if (this.boardingFrom && limbs < 1) P.out.copy(this.boardingFrom.pose);
     if (this.seated || off) {
       // Start a push from the actual lean and bank of the ride.
       const w = f.walrus!, bank = 0.72 * w.steer, pitch = 0.66 * Math.abs(w.trim);
@@ -837,6 +846,15 @@ export class Character {
         this.boardPose(P.out, P.key, limbs, entry.side, entry.floor !== undefined);
       } else P.tmp.copy(P.key);
       P.out.copy(P.tmp);
+      if (entry?.catching && this.boardingFrom && boarding < entry.move.seat) {
+        // Spot the swimmer's head first. The shoulders sweep into the
+        // turn, then the knees catch up before the near wrist plants.
+        const u = boarding / entry.move.seat;
+        const lead = -this.boardingFrom.turn * smooth01(u / 0.42) * (1 - smooth01((u - 0.42) / 0.45));
+        this.turnInBody(P.out, 'spine', euler(0, 0.075 * lead, -0.026 * lead));
+        this.turnInBody(P.out, 'chest', euler(0, 0.055 * lead, 0));
+        this.turnInBody(P.out, 'neck', euler(0, 0.085 * lead, 0));
+      }
       st.suit = this.opened *= 1 - this.seated;
     }
     this.flinch(f, P.out, dt);
@@ -1068,19 +1086,27 @@ export class Character {
       const kick = f.jumpKick ? smooth01(f.jumpKick.time / f.jumpKick.hits) : 0;
       y -= this.jump.pushOff(clearance) * (1 - kick);
     }
-    // Start pulling out of a steep dive while his back is still below
-    // her. Carry that lift through the first frames of the catch.
-    if (steepness && (flying || entry?.flying)) {
-      this.root.quaternion.slerp(upright, 0.52 * steepness * this.landingLead);
+    // Pull out about her own wing axis. Slerping to a heading here can
+    // reverse the turn when a bank rolls her through the vertical.
+    if (steepness && flying) {
+      const up = this.v3.set(0, 1, 0).applyQuaternion(this.root.quaternion);
+      this.root.rotateX(-0.8 * (1 - up.y) * steepness * this.landingLead);
     }
     if (mount) {
       const follow = mount.follow;
       const seat = new THREE.Quaternion().setFromEuler(new THREE.Euler(mount.nod * follow, mount.yaw, mount.bank * follow, 'YXZ'));
       if (entry) {
-        const turn = THREE.MathUtils.lerp(entry.previousTurn, entry.turn, f.renderAlpha);
+        let turn = THREE.MathUtils.lerp(entry.previousTurn, entry.turn, f.renderAlpha);
+        if (entry.catching && this.boardingFrom) {
+          turn += (this.boardingFrom.turn - entry.yawOffset) * (1 - smooth01(boarding / entry.move.seat));
+        }
         seat.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), turn));
       }
-      this.root.quaternion.slerp(seat, this.seated);
+      if (entry?.catching && this.boardingFrom) {
+        // Unwind the incoming pitch and bank independently of the
+        // signed yaw. The pose and root now start on the same frame.
+        this.root.quaternion.identity().slerp(this.boardingFrom.tilt, 1 - this.seated).premultiply(seat);
+      } else this.root.quaternion.slerp(seat, this.seated);
       if (this.seated === 1) { this.bodyQ.copy(seat); this.lay = 0; }
       // Only a grounded takeoff needs sole clearance. Let the falling
       // hips follow their trajectory while the knees fold underneath.

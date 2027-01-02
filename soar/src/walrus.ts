@@ -259,7 +259,10 @@ export class Walrus {
   landingSteepness(f: Flyer) {
     const across = Math.hypot(f.vel[0] - this.velocity[0], f.vel[2] - this.velocity[2]);
     const angle = Math.atan2(this.velocity[1] - f.vel[1], across);
-    return smooth((angle - Math.PI / 6) / (Math.PI / 4));
+    // He can match the dive so closely that she barely moves relative
+    // to his back. She still needs to flare out of the head-first pose.
+    const dive = f.mode === 'flying' ? Math.asin(clamp(-f.bodyForward[1], 1)) : 0;
+    return smooth((Math.max(angle, dive) - Math.PI / 6) / (Math.PI / 4));
   }
 
   /** How close a descending rider is to meeting the moving back. This
@@ -339,23 +342,20 @@ export class Walrus {
       : (x / 0.86) ** 2 + ((z + 0.18) / 1.13) ** 2 <= 1 && y > -0.3 ? 'back'
       : Math.abs(x) > Math.abs(z) * 0.85 ? 'flank' : z > 0 ? 'head' : 'tail';
     const catching = kind === 'back' || (!jumping && f.mode !== 'ground');
-    // Measure before he takes up her forward speed. Keep that angle for
-    // the rest of this landing, even as the player starts steering.
+    // Stay on his stroke, including any climb or dive. The rider takes
+    // up their relative motion and steering fades in as she settles.
     const steepness = catching ? this.landingSteepness(f) : 0;
-    if (flying) {
-      const keep = Math.min(0.82, FAST_SWIM / Math.max(1, Math.hypot(f.vel[0], f.vel[2])));
-      this.velocity[0] = f.vel[0] * keep;
-      this.velocity[2] = f.vel[2] * keep;
-    }
     const from: Vec3 = [x * side * 100, y * 100, z * 100];
     const floor = !catching && f.mode === 'ground' ? f.pos[1] - f.hip : undefined;
     const velocity = this.relativeVelocity(f, side);
     const move = catching ? landingPath(from, velocity, flying, impact) : boardingPath(kind, from, floor !== undefined, velocity);
-    const phase = move.start, turn = side * move.turn(phase);
-    const yawOffset = wrap(f.yaw - this.yaw - turn);
+    const phase = move.start, facing = side * move.turn(phase);
+    const yawOffset = wrap(f.yaw - this.yaw - facing);
+    // The first carry interpolates from here. Start on her incoming
+    // heading, including the offset that unwinds as the hands plant.
+    const turn = facing + yawOffset;
     this.entry = { kind, side, move, phase, previousPhase: phase, turn, previousTurn: turn,
       yawOffset, flying, catching, impact, steepness, floor };
-    this.velocity[1] = 0;
   }
 
   leave() {
