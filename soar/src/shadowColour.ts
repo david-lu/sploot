@@ -518,6 +518,12 @@ export function castShadows(shader: THREE.WebGLProgramParametersWithUniforms) {
         #endif
         soarCast *= 2.0 - opacityCast;
       }
+      #if defined(RE_IndirectDiffuse)
+        // Include the returned light above and the sky in the reflections.
+        float soarLevel = levelShade(dot(geometryNormal, viewMatrix[1].xyz), soarCast, luminance(directionalLights[0].color));
+        irradiance *= soarLevel;
+        skyAccess *= soarLevel;
+      #endif
       ` : ''}
       reflectedLight.directDiffuse *= 1.0 - soarCast;
     #endif`);

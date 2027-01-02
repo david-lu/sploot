@@ -30,6 +30,7 @@ export class ContactLight extends Effect {
     const soles = new THREE.Matrix4();
     const rider = new Float32Array(10 * 4);
     super('ContactLight', /* glsl */ `
+      #define SHADE_DEPTH 0.24
       uniform mat4 clipToView, worldToView, viewToWorld;
       uniform vec3 sunWorld, directLight, bankLight;
       uniform vec3 skyLight[9];
@@ -183,6 +184,40 @@ export class ContactLight extends Effect {
         return edge * (d / lengthD - n * slope);
       }
 
+      // The sky hidden by walls and overhangs a few metres away. Step
+      // along the surface itself, in eight directions, so a ledge seen
+      // edge-on still finds the wall behind it. A direction blocked up to
+      // an elevation e loses sin²(e) of its diffuse light.
+      float broadShade(vec3 p, vec3 n, vec3 normal, float pixel, float reach) {
+        // Anchor the directions to the world, or they would turn with the eye.
+        vec3 side = abs(normal.y) > 0.9 ? vec3(1., 0., 0.) : vec3(0., 1., 0.);
+        vec3 a = mat3(worldToView) * normalize(cross(side, normal)), b = cross(n, a);
+        vec2 scale = 0.5 / vec2(clipToView[0][0], clipToView[1][1]);
+        vec2 turn = vec2(0.92388, 0.382683);
+        float total = 0.;
+        for (int i = 0; i < 8; i++) {
+          vec3 along = a * turn.x + b * turn.y;
+          float horizon = 0.;
+          for (int j = 1; j <= 3; j++) {
+            float t = float(j) / 3.;
+            vec3 q = p + along * max(reach * t * t, 2. * float(j) * pixel);
+            if (q.z > -0.10) break;
+            vec2 uv = 0.5 + scale * q.xy / -q.z;
+            if (any(lessThan(uv, vec2(0.))) || any(greaterThanEqual(uv, vec2(1.)))) break;
+            ivec2 cell = ivec2(uv * resolution);
+            uv = (vec2(cell) + 0.5) * texelSize;
+            vec3 ray = surfaceViewAt(uv, readDepth(uv), clipToView) - p;
+            float d = max(length(ray), 0.001);
+            float block = max(0., (dot(n, ray) - 0.5 * pixel) / d - 0.06) * (1. - smoothstep(0.30 * reach, 1.15 * reach, d));
+            // Figures and leaves carry their own contact shade.
+            if (block > horizon && texelFetch(tActorMask, cell, 0).b < 0.5) horizon = block;
+          }
+          total += min(1., 1.13 * horizon * horizon);
+          turn = vec2(turn.x - turn.y, turn.x + turn.y) * 0.707107;
+        }
+        return total / 8.;
+      }
+
       // Light returned by a nearby bright bank. Sample the same volume
       // used for clouds and their shadows, along a broad downward cone.
       float nearbyBank(vec3 p, vec3 n) {
@@ -330,6 +365,15 @@ export class ContactLight extends Effect {
         if (fey) weight *= 0.53;
         vec3 loss = vec3(shade) - reflected * (luminous ? 0.80 : 0.64);
         vec3 blocked = clamp(loss * ((fey ? 2.6 : 3.05) / 4.0) * weight * aoIntensity, -0.16, 0.87);
+        // The short rays above draw the joint and its reflected colour. Add
+        // the wider shade around it without counting the same wall twice.
+        float wideReach = 2.4 * aoRadius;
+        float wide = ambient && !fey && mask.g < 0.5
+          ? smoothstep(6., 18., wideReach / metres) * (1. - smoothstep(90., 180., -p.z)) : 0.;
+        if (wide > 0.) {
+          float broad = broadShade(p, n, normal, metres, wideReach);
+          blocked = max(blocked, vec3(min(0.87, 1.30 * broad * wide * aoIntensity)));
+        }
         // A surface in cast shadow receives the whole neighbour
         // response. Only the uncovered beam bypasses the horizon.
         vec3 skyFraction = sky / max(0.5 * beam + sky, vec3(1e-6));
@@ -376,6 +420,11 @@ export class ContactLight extends Effect {
           result.rgb += (glint + bounce) * fade;
         }
         result.rgb *= occlusion;
+        // Deepen everything the sun doesn't reach, by the same share on every
+        // material. A face turning away eases into it along with its beam.
+        float sunless = 1. - visibility * smoothstep(0., 0.24, cosine);
+        float day = smoothstep(0., 0.32, dot(directLight, vec3(0.2126, 0.7152, 0.0722)));
+        result.rgb *= 1. - SHADE_DEPTH * sunless * day * shadowStrength * (1. - smoothstep(1950., 4200., distanceM));
 
         // A light stroke inside the silhouette. Look toward the sun and
         // to either side of it. The brush presses down on the shoulders

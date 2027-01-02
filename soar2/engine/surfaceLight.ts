@@ -1,4 +1,5 @@
 import { CLOUD_SUN_GLSL } from './cloudLight';
+import { LEVEL_SHADE_GLSL } from './wallShade';
 
 // Eight opposite pairs keep the centre of the shadow fixed. Spread the
 // pairs over equal areas of a disc, rotating by a golden fraction of π.
@@ -61,6 +62,7 @@ export const SOFT_ACTORS_GLSL = /* glsl */ `
 // separately when these visibility functions are evaluated.
 export const SURFACE_LIGHT_GLSL = /* glsl */ `
   #define SOAR_SKY_ACCESS
+  ${LEVEL_SHADE_GLSL}
   ${CLOUD_SUN_GLSL}
   uniform vec3 beamDirection;
   #ifdef SOAR_CAST_RECEIVER
