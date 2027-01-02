@@ -441,10 +441,14 @@ export class ForwardRenderer extends RasterScene {
     this.paint.setEdgeBlend(folded ? this.smaa.blendMode.opacity.value : 0);
     const last = this.smooth.enabled && !folded ? this.smooth : this.brush.enabled ? this.brush : this.glow.enabled ? this.glow : this.grade;
     const blurred = this.horizontal.enabled;
-    if (simple) this.picture.render(r, world, b, {
-      scene: this.scene, wisps: this.wisps, layer: SEE_THROUGH_LAYER, tone: this.grade.enabled && !blurred,
-      toScreen: last === this.grade && !small && !blurred, dt,
-    });
+    // The air and the shafts come before the contact light that does this.
+    if (simple) {
+      this.cloudShadows.bindCityMaps(r);
+      this.picture.render(r, world, b, {
+        scene: this.scene, wisps: this.wisps, layer: SEE_THROUGH_LAYER, tone: this.grade.enabled && !blurred,
+        toScreen: last === this.grade && !small && !blurred, dt,
+      });
+    }
     let raised = !small;
     const raise = (toScreen: boolean) => {
       const output = this.targets.a;

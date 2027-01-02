@@ -322,6 +322,13 @@ export class CloudShadowEffect extends Effect {
   }
   // Read the maps after the world pass, including the frame that creates
   // them. Keep a complete comparison sampler bound while a map is off.
+  /** The world pass may have redrawn the maps somewhere else. Take their new
+   * places before anything reads them, or the shadows jump for a frame. */
+  bindCityMaps(r: THREE.WebGLRenderer) {
+    this.bindCityMap('Near', r.shadowMap.enabled && (this.u('playerOn').value || this.surfaceMask) ? this.cityNear : undefined);
+    // The wide map also casts shadows into the air, even without an actor.
+    this.bindCityMap('Wide', r.shadowMap.enabled ? this.cityWide : undefined);
+  }
   private bindCityMap(name: 'Near' | 'Wide', light?: THREE.DirectionalLight) {
     const shadow = light?.castShadow ? light.shadow : null;
     const depth = shadow?.map?.depthTexture;
@@ -349,9 +356,7 @@ export class CloudShadowEffect extends Effect {
         r.autoClear = auto;
       }
     }
-    this.bindCityMap('Near', r.shadowMap.enabled && (playerOn || this.surfaceMask) ? this.cityNear : undefined);
-    // The wide map also casts shadows into the air, even without an actor.
-    this.bindCityMap('Wide', r.shadowMap.enabled ? this.cityWide : undefined);
+    this.bindCityMaps(r);
     this.u('csProjInv').value.copy(this.cam.projectionMatrixInverse);
     this.u('csViewInv').value.copy(this.cam.matrixWorld);
     this.u('csFar').value = this.cam.far;
