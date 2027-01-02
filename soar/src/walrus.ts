@@ -11,7 +11,7 @@ export const RIDER_Z = 0.39, RIDER_DROP = 0.10;
 const REACH = 4.2, BACK = 0.12;
 const CATCH_WIDTH = 1.68, CATCH_LENGTH = 2.36; // half axes, in metres
 const GRAB_WIDTH = 1.46, GRAB_LENGTH = 2.24; // body plus a jumping rider's reach
-export const SWIM_SPEED = 32, FAST_SWIM = 68;
+export const SWIM_SPEED = 32, FAST_SWIM = 47.6;
 const KEEP_NEAR = 60;
 const ACCEL = 12, FAST_ACCEL = 17;
 const JUMP_SECTORS = ['leap', 'reach', 'side', 'twist', 'back'] as const;

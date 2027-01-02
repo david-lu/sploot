@@ -292,10 +292,10 @@ describe('sky walrus', () => {
     expect(f.vel[2]).toBeCloseTo(SWIM_SPEED, 1);
     expect(f.pos[1]).toBeGreaterThan(20);
     run(f, 2.8, keys({ sink: true, forward: true, shift: true }));
-    expect(f.vel[2]).toBeCloseTo(FAST_SWIM, 1);
+    expect(f.vel[2]).toBeCloseTo(47.6, 1);
     expect(f.vel[1]).toBeLessThan(-10);
     run(f, 0.65);
-    expect(f.vel[2]).toBeGreaterThan(25);
+    expect(f.vel[2]).toBeGreaterThan(0.4 * FAST_SWIM);
     run(f, 3);
     const at = [...f.pos];
     run(f, 1);
@@ -303,7 +303,7 @@ describe('sky walrus', () => {
     expect(f.vel).toEqual([0, 0, 0]);
   });
 
-  it.each([[false, 25.6], [true, 54.4]] as const)(
+  it.each([[false, 25.6], [true, 38.08]] as const)(
     'climbs and dives at the same speed (boost %s) and coasts to a hover', (shift, top) => {
       const f = aboard();
       run(f, 0.5, keys({ rise: true, shift }));
@@ -567,7 +567,7 @@ describe('sky walrus', () => {
     expect(f.vel[1]).toBeCloseTo(12.8);
     run(f, 4, keys({ right: true, walk: true, shift: true, rise: true }));
     expect(f.vel[0]).toBeCloseTo(-FAST_SWIM);
-    expect(f.vel[1]).toBeCloseTo(54.4);
+    expect(f.vel[1]).toBeCloseTo(0.8 * FAST_SWIM);
   });
 
   it.each([
@@ -1443,9 +1443,11 @@ describe('sky walrus', () => {
     expect(f.pos[2]).toBeLessThan(159.1);
     expect(f.pos[1]).toBeGreaterThan(2);
     expect(f.walrus!.bounceSpeed).toBeCloseTo(FAST_SWIM);
-    expect(f.vel[2]).toBeLessThan(-0.7 * FAST_SWIM);
+    const impactZ = f.pos[2], rebound = -f.vel[2];
+    expect(rebound).toBeGreaterThan(0.7 * FAST_SWIM);
     run(f, 0.15, drive);
-    expect(f.pos[2]).toBeLessThan(155);
+    // Keep at least half the rebound speed on average against the thrust.
+    expect(impactZ - f.pos[2]).toBeGreaterThan(0.5 * rebound * 0.15);
     expect(f.walrus!.bounceSpeed).toBe(0);
   });
 
