@@ -523,6 +523,11 @@ export function castShadows(shader: THREE.WebGLProgramParametersWithUniforms) {
       #if defined(RE_IndirectDiffuse)
         // Include the returned light above and the sky in the reflections.
         float soarLevel = levelShade(dot(geometryNormal, viewMatrix[1].xyz), soarCast, luminance(directionalLights[0].color));
+        #ifdef CHARCOAL_WALRUS
+          // Cloud cover enters soarCast only on sun-facing points. Ease its
+          // effect on skylight across the curved hide at grazing incidence.
+          soarLevel = mix(1.0, soarLevel, smoothstep(0.0, 0.24, soarFacing));
+        #endif
         irradiance *= soarLevel;
         skyAccess *= soarLevel;
       #endif
