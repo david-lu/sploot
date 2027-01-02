@@ -7,6 +7,7 @@ import type { CloudLight } from '../cloudLight';
 import { cloudImpressions } from '../cloudBrush';
 import { march } from '../clouds';
 import { cloudClearance, CLEARANCE_RANGE } from './clearance';
+import { WallCover } from './wallCover';
 
 /** One raymarch of the clouds: no cloud mesh, no grids to fill in, no
  * separate pigment pass. Each ray strides through clear air and samples the
@@ -27,6 +28,10 @@ export class SimpleClouds implements VolumeRenderer {
   private seed?: number;
   /** Cloud pixels to a canvas pixel, each way. */
   scale = 0.5;
+  /** Draws the nearby walls ahead of the march, when that is on. */
+  nearWalls?: () => { walls: THREE.Object3D; camera: THREE.Camera } | undefined;
+  private readonly cover = new WallCover();
+  private readonly wallsKnown = new THREE.Uniform(false);
 
   constructor(private readonly clouds: CloudsEffect, private readonly canopy: CloudLight) {
     this.colourShift.needsUpdate = true;
@@ -49,7 +54,7 @@ export class SimpleClouds implements VolumeRenderer {
         tShape: clouds.field.uniforms.tShape, tDetail: clouds.field.uniforms.tDetail,
         stepScale: { value: 1 }, detailed: this.detailed,
         tClearance: { value: this.clear }, fieldMetres: this.fieldMetres,
-
+        tWallCover: { value: this.cover.texture }, wallsKnown: this.wallsKnown,
       },
     }));
   }
@@ -80,6 +85,9 @@ export class SimpleClouds implements VolumeRenderer {
       const next = random(this.seed = paintSeed);
       this.brushOrigin.set(next(), next(), next());
     }
+    const walls = this.nearWalls?.();
+    this.wallsKnown.value = !!walls;
+    if (walls) this.cover.render(renderer, walls.walls, walls.camera, this.target.width, this.target.height);
     renderer.setRenderTarget(this.target);
     renderer.clear(true, false, false);
     this.pass.render(renderer, null, this.target);
@@ -88,6 +96,7 @@ export class SimpleClouds implements VolumeRenderer {
 
   dispose() {
     this.target.dispose();
+    this.cover.dispose();
     this.colourShift.dispose();
     this.clear.dispose();
     this.streaks.dispose();

@@ -131,6 +131,10 @@ export const OPTIMIZATIONS = {
     label: 'Soar2: one short pass for clouds, air and light',
     tip: 'Replace the cloud, atmosphere and grading passes with a short pipeline in the manner of Unity HDRP: one half-size cloud march, one small volume of lit air, and one pass that lays both over the scene. Looks with blurred haze add the blur and the tone curve after it. The brush passes on top are the same.',
   },
+  hiddenClouds: {
+    label: 'Soar2: skip clouds behind walls',
+    tip: 'Draw the distance of nearby walls at the size of the cloud march first, and leave out every cloud ray that ends at one of them before it meets a cloud. A rim of spare rays stays around each wall for the brushes that reach past its edge. The same picture.',
+  },
 } satisfies Record<string, { label: string; tip: string; off?: boolean; shader?: boolean }>;
 
 export type Optimization = keyof typeof OPTIMIZATIONS;
