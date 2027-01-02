@@ -33,6 +33,11 @@ export const SHADOW_UNIFORMS = {
   castStrength: new THREE.Uniform(1),
   /** Soar2: how wide the sun's disc is for the near shadow. Zero keeps the fixed filter. */
   sunSoftness: new THREE.Uniform(0),
+  /** Soar2: stop a soft shadow lookup once the remaining reads cannot change it. */
+  shadowExits: new THREE.Uniform(false),
+  /** Soar2: the part of the player's map that her shadow covers, and the depth where it starts. */
+  playerCast: new THREE.Uniform(new THREE.Vector4(-1e9, -1e9, 1e9, 1e9)),
+  playerCastFront: new THREE.Uniform(-1e9),
   tDabs: new THREE.Uniform<THREE.Data3DTexture | null>(null),
   shadowBrushAmount: new THREE.Uniform(SHADOW_BRUSH.shadowBrushAmount),
   shadowBrushSize: new THREE.Uniform(SHADOW_BRUSH.shadowBrushSize),

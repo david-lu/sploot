@@ -14,6 +14,8 @@ const pairs = Array.from({ length: 8 }, (_, i) => {
 export const SOFT_ACTORS_GLSL = /* glsl */ `
   uniform vec3 castCentre;
   uniform mat4 soleLines;
+  uniform vec4 playerCast;
+  uniform float playerCastFront;
 
   // Measure from the nearest point on the posed boot, including its
   // height above the ground when Fey lifts a foot.
@@ -29,6 +31,12 @@ export const SOFT_ACTORS_GLSL = /* glsl */ `
     float crew = pastSoldiers(p);
     vec3 sc = (playerViewProj * vec4(p, 1.)).xyz * 0.5 + 0.5;
     if (any(lessThan(sc, vec3(0.))) || any(greaterThan(sc, vec3(1.)))) return crew;
+    float texel = 1. / float(textureSize(tPlayer, 0).x);
+    // No tap of the widest filter reaches her cast from here, or the
+    // surface is nearer the sun than she is.
+    float far = max(4. * texel, texel + (0.20 / 16.) * shadowBrushSoft) + 0.5 * texel;
+    vec2 at = clamp(sc.xy * 0.5, far, 0.5 - far);
+    if (any(lessThan(at, playerCast.xy - far)) || any(greaterThan(at, playerCast.zw + far)) || sc.z - playerBias < playerCastFront) return crew;
 
     // The movement park has no posed sole lines. Use the player's
     // centre there and allow for the height of the hips.
@@ -41,7 +49,6 @@ export const SOFT_ACTORS_GLSL = /* glsl */ `
 
     // One texel at contact. Open continuously along the cast, easing
     // towards a limit for very low sun. Half the atlas spans 8 metres.
-    float texel = 1. / float(textureSize(tPlayer, 0).x);
     float spread = gap / (gap + 2.4);
     float radius = mix(4. * texel, texel + (0.20 / 16.) * shadowBrushSoft * spread, load);
     float margin = radius + 0.5 * texel;
@@ -63,6 +70,7 @@ export const SOFT_ACTORS_GLSL = /* glsl */ `
 // caster falls behind it. Every tap is fixed, without noise or history.
 export const SOFT_SUN_GLSL = /* glsl */ `
   uniform float sunSoftness;
+  uniform bool shadowExits;
   const vec2 sunDisc[16] = vec2[16](${pairs.flatMap(p => [p, '-' + p]).join(', ')});
   float softSun(highp sampler2DShadow map, mat4 m, vec3 sc, float bias, vec3 n, vec3 sun, float metres) {
     vec3 u = vec3(m[0][0], m[1][0], m[2][0]), v = vec3(m[0][1], m[1][1], m[2][1]), w = vec3(m[0][2], m[1][2], m[2][2]);
@@ -79,17 +87,27 @@ export const SOFT_SUN_GLSL = /* glsl */ `
     float ref = sc.z + bias;
     float centre = texture(map, vec3(sc.xy, ref));
     float lit = 0.;
+    int shaded = 0;
     for (int i = 0; i < 8; i++) {
       vec2 d = reach * sunDisc[2 * i + (i & 1)];
-      lit += texture(map, vec3(sc.xy + d * perMetre.xy, ref + dot(d, slope)));
+      float tap = texture(map, vec3(sc.xy + d * perMetre.xy, ref + dot(d, slope)));
+      lit += tap;
+      if (tap < 1.) shaded |= 1 << i;
     }
     if (lit <= 0. && centre <= 0.) return 0.;
     if (lit >= 8. && centre >= 1.) return 1.;
     // Halve the range of distances, from 0.2 to 100 metres, five times.
-    float lo = -2.3, hi = 6.7, covered = 8. - lit;
-    for (int j = 0; j < 5 && covered > 0.; j++) {
+    // Coverage only falls on the way to the sun. So taps that start lit stay
+    // lit, and every distance short of the crisp one gives the same narrowest filter.
+    float lo = -2.3, hi = 6.7, covered = 8. - lit, crisp = -100.;
+    if (shadowExits) crisp = size > 0. ? log2(1.2 * texel / size) : 100.;
+    else shaded = 255;
+    for (int j = 0; j < 5 && covered > 0. && hi > crisp; j++) {
       float mid = 0.5 * (lo + hi), past = ref + towards * exp2(mid), left = 0.;
+      // The next step up is as crisp, so this one cannot matter.
+      if (j < 4 && 0.5 * (mid + hi) <= crisp) { lo = mid; continue; }
       for (int i = 0; i < 8; i++) {
+        if ((shaded & (1 << i)) == 0) continue;
         vec2 d = reach * sunDisc[2 * i + (i & 1)];
         left += 1. - texture(map, vec3(sc.xy + d * perMetre.xy, past + dot(d, slope)));
       }

@@ -347,6 +347,18 @@ one view. That was before the widest penumbra went from 0.9 to 1.5 metres,
 which keeps the number of samples. A grid takes about 0.4 s to build in a
 worker. Measure GPU time with `npm run benchmark --prefix soar2`.
 
+Two more switches cut the texture reads of these shadows and of the walls.
+`shadowExits` is on and gives the same pixels. `nearRelief` changes the look in
+motion, so it is off until someone has judged it on screen.
+
+| Switch | What it does | Reads per near wall pixel | Software world pass |
+| --- | --- | --- | --- |
+| `shadowExits` | Skips Fey's map outside the box that her bones, shawl and bow cover in it. Measures the width of a sun shadow with the taps that were shaded, and stops once the narrowest filter is certain. | 100 to 62 at the start, 37 to 34 by a wall | 7% and 2% less |
+| `nearRelief` | Traces the depth of moss and concrete in full within 3 m and eases it out by 7 m. | 34 to 28 within 21 m of a wall | 3% and 11% less on top |
+
+The world pass had no changed value in 36 poses: standing, running, jumping,
+aiming and flying, under two skies. Distant views gain nothing.
+
 ## Soar2 cloud mesh
 
 Desktop High and Ultra use the blended mesh. Use `?performance=high&clouds=march`

@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { OPTIMIZATION_KEYS, onOptimization, optimized, setOptimized, shaderOverrideKey, shaderOverrides } from '../src/optimizations';
+import { OPTIMIZATION_KEYS, OPTIMIZATIONS, onOptimization, optimized, setOptimized, shaderOverrideKey, shaderOverrides } from '../src/optimizations';
 
 describe('optimization switches', () => {
-  it('start on and tell listeners about each change', () => {
-    for (const key of OPTIMIZATION_KEYS) expect(optimized(key)).toBe(true);
+  it('start on unless marked off, and tell listeners about each change', () => {
+    for (const key of OPTIMIZATION_KEYS) expect(optimized(key), key).toBe(!('off' in OPTIMIZATIONS[key]));
     const heard: string[] = [];
     const stop = onOptimization((key) => heard.push(key));
     setOptimized('cloudNoiseCache', false, false);

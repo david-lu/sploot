@@ -9,7 +9,9 @@ import { BED_HEIGHT, BED_WIDTH, CAST_DEPTH, CAST_HEIGHT, CAST_WIDTH, castMap, we
 
 const surface = /* glsl */ `
   uniform highp sampler2DArray tCast, tWeather;
-  uniform bool deepRelief;
+  uniform bool deepRelief, nearRelief;
+  // How much of the traced depth to keep this far from the eye.
+  float closeUp(float range) { return nearRelief ? 1. - smoothstep(3., 7., range) : 1.; }
   ${WALL_BOUNCE}
   ${FOOTING_LIGHT}
   ${TOWER_SHADOW_GLSL}
@@ -231,7 +233,7 @@ const surface = /* glsl */ `
     float cosine = clamp(dot(n, eye), 0., 1.);
     // On the fast presets keep the colour, pores and normal response
     // but skip both height-field ray walks, including their self shadows.
-    float relief = deepRelief ? (1. - smoothstep(4., 21., range)) * smoothstep(0.035, 0.22, cosine) : 0.;
+    float relief = deepRelief ? closeUp(range) * (1. - smoothstep(4., 21., range)) * smoothstep(0.035, 0.22, cosine) : 0.;
     // Different physical scales break up the small repeating cast.
     // Water travels down walls and pools in the low spots on a roof.
     vec2 scale = span / (roof ? vec2(8.3) : vec2(9.7, 10.3));
@@ -384,7 +386,8 @@ const surface = /* glsl */ `
     vec2 dy = (py * plane + 0.087 * py.yz) / span;
     vec3 eye = normalize(cameraPosition - p);
     float cosine = max(0., dot(n, eye));
-    float relief = deepRelief ? (1. - smoothstep(0.018, 0.064, foot)) * smoothstep(0.04, 0.23, cosine) : 0.;
+    float close = closeUp(distance(cameraPosition, p));
+    float relief = deepRelief ? close * (1. - smoothstep(0.018, 0.064, foot)) * smoothstep(0.04, 0.23, cosine) : 0.;
     if (relief > 0.) {
       vec2 ray = vec2(dot(eye, u), dot(eye, v)) * (height / span) / max(0.19, cosine);
       uv = mossHit(uv, ray * relief * smoothstep(0., 0.54, cover), dx, dy);
@@ -410,6 +413,7 @@ const surface = /* glsl */ `
         float blocker = textureGrad(tCast, vec3(uv + d * ray, 2.), dx, dy).a;
         shade = max(shade, smoothstep(0.035, 0.18, blocker - bed.a - sun * d));
       }
+      shade *= close;
     }
     float crown = smoothstep(0.19, 0.78, crest + 0.16 * leaf);
     float tone = 1.24 * drift.r + 0.62 * drift.g + 0.11 * (growth - 0.67) - 0.22 * s.moisture
@@ -632,6 +636,7 @@ export class Concrete {
   private cast?: THREE.DataArrayTexture;
   private weather?: THREE.DataArrayTexture;
   private readonly detailed = new THREE.Uniform(false);
+  readonly nearRelief = new THREE.Uniform(false);
   private filtering = 1;
 
   setQuality(quality: Pick<Quality, 'wallRelief' | 'wallFiltering'>) {
@@ -651,6 +656,7 @@ export class Concrete {
     shader.uniforms.tWeather = { value: this.weather ??= weatherMap() };
     this.cast.anisotropy = this.weather.anisotropy = this.filtering;
     shader.uniforms.deepRelief = this.detailed;
+    shader.uniforms.nearRelief = this.nearRelief;
     shader.uniforms.footingCount = this.footings.count;
     shader.uniforms.footings = this.footings.bases;
     const pipe = 'varying float vServicePipe;\n';

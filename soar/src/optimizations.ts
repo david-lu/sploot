@@ -107,6 +107,15 @@ export const OPTIMIZATIONS = {
     label: 'Soar2: shadows soften with distance',
     tip: 'Keep a building shadow crisp beside its caster and widen its edge farther away, like the sun\'s disc does. Off uses one narrow filter. High and Ultra only.',
   },
+  shadowExits: {
+    label: 'Soar2: stop soft shadow reads early',
+    tip: 'Skip Fey\'s shadow map where her shadow cannot fall, and stop measuring how soft a building shadow is once the answer is known. The same picture with fewer texture reads.',
+  },
+  nearRelief: {
+    label: 'Soar2: trace wall relief up close only',
+    tip: 'Trace the depth of moss and concrete in full within 3 m and ease it out by 7 m. Farther away the painted moss keeps its colour and light but no longer shifts as you move past. Changes the picture.',
+    off: true,
+  },
   wallPrepass: {
     label: 'Soar2: depth of nearby walls first',
     tip: 'Draw the depth of nearby walls before their paint and light, so the sides hidden behind them skip the concrete shader. The same picture.',
