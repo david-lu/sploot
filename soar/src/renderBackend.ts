@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GpuRenderer, takeGpuFailure } from '../engine/device';
 import { requestedRenderer } from './rendererChoice';
 import type { CloudBake } from './cloudBake';
+import { optimized } from './optimizations';
 import { createRenderer, Picture } from './takram';
 export { requestedRenderer } from './rendererChoice';
 
@@ -30,7 +31,8 @@ export async function renderBackend(query: URLSearchParams, parkCanvas?: HTMLCan
 
   if (requested === 'soar2') {
     const { ForwardRenderer } = await import('../../soar2/engine/forward');
-    const renderer = createRenderer(parkCanvas);
+    // The page then lays the canvas down as it is, without blending it.
+    const renderer = createRenderer(parkCanvas, optimized('shortPaint'));
     renderer.shadowMap.enabled = true;
     return {
       gpu: null, gpuFailure, renderer, rendererName: 'Soar2',

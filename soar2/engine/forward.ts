@@ -32,6 +32,7 @@ import { EDGE_UNIFORMS } from '../../soar/src/city';
 import { paintWind } from './wind';
 import { paintCharcoalSurfaces } from './fibres';
 import { FeyDetail } from './feyDetail';
+import { FinishEffect } from './finish';
 
 /** Forward HDR renderer. Three handles visibility, sorting, instancing,
  * skinned meshes, the light probe and the two directional shadow maps.
@@ -189,9 +190,12 @@ export class ForwardRenderer extends RasterScene {
   private readonly grade = new EffectPass(this.camera, this.air, this.tone);
   private readonly picture: SimplePicture;
   private readonly brush = new EffectPass(this.camera, this.paint);
+  private readonly finishing = new FinishEffect(this.paint);
+  private readonly finishPass = new EffectPass(this.camera, this.finishing);
   private readonly dabs = new StrokeField(this.camera, this.clouds, this.targets.depth, this.cloudShadows, this.canopy);
   private readonly smooth = new EffectPass(this.camera, this.smaa);
   private readonly upscale = upscalePass();
+  private readonly upscaleShort = upscalePass(true);
   private readonly round = roundPass();
   /** Lay the strokes at the scene's size too, leaving only the paint filter at the canvas size. */
   lowStrokes = new URLSearchParams(location.search).get('strokes') === 'scene';
@@ -200,7 +204,7 @@ export class ForwardRenderer extends RasterScene {
   private readonly sceneEffects = [this.illumination, this.tableIllumination, this.sky,
     this.horizontal, this.vertical, this.shafts, this.glow, this.grade];
   private readonly postEffects = [this.horizontal, this.vertical, this.shafts, this.glow, this.grade, this.brush, this.smooth];
-  private readonly effects = [this.illumination, this.tableIllumination, this.sky, ...this.postEffects];
+  private readonly effects = [this.illumination, this.tableIllumination, this.sky, ...this.postEffects, this.finishPass];
 
   private multisampleEffects = false;
   private penumbrae = false;
@@ -224,7 +228,7 @@ export class ForwardRenderer extends RasterScene {
       ...this.canopy.visibility, soleLines: this.contact.uniforms.get('soleLines')!,
     } });
     onOptimization(key => { if (key === 'sunVolume') rebuildSurfaces(this.scene, { SUN_VOLUME_KEY: +optimized(key) }); });
-    onOptimization(key => { if (key === 'sceneScale') this.resize(); });
+    onOptimization(key => { if (key === 'sceneScale' || key === 'shortPaint') { this.resize(); this.dabs.invalidate(); } });
     this.clouds.uniforms.set('surfaceShadowLift', this.surfaceShadowLift);
     this.clouds.uniforms.set('shadowSkyRange', this.shadowSkyRange);
     this.clouds.uniforms.set('tSkyView', this.environment.texture);
@@ -378,6 +382,7 @@ export class ForwardRenderer extends RasterScene {
     const w = Math.round(x * scale), h = Math.round(y * scale);
     this.sceneRatio = h / y;
     this.contact.uniforms.get('sceneRatio')!.value = this.sceneRatio;
+    this.targets.short = optimized('shortPaint') && !this.lowStrokes;
     this.targets.resize(x, y, w, h);
     this.air.resizeShafts(x, y, this.renderer.getPixelRatio(), this.adaptiveShafts);
     for (const pass of this.effects) pass.setSize(x, y);
@@ -457,7 +462,9 @@ export class ForwardRenderer extends RasterScene {
     // The air and the shafts come before the contact light that does this.
     if (simple) {
       this.cloudShadows.bindCityMaps(r);
-      this.picture.render(r, world, b, {
+      // With the tone curve in, 32 bits are enough.
+      if (this.targets.toned && this.grade.enabled && !blurred) input = this.targets.toned[0];
+      this.picture.render(r, world, input, {
         scene: this.scene, wisps: this.wisps, layer: SEE_THROUGH_LAYER, tone: this.grade.enabled && !blurred,
         toScreen: last === this.grade && !small && !blurred, dt,
       });
@@ -472,22 +479,39 @@ export class ForwardRenderer extends RasterScene {
       input = output;
     };
     const smoothSteps = () => {
-      const rounded = input === a ? b : a;
+      const toned = this.targets.toned;
+      const rounded = toned ? toned[input === toned[1] ? 0 : 1] : input === a ? b : a;
       fresh(r, rounded);
       this.round.render(r, input, rounded);
       input = rounded;
     };
+    const short = !!this.targets.toned;
+    let roots = false;
     for (const pass of this.postEffects) {
       // The short pass has already laid in the shafts and the tone curve.
       if (simple && (pass === this.shafts || pass === this.grade && !blurred)) continue;
       if (!pass.enabled || folded && pass === this.smooth) continue;
       if (!raised && (pass === this.brush || pass === this.smooth)) {
         smoothSteps();
-        if (!this.lowStrokes || pass === this.smooth) raise(false);
+        if (short && pass === this.brush) {
+          // Lay the strokes over the enlarged scene before it leaves tile memory.
+          const canvas = this.targets.a, paint = this.targets.b;
+          const cover = () => {
+            fresh(r, canvas);
+            this.upscaleShort.render(r, input, canvas);
+          };
+          raised = roots = this.dabs.render(r, canvas, paint, this.targets.history, input, cover);
+          if (roots) {
+            this.paint.uniforms.get('paintGuide')!.value = this.dabs.guide;
+            this.targets.remember(paint);
+            input = paint;
+          }
+        }
+        if (!raised && (!this.lowStrokes || pass === this.smooth)) raise(false);
       }
       let [a, b] = raised ? [this.targets.a, this.targets.b] : this.targets.scene;
       // Both tone paths have resolved to a single-sample target by now.
-      if (pass === this.brush) {
+      if (pass === this.brush && !roots) {
         const paint = input === a ? b : a;
         const painted = this.dabs.render(r, input, paint, this.targets.history);
         this.paint.uniforms.get('paintGuide')!.value = painted ? this.dabs.guide : null;
@@ -497,7 +521,8 @@ export class ForwardRenderer extends RasterScene {
         }
         if (!raised) { raise(false); a = this.targets.a; b = this.targets.b; }
       }
-      const step = simple && pass === this.grade ? this.picture.develop : pass;
+      if (roots && pass === this.brush) this.finishing.follow(this.paint);
+      const step = simple && pass === this.grade ? this.picture.develop : roots && pass === this.brush ? this.finishPass : pass;
       step.renderToScreen = pass === last && raised;
       if (pass === this.brush) this.clouds.uniforms.get('olRatio')!.value = this.canvasRatio;
       const output = input === a ? b : a;

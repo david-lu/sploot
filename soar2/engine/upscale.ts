@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { ShaderPass } from 'postprocessing';
 import { EDGE_BLEND_GLSL } from './edgeBlend';
+import { FLAT_ROOT } from './targets';
 
 // Edge-directed reconstruction after AMD's EASU (FidelityFX FSR 1, MIT).
 // Twelve taps, stretched along the local edge and narrowed across it. Every
@@ -36,9 +37,20 @@ const upscale = /* glsl */ `
     vec2 at = vUv * vec2(size) - 0.5;
     ivec2 f = ivec2(floor(at));
     vec2 p = at - vec2(f);
+    vec4 F = tap(f), G = tap(f + ivec2(1,0)), J = tap(f + ivec2(0,1)), K = tap(f + ivec2(1,1));
+    vec3 lo = min(min(F.rgb, G.rgb), min(J.rgb, K.rgb)), hi = max(max(F.rgb, G.rgb), max(J.rgb, K.rgb));
+    #ifdef SHORT
+      // Between four equal texels there is no edge to follow.
+      vec3 wide = hi - lo;
+      if (max(wide.r, max(wide.g, wide.b)) < ${FLAT_ROOT}) {
+        vec3 flat4 = mix(mix(F.rgb, G.rgb, p.x), mix(J.rgb, K.rgb, p.x), p.y);
+        gl_FragColor = vec4(flat4 * flat4, 1.);
+        return;
+      }
+    #endif
     vec4 B = tap(f + ivec2(0,-1)), C = tap(f + ivec2(1,-1));
-    vec4 E = tap(f + ivec2(-1,0)), F = tap(f), G = tap(f + ivec2(1,0)), H = tap(f + ivec2(2,0));
-    vec4 I = tap(f + ivec2(-1,1)), J = tap(f + ivec2(0,1)), K = tap(f + ivec2(1,1)), L = tap(f + ivec2(2,1));
+    vec4 E = tap(f + ivec2(-1,0)), H = tap(f + ivec2(2,0));
+    vec4 I = tap(f + ivec2(-1,1)), L = tap(f + ivec2(2,1));
     vec4 N = tap(f + ivec2(0,2)), O = tap(f + ivec2(1,2));
     vec2 dir = vec2(0.);
     float len = 0.;
@@ -68,9 +80,12 @@ const upscale = /* glsl */ `
     add(sum, N, vec2(0.,2.) - p, dir, scale, lob, clip);
     add(sum, O, vec2(1.,2.) - p, dir, scale, lob, clip);
     // Never past the four nearest texels, so an edge grows no halo.
-    vec3 lo = min(min(F.rgb, G.rgb), min(J.rgb, K.rgb)), hi = max(max(F.rgb, G.rgb), max(J.rgb, K.rgb));
     vec3 c = clamp(sum.rgb / sum.a, lo, hi);
-    gl_FragColor = vec4(c * c, texelFetch(inputBuffer, ivec2(vUv * vec2(size)), 0).a);
+    #ifdef SHORT
+      gl_FragColor = vec4(c * c, 1.);
+    #else
+      gl_FragColor = vec4(c * c, texelFetch(inputBuffer, ivec2(vUv * vec2(size)), 0).a);
+    #endif
   }
 `;
 
@@ -92,7 +107,7 @@ const round = /* glsl */ `
 `;
 
 /** Brings the graded scene to the size of the canvas before the brush work. */
-export const upscalePass = () => screenPass(upscale);
+export const upscalePass = (short = false) => screenPass(short ? '#define SHORT\n' + upscale : upscale);
 export const roundPass = () => screenPass(round);
 
 function screenPass(fragmentShader: string) {
