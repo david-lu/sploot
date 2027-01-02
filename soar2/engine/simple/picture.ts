@@ -28,13 +28,17 @@ const CLOUD_BRUSH_GLSL = cloudBody.slice(cloudBody.indexOf('  // Compare a neigh
 // Rays across and down, then distances. Two more tiles hold what depends on
 // the ray alone. Distances grow by a fixed ratio from the eye.
 const WIDTH = 128, HEIGHT = 84, ACROSS = 5, DOWN = 4, STOPS = ACROSS * DOWN - 2, NEAR = 60, FAR = 22000;
+// The edge of a shaft is much sharper than the haze. On the coarse grid it
+// breaks into steps that crawl along it as the view turns.
+const FINE = 2;
 const TILES_GLSL = /* glsl */ `
-  const vec2 viewGrid = vec2(${WIDTH}., ${HEIGHT}.), viewTiles = vec2(${ACROSS}., ${DOWN}.);
+  const vec2 viewGrid = vec2(${WIDTH}., ${HEIGHT}.), glowGrid = ${FINE}. * viewGrid, viewTiles = vec2(${ACROSS}., ${DOWN}.);
   const float viewStops = ${STOPS}., viewNear = ${NEAR}.;
   const float viewRate = ${((STOPS - 1) / Math.log(1 + FAR / NEAR)).toFixed(6)};
   // Shafts of sunlight, painted haze and physical air. One texture holds all
-  // three, since the picture's pass is close to its limit of sixteen.
-  const float viewGlow = 0., viewPaint = 1., viewAir = 2.;
+  // three, since the picture's pass is close to its limit of sixteen. The
+  // shafts fill the lower part and the other two share the rest.
+  const float viewGlow = 0., viewPaint = 1., viewAir = 2., glowShare = ${(FINE / (FINE + 1)).toFixed(6)};
   float viewStop(float i) { return viewNear * (exp(i / viewRate) - 1.); }
 `;
 
@@ -46,7 +50,7 @@ class Columns extends Effect {
       #undef SKY_RAYS
       vec2 columnUV;
       #define AIR_UV columnUV
-      #define SHAFT_TEXEL ${(1 / HEIGHT).toFixed(6)}
+      #define SHAFT_TEXEL ${(1 / (FINE * HEIGHT)).toFixed(6)}
     ` + SHARED_GLSL + /* glsl */ `
       #ifndef SHARED_AIR
         uniform sampler2D tAirLight, tAirLoss;
@@ -61,12 +65,15 @@ class Columns extends Effect {
         return textureLod(tAir, 0.5 * ((columnUV * (grid - 1.) + 0.5) / grid + vec2(x, y)), 0.);
       }
       void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor) {
-        // Three sets of tiles, one above the other. See the constants below.
-        float part = floor(uv.y * 3.);
-        vec2 at = vec2(uv.x, fract(uv.y * 3.)), tile = floor(at * viewTiles);
+        // Three sets of tiles. See the constants above.
+        bool isGlow = uv.y < glowShare;
+        float part = isGlow ? viewGlow : 1. + floor(2. * uv.x);
+        vec2 grid = isGlow ? glowGrid : viewGrid;
+        vec2 at = isGlow ? vec2(uv.x, uv.y / glowShare) : vec2(fract(2. * uv.x), (uv.y - glowShare) / (1. - glowShare));
+        vec2 tile = floor(at * viewTiles);
         float stop = tile.y * viewTiles.x + tile.x;
         // The outer texel centres lie on the edges of the picture.
-        columnUV = ((at * viewTiles - tile) * viewGrid - 0.5) / (viewGrid - 1.);
+        columnUV = ((at * viewTiles - tile) * grid - 0.5) / (grid - 1.);
         vec3 ray = rayAt(columnUV);
         float metres = stop < viewStops ? viewStop(stop) : airEnds.w;
         vec4 w = airWeights(metres);
@@ -124,21 +131,23 @@ const VIEW_GLSL = /* glsl */ `
   ${TILES_GLSL}
   vec3 viewSky;
   vec4 viewMist;
-  vec2 viewTile(vec2 uv, float i) {
+  vec4 viewTexel(float part, vec2 uv, float i) {
+    vec2 grid = part == viewGlow ? glowGrid : viewGrid;
     vec2 tile = vec2(mod(i, viewTiles.x), floor(i / viewTiles.x));
-    return ((uv * (viewGrid - 1.) + 0.5) / viewGrid + tile) / viewTiles;
+    vec2 at = ((uv * (grid - 1.) + 0.5) / grid + tile) / viewTiles;
+    return textureLod(tView, part == viewGlow ? vec2(at.x, glowShare * at.y)
+      : vec2(0.5 * (at.x + part - 1.), mix(glowShare, 1., at.y)), 0.);
   }
-  // The two tiles around a distance and the share of the farther one.
+  // The nearer of the two tiles around a distance and the share of the other.
   // Blend on the distance itself, since optical depth grows with metres.
-  struct ViewSpan { vec2 a; vec2 b; float t; };
+  struct ViewSpan { vec2 uv; float low; float t; };
   ViewSpan viewSpan(vec2 uv, float metres) {
     metres = min(metres, 0.999 * viewStop(viewStops - 1.));
     float low = floor(clamp(log(1. + metres / viewNear) * viewRate, 0., viewStops - 1.001));
     float from = viewStop(low);
-    return ViewSpan(viewTile(uv, low), viewTile(uv, low + 1.), clamp((metres - from) / (viewStop(low + 1.) - from), 0., 1.));
+    return ViewSpan(uv, low, clamp((metres - from) / (viewStop(low + 1.) - from), 0., 1.));
   }
-  vec4 viewTexel(float part, vec2 at) { return textureLod(tView, vec2(at.x, (at.y + part) / 3.), 0.); }
-  vec4 viewRead(float part, ViewSpan s) { return mix(viewTexel(part, s.a), viewTexel(part, s.b), s.t); }
+  vec4 viewRead(float part, ViewSpan s) { return mix(viewTexel(part, s.uv, s.low), viewTexel(part, s.uv, s.low + 1.), s.t); }
   vec4 paintedAir(vec2 uv, float metres) {
     vec4 air = viewRead(viewPaint, viewSpan(uv, metres));
     return vec4(air.rgb / max(air.a, 1e-7), air.a);
@@ -165,9 +174,8 @@ class Deck extends Effect {
         vec2 o = 0.8 * texelSize;
         if (hidden(uv) && hidden(uv + o) && hidden(uv - o) && hidden(uv + vec2(o.x, -o.y)) && hidden(uv - vec2(o.x, -o.y))) return;
         vec3 ray = rayAt(uv);
-        vec2 open = viewTile(uv, viewStops);
-        viewSky = viewTexel(viewPaint, open).rgb;
-        viewMist = viewTexel(viewAir, open);
+        viewSky = viewTexel(viewPaint, uv, viewStops).rgb;
+        viewMist = viewTexel(viewAir, uv, viewStops);
         float band = 1. - smoothstep(0.055, 0.24, abs(ray.y)), metres;
         vec4 deck = distantView(uv, ray, viewAlong(ray, viewSky), vec4(mix(viewSky, viewMist.rgb, viewMist.a), band), metres);
         outputColor = vec4(deck.rgb * deck.a, deck.a);
@@ -212,7 +220,6 @@ class Composite extends Effect {
     ` + CLOUD_BRUSH_GLSL + /* glsl */ `
       void mainImage(const in vec4 resolved, const in vec2 uv, const in float depth, out vec4 result) {
         vec3 ray = rayAt(uv);
-        vec2 open = viewTile(uv, viewStops), other = viewTile(uv, viewStops + 1.);
         float wall = distAt(uv, depth);
         float disc = length(ray - sunWorld), span = max(0.00001, 0.52 * length(dFdx(ray) + dFdy(ray)));
         // ContactLight shares alpha between coverage and direct light.
@@ -223,10 +230,10 @@ class Composite extends Effect {
         viewSky = viewOpen = vec3(0.);
         viewMist = vec4(0.);
         if (!near) {
-          viewSky = viewOpen = viewTexel(viewPaint, open).rgb;
-          viewMist = viewTexel(viewAir, open);
+          viewSky = viewOpen = viewTexel(viewPaint, uv, viewStops).rgb;
+          viewMist = viewTexel(viewAir, uv, viewStops);
           if (paintSunShape.x > 0. && ray.y > 0. && disc < paintSunShape.x + span)
-            viewOpen += viewTexel(viewPaint, other).rgb * (1. - smoothstep(paintSunShape.x - span, paintSunShape.x + span, disc));
+            viewOpen += viewTexel(viewPaint, uv, viewStops + 1.).rgb * (1. - smoothstep(paintSunShape.x - span, paintSunShape.x + span, disc));
         }
         vec4 lit = vec4(viewOpen + resolved.rgb, 0.);
         if (coverage > 0.) {
@@ -237,7 +244,7 @@ class Composite extends Effect {
             float metres = d == depth ? wall : distAt(uv, d);
             viewHere = viewSpan(uv, metres);
             vec4 air = viewRead(viewAir, viewHere);
-            lit.rgb = lit.rgb * exp(-air.a * viewTexel(viewAir, other).rgb) + air.rgb;
+            lit.rgb = lit.rgb * exp(-air.a * viewTexel(viewAir, uv, viewStops + 1.).rgb) + air.rgb;
             lit.rgb = mix(lit.rgb, viewOpen, distanceFade(metres));
           } else viewHere = viewSpan(uv, 6e4);
         }
@@ -251,8 +258,8 @@ class Composite extends Effect {
         float cover = cloud.w * (1. - distanceFade(front)) * mix(contact, 1., fade);
         vec3 glow = vec3(0.), through = vec3(1.);
         if (fade > 0. || cover > 0.) {
-          glow = viewTexel(viewGlow, open).rgb;
-          through = viewTexel(viewGlow, other).rgb;
+          glow = viewTexel(viewGlow, uv, viewStops).rgb;
+          through = viewTexel(viewGlow, uv, viewStops + 1.).rgb;
         }
         vec3 openGlow = glow, openThrough = through;
         if (fade < 1.) {
@@ -312,7 +319,7 @@ function keepCoverage(scene: THREE.Scene, layer: number) {
  * small volume of inscattered light and transmittance. Silhouettes keep
  * their own depth at every pixel. */
 export class SimplePicture {
-  private readonly volume = new THREE.WebGLRenderTarget(WIDTH * ACROSS, 3 * HEIGHT * DOWN, { type: THREE.HalfFloatType, depthBuffer: false });
+  private readonly volume = new THREE.WebGLRenderTarget(FINE * WIDTH * ACROSS, (FINE + 1) * HEIGHT * DOWN, { type: THREE.HalfFloatType, depthBuffer: false });
   private readonly deckTarget = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
   private readonly halfSize = new THREE.Uniform(new THREE.Vector2(1, 1));
   private readonly wispsOn = new THREE.Uniform(false);
@@ -382,7 +389,7 @@ export class SimplePicture {
     this.airTable.prepare(renderer, world, dt);
     // The volume reads the sunlight on its own grid, a little finer so the
     // edge of a shaft keeps its place as the view turns.
-    this.sunlight.setGrid(1.5 * WIDTH, 1.5 * HEIGHT);
+    this.sunlight.setGrid(1.5 * FINE * WIDTH, 1.5 * FINE * HEIGHT);
     this.sunlight.prepare(renderer);
     const draw = (pass: EffectPass, input: THREE.WebGLRenderTarget, target: THREE.WebGLRenderTarget) => {
       renderer.setRenderTarget(target);

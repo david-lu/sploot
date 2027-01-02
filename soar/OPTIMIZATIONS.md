@@ -214,6 +214,19 @@ its marks don't follow the size of the march. The strokes and the paint filter
 after it are unchanged. Looks with a moon or a separate palette by direction
 still use the older passes.
 
+Three things keep it steady as the view turns and moves. Check them again after
+a change here, with a moving eye and not only a turning one:
+
+- Shafts use a 256 × 168 grid, twice as fine each way as the haze. At 128 × 84 a
+  shaft's edge breaks into beads that crawl along it. These grids cover the
+  screen at any resolution, so a small test window hides the fault.
+- The march looks for the surface of banks within about 1 km in half steps.
+  Longer ones leave dark smudges in shaded mist that jump from frame to frame.
+  This takes up to 30% more time in the march inside clouds and none in open sky.
+- The city shadow maps are bound again after the world pass, which can move them.
+
+The timings below are from before these changes.
+
 Software renderer, 756 × 492, High, medians of three alternating runs in ms per
 frame. "Small" has `sceneScale` on. The machine was shared, so single runs varied
 by up to a third. There is no Mac timing yet.

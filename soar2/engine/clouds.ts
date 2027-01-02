@@ -247,7 +247,7 @@ export const march = /* glsl */ `
     // Cross the clear air in strides no longer than the distance to the
     // nearest cloud, then take short steps through its skin. Each stretch of
     // skin has a single lighting solve, and so has what lies past a gap.
-    float nextStep = 0., beforeD = 0., beforeField = 0., skin = 0.;
+    float beforeD = 0., beforeField = 0., skin = 0.;
     int budget = TRACED;
     for (int surface = 0; surface < 12; ++surface) {
       if (through < 0.004 || t >= end || budget <= 0) break;
@@ -265,7 +265,12 @@ export const march = /* glsl */ `
         if (skin > 0.) {
           ds = min(skin, end - t);
           skin = min(1.3 * skin, 4. * fineStep);
-        } else ds = min(max(nextStep, fineStep), end - t);
+        } else {
+          // Search close banks in half steps. Long ones step over thin mist
+          // at a grazing angle, which leaves dark smudges that jump as the
+          // eye moves.
+          ds = min(mix(0.5, 1., smoothstep(400., 1100., t)) * fineStep, end - t);
+        }
         float d = t + 0.5 * ds;
         vec3 p = eye + ray * d;
         float base = field(p, 0.);
@@ -275,7 +280,7 @@ export const march = /* glsl */ `
           beforeD = d;
           beforeField = base;
           t = d + max(0.45 * fineStep, gap);
-          nextStep = skin = 0.;
+          skin = 0.;
           // Never light two surfaces as one. Their mean depth falls in the
           // clear air between them, which leaves bright specks that flicker
           // as the view turns.
@@ -289,7 +294,6 @@ export const march = /* glsl */ `
           continue;
         }
         t += ds;
-        nextStep = (0.33 - base) * fieldMetres;
         taken++;
     #elif defined(PUFF_SHELLS)
     vec4 hits = texelFetch(tChords, ivec2(gl_FragCoord.xy), 0);
