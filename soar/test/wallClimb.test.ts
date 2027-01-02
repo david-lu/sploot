@@ -2,7 +2,7 @@ import { Raycaster, Vector3 } from 'three';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { canAim } from '../src/bow';
 import { Flyer, STAMINA } from '../src/flight';
-import { WALL_LEAP } from '../src/wallClimb';
+import { onWall, WallClimb, WALL_LEAP } from '../src/wallClimb';
 import { CitySolid } from '../src/solid';
 import { RuinCity } from '../src/ruins';
 import { kindGeometry } from '../src/ruinMeshes';
@@ -243,6 +243,204 @@ describe('free climbing', () => {
         expect(f.wall?.leap).toBeNull();
       }
     }
+  });
+
+  it.each([[-6.5, true], [-3.75, false]] as const)('predicts braking only up to the face from z=%f', (z, catchable) => {
+    const f = flying(face(), [0, 7, z], [0, -1, 30.2]);
+    const brake = keys({ brake: true });
+    f.step({ ...brake, jump: true }, DT);
+    run(f, 10 * DT, brake);
+    expect(Math.hypot(...f.vel)).toBeGreaterThan(30);
+    expect(!!f.wallReach).toBe(catchable);
+    expect(f.wall).toBeNull();
+    run(f, 0.15, brake);
+    expect(!!f.wall).toBe(catchable);
+  });
+
+  it('reaches through a bank that will enter the grip angle just before contact', () => {
+    const f = flying(face(30, 24), [0, 5000, 0], [0, -14, 58]);
+    const turn = keys({ brake: true, moveRight: 1 });
+    run(f, 12);
+    run(f, 4.9, turn);
+    // Still travelling 53° across the face, turning towards 40°.
+    f.pos = [0, 15, -2.8];
+    fey.update(f, 0);
+    f.step(turn, DT);
+    fey.update(f, DT);
+    expect(Math.atan2(f.vel[0], f.vel[2])).toBeGreaterThan(Math.PI / 4);
+    expect(f.wallReach?.flightCatch?.lead).toBe(1);
+    expect(f.wall).toBeNull();
+    run(f, 0.25, turn, () => { fey.update(f, DT); return !!f.wall; });
+    expect(f.wall?.flightCatch?.lead).toBe(1);
+    expect(fey.state.climb).toBe(1);
+  });
+
+  it('can abandon the reach without leaving flight or committing to a grip', () => {
+    const f = flying(face(), [0, 7, -5], [0, -1, 22]);
+    fey.update(f, 0);
+    run(f, 0.08, keys({ brake: true }), () => { fey.update(f, DT); return false; });
+    expect(f.wallReach?.flightCatch).toBeTruthy();
+    expect(f.climbing).toBe(false);
+    const reach = fey.state.climb;
+    expect(reach).toBeGreaterThan(0.35);
+    expect(reach).toBeLessThan(0.7);
+    f.step(keys({ brakeTrigger: true }), DT);
+    fey.update(f, DT);
+    expect(f.wallReach).toBeNull();
+    expect(fey.state.climb).toBeGreaterThan(reach - 0.1);
+    run(f, 0.09, keys(), () => { fey.update(f, DT); return false; });
+    expect(f.mode).toBe('flying');
+    expect(fey.state.climb).toBe(0);
+    expect(fey.state.suit).toBe(1);
+  });
+
+  it.each([[13, 1, false], [29, 1, true], [13, 0.06, true]] as const)(
+    'braces at %i m/s with %f stamina and lets only the trailing hand slip', (speed, stamina, slips) => {
+      const f = flying(face(), [0, 7, -0.5 - 0.34 * speed], [0, -1, speed]);
+      f.stamina = stamina;
+      fey.update(f, 0);
+      const joint = (name: string) => fey.root.getObjectByName(name)!.getWorldPosition(new Vector3());
+      let reach = 0;
+      run(f, 0.5, keys({ brake: true }), () => {
+        fey.update(f, DT);
+        if (f.wall) return true;
+        reach = fey.state.climb;
+        return false;
+      });
+      expect(f.wall).toBeTruthy();
+      expect(reach).toBeGreaterThan(0.95);
+      expect(fey.state.suit).toBeCloseTo(0);
+      const lead = joint('handR'), trailing = joint('handL'), hips = joint('hips');
+      expect(lead.z).toBeCloseTo(-0.09, 2);
+      expect(joint('head').z).toBeLessThan(lead.z - 0.15);
+      expect(joint('footR').z).toBeLessThan(joint('footL').z - 0.12);
+      const height = f.pos[1], reserve = f.stamina;
+      let drift = 0, drop = 0, skid = 0;
+      run(f, 0.6, keys(), () => {
+        fey.update(f, DT);
+        drift = Math.max(drift, lead.distanceTo(joint('handR')));
+        drop = Math.max(drop, hips.y - joint('hips').y);
+        skid = Math.max(skid, trailing.y - joint('handL').y);
+        return false;
+      });
+      expect(drift).toBeLessThan(0.01);
+      expect(drop).toBeGreaterThan(slips ? 0.14 : 0.05);
+      expect(drop).toBeLessThan(slips ? 0.22 : 0.1);
+      expect(skid).toBeGreaterThanOrEqual(slips ? 0.2 : 0);
+      expect(skid).toBeLessThan(slips ? 0.3 : 0.015);
+      expect(joint('handL').y).toBeCloseTo(lead.y - 0.24, 2);
+      expect(joint('hips').y).toBeCloseTo(height, 2);
+      expect(f.pos[1]).toBe(height);
+      expect(f.stamina).toBe(reserve);
+    });
+
+  it('measures the angle against the wall, independently of speed and world heading', () => {
+    const local = new WallClimb({ yaw: 0, tilt: 0, distance: 0.4 });
+    const slope = new WallClimb({ yaw: 2.3, tilt: 0.48, distance: 0.4 });
+    local.fromFlight([5, 2, 10], 1);
+    slope.fromFlight(onWall([0, 0, 0], slope.face, 10, 4, 20), 1);
+    expect(slope.flightCatch!.hook).toBeCloseTo(local.flightCatch!.hook);
+    expect(slope.flightCatch!.rise).toBeCloseTo(local.flightCatch!.rise);
+    expect(slope.flightCatch!.strength).toBeGreaterThan(local.flightCatch!.strength);
+  });
+
+  function flyIn(x: number, y: number, z: number) {
+    const f = flying(face(20, 24), [-0.34 * x, 8 - 0.34 * y, -0.5 - 0.34 * z], [x, y, z]);
+    f.hip = fey.hipHeight;
+    fey.update(f, 0);
+    run(f, 0.5, keys({ brake: true }), () => { fey.update(f, DT); return !!f.wall; });
+    expect(f.wall).toBeTruthy();
+    const joint = (name: string) => fey.root.getObjectByName(name)!.getWorldPosition(new Vector3());
+    const advance = (seconds: number, climb = false) =>
+      run(f, seconds, climb ? up : keys(), () => { fey.update(f, DT); return false; });
+    return { f, joint, advance };
+  }
+
+  it.each([-1, 1])('hooks the leading hand and swings past it on a glancing pass toward %i', side => {
+    const { f, joint, advance } = flyIn(15 * side, -1, 23);
+    const near = side > 0 ? 'L' : 'R', far = side > 0 ? 'R' : 'L';
+    const grip = joint('hand' + near), hips = joint('hips');
+    expect(grip.z).toBeCloseTo(-0.091, 2);
+    expect(side * (grip.x - joint('hand' + far).x)).toBeGreaterThan(0.6);
+    expect(joint('hand' + far).z).toBeLessThan(-0.4);
+    advance(0.17);
+    expect(side * (joint('hips').x - hips.x)).toBeGreaterThan(0.24);
+    expect(side * (joint('foot' + near).x - f.pos[0])).toBeGreaterThan(0.45);
+    expect(joint('hand' + near).distanceTo(grip)).toBeLessThan(0.01);
+    advance(0.1);
+    const catchAt = joint('hand' + far);
+    expect(catchAt.z).toBeCloseTo(grip.z, 2);
+    advance(0.09);
+    expect(catchAt.y - joint('hand' + far).y).toBeGreaterThan(0.15);
+    advance(0.3);
+    expect(joint('hand' + far).y).toBeCloseTo(grip.y - 0.24, 2);
+    advance(0.14, true);
+    expect(joint('hand' + near).distanceTo(grip)).toBeLessThan(0.01);
+    expect(joint('hand' + far).y).toBeGreaterThan(grip.y - 0.18);
+  });
+
+  it.each([true, false])('distinguishes a knee-first ascent from a hanging dive (rising %s)', rising => {
+    const { joint, advance } = rising ? flyIn(0, 12, 22) : flyIn(0, -15, 21);
+    const grip = joint('handR'), height = joint('hips').y;
+    if (rising) {
+      expect(joint('footL').z).toBeCloseTo(-0.178, 2);
+      expect(joint('handL').y).toBeLessThan(grip.y - 0.42);
+    } else {
+      expect(joint('handL').y).toBeGreaterThan(grip.y - 0.12);
+      expect(Math.max(joint('footL').z, joint('footR').z)).toBeLessThan(-0.6);
+    }
+    advance(0.125);
+    const travel = joint('hips').y - height;
+    if (rising) expect(travel).toBeGreaterThan(0.12);
+    else expect(travel).toBeLessThan(-0.25);
+    expect(joint('handR').distanceTo(grip)).toBeLessThan(0.01);
+    advance(0.55);
+    expect(joint('handL').y).toBeCloseTo(grip.y - 0.24, 2);
+    expect(joint('footR').z).toBeCloseTo(-0.178, 2);
+  });
+
+  it.each([-1, 0, 1])('snatches overhead and swings the boots under a near-vertical dive (%i)', side => {
+    const { joint, advance } = side ? flyIn(4 * side, -24, 6) : flyIn(0, -25, 3);
+    const near = side > 0 ? 'L' : 'R', far = side > 0 ? 'R' : 'L';
+    const grip = joint('hand' + near), reach = joint('hand' + far);
+    const heel = joint('foot' + near);
+    expect(Math.abs(reach.x - grip.x)).toBeGreaterThan(0.49);
+    expect(Math.min(reach.y, grip.y)).toBeGreaterThan(joint('head').y);
+    expect(heel.z).toBeLessThan(-1.1);
+    expect(heel.y).toBeGreaterThan(joint('hips').y);
+    // The tucked knee leads the other foot home. The long leg sweeps
+    // across the face on a diagonal and follows the arc down on a plumb drop.
+    advance(0.17);
+    const foot = joint('foot' + near);
+    expect(heel.y - foot.y).toBeGreaterThan(0.87);
+    expect(joint('lowerLeg' + far).z - foot.z).toBeGreaterThan(0.4);
+    if (side) expect(side * (foot.x - heel.x)).toBeGreaterThan(0.32);
+    else expect(Math.abs(foot.x - heel.x)).toBeLessThan(0.05);
+    expect(joint('hand' + near).distanceTo(grip)).toBeLessThan(0.01);
+    advance(0.05);
+    expect(reach.y - joint('hand' + far).y).toBeGreaterThan(0.31);
+    advance(0.23);
+    expect(joint('hand' + far).y).toBeCloseTo(grip.y - 0.24, 2);
+    expect(joint('hand' + near).distanceTo(grip)).toBeLessThan(0.01);
+    for (const s of [near, far]) expect(joint('foot' + s).z).toBeCloseTo(-0.178, 2);
+  });
+
+  it('keeps the head and wrists clear during a last-second flying grab', () => {
+    const f = flying(face(), [0, 6, -0.61], [0, -1, 29]);
+    fey.update(f, 0);
+    let weight = 0;
+    for (let i = 0; i < 24; i++) {
+      f.step(keys({ brake: true }), DT);
+      fey.update(f, DT);
+      expect(f.wall).toBeTruthy();
+      expect(fey.state.climb - weight).toBeLessThan(0.1);
+      weight = fey.state.climb;
+      const depth = (name: string) => fey.root.getObjectByName(name)!.getWorldPosition(new Vector3()).z;
+      expect(depth('head')).toBeLessThan(-0.15);
+      expect(Math.max(depth('handL'), depth('handR'))).toBeLessThan(-0.08);
+      expect(Math.max(depth('middle3L'), depth('middle3R'))).toBeLessThan(0);
+    }
+    expect(weight).toBe(1);
   });
 
   it('leaps up or across for a single cost and pushes away with back + jump', () => {
@@ -520,6 +718,7 @@ describe('climbing inclines', () => {
     const z = 3 / Math.tan(a * Math.PI / 180);
     const f = flying(world, [0, 3, z - 1.4], [0, -3, 28]);
     f.step(keys({ jump: true, brake: true }), DT);
+    expect(f.wallReach?.flightCatch).toBeTruthy();
     run(f, 0.2, keys({ brake: true }), g => g.mode !== 'flying');
     expect(f.wall).toBeTruthy();
     run(f, 6, keys({ back: true }), g => g.mode === 'ground');

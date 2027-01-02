@@ -94,13 +94,13 @@ export class ActionSounds {
       // the impact speeds. Neither is an airborne landing.
       if ((before === 'air' || before === 'flying') && (f.landDrop > 0 || f.landSpeed > 0)) {
         const hard = Math.min(1, f.landDrop / 14 + f.landSpeed / 75);
-        const single = f.landing === 'run' || f.landing === 'roll';
+        const single = f.landing === 'run' || (f.landing === 'roll' && !f.rollStop);
         this.sound.play(single ? 'step' : 'land', 0.85 + 0.65 * hard, { rate: 1 - 0.14 * hard });
       }
       const crossed = (t: number) => f.modeTime >= t && f.modeTime - dt < t;
       if (f.landing === 'roll' && f.busy) {
         const [palms, shoulder, hips, boot] = ROLL_CONTACTS[f.rollStyle];
-        if (crossed(palms)) this.sound.play('roll');
+        if (crossed(f.rollStop ? 0.04 : palms)) this.sound.play('roll');
         if (crossed(shoulder)) this.sound.play('bump', 1.1, { rate: 0.9 });
         if (crossed(hips)) this.sound.play('bump', 0.75);
         if (crossed(boot)) this.sound.play('step', 1.05);

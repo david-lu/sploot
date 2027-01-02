@@ -216,26 +216,58 @@ export const march = /* glsl */ `
     const int bands = 12;
     const float edges[bands + 1] = float[bands + 1](
       0., 16., 32., 48., 68., 94., 130., 182., 263., 420., 700., 1100., 1e5);
-    for (int i = 0; i < 3 * bands; ++i) {
+    // The last peel reaches the farthest exit, across every gap between
+    // the banks on the way. Cross a gap with single density reads and
+    // start the bands again at the next bank. Leaving the whole distance
+    // to the last band steps over entire banks and paints a far one.
+    int peel = -1, band = bands;
+    float frontD = 0., backD = 0., reach = 1.;
+    bool gap = false;
+    for (int i = 0; i < 6 * bands; ++i) {
       if (through < 0.004) break;
-      int layer = i / bands;
-      vec2 pair = entryExit[layer];
-      if (max(pair.x, pair.y) == 0.) break;
-      // The third back face stores ordinary depth to include all
-      // remaining folds. A back face before the next front means the
-      // camera or the previous peel ended inside the bank.
-      float nearD = layer == 0 ? t : max(t, 32. / max(entryExit[layer - 1].y, 1e-6));
-      float backD = layer == 2 && pair.y > 0. ? pair.y : 32. / max(pair.y, 1e-6);
-      float frontD = 32. / max(pair.x, 1e-6);
-      frontD = frontD > backD ? nearD : max(nearD, frontD);
-      backD = min(end, backD);
-      if (frontD >= end) break;
-      float upper = smoothstep(850., 1520., eye.y + ray.y * frontD);
-      float reach = mix(1., 2.5, upper);
-      int band = i - layer * bands;
+      if (peel == 2 && (gap || band == bands - 1)) {
+        float d = frontD + reach * edges[band], clear = d;
+        bool found = false;
+        for (int k = 0; k < 128 && d < backD; ++k) {
+          float base = field(eye + ray * d, 0.);
+          found = base > emptyField;
+          if (found) break;
+          clear = d;
+          // The same stride through empty air as the full march.
+          d += mix(6., 41. + 43. * smoothstep(550., 4300., d), 1. - smoothstep(0.042, 0.254, base));
+        }
+        if (!found) break;
+        // Settle on the skin, or the bands shift with each new stride.
+        for (int k = 0; k < 4 && d > clear; ++k) {
+          float middle = 0.5 * (clear + d);
+          if (field(eye + ray * middle, 0.) > emptyField) d = middle;
+          else clear = middle;
+        }
+        frontD = d;
+        reach = mix(1., 2.5, smoothstep(850., 1520., eye.y + ray.y * frontD));
+        band = 0;
+        gap = false;
+      } else if (band == bands) {
+        if (++peel == 3) break;
+        vec2 pair = entryExit[peel];
+        if (max(pair.x, pair.y) == 0.) break;
+        // The third back face stores ordinary depth to include all
+        // remaining folds. A back face before the next front means the
+        // camera or the previous peel ended inside the bank.
+        float nearD = peel == 0 ? t : max(t, 32. / max(entryExit[peel - 1].y, 1e-6));
+        backD = peel == 2 && pair.y > 0. ? pair.y : 32. / max(pair.y, 1e-6);
+        frontD = 32. / max(pair.x, 1e-6);
+        frontD = frontD > backD ? nearD : max(nearD, frontD);
+        backD = min(end, backD);
+        if (frontD >= end) break;
+        reach = mix(1., 2.5, smoothstep(850., 1520., eye.y + ray.y * frontD));
+        band = 0;
+      }
       float startD = frontD + reach * edges[band];
       float stopD = min(backD, frontD + reach * edges[band + 1]);
-      if (stopD <= startD) continue;
+      ++band;
+      if (stopD <= startD) { band = bands; gap = false; if (peel == 2) break; continue; }
+      gap = true;
       float ds = (stopD - startD) * 0.25;
       vec4 density = vec4(0.), pigment = vec4(0.), slopes = vec4(0.);
       vec2 veilSum = vec2(0.);
@@ -245,6 +277,7 @@ export const march = /* glsl */ `
         vec3 p = eye + ray * d;
         float base = field(p, 0.);
         if (base <= emptyField) continue;
+        gap = false;
     #elif defined(TRACED)
     // Cross the clear air in strides no longer than the distance to the
     // nearest cloud, then take short steps through its skin. Each stretch of

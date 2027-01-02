@@ -1014,6 +1014,32 @@ describe('combo animation on the character rig', () => {
     }
   });
 
+  it('drives both advancing fists forward at shoulder height through contact', () => {
+    const { f } = approach(20);
+    f.hip = fey.hipHeight;
+    f.runSpeed = fey.pace.run;
+    f.sprintSpeed = fey.pace.sprint;
+    f.placeAt([0, 60 + f.hip, 0], 0, false, [0, 0, 0]);
+    const at = (name: string) => joint(name).getWorldPosition(new Vector3());
+    const hits: string[] = [];
+    for (let i = 0; i < 0.75 / DT; i++) {
+      f.step(keys({ forward: true, melee: i === 0 || i === 36 }), DT);
+      fey.update(f, DT);
+      const a = f.attack!, side = a.index === 0 ? 'R' : 'L';
+      const offset = a.time - ATTACKS[a.move].hits;
+      if (offset < -0.07 || offset > 0.035) continue;
+      const shoulder = at('upperArm' + side), fist = at('middle1' + side);
+      expect(Math.abs(fist.y - shoulder.y)).toBeLessThan(0.04);
+      if (!f.strike) continue;
+      hits.push(side);
+      expect(fist.z - shoulder.z).toBeGreaterThan(0.5);
+      expect(Math.abs(fist.x - shoulder.x)).toBeLessThan(0.06);
+      expect(Math.abs(fist.y - at('lowerArm' + side).y)).toBeLessThan(0.04);
+      expect(Math.abs(fist.y - f.strike.at[1])).toBeLessThan(0.05);
+    }
+    expect(hits).toEqual(['R', 'L']);
+  });
+
   it('alternates the actual striking limbs through two full ground combos, including the restart', () => {
     const { f } = approach(20);
     f.hip = fey.hipHeight;
@@ -1080,6 +1106,42 @@ describe('combo animation on the character rig', () => {
       lift = 0;
     }
     expect(hits).toBe(ATTACKS.length);
+  });
+
+  it.each([
+    ['tap', 30], ['tap', 120], ['hold', 60], ['lunge', 60],
+  ] as const)('pushes off the back toe and catches the hit on the lead leg (%s at %i fps)', (mode, fps) => {
+    const { f, g, n } = approach(20);
+    f.hip = fey.hipHeight;
+    f.runSpeed = fey.pace.run;
+    f.sprintSpeed = fey.pace.sprint;
+    f.placeAt([0, 60 + f.hip, 0], 0, false, [0, 0, 0]);
+    if (mode === 'lunge') {
+      f.opponents = g;
+      n.pos = [0, 60, 2];
+    }
+    const at = (bone: string) => joint(bone).getWorldPosition(new Vector3());
+    for (let i = 0; i < 60; i++) { f.step(keys(), DT); fey.update(f, DT); }
+    const back = at('toeR'), height = at('hips').y;
+    let plant: Vector3 | undefined, lift = 0;
+    const ticks = Math.round(1 / (fps * DT));
+    for (let i = 0; i < 0.4 / DT; i++) {
+      f.step(keys({ forward: i === 0 || mode === 'hold', melee: i === 0 }), DT);
+      if ((i + 1) % ticks) continue;
+      fey.update(f, 1 / fps);
+      const t = (i + 1) * DT, toe = at('toeL'), rear = at('toeR');
+      lift = Math.max(lift, toe.y - 60);
+      if (t <= (mode === 'lunge' ? 0.067 : 0.1)) expect(Math.abs(rear.z - back.z)).toBeLessThan(0.04);
+      if (i + 1 === Math.round(0.1 / DT)) expect(height - at('hips').y).toBeGreaterThan(0.12);
+      if (t >= 0.2 && t <= (mode === 'lunge' ? 0.25 : 0.3)) {
+        plant ??= toe;
+        expect(toe.y).toBeLessThan(60.055);
+        expect(toe.distanceTo(plant)).toBeLessThan(0.04);
+      }
+      expect(Math.min(toe.y, rear.y)).toBeGreaterThanOrEqual(60 - 0.005);
+    }
+    expect(lift).toBeGreaterThan(0.12);
+    expect(plant!.z - back.z).toBeGreaterThan(0.8);
   });
 
   it.each(['R', 'L'])('plants the opposite boot through a moving %s strike and steps past it in recovery', side => {
@@ -1169,6 +1231,7 @@ describe('combo animation on the character rig', () => {
     if (clip === 'punch1') {
       expect(width).toBeGreaterThan(0.46);
       expect(Math.abs(at('middle1R').x)).toBeLessThan(0.05);
+      expect(Math.abs(at('middle1R').y - at('upperArmR').y)).toBeLessThan(0.04);
       expect(at('middle1R').y).toBeCloseTo(f.strike!.at[1], 1);
     }
     const rear = lead === 'L' ? 'R' : 'L';
