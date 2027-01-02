@@ -24,7 +24,7 @@ for (const reverse of [false, true]) for (const direct of [false, true]) {
       clear() {}, setRenderTarget,
       properties: { get: () => ({ __webglFramebuffer: {} }) },
       state: { bindFramebuffer() {} },
-      getContext: () => ({ blitFramebuffer: blit, DEPTH_BUFFER_BIT: 256, STENCIL_BUFFER_BIT: 1024, NEAREST: 9728 }),
+      getContext: () => ({ invalidateFramebuffer() {}, blitFramebuffer: blit, DEPTH_BUFFER_BIT: 256, STENCIL_BUFFER_BIT: 1024, NEAREST: 9728 }),
     } as unknown as THREE.WebGLRenderer;
     const scene = new THREE.Scene(), eye = new THREE.PerspectiveCamera();
     for (const [w, h] of [[640, 400], [1280, 800], [851, 532], [640, 400]]) {
@@ -63,4 +63,25 @@ it('draws the scene below the canvas size and paints at the canvas size', () => 
   expect(release).toHaveBeenCalledOnce();
   expect(targets.scene).toEqual([targets.a, targets.b]);
   expect(targets.world.width).toBe(1000);
+});
+
+it('keeps the finished picture in 32 bits only while the scene has targets of its own', () => {
+  const targets = new FrameTargets(false, false), formats = () => [targets.a, targets.b, targets.history].map(t => t.texture.internalFormat ?? t.texture.type);
+  const light = [THREE.HalfFloatType, THREE.HalfFloatType, THREE.HalfFloatType];
+  targets.short = true;
+  targets.resize(1000, 600);
+  expect(formats()).toEqual(light);
+  expect(targets.toned).toBeUndefined();
+  targets.resize(1000, 600, 600, 360);
+  expect(formats()).toEqual([THREE.UnsignedByteType, 'RGB10_A2', 'RGB10_A2']);
+  expect(targets.a.texture.colorSpace).toBe(THREE.SRGBColorSpace);
+  for (const t of targets.toned!) expect([t.width, t.texture.type]).toEqual([600, THREE.UnsignedByteType]);
+  for (const t of targets.scene) expect(t.texture.type).toBe(THREE.HalfFloatType);
+  // The two paintings trade places without changing format.
+  targets.remember(targets.b);
+  expect(formats()).toEqual([THREE.UnsignedByteType, 'RGB10_A2', 'RGB10_A2']);
+  targets.short = false;
+  targets.resize(1000, 600, 600, 360);
+  expect(formats()).toEqual(light);
+  expect(targets.toned).toBeUndefined();
 });

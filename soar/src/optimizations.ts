@@ -115,6 +115,10 @@ export const OPTIMIZATIONS = {
     label: 'Soar2: lower-resolution scene',
     tip: 'Draw the world, air, clouds and wisps at 0.6 of the canvas each way, rebuild their edges at full size, then lay the strokes and the paint filter over that. Away from sharp displays the scene keeps every pixel.',
   },
+  shortPaint: {
+    label: 'Soar2: lay the paint in less memory',
+    tip: 'Enlarge the scene and lay both stroke sizes in one visit to the canvas, keep the finished colours in 32 bits a pixel instead of 64, and leave flat areas out of the enlargement and the paint filter. Used while the scene is drawn smaller than the canvas. Needs a reload to take the blending off the canvas itself.',
+  },
   cloudIndexOrder: {
     label: 'Cloud triangles in cache order',
     tip: 'Draw each cloud puff mesh\'s triangles in an order that reuses recently lit vertices, so the per-vertex cloud lighting runs fewer times. The same triangles, so the same picture.',

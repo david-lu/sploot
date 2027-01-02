@@ -26,10 +26,10 @@ import { shapeSkyFill } from './skyFill';
 // A floating-point reversed depth buffer keeps that precision while letting the GPU
 // reject hidden walls before running their fragment shaders. Keep logarithmic depth
 // where either zero-to-one clipping or the multisampled depth/stencil format is absent.
-export function createRenderer(canvas = document.createElement('canvas')) {
+export function createRenderer(canvas = document.createElement('canvas'), opaque = false) {
   // The world and cloud targets have their own MSAA. Only the final
   // full-screen triangle reaches the canvas, with no edges to resolve.
-  const context = canvas.getContext('webgl2', { antialias: false, alpha: true, powerPreference: 'high-performance' });
+  const context = canvas.getContext('webgl2', { antialias: false, depth: !opaque, alpha: !opaque, powerPreference: 'high-performance' });
   if (!context) throw new Error('WebGL 2 is required');
   const reverse = !!context.getExtension('EXT_clip_control') &&
     context.getInternalformatParameter(context.RENDERBUFFER, context.DEPTH32F_STENCIL8, context.SAMPLES).includes(4);
@@ -1214,7 +1214,7 @@ export class Picture extends RasterScene {
 // The sample spacing varies with depth, but the eight sector weights are
 // functions of the integer offsets alone. Bake them once, skipping zero
 // contributions. Each tap still reads the picture just once.
-const PAINT_RADIUS = 3;
+export const PAINT_RADIUS = 3;
 export function paintKernel(language: 'glsl' | 'wgsl' = 'glsl', r = PAINT_RADIUS, lean = false) {
   const zeta = 2 / r, cross = 0.58;
   const eta = (zeta + Math.cos(cross)) / Math.sin(cross) ** 2;

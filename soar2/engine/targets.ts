@@ -16,6 +16,24 @@ export function fresh(renderer: THREE.WebGLRenderer, target: THREE.WebGLRenderTa
   renderer.clear(true, false, false);
 }
 
+/** Square roots of two colours this close look alike: one and a half steps of the screen. */
+export const FLAT_ROOT = '0.006';
+
+/** Set a colour target's format. Half floats hold scene light. Once the tone
+ * curve has run, 32 bits are as fine as the screen: sRGB where the strokes
+ * blend, and square roots in ten bits for the painting that later frames
+ * build on, or its small errors would pile up. */
+function format(target: THREE.WebGLRenderTarget, kind: 'light' | 'colour' | 'roots') {
+  const { texture } = target;
+  const type = kind === 'light' ? THREE.HalfFloatType : kind === 'colour' ? THREE.UnsignedByteType
+    : 'UNSIGNED_INT_2_10_10_10_REV' as unknown as THREE.TextureDataType;
+  if (texture.type === type) return;
+  target.dispose();
+  texture.type = type;
+  texture.internalFormat = kind === 'roots' ? 'RGB10_A2' : null;
+  texture.colorSpace = kind === 'colour' ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+}
+
 /** The world is the only multisampled surface. Post effects alternate
  * between two linear HDR colour targets with no depth attachments. */
 export class FrameTargets {
@@ -27,6 +45,10 @@ export class FrameTargets {
   // The scene's own pair while it is drawn smaller than the canvas.
   private small?: [THREE.WebGLRenderTarget, THREE.WebGLRenderTarget];
   get scene() { return this.small ?? [this.a, this.b]; }
+  /** The same size as the scene's pair, for a picture with its tone curve applied. */
+  toned?: [THREE.WebGLRenderTarget, THREE.WebGLRenderTarget];
+  /** Display colours in 32 bits from the tone curve on. Needs a scene pair of its own. */
+  short = false;
 
   // Rotate a completed paint target out of the post chain for one frame.
   // Reusing the prior history as scratch avoids a full-resolution copy.
@@ -74,11 +96,32 @@ export class FrameTargets {
       this.small ??= [this.a.clone(), this.a.clone()];
       for (const target of this.small) target.setSize(width, height);
     }
+    const short = this.short && !!this.small;
+    format(this.a, short ? 'colour' : 'light');
+    for (const target of [this.b, this.history]) format(target, short ? 'roots' : 'light');
+    if (short) {
+      this.toned ??= [this.a.clone(), this.a.clone()];
+      for (const target of this.toned) target.setSize(width, height);
+    } else {
+      this.toned?.forEach(target => target.dispose());
+      this.toned = undefined;
+    }
+  }
+
+  // WebGL resolves the samples with a draw of its own on Metal. Without this it
+  // first loads last frame's picture and depth, only to cover them.
+  private forget(renderer: THREE.WebGLRenderer, target: THREE.WebGLRenderTarget) {
+    const { __webglFramebuffer: resolved } = renderer.properties.get(target) as { __webglFramebuffer?: WebGLFramebuffer };
+    if (!resolved) return;
+    const gl = renderer.getContext() as WebGL2RenderingContext;
+    renderer.state.bindFramebuffer(gl.DRAW_FRAMEBUFFER, resolved);
+    gl.invalidateFramebuffer(gl.DRAW_FRAMEBUFFER, [gl.COLOR_ATTACHMENT0, gl.DEPTH_STENCIL_ATTACHMENT]);
   }
 
   drawWorld(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
     const world = this.world;
     world.resolveDepthBuffer = true;
+    if (optimized('shortPaint')) this.forget(renderer, world);
     renderer.setRenderTarget(world);
     if (optimized('freshTargets')) {
       // Three may refresh a shadow map first. Clear after that, or the

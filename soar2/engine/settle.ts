@@ -3,7 +3,7 @@ import { STROKE_DEPTH_GLSL } from './brushTangents';
 // Reproject the painted scene before the final filter. Keep the current
 // alpha and never accumulate history on the player. Each guide holds signed
 // view distance: negative for clouds and sky, positive for the city.
-export const settle = /* glsl */ `
+const paint = /* glsl */ `
   varying vec2 vUv;
   uniform sampler2D inputBuffer, tLastPaint, tGuide, tLastGuide, tActors, tEdgePaint, tPencil, tRef;
   uniform mat4 clipToView, toLastClip, viewToWorld;
@@ -12,6 +12,15 @@ export const settle = /* glsl */ `
   uniform float pressure, oilPower, textureStrength;
   uniform vec2 invSize, pixel;
   ${STROKE_DEPTH_GLSL}
+
+  // The short chain keeps square roots, in ten bits.
+  vec3 lastPaint(vec2 at) {
+    vec3 c = textureLod(tLastPaint, at, 0.).rgb;
+    #ifdef SHORT
+      c *= c;
+    #endif
+    return c;
+  }
 
   float solidDepth(vec2 at) {
     float z = textureLod(tGuide, at, 0.).z;
@@ -303,7 +312,7 @@ export const settle = /* glsl */ `
     // large changes entirely, including a bright sky behind a dark wing.
     lo = min(lo, now.rgb);
     hi = max(hi, now.rgb);
-    vec3 history = textureLod(tLastPaint, uv, 0.).rgb;
+    vec3 history = lastPaint(uv);
     vec3 delta = abs(history - now.rgb);
     // Alternating sun and shadow on a thin pier can span a wider
     // range. The depth test above still gates the previous sample.
@@ -319,5 +328,13 @@ export const settle = /* glsl */ `
     float weight = mix(0.48, 0.80 - 0.01 * wall, motion) * keep;
     if (guide.z < 0.) weight = mix(0.62, 0.86, motion) * keep;
     gl_FragColor.rgb = mix(now.rgb, safe, weight * (1. - (0.13 - 0.025 * wall) * blur));
+  }
+`;
+
+/** `short` writes and reads back square roots, for a target with ten bits a channel. */
+export const settle = (short: boolean) => !short ? paint : '#define SHORT\n' + paint.replace('void main()', 'void settlePaint()') + /* glsl */ `
+  void main() {
+    settlePaint();
+    gl_FragColor = vec4(sqrt(max(vec3(0.), gl_FragColor.rgb)), 1.);
   }
 `;

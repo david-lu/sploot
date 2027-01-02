@@ -497,6 +497,7 @@ export class StrokeField {
   private readonly lastGuide = new THREE.Uniform<THREE.Texture | null>(null);
   private readonly lastPaint = new THREE.Uniform<THREE.Texture | null>(null);
   private readonly stabilise: ShaderPass;
+  private readonly stabiliseRoots: ShaderPass;
   private readonly logFar = new THREE.Uniform(0);
   private readonly read: ShaderPass;
   private readonly step: ShaderPass;
@@ -534,14 +535,16 @@ export class StrokeField {
     for (const target of [this.map, this.lastMap]) {
       target.textures[1].minFilter = target.textures[1].magFilter = THREE.LinearFilter;
     }
-    this.stabilise = screen(settle, {
+    const settling = {
       ...near, inputBuffer: new THREE.Uniform(null), tLastPaint: this.lastPaint, tLastGuide: this.lastGuide,
       tGuide: u.tGuide, tRef: u.tRef, reset: u.reset, invSize: u.invSize, toLastClip: this.toLastClip,
       ...projection, tEdgePaint: new THREE.Uniform(pigment()),
       tPencil: EDGE_UNIFORMS.strokeMap, edgePlayer: clouds.uniforms.get('cloudHazePlayer')!,
       oilPower: this.oilPower, textureStrength: clouds.uniforms.get('textureStrength')!,
       pixel: u.pixel, pressure: u.pressure,
-    });
+    };
+    this.stabilise = screen(settle(false), settling);
+    this.stabiliseRoots = screen(settle(true), settling);
     this.brush = clouds.uniforms.get('skyBrushwork')!;
     const cloud = (name: string) => clouds.uniforms.get(name)!;
     this.read = screen(analyse, {
@@ -598,9 +601,13 @@ export class StrokeField {
     renderer.render(this.strip, this.canvas);
   }
 
+  /** With `scene`, the picture is still at the size of the scene. The marks are
+   * worked out from that, then `cover` enlarges it into `input` just before
+   * they land, so the canvas is never stored and loaded in between. */
   render(renderer: THREE.WebGLRenderer, input: THREE.WebGLRenderTarget,
-         output: THREE.WebGLRenderTarget, history: THREE.WebGLRenderTarget) {
-    const { width, height } = input, u = this.uniforms;
+         output: THREE.WebGLRenderTarget, history: THREE.WebGLRenderTarget,
+         scene?: THREE.WebGLRenderTarget, cover?: () => void) {
+    const { width, height } = input, u = this.uniforms, source = scene ?? input;
     const amount = this.strength * Math.min(1, 1.6 * this.brush.value);
     if (amount <= 0) { this.invalidate(); return false; }
     // Anchor the grid in page pixels. A pacing step changes the raster
@@ -615,7 +622,7 @@ export class StrokeField {
     this.map.setSize(Math.ceil(width / 2), Math.ceil(height / 2));
     this.logFar.value = Math.log2(this.view.far + 1);
     fresh(renderer, this.map);
-    this.read.render(renderer, input, this.map);
+    this.read.render(renderer, source, this.map);
     // Camera motion in clip space. A stationary camera uses the same
     // centres down to the last bit, even if the lights are edited.
     u.moveClip.value.multiplyMatrices(this.view.projectionMatrix, this.view.matrixWorldInverse).multiply(this.last);
@@ -633,7 +640,7 @@ export class StrokeField {
     else this.travel.set(2 * Math.acos(cosHalfAngle) * focal, distance * focal);
     this.previousPosition.copy(this.view.position);
     this.previousRotation.copy(this.view.quaternion);
-    const together = optimized('strokesTogether');
+    const together = !!scene || optimized('strokesTogether');
     for (const layer of this.layers) {
       // A sparse correction layer still resolves the same residual,
       // with fewer nearly transparent strips over flat washes.
@@ -646,12 +653,13 @@ export class StrokeField {
       u.fine.value = layer.fine;
       [u.tPrevious.value, u.tOldBrush.value, u.tOldPigment.value] = layer.state.textures;
       fresh(renderer, layer.next);
-      this.step.render(renderer, input, layer.next);
+      this.step.render(renderer, source, layer.next);
       if (!together) this.lay(renderer, input, layer.next, layer.fine, amount);
       [layer.next, layer.state] = [layer.state, layer.next];
     }
     // Both sizes of stroke go down in one visit to the picture. The fine ones
     // then judge lost detail before the broad ones land instead of after.
+    cover?.();
     if (together) for (const layer of this.layers) this.lay(renderer, input, layer.state, layer.fine, amount);
     // Use the inverse motion for colour. Never read the target we draw.
     const reset = cut || width !== history.width || height !== history.height;
@@ -660,7 +668,7 @@ export class StrokeField {
     this.lastGuide.value = reset ? null : this.lastMap.textures[0];
     this.lastPaint.value = reset ? null : history.texture;
     fresh(renderer, output);
-    this.stabilise.render(renderer, input, output);
+    (scene ? this.stabiliseRoots : this.stabilise).render(renderer, input, output);
     this.previousVP.multiplyMatrices(this.view.projectionMatrix, this.view.matrixWorldInverse);
     this.last.copy(this.view.matrixWorld);
     u.previousInverse.value.copy(this.view.projectionMatrixInverse);
