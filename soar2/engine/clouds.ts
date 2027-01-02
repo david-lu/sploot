@@ -247,7 +247,7 @@ export const march = /* glsl */ `
     // Cross the clear air in strides no longer than the distance to the
     // nearest cloud, then take short steps through its skin. Each stretch of
     // skin has a single lighting solve, and so has what lies past a gap.
-    float beforeD = 0., beforeField = 0., skin = 0.;
+    float beforeD = 0., beforeField = -1., skin = 0.;
     int budget = TRACED;
     for (int surface = 0; surface < 12; ++surface) {
       if (through < 0.004 || t >= end || budget <= 0) break;
@@ -275,8 +275,9 @@ export const march = /* glsl */ `
         vec3 p = eye + ray * d;
         float base = field(p, 0.);
         if (base <= emptyField) {
-          // The field measures the last metres, the clearance everything beyond.
-          float gap = max(0.9 * clearance(p), (emptyField - base) * fieldMetres * step(0.004, base));
+          // The field measures the last metres, the clearance everything
+          // beyond. Where neither does, the cloud is still 20 m away.
+          float gap = base > 0.004 ? (emptyField - base) * fieldMetres : max(0.9 * clearance(p), 0.23 * fieldMetres);
           beforeD = d;
           beforeField = base;
           t = d + max(0.45 * fineStep, gap);
@@ -287,10 +288,10 @@ export const march = /* glsl */ `
           if (bandWeight > 0.002) break;
           continue;
         }
-        if (beforeField > 0.) {
+        if (beforeField >= 0.) {
           // Start every ray at the same depth in the skin.
           t = mix(beforeD, d, (emptyField - beforeField) / (base - beforeField));
-          beforeField = 0.;
+          beforeField = -1.;
           continue;
         }
         t += ds;
