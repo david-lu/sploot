@@ -249,7 +249,7 @@ export const march = /* glsl */ `
     // skin has a single lighting solve, and so has what lies past a gap.
     float nextStep = 0., beforeD = 0., beforeField = 0., skin = 0.;
     int budget = TRACED;
-    for (int surface = 0; surface < 6; ++surface) {
+    for (int surface = 0; surface < 12; ++surface) {
       if (through < 0.004 || t >= end || budget <= 0) break;
       vec4 density = vec4(0.), pigment = vec4(0.), slopes = vec4(0.);
       vec2 veilSum = vec2(0.);
@@ -276,7 +276,10 @@ export const march = /* glsl */ `
           beforeField = base;
           t = d + max(0.45 * fineStep, gap);
           nextStep = skin = 0.;
-          if (bandWeight > 0.02 && gap > 45.) break;
+          // Never light two surfaces as one. Their mean depth falls in the
+          // clear air between them, which leaves bright specks that flicker
+          // as the view turns.
+          if (bandWeight > 0.002) break;
           continue;
         }
         if (beforeField > 0.) {
@@ -376,7 +379,7 @@ export const march = /* glsl */ `
       #ifdef TRACED
         // The lip is narrower than a step. Go back and find it, so that
         // neighbouring rays meet it at the same depth.
-        if (skin == 0. && rho > 0.12) {
+        if (skin == 0. && rho > 0.03) {
           t -= ds;
           skin = 0.28 * fineStep;
           taken = 0;
