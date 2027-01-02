@@ -3,7 +3,9 @@ import { BlendFunction, Effect, EffectAttribute } from 'postprocessing';
 import { CITY_CASCADE_GLSL } from '../../soar/src/pcf';
 import { CITY_SHADOW_GLSL } from '../../soar/src/cityShadow';
 import { TOWER_SHADOW_GLSL } from './skyline';
-import { SOFT_ACTORS_GLSL } from './surfaceLight';
+import { SOFT_ACTORS_GLSL, SOFT_SUN_GLSL } from './surfaceLight';
+import { SKY_FIELD_GLSL, type SkyField } from './skyField';
+import { SHADOW_UNIFORMS } from '../../soar/src/shadowColour';
 import { ACTOR_SHADOW_GLSL } from '../../soar/src/actorShadows';
 import type { CloudsEffect, CloudShadowEffect } from '../../soar/src/cloudvol';
 import type { OcclusionEffect } from '../../soar/src/takram';
@@ -21,7 +23,7 @@ export class ContactLight extends Effect {
   private readonly pole = new THREE.Vector3();
 
   constructor(camera: THREE.PerspectiveCamera, controls: OcclusionEffect, clouds: CloudsEffect,
-    luminous: THREE.Uniform<boolean>, private readonly shadows: CloudShadowEffect, canopy: CloudLight) {
+    luminous: THREE.Uniform<boolean>, private readonly shadows: CloudShadowEffect, canopy: CloudLight, field: SkyField) {
     const casts = ['tActorMask', 'tPlayer', 'playerViewProj', 'soldierViewProj', 'playerOn', 'soldiersOn',
       'playerBias', 'sunShare', 'shadowBrushSoft', 'shadowBrushAmount',
       'tCityNear', 'cityNearOn', 'cityNearBias', 'cityNearNormalBias',
@@ -71,6 +73,8 @@ export class ContactLight extends Effect {
       ${CITY_CASCADE_GLSL}
       ${CITY_SHADOW_GLSL}
       ${TOWER_SHADOW_GLSL}
+      ${SOFT_SUN_GLSL}
+      ${SKY_FIELD_GLSL}
       uniform float cityWideNormalBias;
 
       // The direct share feeds both the contact light and the aerial
@@ -80,7 +84,9 @@ export class ContactLight extends Effect {
         float close = 1.;
         if (wide < 1.) {
           vec3 sc = (cityNearMatrix * vec4(world + n * cityNearNormalBias, 1.)).xyz;
-          close = texture(tCityNear, vec3(sc.xy, sc.z + cityNearBias));
+          // The same penumbra as the material, or two edges would show.
+          close = sunSoftness > 0. ? softSun(tCityNear, cityNearMatrix, sc, cityNearBias, n, sunWorld, metres)
+            : texture(tCityNear, vec3(sc.xy, sc.z + cityNearBias));
           if (wide == 0.) return close;
         }
         float shade;
@@ -216,6 +222,32 @@ export class ContactLight extends Effect {
           turn = vec2(turn.x - turn.y, turn.x + turn.y) * 0.707107;
         }
         return total / 8.;
+      }
+
+      // Five cones of sky over the surface, through the real walls. Return
+      // the share they hide in w, and the sunlight that the walls in the way
+      // send back instead, as irradiance, in rgb.
+      vec4 fieldShade(vec3 p, vec3 normal, float metres) {
+        vec3 side = abs(normal.y) > 0.9 ? vec3(1., 0., 0.) : vec3(0., 1., 0.);
+        vec3 a = normalize(cross(side, normal)), b = cross(normal, a);
+        // Start clear of the surface, which the grid rounds off at its edges.
+        vec3 from = p + 0.12 * normal;
+        vec4 sum = vec4(0.);
+        for (int i = 0; i < 5; i++) {
+          vec2 turn = vec2(i == 1 || i == 4 ? 1. : -1., i < 3 ? 1. : -1.) * 0.612372;
+          vec3 dir = i == 0 ? normal : 0.5 * normal + a * turn.x + b * turn.y;
+          float weight = i == 0 ? 0.25 : 0.1875;
+          vec2 cone = skyCone(from, dir);
+          float hidden = 1. - clamp(cone.x, 0., 1.);
+          sum.w += weight * hidden;
+          float facing = max(0., -dot(dir, sunWorld));
+          if (hidden > 0.05 && facing > 0. && cityNearOn) {
+            vec3 sc = (cityNearMatrix * vec4(from + dir * cone.y, 1.)).xyz;
+            float light = texture(tCityNear, vec3(sc.xy, sc.z + cityNearBias));
+            sum.rgb += directLight * (0.24 * weight * hidden * facing * light);
+          }
+        }
+        return sum;
       }
 
       // Light returned by a nearby bright bank. Sample the same volume
@@ -370,9 +402,17 @@ export class ContactLight extends Effect {
         float wideReach = 2.4 * aoRadius;
         float wide = ambient && !fey && mask.g < 0.5
           ? smoothstep(6., 18., wideReach / metres) * (1. - smoothstep(90., 180., -p.z)) : 0.;
+        vec3 returned = vec3(0.);
         if (wide > 0.) {
-          float broad = broadShade(p, n, normal, metres, wideReach);
-          blocked = max(blocked, vec3(min(0.87, 1.30 * broad * wide * aoIntensity)));
+          float share = fieldShare(world);
+          float broad = 0.;
+          if (share > 0.) {
+            vec4 traced = fieldShade(world, normal, metres);
+            broad = share * traced.w;
+            returned = share * wide * traced.rgb;
+          }
+          if (share < 1.) broad += (1. - share) * broadShade(p, n, normal, metres, wideReach);
+          blocked = max(blocked, vec3(min(0.78, 1.08 * broad * wide * aoIntensity)));
         }
         // A surface in cast shadow receives the whole neighbour
         // response. Only the uncovered beam bypasses the horizon.
@@ -420,6 +460,9 @@ export class ContactLight extends Effect {
           result.rgb += (glint + bounce) * fade;
         }
         result.rgb *= occlusion;
+        // Sunlight from the walls in the way, on the same paint. Keep it
+        // below the sky it replaces, so shade never passes its own light.
+        result.rgb *= 1. + min(vec3(0.5), returned / max(beam + sky, vec3(1e-4)));
         // Deepen everything the sun doesn't reach, by the same share on every
         // material. A face turning away eases into it along with its beam.
         float sunless = 1. - visibility * smoothstep(0., 0.24, cosine);
@@ -481,6 +524,8 @@ export class ContactLight extends Effect {
       uniforms: new Map<string, THREE.Uniform>([
         ['worldToView', new THREE.Uniform(camera.matrixWorldInverse)],
         ['soleLines', new THREE.Uniform(soles)],
+        ['sunSoftness', SHADOW_UNIFORMS.sunSoftness],
+        ...Object.entries(field.uniforms),
         ['riderJoints', new THREE.Uniform(rider)],
         ['viewToWorld', new THREE.Uniform(camera.matrixWorld)],
         ['directLight', new THREE.Uniform(new THREE.Vector3())],

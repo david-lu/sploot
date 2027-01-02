@@ -31,6 +31,8 @@ export const LOCAL_SHADOW_OPACITY = new THREE.Uniform(1);
 // The surface materials and the later actor/cloud pass shade the same point.
 export const SHADOW_UNIFORMS = {
   castStrength: new THREE.Uniform(1),
+  /** Soar2: how wide the sun's disc is for the near shadow. Zero keeps the fixed filter. */
+  sunSoftness: new THREE.Uniform(0),
   tDabs: new THREE.Uniform<THREE.Data3DTexture | null>(null),
   shadowBrushAmount: new THREE.Uniform(SHADOW_BRUSH.shadowBrushAmount),
   shadowBrushSize: new THREE.Uniform(SHADOW_BRUSH.shadowBrushSize),

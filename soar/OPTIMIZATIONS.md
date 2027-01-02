@@ -189,6 +189,21 @@ Tried, with no gain:
   [Review a change](RENDERING.md#review-a-change). Smoother clouds, harder
   rims, missing washes or strokes that swim make it a quality setting.
 
+## Soar2 traced shade
+
+These two switches improve the picture and cost time. Turn them off to compare.
+
+| Switch | What it does | Without it |
+| --- | --- | --- |
+| `tracedSky` | Finds open sky and one sunlight bounce in a distance field of the nearby towers. | Depth buffer samples, which miss walls outside the view |
+| `softSun` | Widens near sun shadows with distance from the caster, on High and Ultra. | One fixed width |
+
+There was no GPU on the test machine. In Chrome's software renderer a whole
+frame took 2814 ms with both on and 2673 ms with both off, about 5% more, in
+one view. That was before the widest penumbra went from 0.9 to 1.5 metres,
+which keeps the number of samples. A grid takes about 0.4 s to build in a
+worker. Measure GPU time with `npm run benchmark --prefix soar2`.
+
 ## Soar2 cloud mesh
 
 Desktop High and Ultra use the blended mesh. Use `?performance=high&clouds=march`
