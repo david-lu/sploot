@@ -31,6 +31,8 @@ export const LOCAL_SHADOW_OPACITY = new THREE.Uniform(1);
 // The surface materials and the later actor/cloud pass shade the same point.
 export const SHADOW_UNIFORMS = {
   castStrength: new THREE.Uniform(1),
+  /** Soar2: how wide the sun's disc is for the near shadow. Zero keeps the fixed filter. */
+  sunSoftness: new THREE.Uniform(0),
   tDabs: new THREE.Uniform<THREE.Data3DTexture | null>(null),
   shadowBrushAmount: new THREE.Uniform(SHADOW_BRUSH.shadowBrushAmount),
   shadowBrushSize: new THREE.Uniform(SHADOW_BRUSH.shadowBrushSize),
@@ -518,6 +520,12 @@ export function castShadows(shader: THREE.WebGLProgramParametersWithUniforms) {
         #endif
         soarCast *= 2.0 - opacityCast;
       }
+      #if defined(RE_IndirectDiffuse)
+        // Include the returned light above and the sky in the reflections.
+        float soarLevel = levelShade(dot(geometryNormal, viewMatrix[1].xyz), soarCast, luminance(directionalLights[0].color));
+        irradiance *= soarLevel;
+        skyAccess *= soarLevel;
+      #endif
       ` : ''}
       reflectedLight.directDiffuse *= 1.0 - soarCast;
     #endif`);

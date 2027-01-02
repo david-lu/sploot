@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { BlendFunction, EffectPass, SMAAEffect, type Pass } from 'postprocessing';
 import type { FrameSettings } from '../../soar/src/frameSettings';
 import type { CloudHaze } from '../../soar/src/cloudHaze';
-import { bindSunFilter, rebuildSurfaces, surfaceShadows } from '../../soar/src/shadowColour';
+import { bindSunFilter, rebuildSurfaces, SHADOW_UNIFORMS, surfaceShadows } from '../../soar/src/shadowColour';
 import { HazeBlur } from '../../soar/src/haze';
 import { conventionalDepth, PaintEffect, RasterScene, SEE_THROUGH_LAYER } from '../../soar/src/takram';
 import { AirTable } from './airTable';
@@ -15,6 +15,7 @@ import { SimplePicture } from './simple/picture';
 import { cloudDabs } from './cloudDabs';
 import { Concrete } from './concrete';
 import { SkyEnvironment } from './sky';
+import { SkyField } from './skyField';
 import { EDGE_BLEND_GLSL } from './edgeBlend';
 import { EnvironmentLighting } from './lighting';
 import type { Look } from '../../soar/src/looks';
@@ -170,7 +171,8 @@ export class ForwardRenderer extends RasterScene {
   private readonly simpleVolume = new SimpleClouds(this.clouds, this.canopy);
   readonly paint = new PaintEffect(this.clouds, true, EDGE_BLEND_GLSL);
   private readonly smaa = new SMAAEffect();
-  private readonly contact = new ContactLight(this.camera, this.ao, this.clouds, this.highlights, this.cloudShadows, this.canopy);
+  readonly skyField = new SkyField();
+  private readonly contact = new ContactLight(this.camera, this.ao, this.clouds, this.highlights, this.cloudShadows, this.canopy, this.skyField);
   private readonly illumination = new EffectPass(this.camera, this.contact, this.aerial);
   private readonly airTable = new AirTable(this.aerial, this.camera, this.clouds.uniforms.get('sunWorld')!);
   private readonly tableIllumination = new EffectPass(this.camera, this.contact, this.airTable);
@@ -200,6 +202,7 @@ export class ForwardRenderer extends RasterScene {
   private readonly effects = [this.illumination, this.tableIllumination, this.sky, ...this.postEffects];
 
   private multisampleEffects = false;
+  private penumbrae = false;
   private adaptiveShafts = false;
   private radius = 0;
   private from = 40;
@@ -301,6 +304,7 @@ export class ForwardRenderer extends RasterScene {
 
   setFrameSettings({ quality, nativeClouds, nearCloudRange, multisampleEffects, adaptive }: FrameSettings) {
     this.concrete.setQuality(quality);
+    this.penumbrae = quality.wallRelief;
     this.dabs.detailed = quality.richPaint;
     this.dabs.invalidate();
     this.clouds.sharp = nativeClouds;
@@ -417,6 +421,9 @@ export class ForwardRenderer extends RasterScene {
     // The atlas, surface material and contact pass share this frame's pose.
     this.figure?.writeSoles(this.contact.soles);
     this.figure?.writeRider(this.contact.rider);
+    this.skyField.enabled = optimized('tracedSky');
+    this.skyField.update(this.camera.position);
+    SHADOW_UNIFORMS.sunSoftness.value = this.penumbrae && optimized('softSun') ? 1 : 0;
     const region = this.roofShadowBounds, sun = this.clouds.shadowLight;
     this.roofShadowBounds = undefined;
     const camera = this.worldCamera ?? this.camera;

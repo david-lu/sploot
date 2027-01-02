@@ -386,7 +386,9 @@ function prepareWall(deadline: IdleDeadline) {
 
 function setUpCity() {
   picture.clouds.setSkyline(city.skylineSource());
-  solid = new CitySolid([...city.solids(), ...decks.map(d => ({ centre: d.centre, reach: Math.hypot(...d.size) / 2, roof: d.roof, mesh: () => slabMesh(d) }))], gunners.rooftops, ROOF_REACH + 200);
+  const towers = city.solids();
+  if ('skyField' in picture) picture.skyField.setWalls(towers);
+  solid = new CitySolid([...towers, ...decks.map(d => ({ centre: d.centre, reach: Math.hypot(...d.size) / 2, roof: d.roof, mesh: () => slabMesh(d) }))], gunners.rooftops, ROOF_REACH + 200);
   solid.focus(world.spawn.pos, true);
   world.solid = solid;
   gunners.onWalls = true;

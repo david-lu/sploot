@@ -94,6 +94,19 @@ class WorldCamera extends THREE.PerspectiveCamera {
         #endif
         {
           soarReach = soarShadowEdge(vDirectionalShadowCoord[ i ], vSoarShadowEye[ i ], UNROLLED_LOOP_INDEX == 1 ? vec2(0.82, 0.95) : vec2(0.55, 0.86));
+          #if defined(SOAR_SOFT_SUN) && UNROLLED_LOOP_INDEX == 1
+            if (sunSoftness > 0.0) {
+              #ifdef USE_REVERSED_DEPTH_BUFFER
+                float softBias = -directionalLightShadow.shadowBias;
+              #else
+                float softBias = directionalLightShadow.shadowBias;
+              #endif
+              soarVisibility = (directLight.visible && receiveShadow && soarCascade > 0.0 && soarReach > 0.0)
+                ? softSun(directionalShadowMap[ i ], directionalShadowMatrix[ i ], vDirectionalShadowCoord[ i ].xyz, softBias,
+                    normalize(cross(dFdx(vViewPosition), dFdy(vViewPosition))) * mat3(viewMatrix), directLight.direction * mat3(viewMatrix), length(vViewPosition)) : 1.0;
+            } else
+          #endif
+          {
           #if defined(CONCRETE_RELIEF) && defined(SHADOWMAP_TYPE_PCF) && UNROLLED_LOOP_INDEX == 1
             // The close roof filter accounts for the slope in light space
             // in the first lookup. It doesn't need a second pass on edges.
@@ -113,6 +126,7 @@ class WorldCamera extends THREE.PerspectiveCamera {
                   vDirectionalShadowCoord[ i ], directionalLightShadow.shadowBias, soarVisibility, vSoarLevel);
               }
             #endif
+          }
           }
           #ifdef SOAR_CAST_RECEIVER
             #if defined(CITY_SHELTER) && UNROLLED_LOOP_INDEX == 0

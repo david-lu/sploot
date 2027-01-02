@@ -99,6 +99,14 @@ export const OPTIMIZATIONS = {
     label: 'Soar2: trim updraft wisps to their strokes',
     tip: 'Pinch each ribbon shut between its moving strokes and trim it to their width, instead of shading the empty part and discarding it.',
   },
+  tracedSky: {
+    label: 'Soar2: trace skylight through the real walls',
+    tip: 'Shade ledges, recesses and overhangs near the camera by tracing cones through a distance field of the walls, and pick up sunlight from the walls they meet. Off uses only what is on the screen.',
+  },
+  softSun: {
+    label: 'Soar2: shadows soften with distance',
+    tip: 'Keep a building shadow crisp beside its caster and widen its edge farther away, like the sun\'s disc does. Off uses one narrow filter. High and Ultra only.',
+  },
   wallPrepass: {
     label: 'Soar2: depth of nearby walls first',
     tip: 'Draw the depth of nearby walls before their paint and light, so the sides hidden behind them skip the concrete shader. The same picture.',

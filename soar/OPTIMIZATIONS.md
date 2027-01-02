@@ -214,6 +214,11 @@ its marks don't follow the size of the march. The strokes and the paint filter
 after it are unchanged. Looks with a moon or a separate palette by direction
 still use the older passes.
 
+The pass in step 4 uses all 16 textures that WebGL guarantees. Before anything
+in `ContactLight` or the composite reads another one, free a slot. The blurred
+cloud field that returns light to walls sits in spare channels of `SunVolume`
+for this reason.
+
 Three things keep it steady as the view turns and moves. Check them again after
 a change here, with a moving eye and not only a turning one:
 
@@ -295,6 +300,21 @@ Tried, with no gain:
 - Check that the faster picture still looks painted, using the sheets in
   [Review a change](RENDERING.md#review-a-change). Smoother clouds, harder
   rims, missing washes or strokes that swim make it a quality setting.
+
+## Soar2 traced shade
+
+These two switches improve the picture and cost time. Turn them off to compare.
+
+| Switch | What it does | Without it |
+| --- | --- | --- |
+| `tracedSky` | Finds open sky and one sunlight bounce in a distance field of the nearby towers. | Depth buffer samples, which miss walls outside the view |
+| `softSun` | Widens near sun shadows with distance from the caster, on High and Ultra. | One fixed width |
+
+There was no GPU on the test machine. In Chrome's software renderer a whole
+frame took 2814 ms with both on and 2673 ms with both off, about 5% more, in
+one view. That was before the widest penumbra went from 0.9 to 1.5 metres,
+which keeps the number of samples. A grid takes about 0.4 s to build in a
+worker. Measure GPU time with `npm run benchmark --prefix soar2`.
 
 ## Soar2 cloud mesh
 

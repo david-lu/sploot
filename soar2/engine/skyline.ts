@@ -114,6 +114,7 @@ export const skyline = /* glsl */ `
           float turn = nl * smoothstep(0., 0.085, nl);
           sky *= 1. + blocked * (1. - castStrength) * turn * luminance(directionalLights[0].color) / max(luminance(sky), 1e-5);
           lit = (1. - blocked * (2. - castStrength)) * turn;
+          sky *= levelShade(n.y, blocked * (2. - castStrength), luminance(directionalLights[0].color));
           lit *= 0.78 * (1. + 0.55 * plane);
         }
         // A continuous wash across the stacked storeys. Lower only the

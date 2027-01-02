@@ -3,7 +3,9 @@ import { BlendFunction, Effect, EffectAttribute } from 'postprocessing';
 import { CITY_CASCADE_GLSL } from '../../soar/src/pcf';
 import { CITY_SHADOW_GLSL } from '../../soar/src/cityShadow';
 import { TOWER_SHADOW_GLSL } from './skyline';
-import { SOFT_ACTORS_GLSL } from './surfaceLight';
+import { SOFT_ACTORS_GLSL, SOFT_SUN_GLSL } from './surfaceLight';
+import { SKY_FIELD_GLSL, type SkyField } from './skyField';
+import { SHADOW_UNIFORMS } from '../../soar/src/shadowColour';
 import { ACTOR_SHADOW_GLSL } from '../../soar/src/actorShadows';
 import type { CloudsEffect, CloudShadowEffect } from '../../soar/src/cloudvol';
 import type { OcclusionEffect } from '../../soar/src/takram';
@@ -21,7 +23,7 @@ export class ContactLight extends Effect {
   private readonly pole = new THREE.Vector3();
 
   constructor(camera: THREE.PerspectiveCamera, controls: OcclusionEffect, clouds: CloudsEffect,
-    luminous: THREE.Uniform<boolean>, private readonly shadows: CloudShadowEffect, canopy: CloudLight) {
+    luminous: THREE.Uniform<boolean>, private readonly shadows: CloudShadowEffect, canopy: CloudLight, field: SkyField) {
     const casts = ['tActorMask', 'tPlayer', 'playerViewProj', 'soldierViewProj', 'playerOn', 'soldiersOn',
       'playerBias', 'sunShare', 'shadowBrushSoft', 'shadowBrushAmount',
       'tCityNear', 'cityNearOn', 'cityNearBias', 'cityNearNormalBias',
@@ -30,6 +32,7 @@ export class ContactLight extends Effect {
     const soles = new THREE.Matrix4();
     const rider = new Float32Array(10 * 4);
     super('ContactLight', /* glsl */ `
+      #define SHADE_DEPTH 0.24
       uniform mat4 clipToView, worldToView, viewToWorld;
       uniform vec3 sunWorld, directLight, bankLight;
       uniform vec3 skyLight[9];
@@ -71,6 +74,8 @@ export class ContactLight extends Effect {
       ${CITY_CASCADE_GLSL}
       ${CITY_SHADOW_GLSL}
       ${TOWER_SHADOW_GLSL}
+      ${SOFT_SUN_GLSL}
+      ${SKY_FIELD_GLSL}
       uniform float cityWideNormalBias;
 
       // The direct share feeds both the contact light and the aerial
@@ -80,7 +85,9 @@ export class ContactLight extends Effect {
         float close = 1.;
         if (wide < 1.) {
           vec3 sc = (cityNearMatrix * vec4(world + n * cityNearNormalBias, 1.)).xyz;
-          close = texture(tCityNear, vec3(sc.xy, sc.z + cityNearBias));
+          // The same penumbra as the material, or two edges would show.
+          close = sunSoftness > 0. ? softSun(tCityNear, cityNearMatrix, sc, cityNearBias, n, sunWorld, metres)
+            : texture(tCityNear, vec3(sc.xy, sc.z + cityNearBias));
           if (wide == 0.) return close;
         }
         float shade;
@@ -184,13 +191,78 @@ export class ContactLight extends Effect {
         return edge * (d / lengthD - n * slope);
       }
 
+      // The sky hidden by walls and overhangs a few metres away. Step
+      // along the surface itself, in eight directions, so a ledge seen
+      // edge-on still finds the wall behind it. A direction blocked up to
+      // an elevation e loses sin²(e) of its diffuse light.
+      float broadShade(vec3 p, vec3 n, vec3 normal, float pixel, float reach) {
+        // Anchor the directions to the world, or they would turn with the eye.
+        vec3 side = abs(normal.y) > 0.9 ? vec3(1., 0., 0.) : vec3(0., 1., 0.);
+        vec3 a = mat3(worldToView) * normalize(cross(side, normal)), b = cross(n, a);
+        vec2 scale = 0.5 / vec2(clipToView[0][0], clipToView[1][1]);
+        vec2 turn = vec2(0.92388, 0.382683);
+        float total = 0.;
+        for (int i = 0; i < 8; i++) {
+          vec3 along = a * turn.x + b * turn.y;
+          float horizon = 0.;
+          for (int j = 1; j <= 3; j++) {
+            float t = float(j) / 3.;
+            vec3 q = p + along * max(reach * t * t, 2. * float(j) * pixel);
+            if (q.z > -0.10) break;
+            vec2 uv = 0.5 + scale * q.xy / -q.z;
+            if (any(lessThan(uv, vec2(0.))) || any(greaterThanEqual(uv, vec2(1.)))) break;
+            ivec2 cell = ivec2(uv * resolution);
+            uv = (vec2(cell) + 0.5) * texelSize;
+            vec3 ray = surfaceViewAt(uv, readDepth(uv), clipToView) - p;
+            float d = max(length(ray), 0.001);
+            float block = max(0., (dot(n, ray) - 0.5 * pixel) / d - 0.06) * (1. - smoothstep(0.30 * reach, 1.15 * reach, d));
+            // Figures and leaves carry their own contact shade.
+            if (block > horizon && texelFetch(tActorMask, cell, 0).b < 0.5) horizon = block;
+          }
+          total += min(1., 1.13 * horizon * horizon);
+          turn = vec2(turn.x - turn.y, turn.x + turn.y) * 0.707107;
+        }
+        return total / 8.;
+      }
+
+      // Five cones of sky over the surface, through the real walls. Return
+      // the share they hide in w, and the sunlight that the walls in the way
+      // send back instead, as irradiance, in rgb.
+      vec4 fieldShade(vec3 p, vec3 normal, float metres) {
+        vec3 side = abs(normal.y) > 0.9 ? vec3(1., 0., 0.) : vec3(0., 1., 0.);
+        vec3 a = normalize(cross(side, normal)), b = cross(normal, a);
+        // Start clear of the surface, which the grid rounds off at its edges.
+        vec3 from = p + 0.12 * normal;
+        vec4 sum = vec4(0.);
+        for (int i = 0; i < 5; i++) {
+          vec2 turn = vec2(i == 1 || i == 4 ? 1. : -1., i < 3 ? 1. : -1.) * 0.612372;
+          vec3 dir = i == 0 ? normal : 0.5 * normal + a * turn.x + b * turn.y;
+          float weight = i == 0 ? 0.25 : 0.1875;
+          vec2 cone = skyCone(from, dir);
+          float hidden = 1. - clamp(cone.x, 0., 1.);
+          sum.w += weight * hidden;
+          float facing = max(0., -dot(dir, sunWorld));
+          if (hidden > 0.05 && facing > 0. && cityNearOn) {
+            vec3 sc = (cityNearMatrix * vec4(from + dir * cone.y, 1.)).xyz;
+            float light = texture(tCityNear, vec3(sc.xy, sc.z + cityNearBias));
+            sum.rgb += directLight * (0.24 * weight * hidden * facing * light);
+          }
+        }
+        return sum;
+      }
+
       // Light returned by a nearby bright bank. Sample the same volume
       // used for clouds and their shadows, along a broad downward cone.
       float nearbyBank(vec3 p, vec3 n) {
-        vec3 uv = (p - puffMin) / (puffMax - puffMin);
-        vec3 d = (0.68 * n - vec3(0., 0.92, 0.)) / (puffMax - puffMin);
-        float close = textureLod(tPuff, (uv + 62. * d).yxz, 1.).r;
-        float far = textureLod(tPuff, (uv + 208. * d).yxz, 2.7).r;
+        vec3 d = 0.68 * n - vec3(0., 0.92, 0.);
+        #ifdef SUN_VOLUME
+          float close = textureLod(tSunVolume, (p + 62. * d - sunVolumeMin.xzy).xzy * sunVolumeScale, 0.).b;
+          float far = textureLod(tSunVolume, (p + 208. * d - sunVolumeMin.xzy).xzy * sunVolumeScale, 0.).a;
+        #else
+          vec3 span = 1. / (puffMax - puffMin);
+          float close = textureLod(tPuff, ((p + 62. * d - puffMin) * span).yxz, 1.).r;
+          float far = textureLod(tPuff, ((p + 208. * d - puffMin) * span).yxz, 2.7).r;
+        #endif
         return smoothstep(0.09, 0.52, max(close, far)) * clamp(densityScale, 0., 1.);
       }
 
@@ -331,6 +403,23 @@ export class ContactLight extends Effect {
         if (fey) weight *= 0.53;
         vec3 loss = vec3(shade) - reflected * (luminous ? 0.80 : 0.64);
         vec3 blocked = clamp(loss * ((fey ? 2.6 : 3.05) / 4.0) * weight * aoIntensity, -0.16, 0.87);
+        // The short rays above draw the joint and its reflected colour. Add
+        // the wider shade around it without counting the same wall twice.
+        float wideReach = 2.4 * aoRadius;
+        float wide = ambient && !fey && mask.g < 0.5
+          ? smoothstep(6., 18., wideReach / metres) * (1. - smoothstep(90., 180., -p.z)) : 0.;
+        vec3 returned = vec3(0.);
+        if (wide > 0.) {
+          float share = fieldShare(world);
+          float broad = 0.;
+          if (share > 0.) {
+            vec4 traced = fieldShade(world, normal, metres);
+            broad = share * traced.w;
+            returned = share * wide * traced.rgb;
+          }
+          if (share < 1.) broad += (1. - share) * broadShade(p, n, normal, metres, wideReach);
+          blocked = max(blocked, vec3(min(0.78, 1.08 * broad * wide * aoIntensity)));
+        }
         // A surface in cast shadow receives the whole neighbour
         // response. Only the uncovered beam bypasses the horizon.
         vec3 skyFraction = sky / max(0.5 * beam + sky, vec3(1e-6));
@@ -377,6 +466,14 @@ export class ContactLight extends Effect {
           result.rgb += (glint + bounce) * fade;
         }
         result.rgb *= occlusion;
+        // Sunlight from the walls in the way, on the same paint. Keep it
+        // below the sky it replaces, so shade never passes its own light.
+        result.rgb *= 1. + min(vec3(0.5), returned / max(beam + sky, vec3(1e-4)));
+        // Deepen everything the sun doesn't reach, by the same share on every
+        // material. A face turning away eases into it along with its beam.
+        float sunless = 1. - visibility * smoothstep(0., 0.24, cosine);
+        float day = smoothstep(0., 0.32, dot(directLight, vec3(0.2126, 0.7152, 0.0722)));
+        result.rgb *= 1. - SHADE_DEPTH * sunless * day * shadowStrength * (1. - smoothstep(1950., 4200., distanceM));
 
         // A light stroke inside the silhouette. Look toward the sun and
         // to either side of it. The brush presses down on the shoulders
@@ -432,7 +529,10 @@ export class ContactLight extends Effect {
       attributes: EffectAttribute.DEPTH,
       uniforms: new Map<string, THREE.Uniform>([
         ['worldToView', new THREE.Uniform(camera.matrixWorldInverse)],
-        ['sceneRatio', new THREE.Uniform(1)], ['soleLines', new THREE.Uniform(soles)],
+        ['sceneRatio', new THREE.Uniform(1)],
+        ['soleLines', new THREE.Uniform(soles)],
+        ['sunSoftness', SHADOW_UNIFORMS.sunSoftness],
+        ...Object.entries(field.uniforms),
         ['riderJoints', new THREE.Uniform(rider)],
         ['viewToWorld', new THREE.Uniform(camera.matrixWorld)],
         ['directLight', new THREE.Uniform(new THREE.Vector3())],
