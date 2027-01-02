@@ -2675,11 +2675,11 @@ function frame(now: number) {
       if (plate) { hitStop = hitStopLength = 0.07; shake.boom = Math.max(shake.boom, 0.3); }
       if (hit) {
         if (hit.lastHit === 'sneak') banner('Sneak attack', 1);
-        const clip = flyer.attack && !flyer.attack.advancing ? ATTACKS[flyer.attack.move].clip : null;
-        const standingPunch = clip === 'punch1' || clip === 'punch2';
-        const hard = hit.down ? 1.2 : standingPunch ? 1 : blow === 'punch' ? 0.65 : 0.9;
-        // At the height of the standing fist the robot's waist sits behind its chest plate.
-        const [x, , z] = hit.pos, inset = standingPunch ? 0.16 : 0.3;
+        const clip = flyer.attack && ATTACKS[flyer.attack.move].clip;
+        const punch = clip === 'punch1' || clip === 'punch2';
+        const hard = hit.down ? 1.2 : punch && !flyer.attack?.advancing ? 1 : blow === 'punch' ? 0.65 : 0.9;
+        // Both ground punches meet the waist, inset from the chest plate.
+        const [x, , z] = hit.pos, inset = punch ? 0.16 : 0.3;
         effects.hit([x - dir[0] * inset, at[1], z - dir[2] * inset], [dir[0], 0.25, dir[2]], hard);
         sound.play('hit', Math.min(1, hard + 0.2), { rate: blow === 'kick' ? 0.88 : 1 });
         if (hit.down) sound.play('slam', 0.55);

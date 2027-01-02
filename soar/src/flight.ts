@@ -1444,9 +1444,9 @@ export class Flyer {
       if (!a.landed && a.time >= m.hits) {
         a.landed = true;
         this.nextLeft = !strikesLeft(a.move, a.mirrored);
-        // The standing haymaker lands at shoulder height. The lunge reaches higher.
+        // Both fists travel at shoulder height. The advancing stance sits lower.
         const punch = m.clip === 'punch1' || m.clip === 'punch2';
-        const height = punch ? (a.advancing ? 0.47 : 1.14 - this.hip) : m.clip === 'elbow' ? 0.36 : 0.25;
+        const height = punch ? (a.advancing ? 1 : 1.14) - this.hip : m.clip === 'elbow' ? 0.36 : 0.25;
         this.strike = { at: [this.pos[0], this.pos[1] + height, this.pos[2]], dir: [Math.sin(this.yaw), 0, Math.cos(this.yaw)],
           move: a.move, blow: blowFor(a.move), dropkick: 0, target: aim?.target, sneak: a.sneak };
       }
