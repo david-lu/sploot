@@ -12,6 +12,7 @@ import { layout } from '../../soar/src/mobile';
 import { optimized } from '../../soar/src/optimizations';
 import type { Quality } from '../../soar/src/quality';
 import { PUFF_FIELD_GLSL } from '../../soar/src/cloudHaze';
+import { WALL_COVER_GLSL } from './simple/wallCover';
 import { CLOUD_SHADOW_GLSL } from '../../soar/src/cloudLighting';
 import { CITY_SHADOW_GLSL } from '../../soar/src/cityShadow';
 import { CANOPY_GLSL, DROPLETS_GLSL, PHASE_GLSL, SCATTER_LIGHT_GLSL, type CloudLight } from './cloudLight';
@@ -29,6 +30,7 @@ export const march = /* glsl */ `
   #ifdef TRACED
   uniform highp sampler3D tClearance;
   uniform float fieldMetres; // across the whole range of the puff field
+  ${WALL_COVER_GLSL}
   #endif
   uniform mat4 ccProjInv, ccViewInv;
   uniform vec3 sunWorld, hazeBeam, hazeFill, hazeBelow;
@@ -280,16 +282,21 @@ export const march = /* glsl */ `
     // Cross the clear air in strides no longer than the distance to the
     // nearest cloud, then take short steps through its skin. Each stretch of
     // skin has a single lighting solve, and so has what lies past a gap.
-    float beforeD = 0., beforeField = 0., skin = 0.;
+    float beforeD = 0., beforeField = -1., skin = 0.;
+    // Clouds and walls blend over the last 21 m in front of a wall and the
+    // same distance behind it. A cloud that starts past that never shows.
+    float hidden = wallCover() + 24.;
     int budget = TRACED;
     for (int surface = 0; surface < 12; ++surface) {
       if (through < 0.004 || t >= end || budget <= 0) break;
+      if (t > hidden && through == 1.) return;
       vec4 density = vec4(0.), pigment = vec4(0.), slopes = vec4(0.);
       vec2 veilSum = vec2(0.);
       float bandWeight = 0., ds = 1.;
       int taken = 0;
       for (; budget > 0; --budget) {
         if (t >= end || through < 0.004 || (taken >= 6 && bandWeight > 0.05)) break;
+        if (t > hidden && through == 1.) return;
         float far = smoothstep(500., 5200., t);
         float highBank = smoothstep(850., 1520., eye.y + t * ray.y);
         float fineStep = (mix(3.5, 7., smoothstep(30., 260., t)) + 27. * far) * (1. + 1.5 * highBank);
@@ -308,8 +315,9 @@ export const march = /* glsl */ `
         vec3 p = eye + ray * d;
         float base = field(p, 0.);
         if (base <= emptyField) {
-          // The field measures the last metres, the clearance everything beyond.
-          float gap = max(0.9 * clearance(p), (emptyField - base) * fieldMetres * step(0.004, base));
+          // The field measures the last metres, the clearance everything
+          // beyond. Where neither does, the cloud is still 20 m away.
+          float gap = base > 0.004 ? (emptyField - base) * fieldMetres : max(0.9 * clearance(p), 0.23 * fieldMetres);
           beforeD = d;
           beforeField = base;
           t = d + max(0.45 * fineStep, gap);
@@ -320,10 +328,10 @@ export const march = /* glsl */ `
           if (bandWeight > 0.002) break;
           continue;
         }
-        if (beforeField > 0.) {
+        if (beforeField >= 0.) {
           // Start every ray at the same depth in the skin.
           t = mix(beforeD, d, (emptyField - beforeField) / (base - beforeField));
-          beforeField = 0.;
+          beforeField = -1.;
           continue;
         }
         t += ds;

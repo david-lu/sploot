@@ -5,21 +5,30 @@ import * as THREE from 'three';
  * before the near side and run the whole concrete shader for nothing.
  * The proxies join the world's own opaque list, ahead of everything else. A
  * render of their own would end by writing out and resolving all four
- * samples of colour, depth and stencil, only for the world to load them. */
+ * samples of colour, depth and stencil, only for the world to load them.
+ *
+ * Without a scene the same proxies draw on their own, and write how far they
+ * are from the eye in metres. The world's depth is reversed and this one is
+ * not. Three keeps the first program it compiles for a material, so each use
+ * needs proxies and a material of its own. */
 export class WallPrepass {
-  private readonly group = new THREE.Group();
+  readonly group = new THREE.Group();
   private readonly proxies = new Map<THREE.InstancedMesh, THREE.InstancedMesh>();
 
   // One pixel of slope further back, on top of the bias in the shader.
   private readonly material = new THREE.MeshBasicMaterial({ colorWrite: false, polygonOffset: true, polygonOffsetFactor: 1 });
 
-  constructor(scene: THREE.Scene) {
+  constructor(scene?: THREE.Scene) {
     this.group.name = 'Soar2 · wall depth';
     // Three sorts by the order of the nearest group before anything else.
     this.group.renderOrder = -1e6;
     this.group.matrixAutoUpdate = this.group.matrixWorldAutoUpdate = false;
-    scene.add(this.group);
-    this.material.customProgramCacheKey = () => 'soar2:wall-prepass';
+    scene?.add(this.group);
+    // Three remembers the offset but not its sign, which depends on the
+    // direction of the depth. Use none here, or the world would get this one.
+    this.material.polygonOffset = !!scene;
+    this.material.colorWrite = !scene;
+    this.material.customProgramCacheKey = () => scene ? 'soar2:wall-prepass' : 'soar2:wall-distance';
     this.material.onBeforeCompile = shader => {
       // Both passes work out the same position, and `invariant` asks for the
       // same bits. Don't depend on it: a wall a rounding error behind its own
@@ -45,6 +54,11 @@ export class WallPrepass {
       // tower can reach from the camera to the horizon, so cut per pixel.
       shader.fragmentShader = 'varying vec3 vSpan;\n' + shader.fragmentShader
         .replace('void main() {', 'void main() {\n  if (dot(vSpan, vSpan) > 140.0 * 140.0) discard;');
+      if (scene) return;
+      shader.vertexShader = shader.vertexShader.replace('varying vec3 vSpan;', 'varying vec3 vSpan, vFromEye;')
+        .replace('vSpan = mvPosition', 'vFromEye = mvPosition.xyz;\n        vSpan = mvPosition');
+      shader.fragmentShader = shader.fragmentShader.replace('varying vec3 vSpan;', 'varying vec3 vSpan, vFromEye;')
+        .replace('#include <dithering_fragment>', 'gl_FragColor = vec4(length(vFromEye), 0.0, 0.0, 1.0);');
     };
   }
 
