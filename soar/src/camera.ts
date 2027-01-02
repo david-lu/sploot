@@ -1,6 +1,7 @@
 import { MathUtils, type PerspectiveCamera, Quaternion, Vector3 } from 'three';
 import { CROUCH_DROP } from './figureSize';
 import type { Controls, Flyer } from './flight';
+import { BOARD } from './mounting';
 import { floorBelow, type Solid, type Vec3, type World } from './world';
 
 /** A critically damped pan reaches 95% of a new angle in about 160 ms. */
@@ -279,9 +280,12 @@ export class ChaseCamera {
   /** A critically damped spring in the moving rider's frame. Follow fast
    * travel directly and soften the vault, push off and touchdown. */
   private ridePivot(target: Vector3, delta: Vector3, dt: number, phase?: number, catching = false) {
-    const carry = catching ? 1 : MathUtils.smoothstep(delta.length(), 12 * dt, 24 * dt);
-    const settle = phase === undefined ? 18 : MathUtils.lerp(12, 32, MathUtils.smoothstep(phase, 0.75, 1));
-    const rate = catching ? settle : MathUtils.lerp(settle, 32, carry), decay = Math.exp(-rate * dt);
+    // During a vault delta already measures just the swim. Follow even a
+    // slow coast so there is no trailing distance to close at the seat.
+    const carry = phase === undefined ? MathUtils.smoothstep(delta.length(), 12 * dt, 24 * dt) : 1;
+    const rate = phase === undefined ? MathUtils.lerp(18, 32, carry)
+      : MathUtils.lerp(12, 32, MathUtils.smoothstep(phase, 0.75, 1));
+    const decay = Math.exp(-rate * dt);
     const gap = this.pivot.clone().addScaledVector(delta, carry).sub(target);
     const motion = delta.multiplyScalar(carry / dt);
     this.pivotVelocity.sub(motion);
@@ -343,22 +347,35 @@ export class ChaseCamera {
         this.pivotVelocity.copy(delta).divideScalar(dt);
       } else {
         // Carry the swim directly and let the spring follow the vault.
+        let phase = boarding?.phase;
         if (boarding && this.boarding) {
           // The first frame still spans the approach. Then measure the
           // same interpolated seat as the skin, including in slow motion.
           const w = f.walrus!;
           const seat = new Vector3(...w.previous).lerp(new Vector3(...w.seat), f.renderAlpha);
+          if (boarding.catching) aim.addScaledVector(this.boarding.lift, 1 - MathUtils.smoothstep(f.modeTime, 0, 0.45));
+          else {
+            phase = w.boardPhase(f.renderAlpha);
+            if (boarding.takeoff) {
+              // Frame the handhold while her feet are still on the roof.
+              // Carry a quarter of the swim at first, then all of it by
+              // the grip, including the distance he covered as she coiled.
+              const lead = 0.34 * MathUtils.smoothstep(phase, 0, 0.14)
+                * (1 - MathUtils.smoothstep(phase, 0.14, 0.4));
+              aim.addScaledVector(seat.clone().sub(new Vector3(...at)), lead);
+              seat.lerp(new Vector3(...boarding.takeoff.seat), 0.75 * (1 - MathUtils.smoothstep(phase, 0, BOARD.grip)));
+            }
+          }
           if (this.boarding.seat) delta.subVectors(seat, this.boarding.seat);
           this.boarding.seat = seat;
-          if (boarding.catching) aim.addScaledVector(this.boarding.lift, 1 - MathUtils.smoothstep(f.modeTime, 0, 0.45));
         }
-        if (boarding?.floor !== undefined) {
-          // Begin framing the seat as she crouches for the jump.
-          const lead = 0.42 * MathUtils.smoothstep(boarding.phase, 0, 0.17)
-            * (1 - MathUtils.smoothstep(boarding.phase, 0.17, 0.33));
-          aim.addScaledVector(new Vector3(...f.walrus!.seat).sub(new Vector3(...at)), lead);
-        }
-        next = this.ridePivot(aim, delta, dt, boarding?.phase, boarding?.catching);
+        // Let the remaining vault motion settle into the ordinary ride
+        // before the entry ends, even if the swimmer is slowing down.
+        const seated = boarding && !boarding.catching && phase !== undefined
+          ? MathUtils.smoothstep(phase, BOARD.seat, 1) : 0;
+        const ride = seated ? this.pivot.clone().add(delta).lerp(target, blend) : null;
+        next = this.ridePivot(aim, delta, dt, phase, boarding?.catching);
+        if (ride) next.lerp(ride, seated);
       }
       // Replace only the translation from the ordinary chase. The arm
       // still eases pans and zooms, even at full sideways speed.

@@ -61,6 +61,7 @@ export class Walrus {
     kind: Boarding; side: number; move: ReturnType<typeof boardingPath | typeof landingPath>;
     phase: number; previousPhase: number; turn: number; previousTurn: number;
     yawOffset: number; flying: boolean; catching: boolean; impact: number; steepness: number; floor?: number;
+    takeoff?: { seat: Vec3; yaw: number };
   };
   departure?: { kind: Dismount; side: number; turn: number; from: Vec3; time: number };
 
@@ -347,7 +348,10 @@ export class Walrus {
     const steepness = catching ? this.landingSteepness(f) : 0;
     const from: Vec3 = [x * side * 100, y * 100, z * 100];
     const floor = !catching && f.mode === 'ground' ? f.pos[1] - f.hip : undefined;
-    const velocity = this.relativeVelocity(f, side);
+    // A grounded rider pushes from the roof, independent of his swim.
+    const takeoff = floor !== undefined ? { seat: [...this.seat] as Vec3, yaw: this.yaw } : undefined;
+    const [vx,,vz] = f.vel;
+    const velocity: Vec3 = takeoff ? [side * (vx * c - vz * s), 0, vx * s + vz * c] : this.relativeVelocity(f, side);
     const move = catching ? landingPath(from, velocity, flying, impact) : boardingPath(kind, from, floor !== undefined, velocity);
     const phase = move.start, facing = side * move.turn(phase);
     const yawOffset = wrap(f.yaw - this.yaw - facing);
@@ -355,7 +359,7 @@ export class Walrus {
     // heading, including the offset that unwinds as the hands plant.
     const turn = facing + yawOffset;
     this.entry = { kind, side, move, phase, previousPhase: phase, turn, previousTurn: turn,
-      yawOffset, flying, catching, impact, steepness, floor };
+      yawOffset, flying, catching, impact, steepness, floor, takeoff };
   }
 
   leave() {
@@ -608,9 +612,16 @@ export class Walrus {
     if (t === 1) { this.entry = undefined; return; }
     const path = move.path(t);
     const align = this.follow;
+    // Once the boot leaves the roof, meet the moving handhold. Both
+    // position and velocity match the swimmer by the time she grips.
+    let yaw = this.yaw;
+    if (e.takeoff && align < 1) {
+      yaw += (1 - align) * wrap(e.takeoff.yaw - this.yaw);
+      for (let i = 0; i < 3; i++) f.pos[i] += (1 - align) * (e.takeoff.seat[i] - this.seat[i]);
+    }
     let x = path[0] * e.side / 100, y = path[1] / 100, z = path[2] / 100;
     const face = e.floor === undefined ? align : smooth(t / BOARD.grip);
-    e.turn = e.side * move.turn(t) + (1 - face) * e.yawOffset;
+    e.turn = e.side * move.turn(t) + (1 - face) * e.yawOffset + (yaw - this.yaw);
     f.yaw += e.turn;
     if (move.contact[2] < -RIDER_Z * 100) {
       // Let a hold aft of the shoulders follow the swimming stroke.
@@ -623,8 +634,8 @@ export class Walrus {
     x = x * Math.cos(roll) - y * Math.sin(roll);
     y = up * Math.cos(pitch) - z * Math.sin(pitch);
     z = up * Math.sin(pitch) + z * Math.cos(pitch);
-    f.pos[0] += x * Math.cos(this.yaw) + z * Math.sin(this.yaw);
+    f.pos[0] += x * Math.cos(yaw) + z * Math.sin(yaw);
     f.pos[1] += y;
-    f.pos[2] += z * Math.cos(this.yaw) - x * Math.sin(this.yaw);
+    f.pos[2] += z * Math.cos(yaw) - x * Math.sin(yaw);
   }
 }

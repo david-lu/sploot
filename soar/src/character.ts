@@ -46,7 +46,7 @@ import { SneakPose, TOE_HEIGHT, sneakClips } from '../../monet/src/sneak';
 import { Hands, FINGERS } from '../../monet/src/hands';
 import { RAG_POINTS, Ragdoll, ragdollReady, warmRagdoll, type RagName, type RagPart } from './ragdoll';
 import { Shawl } from './shawl';
-import { FootPlacement, SOLE, type StrikeSupport } from './footPlacement';
+import { FootPlacement, legPose, SOLE, type StrikeSupport } from './footPlacement';
 import { AttackStep } from './attackStep';
 import { SlopeGait } from './slopeGait';
 import { SlopeIdle } from './slopeIdle';
@@ -143,7 +143,7 @@ export class Character {
   private seated = 0;
   private landingLead = 0;
   private landingSide = 1;
-  private boardingFrom?: { pose: Pose; turn: number; tilt: THREE.Quaternion };
+  private boardingFrom?: { pose: Pose; turn: number; tilt: THREE.Quaternion; toes?: { L: THREE.Vector3; R: THREE.Vector3 } };
   private lean = 0;
   private speedBefore = 0;
   private gust = 0;
@@ -485,6 +485,57 @@ export class Character {
     }
   }
 
+  /** Push off the actual stance, even when she's turning toward the
+   * walrus. Roll the supporting heel up around the ball of the foot
+   * while the other knee is already swinging toward the handhold. */
+  private vaultStep(pose: Pose, phase: number, side: number, floor: number) {
+    const toes = this.boardingFrom?.toes;
+    if (!toes) return;
+    const point = (name: string) => {
+      const v = new THREE.Vector3().fromArray(this.world, this.index.get(name)! * 16 + 12);
+      v.y -= this.unit.hips;
+      return v.multiplyScalar(this.unit.scale).applyQuaternion(this.root.quaternion).add(this.root.position);
+    };
+    const pelvis = new THREE.Quaternion().setFromRotationMatrix(
+      new THREE.Matrix4().fromArray(this.world, 16 * this.index.get('hips')!)).premultiply(this.root.quaternion);
+    const yaw = new THREE.Euler().setFromQuaternion(this.root.quaternion, 'YXZ').y;
+    // A running start can put the usual pushing leg in mid-stride.
+    const support = Math.abs(toes.L.y - toes.R.y) > 0.09 ? (toes.L.y < toes.R.y ? 'L' : 'R') : side > 0 ? 'R' : 'L';
+    for (const s of ['L', 'R'] as const) {
+      const planted = s === support;
+      const roll = smooth01((phase - (planted ? 0.078 : 0.048)) / 0.08);
+      const release = smooth01((phase - (planted ? BOARD.takeoff : 0.07)) / 0.09);
+      const weight = smooth01(phase / 0.045) * (1 - release);
+      if (!weight) continue;
+      const heading = yaw + (s === 'L' ? 0.13 : -0.13);
+      const shoe = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.15 + roll * 0.95, heading, 0, 'YXZ'));
+      const toe = toes[s].clone();
+      toe.y = floor + 0.02 + (planted ? 0 : 0.15 * smooth01((phase - 0.055) / 0.065));
+      const ankle = toe.sub(new THREE.Vector3().fromArray(pose.t, 3 * this.index.get('toe' + s)!)
+        .multiplyScalar(this.unit.scale).applyQuaternion(shoe));
+      const hip = point('upperLeg' + s), knee = point('lowerLeg' + s), foot = point('foot' + s);
+      // Follow the departing hip before the knee reaches full extension.
+      // A hard reach limit would lock the leg for a frame on a high vault.
+      const upper = hip.distanceTo(knee), lower = knee.distanceTo(foot);
+      ankle.lerp(foot, release);
+      const reach = hip.distanceTo(ankle), limit = upper + lower - 0.14;
+      if (reach > limit) {
+        const length = limit + 0.11 * (1 - Math.exp((limit - reach) / 0.11));
+        ankle.lerp(hip, 1 - length / reach);
+      }
+      const { thigh, shin } = legPose(hip, ankle, heading, upper, lower);
+      const bend = (bone: string, parent: THREE.Quaternion, goal: THREE.Quaternion) => {
+        const i = this.index.get(bone + s)! * 4;
+        const local = parent.clone().invert().multiply(goal);
+        new THREE.Quaternion().fromArray(pose.r, i).slerp(local, weight).toArray(pose.r, i);
+      };
+      bend('upperLeg', pelvis, thigh);
+      bend('lowerLeg', thigh, shin);
+      bend('foot', shin, shoe);
+      bend('toe', shoe, new THREE.Quaternion().setFromEuler(new THREE.Euler(0, heading, 0)));
+    }
+  }
+
   /** Start from the new pose on the first frame, even if no time has elapsed. */
   private resetPose() {
     this.lastMode = '';
@@ -566,6 +617,10 @@ export class Character {
       if (Math.abs(turn - yawOffset) > 1.9 * Math.PI) turn -= Math.sign(turn) * 2 * Math.PI;
       const tilt = new THREE.Quaternion().setFromAxisAngle(this.v3.set(0, 1, 0), -yaw - turn).multiply(this.root.quaternion);
       this.boardingFrom = { pose: new Pose(J.length).copy(P.out), turn, tilt };
+      if (f.walrus.entry.floor !== undefined) {
+        const toe = (s: string) => new THREE.Vector3().setFromMatrixPosition(this.bones.get('toe' + s)!.matrixWorld);
+        this.boardingFrom.toes = { L: toe('L'), R: toe('R') };
+      }
     } else if (f.mode !== 'mounted' || !f.walrus?.entry) this.boardingFrom = undefined;
 
     // --- On foot: the blend space by speed (stand → walk → run → sprint), one phase for all three gaits.
@@ -799,7 +854,7 @@ export class Character {
     const boarding = mount?.boardPhase(f.renderAlpha) ?? 1;
     const off = f.walrusJump && !f.climb && !f.jumpKick && !pass ? f.walrus?.departure : undefined;
     const pushWeight = flying ? 1 - smooth01(f.modeTime / 0.21) : 1;
-    const blendIn = entry?.flying ? 0.23 : entry?.floor === undefined ? 0.16 : 0.12;
+    const blendIn = entry?.flying ? 0.23 : entry?.floor === undefined ? 0.16 : BOARD.takeoff * BOARD.duration;
     const elapsed = entry ? (boarding - entry.move.start) * entry.move.duration : 0;
     this.seated = entry ? smooth01(elapsed / blendIn) : mount ? 1 : 0;
     const limbs = elapsed / (blendIn * (entry?.catching ? 1 - 0.48 * this.landingLead : 1));
@@ -846,6 +901,13 @@ export class Character {
         this.boardPose(P.out, P.key, limbs, entry.side, entry.floor !== undefined);
       } else P.tmp.copy(P.key);
       P.out.copy(P.tmp);
+      if (entry?.floor !== undefined && boarding < BOARD.grip) {
+        // Spot the handhold before turning off the pushing toe.
+        const lead = -entry.yawOffset * smooth01(boarding / 0.105) * (1 - smooth01((boarding - 0.105) / 0.19));
+        this.turnInBody(P.out, 'spine', euler(0, 0.09 * lead, 0));
+        this.turnInBody(P.out, 'chest', euler(0, 0.09 * lead, 0));
+        this.turnInBody(P.out, 'neck', euler(0, 0.18 * lead, 0));
+      }
       if (entry?.catching && this.boardingFrom && boarding < entry.move.seat) {
         // Spot the swimmer's head first. The shoulders sweep into the
         // turn, then the knees catch up before the near wrist plants.
@@ -1108,19 +1170,16 @@ export class Character {
         this.root.quaternion.identity().slerp(this.boardingFrom.tilt, 1 - this.seated).premultiply(seat);
       } else this.root.quaternion.slerp(seat, this.seated);
       if (this.seated === 1) { this.bodyQ.copy(seat); this.lay = 0; }
-      // Only a grounded takeoff needs sole clearance. Let the falling
-      // hips follow their trajectory while the knees fold underneath.
-      const height = at[1] + mount.heave * follow;
-      y = entry?.floor === undefined ? height : THREE.MathUtils.lerp(y, height, this.seated);
-      if (entry?.floor !== undefined) {
-        // Push from the actual sole, including the roll up onto the toe.
-        const release = smooth01((boarding - BOARD.takeoff) / 0.05);
-        if (release < 1) y = THREE.MathUtils.lerp(entry.floor - this.lowest(this.root.quaternion), y, release);
-      }
+      y = at[1] + mount.heave * follow;
     }
     // The slope pose already places both feet against their individual contacts.
     y = THREE.MathUtils.lerp(y, at[1] - f.hip + this.slope.height, this.balance);
     this.root.position.set(at[0], y, at[2]);
+    if (entry?.floor !== undefined && boarding < 0.21) {
+      this.vaultStep(P.out, boarding, entry.side, entry.floor);
+      worldMatrices(J, P.out, this.world);
+      this.root.position.y = Math.max(y, entry.floor - this.lowest(this.root.quaternion));
+    }
     if (this.attackStep.apply(f, this.root, this.bones, P.out, this.world, runningStart)) {
       worldMatrices(J, P.out, this.world);
       // Blending back into the stride can sweep the toe below both end poses.

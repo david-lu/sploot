@@ -1,19 +1,95 @@
 import { Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
 import { Flyer } from '../src/flight';
+import { BOARD } from '../src/mounting';
 import { WalrusView } from '../src/walrusView';
 import { useCharacter } from './character';
 import { DT, empty, flying, keys, run, wrap } from './helpers';
 
-describe('overhead walrus mounts', () => {
+describe('walrus mounting poses', () => {
   const fey = useCharacter();
   const joint = (name: string) => fey.root.getObjectByName(name)!.getWorldPosition(new Vector3());
-  function approach(f: Flyer) {
+  function summoned() {
     const waiting = new Flyer({ ...empty, spawn: { pos: [0, 0, 0], yaw: 0 } });
+    waiting.hip = fey.hipHeight;
     waiting.step(keys({ summon: true }), DT);
     run(waiting, 3.2);
-    const w = f.walrus = waiting.walrus!;
-    w.yaw = 0;
+    waiting.walrus!.yaw = 0;
+    return waiting;
+  }
+
+  it.each([
+    [2.7, 0, 0], [-2.7, 0, 5], [2.55, Math.PI, -4],
+  ])('pushes off a planted toe at x=%s, turn=%s and swim speed=%s', (x, turn, speed) => {
+    const f = summoned(), w = f.walrus!;
+    w.seat = [0, 2.12, 0];
+    w.previous = [...w.seat];
+    w.yawRate = w.steer = w.bank = 0;
+    w.velocity[2] = speed;
+    f.pos = [x, f.hip, 0];
+    f.prevPos = [...f.pos];
+    f.yaw = Math.atan2(-x, 0) + turn;
+    fey.update(f, 0);
+    const support = x > 0 ? 'R' : 'L', free = x > 0 ? 'L' : 'R';
+    const toe = joint('toe' + support);
+    const knee = fey.root.getObjectByName('lowerLeg' + support)!;
+    const previous = knee.quaternion.clone();
+    let lift = 0, low = Infinity;
+    for (let frame = 0; frame < 17; frame++) {
+      f.step(keys({ jump: frame === 0 }), DT);
+      f.step(keys(), DT);
+      f.renderAlpha = 0.5;
+      f.renderPos = new Vector3(...f.prevPos).lerp(new Vector3(...f.pos), 0.5).toArray();
+      fey.update(f, 1 / 60);
+      expect(previous.angleTo(knee.quaternion)).toBeLessThan(0.6);
+      previous.copy(knee.quaternion);
+      if (w.boardPhase(0.5) > BOARD.takeoff) continue;
+      const pivot = joint('toe' + support);
+      expect(pivot.distanceTo(toe)).toBeLessThan(0.03);
+      low = Math.min(low, joint('hips').y);
+      lift = Math.max(lift, joint('toe' + free).y - pivot.y);
+    }
+    expect(low).toBeLessThan(f.hip - 0.2);
+    expect(lift).toBeGreaterThan(0.035);
+    expect(joint('hips').y).toBeGreaterThan(f.hip + 0.35);
+  });
+
+  it.each([
+    ['flank', -2.7, 0, 2.12], ['head', 0.2, 3, 2.12], ['tail', -0.4, -3, 2.12], ['flipper', 1, 0.3, 3.24],
+  ] as const)('keeps the near elbow bent and plants one palm at a time after the %s vault', (kind, x, z, height) => {
+    const f = summoned(), w = f.walrus!;
+    w.seat = [0, height, 0];
+    w.previous = [...w.seat];
+    f.pos = [x, f.hip, z];
+    f.yaw = Math.atan2(-x, -z);
+    fey.update(f, 0);
+    f.step(keys({ jump: true }), DT);
+    expect(w.entry?.kind).toBe(kind);
+    const side = x > 0 ? 'L' : 'R';
+    const elbow = fey.root.getObjectByName('lowerArm' + side)!;
+    const previous = elbow.quaternion.clone();
+    let stagger = 0;
+    while (w.entry && w.entry.phase < w.entry.move.seat + 0.06) {
+      run(f, 1 / 60);
+      fey.update(f, 1 / 60);
+      const remaining = w.entry.move.seat - w.entry.phase;
+      if (remaining < 0.1) {
+        const shoulder = joint('upperArm' + side), bend = joint('lowerArm' + side), hand = joint('hand' + side);
+        const length = shoulder.distanceTo(bend) + bend.distanceTo(hand);
+        expect(shoulder.distanceTo(hand)).toBeLessThan(0.97 * length);
+        expect(previous.angleTo(elbow.quaternion)).toBeLessThan(0.42);
+        // The near hand takes the weight just before the seat. Both
+        // palms must be down once the hips meet the moving back.
+        if (Math.abs(remaining - 0.02) < 0.008) stagger = joint(side === 'L' ? 'handR' : 'handL').y - hand.y;
+        if (remaining < 0) expect(Math.abs(joint('handL').y - joint('handR').y)).toBeLessThan(0.015);
+      }
+      previous.copy(elbow.quaternion);
+    }
+    expect(stagger).toBeGreaterThan(0.035);
+  });
+
+  function approach(f: Flyer) {
+    const w = f.walrus = summoned().walrus!;
     w.seat = [0, 300, 0];
     w.previous = [...w.seat];
     f.hip = fey.hipHeight;

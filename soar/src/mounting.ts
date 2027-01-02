@@ -200,16 +200,17 @@ function move(heading: number, hold: Hold, push: ReturnType<typeof pushOff>, str
   turnStart = release, turnEnd = 0.78) {
   const keys = [
     pose(0, 9, 0, 0, [11,-81,-7,0,5,0], [-11,-81,8,0,-5,0], [25,-10,15], [-25,-9,12]),
-    // Wind the arms behind the hips, then drive off the trailing toe.
-    pose(0.065, 35, -5, 3, [12,-62,-9,2,6,0], [-12,-62,10,0,-6,0], [32,-2,-5], [-38,3,-12], [23,4,-2]),
-    pose(0.109, 53, -10, 6, [13,-52,-10,4,7,0], [-12,-52,12,1,-6,0], [37,2,2], [-43,6,-5], [33,6,-4]),
-    pose(0.17, 26, -13, -9, [17,-47,2,16,8,1], [-12,-75,-8,27,-6,0], [27,29,44], [-48,4,14], [13,9,4], [-3,-9,0]),
+    // Load the far arm behind the hip. Start reaching with the near
+    // hand as the knee rises, ahead of the drive from the other boot.
+    pose(0.065, 35, -5, 3, [12,-62,-9,2,6,0], [-12,-62,10,0,-6,0], [30,-4,5], [-38,3,-12], [23,4,-2]),
+    pose(0.109, 53, -10, 6, [13,-52,-10,4,7,0], [-12,-52,12,1,-6,0], [32,10,19], [-45,6,-7], [33,6,-4]),
+    pose(0.17, 32, -15, -10, [16,-40,12,20,8,1], [-12,-75,-15,34,-6,0], [25,34,51], [-48,4,14], [17,9,4], [-4,-11,0]),
     ...stroke,
     // Catch on the near palm, bring the other down as the hips roll
     // through, and let the head finish nodding after the elbows bend.
-    settle(seat, [12,8,-7], [52,-13,5], [15,-8,-3], outside),
-    settle(0.882, [25,-2,4], [69,-3,-8], [12,4,1], trailing),
-    settle(0.923, [20,-6,6], [83,10,-9], [32,14,-5]),
+    settle(seat, [15,7,-7], [55,-12,3], [15,-8,-3], outside),
+    settle(0.882, [26,-2,4], [71,-3,-8], [12,4,1], trailing),
+    settle(0.923, [23,-6,6], [86,10,-9], [32,14,-5]),
     settle(0.961, [10,-2,2], [72,9,-2], [41,9,-7]),
     settle(1, [5,2,-1], [51,-1,4], [11,-4,0]),
   ];
@@ -240,11 +241,11 @@ function move(heading: number, hold: Hold, push: ReturnType<typeof pushOff>, str
     frame[4][0] -= 17 * lookUp;
     frame[4][1] += (turn(Math.min(1, t + 0.056)) - turn(t)) * 180 / Math.PI;
     const [x, y, z] = push.path(held);
-    // Reach the neck a couple of frames before sitting. Offset the
-    // planted wrist against the last centimetres of falling hip travel.
+    // Line up the palm first, then take up the last centimetres of hip
+    // travel. Compensating too early straightens the elbow in midair.
     if (t < seat && t > nearPlant - 0.055) {
       const hips = push.path(t), plant = ramp(t, nearPlant - 0.055, nearPlant);
-      for (let i = 0; i < 3; i++) frame[7][i] += plant * (palmL[i] - hips[i] - frame[7][i]);
+      for (let i = 0; i < 3; i++) frame[7][i] += plant * (palmL[i] - frame[7][i] - plant * hips[i]);
     }
     for (const sign of [1, -1]) {
       const mark = hold.wrist(held, sign);
@@ -262,7 +263,7 @@ function move(heading: number, hold: Hold, push: ReturnType<typeof pushOff>, str
     const along: Vec3 = [sign * 0.14, Math.sin(a), Math.cos(a)];
     const normal: Vec3 = [0, -Math.cos(a), Math.sin(a)];
     const land = side === 'L' ? nearPlant : seat;
-    const free = (1 - plant) * (1 - ramp(t, land - 0.12, land));
+    const free = (1 - plant) * (1 - ramp(t, land - 0.06, land));
     return { sign, along, normal, free, grip: (hold.curl ?? 0) * plant };
   };
   // One hand or the midpoint of the pair, before fitting the move.
@@ -283,8 +284,8 @@ const vaults = {
     pose(0.514, 52, 28, -39, [25,-34,-56,65,14,-2], [-73,18,2,31,-62,-41], [40,-11,28], [-23,82,48], [37,-18,-31], [0,26,-21]),
     pose(0.589, 25, 23, -27, [28,-29,-43,55,17,0], [-59,13,37,15,-46,-25], [48,9,13], [-27,60,57], [12,-17,-13], [1,12,-11]),
     pose(0.654, 8, 4, -6, [34,-26,-33,45,22,5], [-41,-3,42,3,-29,-13], [34,22,37], [-48,47,38], [-5,-5,7], [20,-16,1]),
-    pose(0.72, 17, -16, 15, [43,-25,-21,35,19,14], [-41,-13,29,8,-20,-12], [23,15,56], [-55,32,16], [3,13,12], [33,-24,4]),
-    pose(0.78, 39, -21, 13, [42,-23,-11,44,12,29], [-49,-17,15,17,-19,-17], [14,-4,45], [-41,16,36], [8,14,0], [26,-16,1]),
+    pose(0.72, 24, -15, 12, [43,-25,-21,35,19,14], [-41,-13,29,8,-20,-12], [23,14,49], [-54,29,19], [6,12,8], [33,-24,4]),
+    pose(0.78, 45, -18, 8, [42,-23,-11,44,12,29], [-49,-17,15,17,-19,-17], [16,-2,40], [-39,13,35], [12,11,-3], [26,-16,1]),
   ], 0.39, 0.73),
 
   // Two palms above the brow. Rise clear of the tusks, gather the
@@ -298,8 +299,8 @@ const vaults = {
     pose(0.518, 43, 32, -18, [25,-23,-13,32,12,-4], [-18,-41,-59,60,-17,0], [47,3,35], [-31,23,51], [29,-20,11], [-4,23,-8]),
     pose(0.593, 14, 26, -20, [15,-22,11,20,7,-2], [-15,-38,-30,47,-7,0], [26,38,32], [-9,48,33], [1,-18,8], [8,16,4]),
     pose(0.666, 4, 5, -8, [20,-24,13,18,9,3], [-24,-39,-17,43,-11,-3], [17,58,28], [-25,26,40], [-6,-4,-3], [21,-9,7]),
-    pose(0.733, 21, -18, 11, [36,-28,2,25,12,9], [-44,-27,8,24,-19,-12], [42,35,44], [-41,20,40], [3,9,7], [29,-23,3]),
-    pose(0.79, 43, -17, 9, [42,-24,-6,41,10,28], [-51,-20,10,18,-21,-18], [23,3,43], [-34,9,42], [10,14,0], [23,-17,1]),
+    pose(0.733, 29, -15, 9, [36,-28,2,25,12,9], [-44,-27,8,24,-19,-12], [34,21,42], [-43,20,38], [6,8,5], [29,-23,3]),
+    pose(0.786, 47, -15, 7, [42,-24,-6,41,10,28], [-51,-20,10,18,-21,-18], [20,0,40], [-33,11,40], [13,11,-2], [23,-17,1]),
   ], 0.413, 0.805),
 
   // Spring forward off the tail kick. Reach over the rump, draw
@@ -313,8 +314,8 @@ const vaults = {
     pose(0.521, 57, -15, 12, [20,-30,-43,57,13,-3], [-22,-24,-68,69,-16,-1], [32,14,41], [-46,-10,25], [40,6,0], [-1,-18,6]),
     pose(0.596, 43, -20, 14, [24,-28,-18,34,14,-1], [-24,-24,-46,51,-17,-3], [27,42,56], [-49,10,26], [24,16,-9], [8,-16,8]),
     pose(apex, 31, -10, 5, [31,-27,-4,24,13,4], [-31,-22,-27,41,-16,-6], [17,52,61], [-46,30,32], [11,9,-6], [22,0,3]),
-    pose(0.718, 18, 10, -9, [42,-24,3,32,14,16], [-41,-23,3,26,-20,-11], [19,23,51], [-39,45,36], [0,-4,4], [29,10,-6]),
-    pose(0.786, 39, -3, 3, [41,-23,-7,44,9,31], [-49,-21,8,18,-23,-17], [15,1,41], [-32,16,44], [9,8,0], [24,-7,0]),
+    pose(0.718, 25, 8, -8, [42,-24,3,32,14,16], [-41,-23,3,26,-20,-11], [19,19,48], [-39,37,36], [3,-4,4], [29,10,-6]),
+    pose(0.782, 50, -6, 3, [41,-23,-7,44,9,31], [-49,-21,8,18,-23,-17], [17,-2,42], [-32,11,38], [16,7,-2], [24,-7,0]),
   ]),
 
   // Catch the lowered web from underneath, swing out with its upstroke
@@ -324,12 +325,12 @@ const vaults = {
     pose(0.226, -18, 14, -11, [22,-40,16,16,11,2], [-14,-72,-28,50,-8,0], [26,72,33], [-42,38,36], [5,-8,4], [-25,6,3]),
     pose(grip, 24, 0, 0, [20,-45,-2,32,11,0], [-17,-62,-41,54,-8,0], [17,39,58], [-17,39,58], [8,4,-3], [-17,-4,2]),
     pose(load, 35, -5, 4, [23,-44,-1,30,12,-3], [-17,-55,-51,59,-9,0], [17,35,59], [-17,35,59], [21,7,-5], [1,7,-3]),
-    pose(release, 73, 4, -5, [29,-34,-9,26,18,-6], [-23,-39,-64,68,-15,0], [17,-3,44], [-17,-3,44], [55,2,-7], [8,18,-3]),
+    pose(release, 73, 4, -5, [39,-32,-25,26,27,-6], [-23,-39,-64,68,-15,0], [17,-3,44], [-17,-3,44], [55,2,-7], [8,18,-3]),
     pose(0.532, 42, 21, -15, [26,-26,15,15,13,-4], [-17,-54,-60,62,-13,0], [39,48,45], [-41,7,25], [18,-12,-8], [-10,21,-7]),
     pose(0.612, 0, 19, -24, [21,-27,28,5,13,1], [-26,-65,-37,58,-12,0], [24,87,27], [-51,15,2], [-13,-16,-9], [-8,16,-12]),
     pose(0.677, 4, 8, -14, [32,-28,16,12,16,5], [-39,-52,-12,39,-20,-6], [38,70,44], [-46,21,15], [-4,1,8], [19,-4,-5]),
-    pose(0.757, 26, -19, 13, [43,-24,-1,32,13,23], [-48,-29,6,20,-23,-13], [35,22,48], [-37,19,36], [7,14,8], [33,-21,4]),
-    pose(0.793, 42, -17, 12, [41,-23,-7,43,9,28], [-51,-21,9,19,-24,-17], [20,1,43], [-30,12,41], [11,12,3], [23,-15,2]),
+    pose(0.747, 34, -15, 9, [43,-24,-1,32,13,23], [-48,-29,6,20,-23,-13], [26,14,43], [-37,18,36], [8,12,4], [33,-21,4]),
+    pose(0.785, 51, -14, 4, [41,-23,-7,43,9,28], [-51,-21,9,19,-24,-17], [18,0,39], [-30,10,39], [15,10,-3], [23,-15,2]),
   ], 0.51, 0.79),
 };
 
@@ -486,18 +487,37 @@ export function boardingPath(kind: keyof typeof vaults, from: Vec3, grounded: bo
   const [vx, vy, vz] = clip.incoming;
   const arrival = [vx * c + vz * s, vy, vz * c - vx * s];
   const start = grounded ? 0 : takeoff;
-  const crouch = grounded ? 22 : 0;
-  const launch = [x, y - crouch, z];
-  const incoming = velocity.map(v => grounded ? 0 : 100 * BOARD.duration * Math.max(-9, Math.min(9, v)));
-  if (grounded) incoming[1] = Math.min(390, Math.max(0, target[1] - launch[1]) * 3);
+  const incoming = velocity.map(v => 100 * BOARD.duration * Math.max(-9, Math.min(9, v)));
+  const launch: Vec3 = [...from];
+  const dt = grip - takeoff;
+  // Carry the end of a stride into the squat. Start extending the
+  // pushing leg on the roof so her hips are moving at toe-off.
+  const coil = 0.09, push = takeoff - coil;
+  const low = [x, y - 28, z], stride = [...incoming];
+  if (grounded) {
+    stride[1] = 0;
+    for (const i of [0, 2]) {
+      low[i] += 0.5 * coil * stride[i];
+      incoming[i] = (target[i] - low[i]) / (dt + push / 2);
+      launch[i] = low[i] + 0.5 * push * incoming[i];
+    }
+    const rise = target[1] - low[1];
+    incoming[1] = Math.min(1120, Math.max(280, 1.35 * rise / dt - 0.5 * arrival[1]));
+    launch[1] = low[1] + incoming[1] * push / 4;
+  }
   const path = (t: number): Vec3 => {
     if (t >= grip) return place(clip.path(t), t);
-    if (t <= takeoff) return [x, y - crouch * ramp(t, 0, takeoff), z];
-    const dt = grip - takeoff, u = (t - takeoff) / dt;
+    if (grounded && t < coil) return from.map((v, i) => hermite(v, low[i], stride[i], 0, t / coil, coil)) as Vec3;
+    if (grounded && t < takeoff) {
+      const u = (t - coil) / push;
+      return low.map((v, i) => v + (launch[i] - v) * (i === 1 ? u ** 4 : u * u)) as Vec3;
+    }
+    if (t <= takeoff) return launch;
+    const u = (t - takeoff) / dt;
     const p = launch.map((v, i) => hermite(v, target[i], incoming[i], arrival[i], u, dt)) as Vec3;
     // Drive the knee up early over the tusks. Underneath, clear the
     // belly sideways before swinging up to meet the paddle.
-    const lift = kind === 'head' ? 0.26 : kind === 'flipper' ? -0.12 : 0.07;
+    const lift = kind === 'head' ? (grounded ? 0.06 : 0.26) : kind === 'flipper' ? -0.12 : grounded ? 0 : 0.07;
     p[1] += Math.max(0, target[1] - launch[1]) * lift * 16 * u ** 2 * (1 - u) ** 2;
     return p;
   };

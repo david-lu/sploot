@@ -594,6 +594,19 @@ describe('sky walrus', () => {
     expect(first.distanceTo(new Vector3(...last.contact))).toBeGreaterThan(7);
   });
 
+  it.each([0, 6])('drives off the roof without a speed jump from a %i m/s approach', speed => {
+    const move = boardingPath('flank', [270, -123, 0], true, [-speed, 0, 0]);
+    const at = (t: number) => new Vector3(...move.path(t));
+    const h = 1e-6;
+    const velocity = (t: number) => at(t + h).sub(at(t)).divideScalar(100 * BOARD.duration * h);
+    expect(velocity(0).x).toBeCloseTo(-speed, 2);
+    const push = velocity(BOARD.takeoff);
+    expect(push.x).toBeLessThan(-4);
+    expect(push.y).toBeGreaterThan(5);
+    expect(velocity(BOARD.takeoff - h).distanceTo(push)).toBeLessThan(0.01);
+    expect(velocity(BOARD.grip - h).distanceTo(velocity(BOARD.grip))).toBeLessThan(0.01);
+  });
+
   it.each(['head', 'flank', 'tail', 'flipper'] as const)(
     'carries momentum through the %s push and accelerates down throughout free flight', kind => {
       const move = boardingPath(kind, kind === 'flipper' ? [55,-240,29] : [0,-110,0], false);
