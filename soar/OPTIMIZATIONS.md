@@ -224,6 +224,12 @@ by up to a third. There is no Mac timing yet.
 | inclouds | 2224 | 1999 | 1334 | 1045 | 53% |
 | wall | 2756 | 2515 | 1476 | 1235 | 55% |
 
+Inside clouds the gain depends on the run. Five more alternating runs with both
+switches gave 2220 → 1363 ms, 39% less.
+
+With both switches on, four views at this size differ from `main` by 0.63–1.10%
+(spawn is the 1.10%).
+
 With everything else equal, the picture differs from the older passes by
 0.09–0.56% in five still views and 0.42–0.45% at three frozen moments in flight.
 At 3024 × 1964 it is 0.64% at the skyline and 0.61% inside clouds. Repeated frames
