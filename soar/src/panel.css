@@ -131,8 +131,8 @@ html.panel-collapsed #about .help { display: none; }
 }
 #panel .cloud-actions span { font-size: 12px; color: var(--ink-2); user-select: text; }
 #panel .cloud-actions button.action { margin: 2px 0; }
-#panel .cloud-actions:first-child button { background: var(--accent); color: white; }
-#panel .cloud-actions:first-child button:hover { background: #963e1d; }
+#panel .cloud-actions:has(input) button { background: var(--accent); color: white; }
+#panel .cloud-actions:has(input) button:hover { background: #963e1d; }
 #panel .cloud-actions button:disabled { opacity: 0.45; cursor: default; }
 
 /* Distance haze. The active point is also editable without dragging the plot. */

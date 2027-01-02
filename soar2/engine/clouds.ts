@@ -590,7 +590,7 @@ export const march = /* glsl */ `
       // In overhead light, measure the turn across the crest before
       // softening it. This leaves a dip between two overlapping caps.
       float rollLight = 0.46 * flank + 0.34 * localSun + 0.20 * skyward;
-      float ridgeLight = base - mix(side, over, 0.42);
+      float ridgeLight = base - mix(side, over, mix(0.42, 0.27, highSun));
       float crestSlope = 1.10 * lip.y + 0.26 * dab.b + 0.42 * lip.x;
       float curlLight = smoothstep(-0.14, 0.30, ridgeLight + crestSlope);
       // Let an exposed cap turn away from the light before its parent
@@ -769,12 +769,22 @@ export const march = /* glsl */ `
     float highBank = face.w * (1. - smoothstep(1650., 5200., distanceM));
     float daylight = highBank * highSun;
     float turn = 0.53 * folds + 0.21 * level + 0.26 * face.y - 0.086 * planes.z;
-    turn = mix(turn, 0.88 * folds + 0.12 * level, highSun);
+    // A crest can catch light independently of the shadow across its
+    // parent. Keep the broader sky and sun gradients under that turn.
+    turn = mix(turn, 0.66 * folds + 0.18 * planes.x + 0.11 * face.y + 0.05 * planes.y, highSun);
     level = mix(level, turn, highBank);
     float centre = mix(0.54, 0.52 + 0.12 * highSun, highBank);
     float width = mix(0.12, 0.08 + 0.21 * (1. - face.z), highBank);
     width *= 1. - 0.46 * daylight;
     float breakLight = smoothstep(centre - width, centre + width, level);
+    // A short, loaded edge where one head crosses another. The rest
+    // of the fold runs into the half-tone with the puff’s own softness.
+    float bodyTurn = smoothstep(0.10, 0.62, face.y) * (1. - 0.68 * planes.z);
+    float brushLoad = smoothstep(0.53, 0.84, face.z) * smoothstep(0.27, 0.71, planes.x);
+    float edgeWidth = mix(0.11, 0.03, brushLoad);
+    float edgeMid = 0.59 + 0.072 * (1. - bodyTurn);
+    float foldLight = smoothstep(edgeMid - edgeWidth, edgeMid + edgeWidth, level);
+    breakLight = mix(breakLight, foldLight, 0.82 * daylight);
     // Reserve white for a fold exposed to both sun and skylight.
     float bright = smoothstep(mix(0.72, 0.65, highBank), 0.94, mix(openFace, level, highBank))
       * smoothstep(0.16, 0.65, incident);
@@ -782,15 +792,29 @@ export const march = /* glsl */ `
     vec3 shadowWash = mix(shadeInk, deep, 0.19 + 0.36 * trough + 0.13 * highBank);
     // Let the blue shade run across several heads. Soften the half-tone
     // underneath the shorter white turn, keeping warm palettes warm.
+    float skyReturn = clamp(0.38 * planes.y + 0.42 * level + 0.20 * face.y, 0., 1.);
+    float halfTurn = 0.21 * skyReturn + 0.18 * openFace + 0.61 * level;
+    float waterLight = smoothstep(0.08, 0.92, halfTurn);
     float wash = smoothstep(0.22 - 0.11 * daylight, 0.53 + 0.12 * daylight, level);
-    float halfMix = mix(0.44 - 0.18 * highBank + 0.28 * breakLight, 0.04 + 0.32 * wash, daylight);
+    float halfMix = mix(0.44 - 0.18 * highBank + 0.28 * breakLight, 0.05 + 0.72 * waterLight, daylight);
     vec3 grey = mix(shadeInk, halfTone, halfMix);
     shadowWash.g += daylight * 0.32 * max(0., shadowWash.b - shadowWash.g);
-    grey.g += daylight * 0.24 * max(0., grey.b - grey.g);
-    vec3 sunlit = mix(halfTone, crest, mix(0.10 + 0.77 * bright, 0.23 + 0.35 * bright, daylight));
+    grey.g += daylight * 0.02 * max(0., grey.b - grey.g);
+    vec3 sunlit = mix(halfTone, crest, mix(0.10 + 0.77 * bright, 0.04 + 0.64 * bright, daylight));
     breakLight *= 1. - daylight * 0.85 * (1. - smoothstep(0.06, 0.26, incident));
+    wash = mix(wash, 0.20 + 0.80 * smoothstep(0.02, 0.78, halfTurn), daylight);
     vec3 layer = mix(shadowWash, grey, wash);
     layer = mix(layer, sunlit, 0.89 * breakLight);
+    // Soft sky return across the large shadow, keeping a little of the
+    // pressure averaged through the same droplets as the colour.
+    float air = 0.24 * face.y + 0.42 * planes.x + 0.34 * planes.y;
+    float pigmentAt = clamp(brush.x / alpha, -1., 1.);
+    float quiet = daylight * (1. - smoothstep(0.13, 0.51, level));
+    vec3 pale = mix(shadeInk, halfTone, 0.03 + 0.48 * air);
+    vec3 pool = mix(pale, deep, 0.07 + 0.30 * planes.z);
+    layer = mix(layer, pool, 0.11 * quiet);
+    layer *= 1. + 0.10 * quiet * pigmentAt * smoothstep(120., 640., distanceM);
+
     float model = strength * mix(0.37, 1.06, face.w);
     // Low sun needs more of the warm light transmitted through the bank.
     float load = mix(0.72 * model, pressure * highBank * (0.56 + 0.44 * highSun), face.w);

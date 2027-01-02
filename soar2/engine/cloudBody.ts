@@ -64,7 +64,14 @@ export const cloudBody = /* glsl */ `
     // Store only the signed change to radiance and shadow. The original
     // depth, coverage and foreground textures go straight to composite.
     gl_FragColor = vec4(0.);
-    float widthM = fwidth(bank.x / max(0.01, bank.a));
+    float d = bank.x / max(0.01, bank.a);
+    vec3 view = (ccProjInv * vec4(vUv * 2. - 1., 0., 1.)).xyz;
+    vec3 direction = normalize(view);
+    vec3 ray = mat3(ccViewInv) * direction;
+    vec3 p = ccViewInv[3].xyz + ray * d;
+    float widthM = fwidth(d);
+    // Estimate the face before any lane in the derivative quad returns.
+    vec3 surface = cross(dFdx(p), dFdy(p));
     // Do not drag the colour of a bright neighbour across the
     // fully shaded side of a building shadow.
     float beam = max(0., 1. - bank.z / max(0.01, bank.a));
@@ -79,11 +86,6 @@ export const cloudBody = /* glsl */ `
     float reach = clamp(size.y / 92., 1.75, 4.6) * mix(1., colourWidth, smoothstep(0., 0.12, centre.a));
     vec4 foreground = textureLod(tFront, vUv, 0.);
     float warp = clamp(foreground.z / bank.a, -1., 1.);
-    float d = bank.x / bank.a;
-    vec3 view = (ccProjInv * vec4(uv * 2. - 1., 0., 1.)).xyz;
-    vec3 direction = normalize(view);
-    vec3 ray = mat3(ccViewInv) * direction;
-    vec3 p = ccViewInv[3].xyz + ray * d;
     float high = smoothstep(850., 1580., p.y);
     // High sheets scatter over a longer path than the dense low deck.
     // Give adjacent samples in a single sheet room to share pigment.
@@ -100,16 +102,21 @@ export const cloudBody = /* glsl */ `
       float plain = smoothstep(0.82, 0.98, foreground.y)
         * (1. - smoothstep(0.45, 3.6, widthM / max(0.1, footM)));
       float firm = min(1., foreground.w / bank.a);
-      vec2 pitch = vec2(173., 111.) * max(0.25, textureScale);
-      vec2 fieldAt = vec2(dot(p.xz, vec2(0.72, -0.69)), p.y + dot(p.xz, vec2(0.31, 0.35)));
-      fieldAt += vec2(-6., 9.) * warp;
-      float mip = log2(max(3.8 - 1.7 * firm, 0.76 * (footM + 0.34 * widthM) * float(textureSize(tStreaks, 0).x) / pitch.y));
-      vec4 daub = textureLod(tStreaks, fieldAt / pitch + brushOrigin.yx, mip) - 128. / 255.;
-      // Both pigments are centred in the atlas. Carry the broad wash
-      // under the broken tip, with a smaller, independent change in hue.
-      float value = 0.18 * daub.r + 0.11 * firm * daub.b;
+      vec2 pitch = vec2(112., 180.) * max(0.25, textureScale);
+      float mip = log2(max(4.1 - 1.4 * firm, 0.74 * (footM + 0.38 * widthM) * float(textureSize(tStreaks, 0).x) / pitch.x));
+      // Pick up the wash on the broad faces, fading away the projection
+      // that goes edge-on and pulls the bristles into long parallel lines.
+      vec3 weights = surface * surface;
+      weights *= weights;
+      weights /= max(1.e-12, weights.x + weights.y + weights.z);
+      vec2 shift = vec2(-1.3, 2.5) * warp;
+      vec3 zy = textureLod(tStreaks, (p.zy + shift) / pitch + brushOrigin.zy, mip).rgb;
+      vec3 xz = textureLod(tStreaks, (p.xz - shift) / pitch + brushOrigin.xz, mip).rgb;
+      vec3 yx = textureLod(tStreaks, (p.yx + shift) / pitch + brushOrigin.yx, mip).rgb;
+      vec3 daub = weights.x * zy + weights.y * xz + weights.z * yx - 128. / 255.;
+      float value = 0.16 * daub.r + 0.064 * firm * daub.b;
       vec3 tint = daub.g * vec3(0.13, 0.02, -0.09);
-      bloom = loadBrush * nearWet * plain * (value + tint);
+      bloom = loadBrush * nearWet * plain * 0.69 * (value + tint);
       gl_FragColor = vec4(raw * bloom, 0.);
     }
     if (pressure <= 0.) return;

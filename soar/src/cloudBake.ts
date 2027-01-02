@@ -66,7 +66,10 @@ function ballData(puffs: readonly Puff[], meta: PuffMeta): Balls {
     const out = Math.min(1, Math.hypot((p.x - data[o + 8]) / data[o + 12], (p.z - data[o + 10]) / data[o + 14]));
     const age = Math.abs(Math.sin(c * 78.233 + 1.7) * 43758.5453) % 1;
     const own = Math.abs(data[o + 3]);
-    data[o + 11] = MathUtils.clamp(0.05 + 0.3 * age + 0.3 * small + 0.2 * low + 0.1 * out + 0.4 * (own - 0.5), 0, 1)
+    // The same current that bunches the folds gives them a firmer edge.
+    // Keep a little variation between neighbours, even in the strongest lift.
+    const bias = p.activity === undefined ? 0 : 0.52 * (0.34 - p.activity);
+    data[o + 11] = MathUtils.clamp(bias + 0.05 + 0.3 * age + 0.3 * small + 0.2 * low + 0.1 * out + 0.4 * (own - 0.5), 0, 1)
       * MathUtils.smoothstep(data[o + 9], deck, deck + 100);
     radius[k] = r;
   });

@@ -1529,7 +1529,16 @@ let mouseLook: HTMLInputElement;
   // The pause menu has one of these switches too.
   onOptimization(key => panel.show(OPTIMIZATIONS[key].label, optimized(key)));
 
-  cloudGeneratorPanel(panel, world, mapClouds);
+  let beforeStudy: Where | undefined;
+  cloudGeneratorPanel(panel, world, mapClouds, at => {
+    if (at) {
+      beforeStudy ??= where();
+      goTo({ pos: at.pos, vel: [0, 0, 0], heading: 200, noclip: true, camera: { orbit: [200, at.pitch, 1.6] } });
+    } else if (beforeStudy) {
+      goTo(beforeStudy);
+      beforeStudy = undefined;
+    }
+  });
   const picture = panel.section('Picture');
   if (!panel.singlePalette) panel.toggle(picture, { label: SKY_KNOBS.paintedWalls, tip: 'Paint broad washes on the walls, worn plaster up close and broken brush strokes across distant façades and rooflines.', value: options.paintedWalls, set: (v) => { options.paintedWalls = v; applyOptions(); } });
   panel.toggle(picture, { label: SKY_KNOBS.gardens, tip: 'Grow wildflowers on exposed roofs and let moss spread down walls and climb onto rooftop equipment.', value: options.gardens, set: (v) => { options.gardens = v; applyOptions(); } });

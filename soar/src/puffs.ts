@@ -1,7 +1,12 @@
 import { BOTTOM, SEA_BASE, SEA_SIZE, random, type Cloud } from './world';
+import { cumulus } from './cumulus';
 
 /** A whole ellipsoid, shared by the visible cloud, fog and shadows. */
-export interface Puff { x: number; y: number; z: number; rx: number; ry: number; rz: number }
+export interface Puff {
+  x: number; y: number; z: number; rx: number; ry: number; rz: number;
+  /** Strength of the local rising current, from a thinning edge to a fresh crest. */
+  activity?: number;
+}
 
 /** A camera-facing card for the same cloud, with its lighting centre and half extents. */
 export interface Card {
@@ -49,11 +54,18 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
     const ex = Math.hypot(a * dx, c * dz), ez = Math.hypot(a * dz, c * dx);
     meta?.form.push(cx, cy, cz, ex, ey, ez);
     cards?.push({ x: cx, y: floor + 0.5 * h, z: cz, w: long * 1.25, h: h * 0.65, flip, base: floor, cx, cy, cz, ex, ey, ez });
-    const add = (p: Puff) => {
+    const emit = (p: Puff) => {
       out.push(p);
       meta?.cloud.push(ci);
       return p;
     };
+    if (b.profile) {
+      cumulus(b, angle, random(seed + (b.seed ?? ci * 7919) + 81), emit);
+      if (b.seed !== undefined) continue;
+    }
+    // Unseeded heaps share the random streams below with the entire sky.
+    // Consume their draws without storing a second copy of the bank.
+    const add = b.profile ? (p: Puff) => p : emit;
     // The overlapping bed is submerged below the visible banks.
     if (solid) {
       add({ x: cx, y: floor + h / 2, z: cz, rx: a, ry: h / 2, rz: c });
@@ -265,7 +277,7 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
       const p = mass(u, rise, v, range(0.25, 0.4), rise * 1.07, range(0.28, 0.49));
       folds(p, sea ? 5 : 9);
     }
-    if (!sea) {
+    if (!sea && !b.profile) {
       // Draw the shoulders in to leave blue sky between banks. Keep
       // the first, load-bearing roll over the full width of the current.
       // Scale every fold with its parent, after drawing the last curl.
@@ -282,7 +294,7 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
   if (billows) {
     starts.push(out.length);
     for (const [ci, b] of clouds.entries()) {
-      if (b.shape === 'bed' || b.shape === 'ball') continue;
+      if (b.profile || b.shape === 'bed' || b.shape === 'ball') continue;
       const added = addBillows(out.slice(starts[ci], starts[ci + 1]), random(seed + 3 + (b.seed ?? ci * 7919)), b.shape === 'sea');
       for (const p of added) {
         if (b.shape === 'heap') {
@@ -299,7 +311,7 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
     // The paint on a puff depends on its index. Append the shoulder folds
     // after every bank's billows so the existing brushwork stays put.
     for (const [ci, b] of clouds.entries()) {
-      if (b.shape && b.shape !== 'heap') continue;
+      if (b.profile || (b.shape && b.shape !== 'heap')) continue;
       const rolls = out.slice(starts[ci], starts[ci + 1]);
       const rnd = random(seed + 7 + (b.seed ?? ci * 7919));
       for (const p of shoulderFolds(rolls, b.min[1], rnd)) {
@@ -310,7 +322,7 @@ export function puffsOf(clouds: readonly Cloud[], seed = 11, cards?: Card[], met
     // Keep the paint indices of the shoulders, too. Only broad floating
     // heaps have room for another pair of rising heads.
     for (const [ci, b] of clouds.entries()) {
-      if ((b.shape && b.shape !== 'heap') || b.min[1] < 850 || out[starts[ci]].rx < 128) continue;
+      if (b.profile || (b.shape && b.shape !== 'heap') || b.min[1] < 850 || out[starts[ci]].rx < 128) continue;
       const rolls = out.slice(starts[ci], starts[ci + 1]);
       const rnd = random(seed + 8 + (b.seed ?? ci * 7919));
       for (const p of risingHeads(rolls, b, rnd)) {

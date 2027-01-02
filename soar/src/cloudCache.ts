@@ -4,7 +4,7 @@ import type { Cloud } from './world';
 // Store just the starting sky for each grid size. The worker URL versions
 // production builds automatically. Bump the revision for changes in dev.
 export function cloudKey(clouds: Cloud[], compact: boolean, worker: string) {
-  return JSON.stringify([2, worker, compact, clouds]);
+  return JSON.stringify([3, worker, compact, clouds]);
 }
 
 // Chromium caps each structured-clone record at about 127 MiB. The
