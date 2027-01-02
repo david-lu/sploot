@@ -48,6 +48,9 @@ export function checkWallLight() {
   gl.useProgram(program);
   const u = key => gl.getUniformLocation(program, key);
   gl.uniform1i(u('wallMode'), 1);
+  // A unit of its own. Left at 0 it would share one with the 3D shelter
+  // grid, and WebGL draws nothing when two kinds of sampler share a unit.
+  gl.uniform1i(u('plaster'), 2);
   gl.uniform1f(u('wallStrength'), 1);
   gl.uniform1f(u('wallReach'), 1.32);
   gl.uniform1f(u('castStrength'), 1);
