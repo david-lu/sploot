@@ -196,6 +196,29 @@ Laying the strokes at the scene's size too changed the mean by only 0.02–0.03%
 It would leave just the upscale and the paint filter at full size, with
 softer bristles. It is not switched on. Try it with `?strokes=scene`.
 
+## Soar2 short paint chain
+
+`shortPaint` changes what the steps after the tone curve cost in memory traffic.
+It applies while the scene is drawn smaller than the canvas.
+
+- The upscale and both stroke sizes share one visit to the canvas. The marks are
+  worked out from the small picture first.
+- Colours take 32 bits a pixel, not 64: sRGB where strokes blend, and square
+  roots in ten bits for the painting that later frames build on.
+- The resolve target is dropped before the resolve instead of loaded.
+- Flat areas skip the wider taps of the upscale and the paint filter.
+- The canvas is opaque, so the page needn't blend it. This part needs a reload.
+
+Counted from the sizes and formats of the targets, one native High frame loads
+and stores about 370 MB instead of 557 MB, or 498 MB instead of 685 MB with what
+the resolves read back. **There is no Mac timing.** In the software renderer a frame takes
+3–5% longer, mostly because it converts the smaller formats in code: passes with
+the same shader took 30–45% longer. GPUs convert them in hardware.
+
+The picture changes by 0.05–0.09% in three views at 1512 × 984. With the eye
+moving and turning, the difference between the two changes by 0.07% from frame
+to frame, which is less than one step of an 8-bit colour.
+
 ## Soar2 short pipeline
 
 `simplePicture` replaces the cloud, atmosphere and grading passes with fewer

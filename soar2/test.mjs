@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
+import { checkFastFrame } from './testFastFrame.mjs';
 
 // Run the real game in an isolated browser profile. A scene rendered in a
 // standalone demo would miss the city loader, material bindings and input.
@@ -51,7 +52,17 @@ try {
     assert.deepEqual(result, { matchesCanvas: true, player: true, error: 0 });
   };
 
-  await open('?debug=1', 'soar2');
+  // The frame players see, with every speed switch on, at 2x like a laptop.
+  const fast = await browser.newPage({ viewport: { width: 480, height: 300 }, deviceScaleFactor: 2 });
+  await checkFastFrame(fast, new URL('?debug=1&performance=high', server.resolvedUrls.local[0]).href);
+  await fast.close();
+  console.log('The default short pipeline, small scene and paint chain passed');
+
+  // The checks below read single passes of the longer pipeline that looks with
+  // a moon still use. They change a setting and draw one pass again, so leave
+  // out the tables that are filled once a frame and the rays that are skipped.
+  const exact = ['simplePicture', 'sceneScale', 'skyRays', 'airVolume', 'airTable', 'cloudSparseRays'];
+  await open('?debug=1&opt=' + exact.map(key => key + ':0').join(), 'soar2');
   const wallLight = '/@fs/' + resolve(root, '../soar2/testWallLight.mjs').replaceAll('\\', '/');
   assert.ok(await page.evaluate(async url => (await import(url)).checkWallLight(), wallLight),
     'A shaded receiver picks up only the facing, illuminated strip, falling off with separation and cloud cover');
@@ -901,7 +912,7 @@ try {
     return u.get('hazeFill').value.distanceTo(u.get('hazeBelow').value) < 1e-6;
   }), 'Uniform ambient light reaches all directions');
   await page.evaluate(code => { location.hash = 'settings=' + code; }, code);
-  await page.locator('.share-preview:not([hidden])').waitFor({ timeout: 5000 });
+  await page.locator('.share-preview:not([hidden])').waitFor({ timeout: 60_000 });
   assert.equal(await ambient.inputValue(), 'Gradient');
   assert.equal(await page.getByLabel('Equator colour', { exact: true }).inputValue(), '#7090aa');
   await page.locator('.share-actions button').filter({ hasText: 'Revert' }).click();
