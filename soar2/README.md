@@ -6,6 +6,28 @@ Soar2 draws [Soar](../soar/README.md) with a WebGL2 forward renderer. It uses th
 
 ![Fey at the edge of the rooftop in the Apricot sky preset](comparison/painted/pilot.webp)
 
+## Style presets
+
+Choose **Style preset** in the pause menu or the Style editor. **Apricot sky** opens the game with peach light over lavender clouds. **Wind garden** keeps the roof green under a pale blue sky. For the brightest daylight, try **Clear day**. Its softer film curve and extra skylight keep the shaded side of the garden visible.
+
+![Sixteen Soar2 presets from the same garden camera](presets.jpg)
+
+**Cherry blossom** pairs a blue sky with pink clouds. **Sea glass** brings mint light into the shade under the cloud banks. **Honey rain** catches the low sun on wet stone during a light shower.
+
+**Kingfisher** brings copper light across a turquoise skyline. **Paper lantern** puts a low sun over coral haze. **Moonlit sea** uses a pale disc and cool light to suggest moonlight on wet stone.
+
+The [Soar2 library](engine/presets.ts) has its own lighting and menu order. The original Soar keeps its 19 choices. Both menus preserve quality settings. Shared links and files retain their saved colours, and a hand-edited style can still open as **Custom**. Unedited local selections follow these replacements.
+
+| Previous selection | Soar2 preset |
+| --- | --- |
+| Blood dawn, Wild rose | Paper lantern |
+| First light | Wisteria |
+| Morning mist | Wind garden |
+| High summer, Porcelain | Clear day |
+| Moonstone | Moonlit sea |
+| Sunshower | Golden hour |
+| Polar glow | Blue hour |
+
 ## Painted light
 
 In **Apricot sky**, [compare the three rooftop directions with Soar1](http://localhost:5182/compare/?pair=classic-painted#toward) or [compare the previous lighting with the earlier painted study](http://localhost:5182/compare/?pair=cast-painted#toward). Turn from the gold horizon through the rose band to the cooler sky behind the garden.
@@ -14,7 +36,7 @@ In **Apricot sky**, [compare the three rooftop directions with Soar1](http://loc
 
 Direct sunlight brings out broad planes on the towers, with cooler light returning from the sky. Light passing through the actual cloud banks shapes the shafts in the mist. In Apricot sky, gold near the horizon gives way to rose and violet overhead. Set **Brushwork** to zero to see the lighting on its own. Inside each bank, [directional strokes](PAINTING.md#blending-inside-a-cloud) pull warm and cool tones across the turn from light to shade. The cloud seed and the position in the bank anchor each mark. Curved oil and watercolour strokes follow silhouettes and overlapping banks.
 
-**Style → Picture → Brushwork** controls the new marks along with the existing ones. Near the camera, the brush runs from the attachment of each leaf or petal towards its tip and follows the bend in the wind. The actor mask protects Fey while light catches one side of each folded blade. The brush follows the outer walls and roof edges. Turn toward the sun and its reflection spreads over the raised paint. Every cloud combines a translucent watercolor wash and raised oil strokes. The brush runs up and down the light gradient on each billow. Distant buildings and clouds receive larger patches with fewer small strokes. Broad patches of warm light follow the painted planes of Fey’s skin. A broken stroke catches along her silhouette. Strokes follow the silver hair and the weave of the shawl as it opens into wings. Wind ribbons taper and pick up the colour of the sky. The original palettes and game controls are unchanged.
+**Style → Picture → Brushwork** controls the new marks along with the existing ones. Near the camera, the brush runs from the attachment of each leaf or petal towards its tip and follows the bend in the wind. The actor mask protects Fey while light catches one side of each folded blade. The brush follows the outer walls and roof edges. Turn toward the sun and its reflection spreads over the raised paint. Every cloud combines a translucent watercolor wash and raised oil strokes. The brush runs up and down the light gradient on each billow. Distant buildings and clouds receive larger patches with fewer small strokes. Broad patches of warm light follow the painted planes of Fey’s skin. A broken stroke catches along her silhouette. Strokes follow the silver hair and the weave of the shawl as it opens into wings. Wind ribbons taper and pick up the colour of the sky. The brush follows the selected palette and leaves the game controls unchanged.
 
 Look at the purple flowers on the starting roof. A rounded brush follows the body of a petal, turns to a point at the tip and splits into a fan where it crosses something else. On stone, the [same selection rule](PAINTING.md#which-brush-to-use) chooses a flat, a bevel or a dry chisel. Quiet areas keep their own colour. The final smoothing filter follows the painted parts of the picture and backs off near the camera.
 
@@ -90,7 +112,7 @@ Open [Soar2 with the editor](http://localhost:5182/?debug=1) and go to **Style �
 
 | Ambient source | Light on surfaces |
 | --- | --- |
-| Atmosphere | Uses the sampled sky and reflected light from the cloud deck. Most presets use this source. |
+| Atmosphere | Uses the sampled sky and reflected light from the cloud deck. Wind garden, Clear day and Blue hour use this source. |
 | Gradient | **Sky colour** lights roofs and **Ground colour** lights undersides. **Equator colour** sets the average for walls. The sampled sky adds directional variation around that average. |
 | Colour | Uses one ambient colour for every orientation. |
 

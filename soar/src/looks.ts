@@ -1,3 +1,5 @@
+import { forwardPresets, replacements as forwardReplacements } from '../../soar2/engine/presets';
+import { requestedRenderer } from './rendererChoice';
 import { layout } from './mobile';
 import {
   ENVIRONMENT_FIELDS, ENVIRONMENT_LIGHT, SURFACE_SHADOW_FIELDS, SURFACE_SHADOWS, validEnvironmentField, validShadowField,
@@ -5,7 +7,7 @@ import {
 import { keepQuality, QUALITY_LABELS, QUALITY_RANGES } from './quality';
 import { GROUND_HAZE, HAZE_HEIGHT, presetHaze as haze, validHazeProfile, type HazeProfile, type ViewHaze } from './haze';
 import { usesGradient, type DirectionalGradients } from './cloudGradient';
-import { sameSky, validSkyStops, type SkyGradients, type SkyStop } from './skyGradient';
+import { initialSkyStops, sameSky, validSkyStops, type SkyGradients, type SkyStop } from './skyGradient';
 import { apricotV12, AWAY } from './awayLooks';
 import { CLOUD_HAZE } from './cloudHaze';
 import { AWAY_KEYS, CLOUD_LIGHT_DEFAULTS, HOUR_KEYS as ORIGINAL_KEYS, awayColoursAt, awayPigments,
@@ -636,19 +638,25 @@ const environmentPresets = {
     lightColour: '#ffe9d2', skyTint: '#493b9f',
   },
 } as const;
-export const SKIES: Record<string, Look> = {
+const skiesV18: Record<string, Look> = {
   ...skiesV17,
   'Apricot sky': { ...skiesV17['Apricot sky'], ...environmentPresets['Apricot sky'] },
   'Last embers': { ...skiesV17['Last embers'], ...environmentPresets['Last embers'] },
 };
-export const CLEAR = SKIES['Clear day'];
+// Clear day also supplies defaults omitted by older shared links. Keep
+// that reference fixed, even when the active renderer uses a new grade.
+export const CLEAR = skiesV18['Clear day'];
+const forward = requestedRenderer(new URLSearchParams(globalThis.location?.search)) === 'soar2';
+export const SKIES = forward ? forwardPresets(skiesV18) : skiesV18;
+// Retired names can still be the basis of hand-painted looks.
+const colourSources = forward ? { ...skiesV18, ...SKIES } : SKIES;
 
 export function cloudLook(sunHeight: number, name = 'Clear day') {
-  return Object.hasOwn(SKIES, name) ? cloudColoursAt(sunHeight, SKIES[name]) : hourColours(sunHeight);
+  return Object.hasOwn(colourSources, name) ? cloudColoursAt(sunHeight, colourSources[name]) : hourColours(sunHeight);
 }
 
 export function skyLook(sunHeight: number, name = 'Clear day') {
-  return skyColoursAt(sunHeight, Object.hasOwn(SKIES, name) ? SKIES[name] : undefined);
+  return skyColoursAt(sunHeight, Object.hasOwn(colourSources, name) ? colourSources[name] : undefined);
 }
 
 function originalColours(height: number, name: string) {
@@ -661,7 +669,7 @@ function originalColours(height: number, name: string) {
 }
 
 export function lookColours(height: number, name = 'Clear day') {
-  const preset = Object.hasOwn(SKIES, name) ? SKIES[name] : undefined;
+  const preset = Object.hasOwn(colourSources, name) ? colourSources[name] : undefined;
   return { ...originalColours(height, name), ...awayColoursAt(height, preset) };
 }
 
@@ -977,10 +985,23 @@ function untouchedLight(saved: Record<string, unknown>, name: string, look: Look
     && (saved.skyAway === undefined || (validSkyStops(saved.skyAway)
       && sameSky(saved.skyAway, makeViews(look, AWAY[name]).skyAway)))
     && (saved.awayHaze === undefined || (validViewHaze(saved.awayHaze as ViewHaze)
-      && sameAir(saved.awayHaze as ViewHaze, views[name].awayHaze)));
+      && sameAir(saved.awayHaze as ViewHaze, viewsV18[name].awayHaze)));
 }
 
 export function upgradeLighting(saved: Record<string, unknown>) {
+  upgradeClassicLighting(saved);
+  // The two games share local settings. Only move complete, unedited
+  // originals into the forward library. Shared snapshots bypass upgrades.
+  const old = saved.cloudPalette;
+  if (!forward || typeof old !== 'string' || !Object.hasOwn(skiesV18, old)
+    || !untouchedLight(saved, old, skiesV18[old])) return;
+  const name = forwardReplacements[old] ?? old;
+  const away = saved.awayHaze as ViewHaze | undefined;
+  Object.assign(saved, structuredClone(SKIES[name]), presetViews(name, away?.customHaze),
+    { cloudPalette: name }, keepQuality(saved as Look));
+}
+
+function upgradeClassicLighting(saved: Record<string, unknown>) {
   // Older lighting revisions compare whole presets. Fill in the neutral
   // filters before that comparison so untouched skies still migrate.
   for (const k of ENVIRONMENT_FIELDS) if (!validEnvironmentField(k, saved[k])) saved[k] = ENVIRONMENT_LIGHT[k];
@@ -1001,7 +1022,7 @@ export function upgradeLighting(saved: Record<string, unknown>) {
     // painted stop. Move those stops together with the default light.
     if (saved.cloudPalette === name && untouchedLight(saved, name, skiesV16[name])) {
       Object.assign(saved, apricotLight);
-      if (saved.skyAway) saved.skyAway = presetViews(name).skyAway;
+      if (saved.skyAway) saved.skyAway = copyViews(viewsV18[name]).skyAway;
     }
     saved.cloudRev = 17;
   }
@@ -1051,7 +1072,7 @@ export function upgradeLighting(saved: Record<string, unknown>) {
     // Quality is independent of the palette. Retain it and both custom curves.
     if (matchesLook(saved as Look, previous, true) && sameSky(saved.skyAway, view.skyAway)
         && sameAir(oldAway, view.awayHaze)) {
-      Object.assign(saved, structuredClone(SKIES[name]), presetViews(name, oldAway.customHaze), keepQuality(saved as Look));
+      Object.assign(saved, structuredClone(skiesV18[name]), copyViews(viewsV18[name], oldAway.customHaze), keepQuality(saved as Look));
     }
     return;
   }
@@ -1060,8 +1081,8 @@ export function upgradeLighting(saved: Record<string, unknown>) {
   upgradePalette(saved);
   if (!prior || saved.skyAway || saved.skyToward || usesGradient(saved)) return;
   const name = saved.cloudPalette;
-  if (typeof name === 'string' && Object.hasOwn(SKIES, name) && matchesLook(saved as Look, SKIES[name])) {
-    Object.assign(saved, presetViews(name, oldAway?.customHaze));
+  if (typeof name === 'string' && Object.hasOwn(skiesV18, name) && matchesLook(saved as Look, skiesV18[name])) {
+    Object.assign(saved, copyViews(viewsV18[name], oldAway?.customHaze));
   }
 }
 
@@ -1085,7 +1106,7 @@ function upgradePalette(saved: Record<string, unknown>) {
   // Older saves can have either a complete historical bank or newer
   // defaults. Compare against that bank before replacing the whole preset.
   const hasBankMist = saved.cloudHazeHeight === BANK_MIST.cloudHazeHeight && saved.cloudHazeFalloff === BANK_MIST.cloudHazeFalloff;
-  const palettes = (before8 || priorPalette) && !hasBankMist ? skiesV14 : SKIES;
+  const palettes = (before8 || priorPalette) && !hasBankMist ? skiesV14 : skiesV18;
   const looks = current ? palettes : v3.SKIES;
   const preset = Object.hasOwn(looks, name) ? looks[name] : undefined;
   saved.cloudTextureStrength ??= CLEAR.cloudTextureStrength;
@@ -1099,7 +1120,7 @@ function upgradePalette(saved: Record<string, unknown>) {
   // New fields are additive. Sample unedited colours at the saved hour,
   // including saves made between the preset time and dusk.
   const height = typeof saved.sunHeight === 'number' ? saved.sunHeight : preset?.sunHeight ?? CLEAR.sunHeight;
-  const away = awayColoursAt(height, current && preset ? SKIES[name] : undefined);
+  const away = awayColoursAt(height, current && preset ? skiesV18[name] : undefined);
   for (const k of AWAY_KEYS) saved[k] ??= away[k];
   const defaults = { ...BUILDING_LIGHT_DEFAULTS, ...CLOUD_LIGHT_DEFAULTS, ...SUN_DEFAULTS, distantWisps: 1, gardens: current ? CLEAR.gardens : false, cloudDryLight: current ? CLEAR.cloudDryLight : 0, cloudSpecularOn: false,
     plantShadows: CLEAR.plantShadows, cloudSpecular: v3.CLEAR.cloudSpecular, ...HAZE_HEIGHT, ...CLOUD_HAZE, ...LIGHT_AND_SHADE, ...WATERCOLOUR, ...WALL_AO };
@@ -1135,15 +1156,15 @@ function upgradePalette(saved: Record<string, unknown>) {
       if (usesGradient(gradients) || gradients.skyToward || gradients.skyAway) return;
       const reference = {
         ...palettes[name], ...previousPalette,
-        ...(before8 && lightingV7[name]), ...(before8 && missingBounce && { buildingBounce: SKIES[name].buildingBounce }),
+        ...(before8 && lightingV7[name]), ...(before8 && missingBounce && { buildingBounce: skiesV18[name].buildingBounce }),
       };
       // An older save can have newer defaults for fields it never stored.
       if (previousPalette && (matches(reference) || matches({ ...preset, ...lightingV12[name], ...lightingV11[name], ...previousPalette }))) {
-        Object.assign(saved, structuredClone(SKIES[name]));
+        Object.assign(saved, structuredClone(skiesV18[name]));
         return;
       }
       if (saved.cloudRev === 7) {
-        if (matches(reference)) Object.assign(saved, structuredClone(SKIES[name]));
+        if (matches(reference)) Object.assign(saved, structuredClone(skiesV18[name]));
         return;
       }
       const cloudDryLight = name === 'Apricot sky' ? 0.42 : name === 'Wind garden' ? 0.32 : 0;
@@ -1155,24 +1176,24 @@ function upgradePalette(saved: Record<string, unknown>) {
       if (before7 && name === 'Golden hour') {
         const prior = { ...reference, ...goldenLightingV6 };
         if (missingDirection) {
-          prior.directionalSky = SKIES[name].directionalSky;
-          prior.directionalHaze = SKIES[name].directionalHaze;
+          prior.directionalSky = skiesV18[name].directionalSky;
+          prior.directionalHaze = skiesV18[name].directionalHaze;
         }
         if (matchesLighting(prior) || matchesOldWash(prior)) {
-          Object.assign(saved, structuredClone(SKIES[name]));
+          Object.assign(saved, structuredClone(skiesV18[name]));
           return;
         }
       }
       if (((bareRoof || oldFilter) && matches(preset)) || (before7 && matches(reference))
         || (oldShade && matches({ ...reference, ...oldShade })) || matchesOldWash(reference)) {
-        Object.assign(saved, structuredClone(SKIES[name]));
+        Object.assign(saved, structuredClone(skiesV18[name]));
         return;
       }
       if (name === 'Morning mist') {
         // Keep hand edits, including explicit 85% shadows after the wash shipped.
         const previousMist = { ...reference, hazeLiftLimit: 0.03 };
         if (matches(previousMist) || matchesOldWash(previousMist)) {
-          Object.assign(saved, structuredClone(SKIES[name]));
+          Object.assign(saved, structuredClone(skiesV18[name]));
           return;
         }
         if (!missingShadowBrush) return;
@@ -1182,7 +1203,7 @@ function upgradePalette(saved: Record<string, unknown>) {
       if (missingDirection && name === 'Clear day') {
         const old = { ...reference, hazeProfile: clearHaze(0.9) };
         if ([old, { ...old, ...previousClearDay }].some(look => matches(look) || matchesOldWash(look))) {
-          Object.assign(saved, structuredClone(SKIES[name]));
+          Object.assign(saved, structuredClone(skiesV18[name]));
           return;
         }
       }
@@ -1193,7 +1214,7 @@ function upgradePalette(saved: Record<string, unknown>) {
         const look = { ...reference, ...version };
         return matchesLighting(look) || matchesOldWash(look);
       })) {
-        Object.assign(saved, structuredClone(SKIES[name]));
+        Object.assign(saved, structuredClone(skiesV18[name]));
       }
       return;
     }
@@ -1201,7 +1222,7 @@ function upgradePalette(saved: Record<string, unknown>) {
     if (matches(preset) || (name === 'Clear day' && matches({
       ...preset, skyFill: 2.95, shadowEven: 0.75, skyShadowDarkenFactor: 0.14,
     }))) {
-      Object.assign(saved, structuredClone(SKIES[name]));
+      Object.assign(saved, structuredClone(skiesV18[name]));
     } else {
       saved.cloudPalette = 'v3:' + name;
     }
@@ -1222,7 +1243,7 @@ function upgradePalette(saved: Record<string, unknown>) {
   }
   const next = replacements[original] ?? original;
   const profile = saved.hazeProfile;
-  Object.assign(saved, structuredClone(SKIES[next]), { cloudPalette: next });
+  Object.assign(saved, structuredClone(skiesV18[next]), { cloudPalette: next });
   if (profile) saved.customHaze = profile;
 }
 
@@ -1279,15 +1300,26 @@ function makeViews(look: Look, { sky, air }: typeof AWAY[string]) {
   return { skyAway, awayHaze: { ...copyViewHaze(look), ...air } };
 }
 
-const views = Object.fromEntries(Object.entries(SKIES).map(([name, look]) => {
-  const view = makeViews(look, AWAY[name]);
-  Object.assign(view.awayHaze, BANK_MIST);
-  return [name, view];
-}));
+function buildViews(skies: Record<string, Look>) {
+  return Object.fromEntries(Object.entries(skies).map(([name, look]) => {
+    // Soar2 uses one palette. Link both bearings on a new sky so shared
+    // looks also have a valid, editable reverse view in the old renderer.
+    const view = AWAY[name] ? makeViews(look, AWAY[name])
+      : { skyAway: initialSkyStops(look.horizonScale), awayHaze: copyViewHaze(look) };
+    if (AWAY[name]) Object.assign(view.awayHaze, BANK_MIST);
+    return [name, view];
+  }));
+}
+const viewsV18 = buildViews(skiesV18);
+const views = forward ? buildViews(SKIES) : viewsV18;
 
 /** Editors mutate stops and haze keys in place. Give each selection its own copy. */
 export function presetViews(name: string, customHaze: HazeProfile | null = null) {
-  const next = structuredClone(views[name]);
+  return copyViews(views[name], customHaze);
+}
+
+function copyViews(view: ReturnType<typeof makeViews>, customHaze: HazeProfile | null = null) {
+  const next = structuredClone(view);
   next.awayHaze.customHaze = customHaze;
   return next;
 }
