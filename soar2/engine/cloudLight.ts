@@ -35,10 +35,10 @@ export const DROPLETS_GLSL = /* glsl */ `
     // The upper bank needs a broader second impression to read through
     // its longer scattering path. The low deck keeps its fine curls.
     vec4 tip = textureLod(tShape,
-      q.zxy / mix(vec3(263., 290., 249.), vec3(201., 209., 174.), lowDeck)
+      q.zxy / mix(vec3(236., 280., 221.), vec3(201., 209., 174.), lowDeck)
       + 0.084 * drift.gba, 0.) - vec4(0.465, vec3(128. / 255.));
     float split = smoothstep(-0.18, 0.16, 0.22 * rise.r + drift.r - 0.5);
-    float bite = mix(0.52, 1.0, split);
+    float bite = mix(0.52, 1.0, split) + (1. - lowDeck) * (0.18 + 0.36 * split);
     vec4 dab;
     dab.r = (0.24 * rise.r + mix(0.16, 0.128, lowDeck) * bite * tip.r + 0.24 * (drift.r - 0.50)) * growth;
     // The dab slopes point outwards and the drift gradient points in.
@@ -73,12 +73,18 @@ export const DROPLETS_GLSL = /* glsl */ `
     }
     float v = f + dab.r;
     float wet = smoothstep(-0.39, 0.37, pull + 0.64 * (soft - 0.34));
+    // Let the upper heads hold a firmer tip. Keep a broad wash on
+    // the soft, thinning puffs. Leave the low deck alone.
+    float head = smoothstep(490., 1050., p.y);
     float width = mix(0.022, 0.154, wet) + 0.028 * soft + 0.038 * (1. - detail);
+    float pressure = head * (1. - 0.66 * soft) * (1. - 0.39 * wet);
+    width *= 1. - 0.48 * pressure;
     float centre = 0.534 + 0.023 * soft + 0.043 * wet;
 
     // The small end of the brush breaks the dry lip. Keep its footprint
     // in metres and let the distant wash take over before it sparkles.
     float dry = (1. - wet) * detail;
+    dry += (1. - dry) * head * (0.62 - 0.52 * soft) * (0.43 + 0.57 * detail);
     if (dry > 0. && abs(v - centre) < width + 0.065) {
       vec3 tip = vec3(p.x - 0.35 * p.y, p.y + 3. * pull, p.z);
       float bristles = textureLod(tShape, tip / vec3(109., 153., 116.), 0.).r;
@@ -88,8 +94,9 @@ export const DROPLETS_GLSL = /* glsl */ `
     core *= smoothstep(emptyField, 0.35, f);
     // Grow the wash from the same displaced surface for a continuous rim.
     float wash = smoothstep(0.30, 0.59, v) * smoothstep(emptyField, 0.39, f);
-    float rho = core + (1. - core) * 0.31 * wet * wash;
-    mark = vec2(pull, 1. - wet);
+    float rho = core + (1. - core) * 0.31 * wet * wash * (1. - 0.84 * head);
+    float firm = smoothstep(-0.73, 0.28, 0.36 - 1.08 * soft - 0.77 * pull + dab.r);
+    mark = vec2(pull, mix(1. - wet, firm, head));
     return rho;
   }
 

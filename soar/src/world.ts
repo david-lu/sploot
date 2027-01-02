@@ -26,6 +26,8 @@ export interface Cloud extends Box {
   /** Reproduce this silhouette independently of neighbouring clouds. */
   seed?: number;
   shape?: 'heap' | 'streak' | 'sea' | 'bed' | 'ball';
+  /** High cumulus can build a single column or a pair of staggered crowns. */
+  profile?: 'tower' | 'bank';
 }
 
 export type UpdraftKind = 'thermal' | 'twister' | 'column' | 'pulse' | 'ribbon' | 'jet' | 'rail' | 'staircase';
@@ -599,7 +601,14 @@ export function cloudsOver(seed: number, size: number, updrafts: readonly Updraf
   const range = (a: number, b: number) => a + (b - a) * rnd();
   const clouds: Cloud[] = [];
   const cloud = (x: number, base: number, z: number, w: number, h: number, d: number, shape: Cloud['shape'] = 'heap') => {
-    clouds.push({ min: [x - w / 2, base, z - d / 2], max: [x + w / 2, base + h, z + d / 2], shape });
+    const bank: Cloud = { min: [x - w / 2, base, z - d / 2], max: [x + w / 2, base + h, z + d / 2], shape };
+    // Only build up a head where there's already vertical room. Leave
+    // the low layers, shallow heaps and gaps in the flight path alone.
+    if (shape === 'heap' && base > 900 && Math.min(w, d) > 570) {
+      const aspect = h / Math.sqrt(w * d);
+      if (aspect > 0.32) bank.profile = aspect > 0.53 ? 'tower' : 'bank';
+    }
+    clouds.push(bank);
   };
 
   // Leave room for the rounded billows below each cap so the current

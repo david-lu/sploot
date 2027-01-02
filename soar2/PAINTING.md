@@ -141,7 +141,15 @@ The volume takes long steps through open air and short ones at an exposed crest.
 
 Look across a floating bank at flight height. In [the hillside scene from *The Wind Rises*](https://github.com/dwseoh/dwseoh.com/blob/main/frontend/public/images/photos/the-wind-rises.jpg), the high curls recede into one plane of shade. On [the film poster](https://github.com/bbbyeol01/Studio-ghibli/blob/main/images/poster/kazetachinu-poster.jpg), a few smaller turns step up one side of the large rising shape.
 
-Soar and Soar2 grow [a leaning crown](../soar/src/puffs.ts) over one shoulder and taper the other into a shelf. The shoulders draw in by different amounts, leaving blue sky between banks. The base still covers the top of the updraft. Down on the deck, one long ridge runs under each group of high crests.
+In **General → Cloud generator**, choose **Rising tower** or **Stepped bank** and press **View in noclip**. Use seed `23` for the tower and `31` for the bank. Circle the cloud to check how the shoulder on the far side emerges, then look up from beneath the base. **Restore original** returns you to the game.
+
+Large floating heaps with room to rise use the [cumulus generator](../soar/src/cumulus.ts). Its curved columns share a low shelf. The tallest column carries most of a tower's outline. On a stepped bank, a second column reaches high enough to catch a separate patch of light. The same volumes feed the silhouettes, the shadow field and the fog.
+
+Each column has a patch of strong lift on its crown. A tall column has another lower down on the opposite side. Look for groups of fine folds where those patches cross a ridge and broader, quieter stretches between them. The generator tests each tip against the bank as it grows, skipping tips buried inside a neighbour. The [cloud bake](../soar/src/cloudBake.ts) gives folds in strong lift a firmer rim while the trailing shelf thins out.
+
+### Smaller heaps and the low deck
+
+The [smaller heaps](../soar/src/puffs.ts) keep their own leaning crowns and tapered shoulders. The base still covers the top of the updraft. Down on the deck, one long ridge runs under each group of high crests.
 
 The small billows on a heap rise from fixed bases. Their centres move up by the same amount as their vertical radii grow. The lift stops increasing at a radius of 38 metres so the largest domes leave room for smaller curls. Applying the lift after all the billows have grown preserves their count and horizontal spacing.
 
@@ -175,7 +183,7 @@ The volume combines two slopes. One measures density towards the sun. The other 
 
 On the separate cloud colour buffer, the brush reads how much direct light reached that part of the bank. Where the light turns, it can leave a narrow, broken oil accent. Deeper down the colour mixes in a quieter wash. Both brush sizes keep their own fixed world coordinates. The dark tip can take away only a share of the available light. At sunset that share falls with the direct beam, leaving the cooler sky colour in the shade.
 
-Across a nearby cloud, one filtered sample of the brush atlas carries a wet wash, a muted change of hue and the loaded end of the brush. Softer puffs blend the marks over a wider area. The wash tints the light already there, so it can follow a fold into a building’s shadow. Where two layers overlap or the depth changes too quickly, the wash fades. It also disappears inside the cloud and beyond 770 metres.
+The [near wash](engine/cloudBody.ts) follows a bank as it turns. A single projection stretches the brush into parallel lines when a face turns edge-on. Instead, sample the wet pigment on three fixed planes in world space. Weight each by the fourth power of the corresponding component of the surface normal, estimated from the change in position across neighbouring rays. The most direct projection carries most of the colour. Softer puffs blend the marks over a wider area. The wash tints the light already there, so it can follow a fold into a building’s shadow. Where two layers overlap or the depth changes too quickly, the wash fades. It also disappears inside the cloud and beyond 770 metres.
 
 Look down from the launch ledge in Clear day. At noon the lower bank used to approach white across entire folds. [The volume shader](engine/clouds.ts) now keeps blue on the slopes and a pearl colour in the open light. The same distance weight that controls the small folds returns the bank to its atmospheric colour between 700 and 2,350 metres. This keeps the distant spires legible against the sky.
 
