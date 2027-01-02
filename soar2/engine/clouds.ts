@@ -379,7 +379,7 @@ export const march = /* glsl */ `
       #ifdef TRACED
         // The lip is narrower than a step. Go back and find it, so that
         // neighbouring rays meet it at the same depth.
-        if (skin == 0. && rho > 0.03) {
+        if (skin == 0. && rho > 0.12) {
           t -= ds;
           skin = 0.28 * fineStep;
           taken = 0;
