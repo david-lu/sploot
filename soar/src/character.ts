@@ -47,6 +47,7 @@ import { Hands, FINGERS } from '../../monet/src/hands';
 import { RAG_POINTS, Ragdoll, ragdollReady, warmRagdoll, type RagName, type RagPart } from './ragdoll';
 import { Shawl } from './shawl';
 import { FootPlacement, SOLE, type StrikeSupport } from './footPlacement';
+import { AttackStep } from './attackStep';
 import { SlopeGait } from './slopeGait';
 import { SlopeIdle } from './slopeIdle';
 import { charcoalMaterial, charcoalMesh } from './charcoal';
@@ -137,6 +138,7 @@ export class Character {
   private gripWeight = 0;
   private hill!: SlopeGait;
   private placement!: FootPlacement;
+  private attackStep!: AttackStep;
   private balance = 0;
   private seated = 0;
   private landingLead = 0;
@@ -497,6 +499,7 @@ export class Character {
     this.flightFacing = undefined;
     this.gripWeight = 0;
     this.placement = new FootPlacement(this.index, this.unit.scale, this.unit.hips);
+    this.attackStep = new AttackStep(this.index, this.unit.scale, this.unit.hips);
     this.landClock = Infinity;
     this.comboCatch.weight = 0;
     this.lean = this.speedBefore = this.lay = this.fold = this.opening = 0;
@@ -596,6 +599,7 @@ export class Character {
       const burst = smooth01((hs - pc.walk) / (pc.run - pc.walk));
       st.phase = (opener.leftLead ? 0.24 : 0.7) - 0.16 * burst;
     }
+    const runningStart = st.speed > 0.7 * pc.run;
     if (firstStep) st.speed = target;
     else st.speed += (target - st.speed) * (1 - Math.exp(-dt * (opener ? 22 : 10)));
     const stride = blendGaits(st, pc, this.stride, HEIGHT);
@@ -1091,6 +1095,12 @@ export class Character {
     // The slope pose already places both feet against their individual contacts.
     y = THREE.MathUtils.lerp(y, at[1] - f.hip + this.slope.height, this.balance);
     this.root.position.set(at[0], y, at[2]);
+    if (this.attackStep.apply(f, this.root, this.bones, P.out, this.world, runningStart)) {
+      worldMatrices(J, P.out, this.world);
+      // Blending back into the stride can sweep the toe below both end poses.
+      y = Math.max(this.root.position.y, at[1] - f.hip - this.lowest(this.root.quaternion));
+      this.root.position.y = y;
+    }
     if (this.flightFacing) {
       // Blend from the unmodified flight orientation each frame. A missed
       // approach can unwind the same way without steering the next bank.

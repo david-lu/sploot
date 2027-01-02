@@ -1082,6 +1082,42 @@ describe('combo animation on the character rig', () => {
     expect(hits).toBe(ATTACKS.length);
   });
 
+  it.each([
+    ['tap', 30], ['tap', 120], ['hold', 60], ['lunge', 60],
+  ] as const)('pushes off the back toe and catches the hit on the lead leg (%s at %i fps)', (mode, fps) => {
+    const { f, g, n } = approach(20);
+    f.hip = fey.hipHeight;
+    f.runSpeed = fey.pace.run;
+    f.sprintSpeed = fey.pace.sprint;
+    f.placeAt([0, 60 + f.hip, 0], 0, false, [0, 0, 0]);
+    if (mode === 'lunge') {
+      f.opponents = g;
+      n.pos = [0, 60, 2];
+    }
+    const at = (bone: string) => joint(bone).getWorldPosition(new Vector3());
+    for (let i = 0; i < 60; i++) { f.step(keys(), DT); fey.update(f, DT); }
+    const back = at('toeR'), height = at('hips').y;
+    let plant: Vector3 | undefined, lift = 0;
+    const ticks = Math.round(1 / (fps * DT));
+    for (let i = 0; i < 0.4 / DT; i++) {
+      f.step(keys({ forward: i === 0 || mode === 'hold', melee: i === 0 }), DT);
+      if ((i + 1) % ticks) continue;
+      fey.update(f, 1 / fps);
+      const t = (i + 1) * DT, toe = at('toeL'), rear = at('toeR');
+      lift = Math.max(lift, toe.y - 60);
+      if (t <= (mode === 'lunge' ? 0.067 : 0.1)) expect(Math.abs(rear.z - back.z)).toBeLessThan(0.04);
+      if (i + 1 === Math.round(0.1 / DT)) expect(height - at('hips').y).toBeGreaterThan(0.12);
+      if (t >= 0.2 && t <= (mode === 'lunge' ? 0.25 : 0.3)) {
+        plant ??= toe;
+        expect(toe.y).toBeLessThan(60.055);
+        expect(toe.distanceTo(plant)).toBeLessThan(0.04);
+      }
+      expect(Math.min(toe.y, rear.y)).toBeGreaterThanOrEqual(60 - 0.005);
+    }
+    expect(lift).toBeGreaterThan(0.12);
+    expect(plant!.z - back.z).toBeGreaterThan(0.8);
+  });
+
   it.each(['R', 'L'])('plants the opposite boot through a moving %s strike and steps past it in recovery', side => {
     const { f } = approach(20);
     f.hip = fey.hipHeight;
