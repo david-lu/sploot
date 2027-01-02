@@ -7,6 +7,7 @@ import { SURFACE_DEPTH_GLSL } from '../../soar/src/cloudDepth';
 // One texel is about a degree of view. The tables hold smooth functions of
 // the ray alone, so no scene depth can bleed across a silhouette.
 const WIDTH = 96, HEIGHT = 64;
+export const AIR_TABLE = { width: WIDTH, height: HEIGHT };
 
 /** Evaluates the precomputed atmosphere along a coarse grid of rays. Over
  * the few kilometres of the city, scattering is a parabola in distance and

@@ -1,4 +1,6 @@
 import { layout } from './mobile';
+import { optimized } from './optimizations';
+import { dropAttachments } from './tileMemory';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
@@ -131,7 +133,8 @@ export class ActorShadows {
     try {
       rt.viewport.set(0, 0, TILE, TILE);
       r.setRenderTarget(rt);
-      r.clearDepth();
+      // Only the depth is used. Don't read or write the colour behind it.
+      r.clear(optimized('freshTargets'), true, false);
       scene.overrideMaterial = this.playerDepth;
       r.render(scene, player);
       if (!soldiers) return;
@@ -148,6 +151,7 @@ export class ActorShadows {
         r.render(scene, cam);
       }
     } finally {
+      dropAttachments(r, 'COLOR');
       r.setRenderTarget(null);
       scene.overrideMaterial = override;
       scene.background = bg;

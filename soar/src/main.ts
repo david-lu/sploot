@@ -1526,6 +1526,8 @@ let mouseLook: HTMLInputElement;
     const { label, tip } = OPTIMIZATIONS[key];
     panel.toggle(optimizations, { label, tip, value: optimized(key), set: (on) => { setOptimized(key, on); applyOptions(); } });
   }
+  // The pause menu has one of these switches too.
+  onOptimization(key => panel.show(OPTIMIZATIONS[key].label, optimized(key)));
 
   cloudGeneratorPanel(panel, world, mapClouds);
   const picture = panel.section('Picture');

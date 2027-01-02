@@ -3,6 +3,7 @@
  *   npm run benchmark --prefix soar2                       every Soar2 switch together
  *   npm run benchmark --prefix soar2 -- --each             also each switch on its own
  *   npm run benchmark --prefix soar2 -- --passes           also where the time goes, pass by pass
+ *   npm run benchmark --prefix soar2 -- --cut              what each step costs in flight, by leaving it out
  *   npm run benchmark --prefix soar2 -- --opt a,b          only these switches
  *   npm run benchmark --prefix soar2 -- --size 1728x1117   another page size, in CSS pixels at 2x
  *
@@ -15,9 +16,9 @@ import { parseArgs } from 'node:util';
 
 const { values: args } = parseArgs({ options: {
   size: { type: 'string', default: '1512x982' }, dpr: { type: 'string', default: '2' }, opt: { type: 'string', default: '' },
-  each: { type: 'boolean', default: false }, passes: { type: 'boolean', default: false }, frames: { type: 'string', default: '90' }, rounds: { type: 'string', default: '3' },
+  each: { type: 'boolean', default: false }, passes: { type: 'boolean', default: false }, cut: { type: 'boolean', default: false }, frames: { type: 'string', default: '90' }, rounds: { type: 'string', default: '3' }, warm: { type: 'string', default: '20' },
 } });
-const [width, height] = args.size.split('x').map(Number), frames = +args.frames, rounds = +args.rounds;
+const [width, height] = args.size.split('x').map(Number), frames = +args.frames, rounds = +args.rounds, warm = +args.warm;
 if (![width, height, frames, rounds, +args.dpr].every(n => n > 0)) throw Error('--size WIDTHxHEIGHT, --dpr, --frames and --rounds must be positive');
 const root = resolve(import.meta.dirname, '../soar');
 const require = createRequire(resolve(root, 'package.json'));
@@ -128,7 +129,31 @@ try {
       const mid = list => [...list].sort((a, b) => a - b)[list.length >> 1];
       return { 'whole frame, serial': mid(whole), ...Object.fromEntries(Object.entries(rows).map(([k, list]) => [k, mid(list)])) };
     };
-    return { gpu: ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : 'unknown',
+    /** Leave steps of the frame out. The picture is wrong, but the other steps overlap as in a real frame, so the
+     * time saved is the step's true share. Returns nothing; restore() puts the steps back. */
+    const p = soar.picture, skipped = [];
+    const steps = {
+      'world and shadows': [[p.targets, 'drawWorld']], clouds: [[p.volume, 'render']],
+      'contact light and air': [[p.illumination, 'render'], [p.tableIllumination, 'render']],
+      'light shafts': [[p.air, 'prepare']], 'sky and haze': [[p.sky, 'render'], [p.skyRays, 'render'], [p.airVolume, 'render']],
+      wisps: [[p.wisps, 'render']], strokes: [[p.dabs, 'render'], [p.dabs, 'capturePlants']], 'paint filter': [[p.brush, 'render']],
+    };
+    steps['everything but the world'] = Object.entries(steps).filter(([name]) => name !== 'world and shadows').flatMap(([, list]) => list);
+    window.leaveOut = name => {
+      for (const [owner, method] of steps[name]) {
+        if (typeof owner?.[method] !== 'function') throw Error(`The step "${name}" has no ${method}`);
+        const own = Object.hasOwn(owner, method), original = owner[method];
+        // Later steps read what this one returns. Run it once more and hand that result on.
+        let ran = false, result;
+        owner[method] = function (...args) {
+          if (!ran) { ran = true; result = original.apply(this, args); }
+          return result;
+        };
+        skipped.push(() => { if (own) owner[method] = original; else delete owner[method]; });
+      }
+    };
+    window.restore = () => { while (skipped.length) skipped.pop()(); };
+    return { steps: Object.keys(steps), gpu: ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : 'unknown',
       size: [gl.drawingBufferWidth, gl.drawingBufferHeight], list: soar.optimizations.list() };
   });
   console.log(`${info.gpu}\n${info.size.join(' x ')}, High, ${rounds} x ${frames} frames in flight\n`);
@@ -152,15 +177,34 @@ try {
     const off = [], on = [];
     for (let i = -1; i < rounds; i++) for (const state of i % 2 ? [false, true] : [true, false]) {
       await set(keys, state);
-      const result = await page.evaluate(([n, warm]) => fly(n, warm), [i < 0 ? Math.min(frames, 30) : frames, 20]);
+      const result = await page.evaluate(([n, warm]) => fly(n, warm), [i < 0 ? Math.min(frames, 30) : frames, warm]);
       if (i >= 0) (state ? on : off).push(result);
     }
     await set(keys, true);
     const before = row(`${name}, off`, off), after = row(`${name}, on`, on);
     console.log(`${''.padEnd(34)}${(before / after).toFixed(2)}x faster, ${(before - after).toFixed(1)} ms saved\n`);
   };
-  await compare(chosen.length === 1 ? chosen[0] : `${chosen.length} switches`, chosen);
-  if (args.each && chosen.length > 1) for (const k of chosen) await compare(k, [k]);
+  if (args.cut) {
+    const run = (n = frames) => page.evaluate(([n, warm]) => fly(n, warm), [n, warm]);
+    // Fly the whole picture on both sides of every cut, so a computer that heats up slows both alike.
+    const cut = async (name, leave, back) => {
+      const whole = [], without = [];
+      for (let i = -1; i < rounds; i++) {
+        const before = await run(i < 0 ? 10 : frames);
+        await leave();
+        const result = await run(i < 0 ? 10 : frames);
+        await back();
+        if (i >= 0) { whole.push(before.ms); without.push(result.ms); }
+      }
+      const a = median(whole), b = median(without), spread = Math.max(...whole) - Math.min(...whole);
+      console.log(`${name.padEnd(34)}${a.toFixed(1).padStart(8)} ->${b.toFixed(1).padStart(7)} ms${(a - b).toFixed(1).padStart(8)} ms saved   (whole picture varied by ${spread.toFixed(1)})`);
+    };
+    for (const name of info.steps) await cut(`without ${name}`, () => page.evaluate(n => leaveOut(n), name), () => page.evaluate(() => restore()));
+    const ratio = await page.evaluate(() => soar.renderer.getPixelRatio());
+    for (const scale of [0.75, 0.5]) await cut(`${scale} of native width and height`,
+      () => page.evaluate(r => soar.renderer.setPixelRatio(r), ratio * scale), () => page.evaluate(r => soar.renderer.setPixelRatio(r), ratio));
+  } else await compare(chosen.length === 1 ? chosen[0] : `${chosen.length} switches`, chosen);
+  if (args.each && !args.cut && chosen.length > 1) for (const k of chosen) await compare(k, [k]);
   if (args.passes) {
     const at = {};
     for (const state of [false, true]) {

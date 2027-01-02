@@ -38,6 +38,7 @@ export class ContactLight extends Effect {
       uniform vec3 skyLight[9];
       uniform float shadowStrength;
       uniform float aoIntensity, aoRadius;
+      uniform float sceneRatio; // these pixels per canvas pixel, each way
       uniform vec4 riderJoints[10];
       uniform float brushwork, shadowBrushSoft, shadowBrushAmount;
       uniform bool luminous;
@@ -253,10 +254,15 @@ export class ContactLight extends Effect {
       // Light returned by a nearby bright bank. Sample the same volume
       // used for clouds and their shadows, along a broad downward cone.
       float nearbyBank(vec3 p, vec3 n) {
-        vec3 uv = (p - puffMin) / (puffMax - puffMin);
-        vec3 d = (0.68 * n - vec3(0., 0.92, 0.)) / (puffMax - puffMin);
-        float close = textureLod(tPuff, (uv + 62. * d).yxz, 1.).r;
-        float far = textureLod(tPuff, (uv + 208. * d).yxz, 2.7).r;
+        vec3 d = 0.68 * n - vec3(0., 0.92, 0.);
+        #ifdef SUN_VOLUME
+          float close = textureLod(tSunVolume, (p + 62. * d - sunVolumeMin.xzy).xzy * sunVolumeScale, 0.).b;
+          float far = textureLod(tSunVolume, (p + 208. * d - sunVolumeMin.xzy).xzy * sunVolumeScale, 0.).a;
+        #else
+          vec3 span = 1. / (puffMax - puffMin);
+          float close = textureLod(tPuff, ((p + 62. * d - puffMin) * span).yxz, 1.).r;
+          float far = textureLod(tPuff, ((p + 208. * d - puffMin) * span).yxz, 2.7).r;
+        #endif
         return smoothstep(0.09, 0.52, max(close, far)) * clamp(densityScale, 0., 1.);
       }
 
@@ -361,7 +367,7 @@ export class ContactLight extends Effect {
         // triangle boundaries down a curved pipe or through a face.
         vec3 turn = vec3(0.);
         if (!fey && mask.g < 0.5 && metres < 0.36) {
-          float width = clamp(0.065 / metres, 1., 7.);
+          float width = clamp(0.065 / metres, 1., 7. * sceneRatio);
           float span = width * metres;
           if (width == 1.) {
             turn = roll(n, right, span) + roll(n, left, span) + roll(n, up, span) + roll(n, down, span);
@@ -476,7 +482,7 @@ export class ContactLight extends Effect {
           vec3 key = mat3(worldToView) * sunWorld;
           float facing = smoothstep(-0.14, 0.77, dot(normalize(p), key));
           vec2 towards = key.xy / max(0.26, length(key.xy));
-          vec2 radiusUV = texelSize * clamp(0.010 / metres, 1., 3.5);
+          vec2 radiusUV = texelSize * clamp(0.010 / metres, 1., 3.5 * sceneRatio);
           vec2 offset = towards * radiusUV;
           vec2 fan = vec2(-towards.y, towards.x) * radiusUV * 2.;
           float inside = textureLod(tActorMask, uv - 1.55 * offset, 0.).g;
@@ -523,6 +529,7 @@ export class ContactLight extends Effect {
       attributes: EffectAttribute.DEPTH,
       uniforms: new Map<string, THREE.Uniform>([
         ['worldToView', new THREE.Uniform(camera.matrixWorldInverse)],
+        ['sceneRatio', new THREE.Uniform(1)],
         ['soleLines', new THREE.Uniform(soles)],
         ['sunSoftness', SHADOW_UNIFORMS.sunSoftness],
         ...Object.entries(field.uniforms),

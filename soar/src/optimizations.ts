@@ -81,7 +81,7 @@ export const OPTIMIZATIONS = {
   },
   freshTargets: {
     label: 'Soar2: clear targets before filling them',
-    tip: 'Clear each full-screen target just before a pass covers all of it. Tile-based GPUs otherwise read the old contents back from memory first. The same picture.',
+    tip: 'Clear each full-screen target just before a pass covers all of it, and drop depth and colour that nothing reads again. Tile-based GPUs otherwise read the old contents back from memory first and write the unused ones out. The same picture.',
   },
   leanKuwahara: {
     label: 'Soar2: compact Kuwahara filter',
@@ -111,6 +111,10 @@ export const OPTIMIZATIONS = {
     label: 'Soar2: depth of nearby walls first',
     tip: 'Draw the depth of nearby walls before their paint and light, so the sides hidden behind them skip the concrete shader. The same picture.',
   },
+  sceneScale: {
+    label: 'Soar2: lower-resolution scene',
+    tip: 'Draw the world, air, clouds and wisps at 0.6 of the canvas each way, rebuild their edges at full size, then lay the strokes and the paint filter over that. Away from sharp displays the scene keeps every pixel.',
+  },
   cloudIndexOrder: {
     label: 'Cloud triangles in cache order',
     tip: 'Draw each cloud puff mesh\'s triangles in an order that reuses recently lit vertices, so the per-vertex cloud lighting runs fewer times. The same triangles, so the same picture.',
@@ -122,6 +126,10 @@ export const OPTIMIZATIONS = {
   soldierCasters: {
     label: 'Soldier shadows: one scene walk',
     tip: 'Find the meshes that cast soldier shadows once a frame and reuse the list for all three soldier cascades, instead of walking the whole scene for each.',
+  },
+  simplePicture: {
+    label: 'Soar2: one short pass for clouds, air and light',
+    tip: 'Replace the cloud, atmosphere and grading passes with a short pipeline in the manner of Unity HDRP: one half-size cloud march, one small volume of lit air, and one pass that lays both over the scene. Looks with blurred haze add the blur and the tone curve after it. The brush passes on top are the same.',
   },
 } satisfies Record<string, { label: string; tip: string; off?: boolean; shader?: boolean }>;
 

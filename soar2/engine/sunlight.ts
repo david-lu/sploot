@@ -113,19 +113,16 @@ const scatter = /* glsl */ `
   }
 `;
 
-const resolve = /* glsl */ `
-  ${ranges}
-  ${UPPER_HAZE_GLSL}
-  uniform vec3 hazeBeam, hazeFill, hazeBelow;
-  uniform vec4 paintAmount;
-  uniform vec2 paintSunShape;
-  uniform float hazeExposure, hazeFar, inCloud;
-  ${DISTANCE_FADE_GLSL}
-  uniform sampler2D tCloudDist, tSunlight, tExtinction, tScattered;
+// The light a column of lit air adds to whatever stands behind it, and what
+// it takes away. Linear in that colour, so a table of columns can hold it.
+// Needs HAZE uniforms, sunWorld, ccProjInv, paint uniforms and skyBrushwork.
+export const SHAFT_LIGHT_GLSL = /* glsl */ `
+  #ifndef SHAFT_TEXEL
+    #define SHAFT_TEXEL texelSize.y
+  #endif
   uniform sampler2D tShaftPaint;
-  uniform float skyBrushwork;
   uniform mat3 lightFrame;
-  uniform bool luminous, paintSingle;
+  uniform bool luminous;
   uniform float keyShape;
   uniform vec3 lowSky, skyTint, sunTint, highSky;
   const vec3 luma = vec3(0.2126, 0.7152, 0.0722);
@@ -144,35 +141,13 @@ const resolve = /* glsl */ `
     if (radius < 0.04 || pole.z <= 0.) return 0.;
     float bearing = atan(pole.y, pole.x) / 6.2831853;
     vec2 fan = vec2(0.92 * length(ray - sunWorld), 3. * bearing);
-    float lod = log2(max(2.4, 1024. * texelSize.y * abs(ccProjInv[1][1]) / radius));
+    float lod = log2(max(2.4, 1024. * SHAFT_TEXEL * abs(ccProjInv[1][1]) / radius));
     vec4 daub = textureLod(tShaftPaint, fan, lod) - 0.502;
     float ink = clamp(dot(daub.rba, vec3(1.95, 0.84, 0.73)), -1., 1.);
     return load * smoothstep(0.04, 0.18, radius) * smoothstep(0., 0.57, pole.z) * ink;
   }
 
-  void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth, out vec4 result) {
-    vec3 view = (ccProjInv * vec4(uv * 2. - 1., 0., 1.)).xyz;
-    vec3 ray = mat3(ccViewInv) * normalize(view);
-    float wall = depth >= 1. ? 60000. : -getViewZ(depth) * length(view);
-    // Depth still contains the wall after the city has faded away.
-    // Open the full column of air with the very same distance curve.
-    float fade = distanceFade(wall);
-    vec4 cloud = textureLod(tCloudDist, uv, 0.);
-    float front = cloud.x / max(cloud.w, 0.001);
-    float contact = smoothstep(-max(1., cloud.y), max(1., cloud.y), wall - front);
-    float cover = cloud.w * (1. - distanceFade(front)) * mix(contact, 1., fade);
-    vec3 c = inputColor.rgb;
-    // The shaft grid omits upper mist. As it hides a bank, approach
-    // the open-sky column without revealing walls behind the cloud.
-    float mist = 0.;
-    if (cover > 0. && upperHaze.y > 0.)
-      mist = 1. - exp(-upperHazePath(ccViewInv[3].y, ray.y, front).x);
-    vec4 column = mix(airWeights(wall), airWeights(airEnds.w), fade);
-    vec4 bank = mix(airWeights(min(wall, front)), airWeights(front), fade);
-    vec4 w = mix(column, mix(bank, airWeights(airEnds.w), mist), cover);
-    float loss = dot(w, textureLod(tExtinction, uv, 0.));
-    float light = dot(w, textureLod(tSunlight, uv, 0.));
-    float broad = dot(w, textureLod(tScattered, uv, 0.));
+  vec3 shaftAir(vec3 c, vec3 ray, float wall, float fade, float cover, float mist, float light, float loss, float broad) {
     float mu = clamp(dot(ray, sunWorld), -1., 1.);
     // The cloud integral already includes forward scattering. Only the
     // unscattered light from the solar disc reaches the clear fraction.
@@ -272,6 +247,46 @@ const resolve = /* glsl */ `
       float skyPath = aperture * above + 0.18 * (1. - aperture) * loss;
       c += (veil * reach + highSky * (0.52 * skyPath)) * (weight / hazeExposure);
     }
+    return c;
+  }
+`;
+
+const resolve = /* glsl */ `
+  ${ranges}
+  ${UPPER_HAZE_GLSL}
+  uniform vec3 hazeBeam, hazeFill, hazeBelow;
+  uniform vec4 paintAmount;
+  uniform vec2 paintSunShape;
+  uniform float hazeExposure, hazeFar, inCloud;
+  ${DISTANCE_FADE_GLSL}
+  uniform sampler2D tCloudDist, tSunlight, tExtinction, tScattered;
+  uniform float skyBrushwork;
+  uniform bool paintSingle;
+  ${SHAFT_LIGHT_GLSL}
+
+  void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth, out vec4 result) {
+    vec3 view = (ccProjInv * vec4(uv * 2. - 1., 0., 1.)).xyz;
+    vec3 ray = mat3(ccViewInv) * normalize(view);
+    float wall = depth >= 1. ? 60000. : -getViewZ(depth) * length(view);
+    // Depth still contains the wall after the city has faded away.
+    // Open the full column of air with the very same distance curve.
+    float fade = distanceFade(wall);
+    vec4 cloud = textureLod(tCloudDist, uv, 0.);
+    float front = cloud.x / max(cloud.w, 0.001);
+    float contact = smoothstep(-max(1., cloud.y), max(1., cloud.y), wall - front);
+    float cover = cloud.w * (1. - distanceFade(front)) * mix(contact, 1., fade);
+    // The shaft grid omits upper mist. As it hides a bank, approach
+    // the open-sky column without revealing walls behind the cloud.
+    float mist = 0.;
+    if (cover > 0. && upperHaze.y > 0.)
+      mist = 1. - exp(-upperHazePath(ccViewInv[3].y, ray.y, front).x);
+    vec4 column = mix(airWeights(wall), airWeights(airEnds.w), fade);
+    vec4 bank = mix(airWeights(min(wall, front)), airWeights(front), fade);
+    vec4 w = mix(column, mix(bank, airWeights(airEnds.w), mist), cover);
+    float loss = dot(w, textureLod(tExtinction, uv, 0.));
+    float light = dot(w, textureLod(tSunlight, uv, 0.));
+    float broad = dot(w, textureLod(tScattered, uv, 0.));
+    vec3 c = shaftAir(inputColor.rgb, ray, wall, fade, cover, mist, light, loss, broad);
     result = vec4(c, inputColor.a);
   }
 `;
@@ -326,6 +341,8 @@ export class Sunlight extends Effect {
     const stride = (adaptive ? 6 : 4) * Math.max(1, pixelRatio);
     this.shafts.setSize(Math.ceil(width / stride), Math.ceil(height / stride));
   }
+
+  setGrid(width: number, height: number) { this.shafts.setSize(width, height); }
 
   // The atmosphere and the later shaft resolve consume the same columns.
   // Fill them before either pass, once per draw, even during fast turns.

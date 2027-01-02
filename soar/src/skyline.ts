@@ -5,6 +5,7 @@ import { FACADE_LIGHT_GLSL, SHADOW_UNIFORMS } from './shadowColour';
 import { BRUSHWORK } from './brushstroke';
 import { DISTANT_PAINT, plasterTexture } from './plaster';
 import { random, SEA_BASE, SEA_SIZE, type Cloud } from './world';
+import { dropAttachments } from './tileMemory';
 
 // A repeating patch, wide enough that the wrap is always out of sight.
 // These shapes never enter the collision, shadow or fog fields.
@@ -295,13 +296,22 @@ export class Skyline {
       glslVersion: THREE.GLSL3, vertexShader: VERT, fragmentShader: FRAG, defines: { BANK: 1 }, uniforms: { sun, tDetail },
     }));
     banks.frustumCulled = false;
-    this.scene.add(banks);
+    this.add(banks);
+  }
+
+  private add(mesh: THREE.Mesh) {
+    mesh.renderOrder = this.scene.children.length;
+    this.scene.add(mesh);
+    // The resolve that follows the last draw reads only colour.
+    mesh.onAfterRender = renderer => {
+      if (mesh === this.scene.children.at(-1)) dropAttachments(renderer, 'DEPTH');
+    };
   }
 
   addTowers(source: SkylineSource) {
     const mesh = skylineTowers(source, this.sun);
     this.towers = mesh;
-    if (mesh) this.scene.add(mesh);
+    if (mesh) this.add(mesh);
   }
 
   render(renderer: THREE.WebGLRenderer, camera: THREE.Camera, width: number, height: number) {

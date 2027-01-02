@@ -1,6 +1,7 @@
 import type { HazeProfile } from './haze';
 import { menuIndex } from './input';
 import { applyLook, currentLook, SKIES } from './looks';
+import { onOptimization, optimized, setOptimized } from './optimizations';
 import { applyQuality, currentQuality, QUALITY_NAMES } from './quality';
 import type { Options } from './share';
 import { AMBIENT_SOUNDS, validAmbientSound } from './sound';
@@ -30,6 +31,11 @@ export function playerSettings(dialog: HTMLDialogElement, canvas: HTMLCanvasElem
   const style = choices('#setting-style', Object.keys(SKIES));
   const quality = choices('#setting-quality', QUALITY_NAMES);
   const adaptive = dialog.querySelector<HTMLInputElement>('#setting-adaptive')!;
+  // The same switch as the one in the debug sidebar, which saves it.
+  const sceneScale = dialog.querySelector<HTMLInputElement>('#setting-scene-scale')!;
+  sceneScale.disabled = canvas.dataset.renderer !== 'soar2';
+  const showSceneScale = () => { sceneScale.checked = !sceneScale.disabled && optimized('sceneScale'); };
+  onOptimization(showSceneScale);
   const fps = dialog.querySelector<HTMLInputElement>('#setting-fps')!;
   const size = dialog.querySelector('#render-size')!;
   // The buffer can change independently of the window when frame pacing kicks in.
@@ -54,6 +60,7 @@ export function playerSettings(dialog: HTMLDialogElement, canvas: HTMLCanvasElem
       if (preset) applyQuality(options, preset);
     }
     if (target === adaptive) options.adaptiveSharpness = adaptive.checked;
+    if (target === sceneScale) { setOptimized('sceneScale', sceneScale.checked); return; }
     if (target === fps) options.fps = fps.checked;
     if (target === ambient && validAmbientSound(ambient.value)) options.ambientSound = ambient.value;
     if (target === sound) options.sound = sound.checked;
@@ -69,6 +76,7 @@ export function playerSettings(dialog: HTMLDialogElement, canvas: HTMLCanvasElem
     style.value = currentLook(options);
     quality.value = currentQuality(options);
     adaptive.checked = options.adaptiveSharpness;
+    showSceneScale();
     fps.checked = options.fps;
     ambient.value = options.ambientSound;
     sound.checked = options.sound;

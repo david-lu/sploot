@@ -28,7 +28,10 @@ export const SUN_WALK_GLSL = /* glsl */ `
 
 /** That walk, kept for every point below the ceiling. The puffs never move,
  * so it depends on the sun and the density alone. Stored in x, z, y order
- * at the resolution of the puff field, one layer per row of altitude. */
+ * at the resolution of the puff field, one layer per row of altitude. The
+ * spare channels hold two blurred copies of the field, for the light that
+ * banks return: the picture's pass has no texture unit left for the field. Only the tips of
+ * the two tallest towers stand above it. */
 export class SunVolume {
   private target?: THREE.WebGL3DRenderTarget;
   private version = -1;
@@ -56,7 +59,8 @@ export class SunVolume {
         ${SUN_WALK_GLSL}
         void main() {
           vec3 p = (sunVolumeMin + vec3(vUv, layer) / sunVolumeScale).xzy;
-          gl_FragColor = vec4(sunWalk(p, sunWorld), 0., 1.);
+          vec3 uvw = (p - puffMin) / (puffMax - puffMin);
+          gl_FragColor = vec4(sunWalk(p, sunWorld), textureLod(tPuff, uvw.yxz, 1.).r, textureLod(tPuff, uvw.yxz, 2.7).r);
         }
       `,
       uniforms: {
@@ -82,7 +86,7 @@ export class SunVolume {
       this.version = puffs.version;
       this.target?.dispose();
       this.target = new THREE.WebGL3DRenderTarget(nx, nz, layers, {
-        format: THREE.RGFormat, type: THREE.UnsignedByteType, depthBuffer: false,
+        format: THREE.RGBAFormat, type: THREE.UnsignedByteType, depthBuffer: false,
         minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
       });
       this.uniforms.tSunVolume.value = this.target.texture;
