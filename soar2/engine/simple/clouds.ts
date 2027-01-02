@@ -41,7 +41,10 @@ export class SimpleClouds implements VolumeRenderer {
     this.streaks.generateMipmaps = this.streaks.needsUpdate = true;
     this.pass = new ShaderPass(new THREE.ShaderMaterial({
       name: 'SimpleClouds', depthWrite: false, depthTest: false,
-      defines: { TRACED: 200, CLEARANCE_RANGE: CLEARANCE_RANGE.toFixed(1) },
+      // The most steps a ray may take. One that skims the low clouds needs up
+      // to about 600 to reach the far banks. With too few it stops short and
+      // leaves a hole with the sky showing through. Most rays end far sooner.
+      defines: { TRACED: 600, CLEARANCE_RANGE: CLEARANCE_RANGE.toFixed(1) },
       vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }',
       fragmentShader: march,
       uniforms: {
