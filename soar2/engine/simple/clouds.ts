@@ -7,6 +7,7 @@ import type { CloudLight } from '../cloudLight';
 import { cloudImpressions } from '../cloudBrush';
 import { march } from '../clouds';
 import { cloudClearance, CLEARANCE_RANGE } from './clearance';
+import { WallCover } from './wallCover';
 
 /** One raymarch of the clouds: no cloud mesh, no grids to fill in, no
  * separate pigment pass. Each ray strides through clear air and samples the
@@ -27,6 +28,10 @@ export class SimpleClouds implements VolumeRenderer {
   private seed?: number;
   /** Cloud pixels to a canvas pixel, each way. */
   scale = 0.5;
+  /** Draws the nearby walls ahead of the march, when that is on. */
+  nearWalls?: () => { walls: THREE.Object3D; camera: THREE.Camera } | undefined;
+  private readonly cover = new WallCover();
+  private readonly wallsKnown = new THREE.Uniform(false);
 
   constructor(private readonly clouds: CloudsEffect, private readonly canopy: CloudLight) {
     this.colourShift.needsUpdate = true;
@@ -41,7 +46,10 @@ export class SimpleClouds implements VolumeRenderer {
     this.streaks.generateMipmaps = this.streaks.needsUpdate = true;
     this.pass = new ShaderPass(new THREE.ShaderMaterial({
       name: 'SimpleClouds', depthWrite: false, depthTest: false,
-      defines: { TRACED: 200, CLEARANCE_RANGE: CLEARANCE_RANGE.toFixed(1) },
+      // The most steps a ray may take. One that skims the low clouds needs up
+      // to about 600 to reach the far banks. With too few it stops short and
+      // leaves a hole with the sky showing through. Most rays end far sooner.
+      defines: { TRACED: 600, CLEARANCE_RANGE: CLEARANCE_RANGE.toFixed(1) },
       vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }',
       fragmentShader: march,
       uniforms: {
@@ -49,7 +57,7 @@ export class SimpleClouds implements VolumeRenderer {
         tShape: clouds.field.uniforms.tShape, tDetail: clouds.field.uniforms.tDetail,
         stepScale: { value: 1 }, detailed: this.detailed,
         tClearance: { value: this.clear }, fieldMetres: this.fieldMetres,
-
+        tWallCover: { value: this.cover.texture }, wallsKnown: this.wallsKnown,
       },
     }));
   }
@@ -80,6 +88,9 @@ export class SimpleClouds implements VolumeRenderer {
       const next = random(this.seed = paintSeed);
       this.brushOrigin.set(next(), next(), next());
     }
+    const walls = this.nearWalls?.();
+    this.wallsKnown.value = !!walls;
+    if (walls) this.cover.render(renderer, walls.walls, walls.camera, this.target.width, this.target.height);
     renderer.setRenderTarget(this.target);
     renderer.clear(true, false, false);
     this.pass.render(renderer, null, this.target);
@@ -88,6 +99,7 @@ export class SimpleClouds implements VolumeRenderer {
 
   dispose() {
     this.target.dispose();
+    this.cover.dispose();
     this.colourShift.dispose();
     this.clear.dispose();
     this.streaks.dispose();

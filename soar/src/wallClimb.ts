@@ -10,6 +10,9 @@ const PACE = 1.3, SPEED = 1.02 * PACE;
 /** Seconds from the button press. Physics, limb contacts and sound use
  * the same takeoff, first palm contact and recovery. */
 export const WALL_LEAP = { push: 0.10, launch: 0.20, catch: 0.45, apex: 0.51, end: 0.65, reach: 1.8 } as const;
+/** Seconds before and after first contact. The speed limit (m/s) is
+ * just above a steady glide with the air brake fully open. */
+export const WALL_CATCH = { lead: 0.24, end: 0.62, speed: 30 } as const;
 const GAP = 0.40, STEP_TIME = 0.30;
 // Hands and feet can reach a neighbouring facet without requiring all
 // four points to share a plane. A gap still needs a jump or a turn.
@@ -261,6 +264,8 @@ function jumpArc(j: Leap, time: number) {
 
 export class WallClimb {
   age = 0;
+  /** Motion at impact, in the wall's frame. Negative age is a preview. */
+  flightCatch?: { strength: number; lead: number; hook: number; rise: number; dive: number; plunge: number };
   release = false;
   lowered = false;
   corner: Corner | null = null;
@@ -274,10 +279,40 @@ export class WallClimb {
 
   constructor(public face: WallFace, readonly uphill = false) {}
 
+  /** A tired grip can give even on a slow approach. Freeze the load at
+   * contact so climbing or spending stamina won't replay the slip. */
+  fromFlight([x, y, z]: Vec3, stamina: number, timeToHit = 0, reaching?: number) {
+    const speed = MathUtils.smoothstep(Math.hypot(x, y, z) / WALL_CATCH.speed, 0.5, 1);
+    const tired = 1 - MathUtils.smoothstep(stamina, 0, 0.35);
+    // Resolve the approach against the fitted plane. A level flight into
+    // a leaning facade carries momentum up the face, even with zero vy.
+    const { yaw, tilt } = this.face;
+    const lateral = x * Math.cos(yaw) - z * Math.sin(yaw);
+    const forward = x * Math.sin(yaw) + z * Math.cos(yaw);
+    const into = forward * Math.cos(tilt) - y * Math.sin(tilt);
+    const up = forward * Math.sin(tilt) + y * Math.cos(tilt);
+    const angle = Math.atan2(lateral, Math.max(0, into));
+    const elevation = Math.atan2(up, Math.hypot(lateral, into));
+    const lead = reaching ?? (angle > 0.12 ? 1 : -1);
+    // Mirror the holds too, so the next stride frees the lower hand.
+    this.swing = lead > 0 ? 1 : 0;
+    this.holds = stance(lead);
+    if (timeToHit) this.age = -timeToHit;
+    this.flightCatch = {
+      strength: speed + (1 - speed) * tired, lead,
+      hook: MathUtils.smoothstep(angle * lead, 0.1, 0.55),
+      rise: MathUtils.smoothstep(elevation, 0.04, 0.31),
+      dive: MathUtils.smoothstep(-elevation, 0.26, 0.72),
+      // Once the path is steeper than the ordinary dive, carry the heels
+      // up behind her until she catches almost straight down the wall.
+      plunge: MathUtils.smoothstep(-elevation, 0.72, 1.33),
+    };
+  }
+
   /** Trace each moving limb back to the rock at its actual target. */
   holdDepth(world: World, pos: Vec3, left: number, up: number) {
     const face = this.face;
-    if (this.leap || this.corner || !world.solid?.fixedHit) return face.distance;
+    if (this.age < 0 || this.leap || this.corner || !world.solid?.fixedHit) return face.distance;
     const from = onWall(pos, face, left, up);
     const dir = onWall([0, 0, 0], face, 0, 0, 1);
     const hit = world.solid.fixedHit(from, dir, face.distance + CONTACT_DEPTH);
@@ -419,6 +454,7 @@ export class WallClimb {
 
   step(world: World, pos: Vec3, hip: number, left: number, up: number, dt: number) {
     this.age += dt;
+    if (this.flightCatch && this.age >= WALL_CATCH.end) this.flightCatch = undefined;
     this.planted = false;
     if (this.corner) return this.turn(this.corner, pos, dt);
     if (this.leap) return this.jump(world, this.leap, hip, dt);

@@ -1,18 +1,16 @@
 import * as THREE from 'three';
 import { GpuRenderer, takeGpuFailure } from '../engine/device';
+import { requestedRenderer } from './rendererChoice';
 import type { CloudBake } from './cloudBake';
 import { optimized } from './optimizations';
 import { createRenderer, Picture } from './takram';
+export { requestedRenderer } from './rendererChoice';
 
 function bindRenderer<Device, Pipeline>(device: Device, Renderer: new (
   device: Device, scene: THREE.Scene, camera: THREE.PerspectiveCamera, sun: THREE.Vector3, base: string, clouds: CloudBake
 ) => Pipeline) {
   return (scene: THREE.Scene, camera: THREE.PerspectiveCamera, sun: THREE.Vector3, clouds: CloudBake) =>
     new Renderer(device, scene, camera, sun, import.meta.env.BASE_URL, clouds);
-}
-
-export function requestedRenderer(query: URLSearchParams) {
-  return query.get('renderer') ?? (import.meta.env.SOAR2 ? 'soar2' : 'webgpu');
 }
 
 /** Select the device and matching frame pipeline together. A renderer URL

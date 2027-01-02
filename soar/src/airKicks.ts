@@ -469,8 +469,8 @@ const haymaker: StrikeMotion['arms'] = [
   [ 0.44,  11, 14,  8,  40,  16, 15, 11,  51],
 ];
 
-// The hip starts the turn while the fist is still travelling back.
-// On the move the long step supplies the reach and limits the hip turn.
+// Gather the fist during the step. Bring the elbow behind it before
+// extending straight through the target, then draw back into guard.
 const lungingPunch: GroundMotion = {
   step: lungeStep,
   body: [
@@ -487,7 +487,26 @@ const lungingPunch: GroundMotion = {
     [ 0.35,  3, -11,  0,   7, -19,  0],
     [ 0.44,  2,  -4,  0,   5,  -6,  0],
   ],
-  arms: haymaker,
+  arms: [
+    [-0.26,   5, 14, 10,  56,  14, 14, 13,  67],
+    [-0.20, -16, 22,-37, 121,  39, 14, 10, 102],
+    [-0.16, -25, 37,-59, 113,  52, 14, 11, 111],
+    [-0.13, -27, 58,-61,  78,  49, 16, 10, 114],
+    [-0.108,-33, 56,-62,  86,  45, 18,  9, 119],
+    [-0.09, -40, 54,-59, 105,  41, 20,  6, 121],
+    [-0.073,-22, 58,-36, 117,  38, 21,  0, 120],
+    [-0.052, 29, 59, 17, 103,  35, 23, -7, 122],
+    [-0.034, 68, 46, 56,  73,  32, 25,-13, 123],
+    [-0.01,  85, 29, 76,  45,  31, 27,-19, 124],
+    [ 0.004, 89, 26, 84,  40,  31, 28,-21, 124],
+    [ 0.033, 89, 26, 83,  40,  30, 28,-22, 123],
+    [ 0.065, 63, 47, 47,  80,  29, 28,-20, 121],
+    [ 0.095, 22, 40, -4, 115,  32, 25,-12, 119],
+    [ 0.15,   5, 23,-15, 131,  43, 18,  8, 105],
+    [ 0.24,   4, 24,-14, 128,  38, 15, 11, 102],
+    [ 0.34,  20, 15, 14,  91,  27, 14, 12,  86],
+    [ 0.44,  11, 14,  8,  40,  16, 15, 11,  51],
+  ],
 };
 
 const standingPunch: GroundMotion = {
@@ -705,13 +724,12 @@ export function strikeClips(index: ReadonlyMap<string, number>, joints: Joint[],
         write('foot' + side, foot);
 
         const [swing, out, roll, bend] = upper.subarray(s > 0 ? 4 : 0);
-        // Roll the punching shoulder up under her chin. From a lunge
-        // the same arc has to climb farther to clear the opponent's guard.
-        const punching = motion.arms === haymaker && side === 'R';
+        // Roll the shoulder under her chin. The punch is already keyed
+        // level in the approach frame. Only the elbow needs the lift.
+        const punching = (motion === lungingPunch || motion === standingPunch) && side === 'R';
         const shrug = punching ? 18 * (press + drive) : 0;
         const shoulder = turn(0, -s * swing * 0.16, s * out * 0.1 - shrug);
-        const lift = punching ? 42 * drive * MathUtils.smoothstep(t, -0.122, -0.055)
-          : side === 'R' ? 16 * drive * MathUtils.smoothstep(t, -0.085, 0) : 0;
+        const lift = side === 'R' && !punching ? 16 * drive * MathUtils.smoothstep(t, -0.085, 0) : 0;
         const arm = turn(-swing - lift, 0, s * (out - 90)).multiply(turn(roll, 0, 0));
         // Ground punches and elbows are keyed in the approach frame as the chest turns underneath.
         write('shoulder' + side, shoulder);

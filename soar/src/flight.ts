@@ -27,7 +27,7 @@ import {
 export { PHYSICS_STEP, SNEAK_SPEED };
 import { Inventory } from './inventory';
 import { CLIMB_TIME, LOWER_TIME, climbPosition, findLedge, lowerOverEdge, type Climb } from './ledge';
-import { continuesSlope, gripWall, WALL_LEAP, type WallClimb } from './wallClimb';
+import { continuesSlope, gripWall, WALL_CATCH, WALL_LEAP, type WallClimb } from './wallClimb';
 import {
   AIR_BRAKE, AOA_DIVE, AOA_FLARE, AOA_GLIDE, BANK_LEAD, BANK_LIMIT, BANK_MAX, BANK_RESPONSE, BODY_DRAG, BRAKE_DRAG,
   BRAKE_RESPONSE, CAMBER_SPEED, DIVE_CAMBER, FLARE_CAMBER, K_AREA, K_PITCH, K_ROLL, K_SIDE, K_YAW, LEAN_LOAD, RECOVER_TIME,
@@ -93,12 +93,14 @@ const SEAM = 0.12, FOOT_REACH = 0.3;
 /** Speeds relative to the landing surface (m/s). */
 const RUN_MIN_FORWARD = 3.5, ROLL_SPEED = 46, ROLL_DROP = 8;
 const PLANT_SPEED = 1.5, PLANT_DROP = 4.5;
+const ROLL_ANGLE = 40 * Math.PI / 180, ROLL_SLOPE = Math.tan(ROLL_ANGLE);
 export { FLIGHT_CONTACT, LAND_LOOK };
 /** Seconds to gather the suit. Feet-first entries need time to swing the legs underneath her. */
-export const LAND_FOLD_LEAD = 0.08, RUN_FOLD_LEAD = 0.18;
+export const LAND_FOLD_LEAD = 0.08, RUN_FOLD_LEAD = 0.30;
+const BRACE_LEAD = 0.18;
 const CRASH_SPEED = 65, CRASH_DROP = 18;
 /** Just above a steady glide with the air brake fully open (m/s). */
-export const WALL_CATCH_SPEED = 30;
+export const WALL_CATCH_SPEED = WALL_CATCH.speed;
 /** Minimum upward component of a roof contact normal. */
 const MIN_ROOF_NORMAL_Y = 0.9;
 /** What a bolt costs her (of a health of 1: the sixth knocks her down), how long (s) she has to be left alone before it starts coming back, and how long (s) it takes to come all the way back. */
@@ -297,14 +299,17 @@ const LAND_FULL = 25, SINK_PER_M = 0.35, CUSHION = 30;
 const SETTLE = 10;
 
 /** Total speed and downward speed in m/s. Check the impact before choosing a landing move. */
-export function landingFor(speed: number, drop: number): Exclude<Landing, 'getup'> | 'crash' {
+export function landingFor(speed: number, drop: number, fromFlight = true): Exclude<Landing, 'getup'> | 'crash' {
   if (speed >= CRASH_SPEED || drop >= CRASH_DROP) return 'crash';
   const forward = Math.sqrt(Math.max(0, speed * speed - drop * drop));
   // A hand plant needs nearly still hips. A vertical drop with no travel
   // to roll through is absorbed on both boots, even with the suit open.
   if (forward <= PLANT_SPEED && drop <= PLANT_DROP) return drop < 2.5 ? 'soft' : 'fourpoint';
   if (forward < RUN_MIN_FORWARD) return 'brace';
-  return speed >= ROLL_SPEED || drop > ROLL_DROP ? 'roll' : 'run';
+  // Once she has room to carry a roll, a steep flight path can load
+  // the landing leg too much for a stride even below the hard fall limit.
+  const steep = fromFlight && drop > PLANT_DROP && drop >= forward * ROLL_SLOPE;
+  return steep || speed >= ROLL_SPEED || drop > ROLL_DROP ? 'roll' : 'run';
 }
 
 function rollFor(speed: number, drop: number): RollStyle {
@@ -447,7 +452,16 @@ export class Flyer {
   /** Seconds to imminent contact, or Infinity. Independent of the brake’s distant target. */
   contactIn = Infinity;
   landAs: ReturnType<typeof landingFor> = 'soft';
-  get foldLead() { return this.landAs === 'run' || this.landAs === 'brace' ? RUN_FOLD_LEAD : LAND_FOLD_LEAD; }
+  /** Descent below horizontal in radians, held through the recovery.
+   * Use the incoming velocity relative to the surface, before braking. */
+  landingAngle = 0;
+  get foldLead() {
+    if (this.landAs === 'run') return RUN_FOLD_LEAD;
+    if (this.landAs === 'brace') return BRACE_LEAD;
+    // An almost vertical roll starts with the boots underneath her.
+    return this.landAs === 'roll' ? LAND_FOLD_LEAD + 0.17 * this.rollGather : LAND_FOLD_LEAD;
+  }
+  get rollGather() { return smooth(Math.max(0, Math.min(1, (this.landingAngle - 0.52) / 0.32))); }
   /** Turn into the travel direction unless she's dropping almost straight down. */
   get landingYaw() {
     const [vx, , vz] = this.vel;
@@ -542,8 +556,9 @@ export class Flyer {
   /** Holds the lip in world space until her weight is on the upper floor. */
   climb: Climb | null = null;
   wall: WallClimb | null = null;
-  /** A reachable hold while jumping. Only the pose anticipates the catch. */
+  /** A reachable hold while jumping or braking in flight. Only the pose anticipates the catch. */
   wallReach: WallClimb | null = null;
+  private reachingHand?: number;
   /** Only a deliberate takeoff reaches for a wall. Consumed at the first catch. */
   private jumpAim: number | null = null;
   get climbing() { return !!(this.wall || this.climb); }
@@ -551,6 +566,9 @@ export class Flyer {
   /** How the last touchdown went (by its speed): a crouch, running it out, or a roll; and its speed (m/s). */
   landing: Landing = 'soft';
   rollStyle: RollStyle = 'shoulder';
+  /** A short landing with no request to keep moving. Commit to the
+   * hands on the approach, then allow a stride out of the shoulder turn. */
+  rollStop = false;
   landSpeed = 0;
   /** Braking on her feet (a landing's speed being shed). */
   braking = false;
@@ -720,7 +738,8 @@ export class Flyer {
     this.recentExecutions.length = 0;
     this.nextLeft = false;
     this.attack = null; this.jumpKick = null; this.attackNext = null; this.strike = null;
-    this.landing = 'soft'; this.landSpeed = this.landDrop = 0;
+    this.landing = 'soft'; this.landSpeed = this.landDrop = this.landingAngle = 0;
+    this.rollStop = false;
     this.justLanded = null;
     this.contactIn = Infinity;
     this.braking = false;
@@ -849,7 +868,7 @@ export class Flyer {
       return;
     }
 
-    const hs = Math.hypot(this.vel[0], this.vel[2]), drop = -this.vel[1];
+    const before: Vec3 = [...this.vel];
     pass.t = Math.min(0, pass.t + dt);
     // Integrate the smooth change in speed backwards from contact. Even
     // starting within boot reach gets the full windup, with less travel.
@@ -880,7 +899,7 @@ export class Flyer {
     this.airBrake = ease(this.airBrake, braking < pass.brake && remaining > 0.2 ? 1 : 0, 16, dt);
     this.airspeed = len(this.vel);
     this.checkApproach();
-    this.flightContact(dt, hs, drop);
+    this.flightContact(dt, before);
     if (this.mode !== 'flying' || pass.t < 0) return;
     this.strike = { at: [...this.pos], dir: pass.dir, move: SIDE_KICK, blow: 'kick', dropkick: 0 };
     this.airspeed = FLYBY_RECOIL;
@@ -1134,7 +1153,13 @@ export class Flyer {
     // Draw from the same step even if several gunners are tumbling with her.
     Ragdoll.stepAll(dt, this.ragdoll ? [this.ragdoll, ...others] : others, this.world.solid?.rapier);
     this.prevPos = [...this.pos];
+    // Keep the chosen entry through touchdown, even if the stick moves
+    // while the palms are reaching for the ground.
+    const rollingIn = this.mode === 'flying' && this.landAs === 'roll' && this.rollStyle === 'tuck' && Number.isFinite(this.contactIn);
     this.contactIn = Infinity;
+    // Once she's reached out, steering through centre mustn't swap hands.
+    this.reachingHand = this.wallReach?.flightCatch?.lead;
+    this.wallReach = null;
     // (Her health, coming back once she's been left alone a moment.)
     this.hurt += dt;
     if (this.hurt > HEAL_AFTER && this.mode !== 'crashed') this.health = Math.min(1, this.health + dt / HEAL_TIME);
@@ -1186,7 +1211,12 @@ export class Flyer {
     else switch (this.mode) {
       case 'ground': stride = this.walk(c, dt); break;
       case 'air': this.fall(c, dt); break;
-      case 'flying': this.fly(c, dt); break;
+      case 'flying':
+        this.fly(c, dt);
+        if (this.landAs !== 'roll' || this.rollStyle !== 'tuck') this.rollStop = false;
+        else if (!rollingIn) this.rollStop = (this.landingAngle >= ROLL_ANGLE || !!c.brakeTrigger) &&
+          Math.hypot(c.moveForward, c.moveRight) < 0.1;
+        break;
       case 'mounted': this.rideWalrus(c); break;
       case 'crashed': this.tumble(c, dt); break;
     }
@@ -1319,8 +1349,14 @@ export class Flyer {
     if (this.busy) {
       // A roll carries her back onto her feet at a run. A planted hand stops her sooner.
       this.braking = this.landing === 'roll';
-      const brake = this.braking ? BRAKE : BRAKE * 1.3;
-      const hs = Math.hypot(this.vel[0], this.vel[2]), k = Math.max(0, hs - brake * dt) / Math.max(hs, 1e-6);
+      // At the shoulder, either follow the roll into the next stride
+      // or finish braking by the time the second boot comes down.
+      if (this.rollStop && this.modeTime >= 0.19 && this.modeTime < 0.26 &&
+          Math.hypot(c.moveForward, c.moveRight) >= 0.1) this.rollStop = false;
+      const stopping = this.braking && this.rollStop && this.modeTime >= 0.26;
+      const hs = Math.hypot(this.vel[0], this.vel[2]);
+      const brake = stopping ? hs / Math.max(dt, 0.44 - this.modeTime + dt) : this.braking ? BRAKE : BRAKE * 1.3;
+      const k = Math.max(0, hs - brake * dt) / Math.max(hs, 1e-6);
       this.vel[0] *= k; this.vel[2] *= k;
       // Turn into held input as her weight comes onto her feet.
       const want = this.landing === 'getup' && this.modeTime > LANDING_TIME.getup * 0.55 ? this.keyed(c) : null;
@@ -1408,9 +1444,9 @@ export class Flyer {
       if (!a.landed && a.time >= m.hits) {
         a.landed = true;
         this.nextLeft = !strikesLeft(a.move, a.mirrored);
-        // The standing haymaker lands at shoulder height. The lunge reaches higher.
+        // Both fists travel at shoulder height. The advancing stance sits lower.
         const punch = m.clip === 'punch1' || m.clip === 'punch2';
-        const height = punch ? (a.advancing ? 0.47 : 1.14 - this.hip) : m.clip === 'elbow' ? 0.36 : 0.25;
+        const height = punch ? (a.advancing ? 1 : 1.14) - this.hip : m.clip === 'elbow' ? 0.36 : 0.25;
         this.strike = { at: [this.pos[0], this.pos[1] + height, this.pos[2]], dir: [Math.sin(this.yaw), 0, Math.cos(this.yaw)],
           move: a.move, blow: blowFor(a.move), dropkick: 0, target: aim?.target, sneak: a.sneak };
       }
@@ -1492,6 +1528,7 @@ export class Flyer {
       this.wallReach = wall;
       return false;
     }
+    if (this.mode === 'flying') wall.fromFlight(this.vel, this.stamina, 0, this.reachingHand);
     this.endChain();
     this.wall = wall;
     this.landingWarning = null;
@@ -1854,7 +1891,6 @@ export class Flyer {
     // Let the jump reach its apex before gripping a tall face. A reachable
     // lip gets the normal pull-up first. Walking off a roof never arms a grab.
     const speed = Math.hypot(v[0], v[2]);
-    this.wallReach = null;
     if (this.jumpAim !== null && !this.execution && !k && !(c.jump && this.canOpenSuit)) {
       // Keep reaching for ledges through the descent, even when the
       // jump button and stick have been released. Never reach backwards
@@ -1907,7 +1943,7 @@ export class Flyer {
     }
     if (this.vel[1] <= 0 && feet <= floor) {
       const speed = len(this.vel), drop = -this.vel[1];
-      const how = landingFor(speed, drop);
+      const how = landingFor(speed, drop, false);
       if (how === 'crash') return this.crashLanding(floor, this.hip, speed);
       // She only needed the forward speed to clear his head or tail.
       // Catch her weight on the leading foot instead of running on.
@@ -1918,8 +1954,10 @@ export class Flyer {
       // Ordinary jumps keep their own upright landing and stride. A harder
       // fall can still fold into a brace or roll in the direction of travel.
       this.landing = drop <= ROLL_DROP && how !== 'roll' ? (runningLanding(this) ? 'run' : 'soft') : how;
+      this.rollStop = false;
       if (this.landing === 'roll') this.rollStyle = rollFor(speed, drop);
       this.landDrop = drop; this.landSpeed = 0;
+      this.landingAngle = Math.atan2(drop, Math.hypot(this.vel[0], this.vel[2]));
       p[1] = floor + this.hip; this.vel[1] = 0;
       this.setMode('ground');
       this.touchedDown();
@@ -1929,9 +1967,10 @@ export class Flyer {
       const [vx, vy, vz] = this.vel;
       const drop = Math.sqrt(vy * vy + 2 * G * (feet - floor));
       const t = (drop + vy) / G;
-      if (t < RUN_FOLD_LEAD && drop > ROLL_DROP && landingFor(Math.hypot(vx, drop, vz), drop) === 'brace'
+      if (t < BRACE_LEAD && drop > ROLL_DROP && landingFor(Math.hypot(vx, drop, vz), drop, false) === 'brace'
         && Math.abs(fixedBelow(this.world, p[0] + vx * t, feet, p[2] + vz * t) - floor) < 0.05) {
         this.landAs = 'brace';
+        this.landingAngle = Math.atan2(drop, Math.hypot(vx, vz));
         this.contactIn = t;
       }
     }
@@ -2069,7 +2108,7 @@ export class Flyer {
     if (!c.brake || c.jump) this.brakeArmed = true;
     const braking = !!(c.brakeTrigger || (c.brake && this.brakeArmed));
     this.aimLanding(braking, c, dt);
-    const hs0 = Math.hypot(v[0], v[2]), drop0 = -v[1];
+    const before: Vec3 = [...v];
     // Ignore the last trace of camera easing. Deliberate steering hands
     // control back to the player and cancels the old prediction at once.
     if (!braking || this.movingTarget || Math.hypot(c.moveRight, c.moveForward) > 0.06 || c.shift) {
@@ -2095,10 +2134,10 @@ export class Flyer {
     const guideRate = this.advanceFlight(c, dt, braking, this.landingPlan?.aim ?? null, this.landingPlan?.via);
     // The guide already turned the velocity. Show half the coordinated bank
     // in the pose without steering twice. Positive yaw turns to her left.
-    const bank = -0.5 * Math.atan(hs0 * guideRate / G);
+    const bank = -0.5 * Math.atan(Math.hypot(before[0], before[2]) * guideRate / G);
     this.guideBank = ease(this.guideBank, bank, BANK_RESPONSE, dt);
     this.checkApproach();
-    this.flightContact(dt, hs0, drop0, c);
+    this.flightContact(dt, before, c);
   }
 
   /** Fly a private copy all the way to first contact. Use the same fixed
@@ -2148,7 +2187,7 @@ export class Flyer {
       const runway = via ? Math.ceil(2 * (stopping + 0.3)) / 2 : Math.ceil(stopping + 0.5);
       // A hard arrival adds the effort of absorbing excess speed during
       // the fold. Unsafe impacts and short runways never enter the ranking.
-      cost += ((drop - LAND_SINK) ** 2 + Math.max(0, speed - ROLL_SPEED) ** 2) / RUN_FOLD_LEAD;
+      cost += ((drop - LAND_SINK) ** 2 + Math.max(0, speed - ROLL_SPEED) ** 2) / BRACE_LEAD;
       return clearRunout(w, contact, v, runway) ? { aim, via, contact, lowest, cost } : null;
     }
     return null;
@@ -2376,8 +2415,42 @@ export class Flyer {
     return guideRate;
   }
 
+  private boxContact(from: Vec3, to: Vec3) {
+    const base = ([x, y, z]: Vec3): Vec3 => [x, y - FLIGHT_RADIUS, z];
+    const hit = { fraction: 1, normal: [0, 0, 0] as Vec3, moving: false };
+    return crossesBlock(this.world, base(from), base(to), FLIGHT_RADIUS, 2 * FLIGHT_RADIUS, hit) ? hit : null;
+  }
+
+  /** Look one flare ahead. Only the actual collision can take a hold,
+   * so steering away or letting go immediately cancels the reach. */
+  private reachForWall(before: Vec3, dt: number) {
+    const p = this.pos, v = this.vel;
+    // A braking glide can cross the speed limit in the last few metres.
+    // Project the measured change in speed only as far as first contact.
+    const speed = Math.hypot(...v);
+    const rate = dt > 0 ? (speed - Math.hypot(...before)) / dt : 0;
+    if (speed > WALL_CATCH_SPEED && speed + rate * WALL_CATCH.lead > WALL_CATCH_SPEED) return;
+    const ahead = (t: number): Vec3 => [p[0] + t * v[0], p[1] + t * v[1], p[2] + t * v[2]];
+    const to = ahead(WALL_CATCH.lead);
+    const hit = this.world.solid ? this.world.solid.sweep(p, to, FLIGHT_RADIUS) : this.boxContact(p, to);
+    if (!hit || hit.moving || hit.normal[1] >= MIN_ROOF_NORMAL_Y) return;
+    const time = hit.fraction * WALL_CATCH.lead;
+    if (speed + rate * time > WALL_CATCH_SPEED) return;
+    // In a bank her current heading can still be too oblique even though
+    // she will be facing into the wall by contact. Extrapolate the turn
+    // over the same short interval. The actual grab uses impact velocity.
+    const delta = Math.atan2(v[0] * before[2] - v[2] * before[0], v[0] * before[0] + v[2] * before[2]);
+    const turn = dt > 0 ? Math.max(-0.5, Math.min(0.5, delta * time / dt)) : 0;
+    const yaw = Math.atan2(v[0], v[2]) + turn;
+    const wall = gripWall(this.world, ahead(time), this.hip, yaw);
+    if (!wall) return;
+    const forward = Math.hypot(v[0], v[2]);
+    wall.fromFlight([forward * Math.sin(yaw), v[1], forward * Math.cos(yaw)], this.stamina, time, this.reachingHand);
+    this.wallReach = wall;
+  }
+
   /** Guided passes and free flight use the same swept collisions and landing rules. */
-  private flightContact(dt: number, hs0: number, drop0: number, controls?: Controls) {
+  private flightContact(dt: number, before: Vec3, controls?: Controls) {
     const p = this.pos, v = this.vel;
     // A single step can carry her through both sides of a thin wall. Stop
     // at first contact, preserving the incoming velocity for the tumble.
@@ -2391,28 +2464,25 @@ export class Flyer {
     const impact = surface && !landingOnSkin ? surface : null;
     // Box worlds use a feet-based sweep. Stop at the same point of
     // contact as the mesh sweep, even if the full step overshoots a hold.
-    let fraction = impact?.fraction ?? 1, sideNormal: Vec3 | null = null;
-    if (side) {
-      const base = ([x, y, z]: Vec3): Vec3 => [x, y - FLIGHT_RADIUS, z];
-      const box = { fraction: 1, normal: [0, 0, 0] as Vec3 };
-      if (crossesBlock(this.world, base(this.prevPos), base(p), FLIGHT_RADIUS, 2 * FLIGHT_RADIUS, box)) {
-        fraction = box.fraction; sideNormal = box.normal;
-      }
-    }
+    const box = side ? this.boxContact(this.prevPos, p) : null;
+    const fraction = impact?.fraction ?? box?.fraction ?? 1;
     if (fraction < 1) for (let i = 0; i < 3; i++) p[i] = this.prevPos[i] + (p[i] - this.prevPos[i]) * fraction;
 
     // The held jump button asks for a grip at a controlled speed. The
     // separate brake trigger alone still aims for a landing.
     const wall = impact && (impact.moving || impact.normal[1] < MIN_ROOF_NORMAL_Y || v[1] >= 0);
-    if ((wall || side) && controls?.brake && !impact?.moving && Math.hypot(...v) <= WALL_CATCH_SPEED
+    const reach = controls?.brake && !impact?.moving;
+    if ((wall || side) && reach && Math.hypot(...v) <= WALL_CATCH_SPEED
         && this.tryWall(Math.atan2(v[0], v[2]), controls)) return;
     if (wall) return this.bump(impact.normal, impact.moving ? 'Flew into the sky whale' : 'Flew into a wall', impact);
     if (side) {
-      return this.bump(sideNormal ?? nearestFace(hit, this.prevPos),
+      return this.bump(box?.normal ?? nearestFace(hit, this.prevPos),
         hit.kind === 'platform' ? 'Flew into the side of a platform' : hit.kind === 'tower' ? 'Flew into the tower' : 'Flew into a rock');
     }
 
     if (this.catchWalrus(FLIGHT_CONTACT)) return;
+    if (reach && !surface && !contact && this.canSprint && !controls.aimingBow && !controls.sink)
+      this.reachForWall(before, dt);
     // A rising back can meet her even as she levels off. Use the approach
     // relative to that part of the skin for the fold, impact and run-out.
     if (contact) {
@@ -2434,11 +2504,15 @@ export class Flyer {
     if (gap > 0 && (surface || hit)) return this.bump(surface?.normal ?? [0, 1, 0], 'Clipped a roof edge', surface);
 
     // Check the projected foothold before folding, then check again at actual contact (t = 0).
-    const t = Math.max(0, gap / -v[1]);
+    // Account for acceleration into the surface. Projecting with the
+    // current sink rate alone starts the knee swing late on a shallow pass.
+    const acceleration = dt > 0 ? Math.max(0, (before[1] - v[1]) / dt) : 0;
+    const t = gap <= 0 ? 0 : 2 * gap / (Math.sqrt(v[1] ** 2 + 2 * acceleration * gap) - v[1]);
     if (t >= RUN_FOLD_LEAD || floor <= (this.world.bottom ?? -Infinity)) return;
     // A steepening approach can cross the roll threshold mid-stride. Project
     // this step's acceleration to contact, keeping the actual impact check at t = 0.
     if (t > 0 && this.landAs !== 'crash') {
+      const hs0 = Math.hypot(before[0], before[2]), drop0 = -before[1];
       const hs = Math.hypot(v[0], v[2]);
       const forward = Math.max(0, hs + (hs - hs0) * t / dt);
       const drop = Math.max(0, -v[1] + (-v[1] - drop0) * t / dt);
@@ -2446,6 +2520,7 @@ export class Flyer {
       const predicted = landingFor(speed, drop);
       if (predicted !== 'crash') {
         this.landAs = predicted;
+        this.landingAngle = Math.atan2(drop, forward);
         this.rollStyle = rollFor(speed, drop);
       }
     }
@@ -2484,6 +2559,7 @@ export class Flyer {
    * A bank or a sideways approach only changes how she gathers the suit. */
   private checkApproach(v = this.vel) {
     const speed = len(v), drop = -v[1];
+    this.landingAngle = Math.atan2(Math.max(0, drop), Math.hypot(v[0], v[2]));
     this.landAs = landingFor(speed, drop);
     this.rollStyle = rollFor(speed, drop);
     this.landingWarning = this.landAs !== 'crash' ? null : speed >= CRASH_SPEED ? 'speed' : 'descent';

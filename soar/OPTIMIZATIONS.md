@@ -230,6 +230,14 @@ a change here, with a moving eye and not only a turning one:
   This takes up to 30% more time in the march inside clouds and none in open sky.
 - The city shadow maps are bound again after the world pass, which can move them.
 
+Near a cloud the march steps by its distance in the puff field. The fixed short
+steps used there before ran out of budget, and far banks went missing.
+
+`hiddenClouds` draws the nearby walls by distance before the march
+(`WallCover`), and rays that end at one skip the clouds behind it. The march
+can't move after the world instead: the world pass reads this frame's clouds to
+clear the walls buried in them, while it still has four samples of each.
+
 The timings below are from before these changes.
 
 Software renderer, 756 × 492, High, medians of three alternating runs in ms per

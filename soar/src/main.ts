@@ -374,6 +374,7 @@ if (native) native.buildings = city.paint;
 if ('walls' in picture) picture.walls = city.nearWalls;
 const MID_GREY = new THREE.Color(0.5, 0.5, 0.5), midGreyScene = new THREE.Color();
 const EDGE_RED = new THREE.Color(0.85, 0.01, 0.01), edgeScene = new THREE.Color();
+city.group.name = 'city';
 scene.add(city.group);
 let solid: CitySolid;
 let focused: Vec3;
@@ -1981,7 +1982,11 @@ canvas.addEventListener('wheel', (e) => { usePadHints(false); zoomBy(e.deltaY * 
 function lookAround(dx: number, dy: number) {
   if (bow.aiming) { cam.yaw -= dx * 0.45; cam.pitch = THREE.MathUtils.clamp(cam.pitch + dy * 0.45, -1.5, 1.55); }
   else if (flyer.mode === 'flying') flightLook.move(dx, dy);
-  else { cam.yaw -= dx; cam.pitch += dy; }
+  else {
+    cam.yaw -= dx;
+    cam.pitch += dy;
+    if (flyer.mode === 'mounted' && dy) eased.settle = 0;
+  }
 }
 function zoomBy(delta: number) {
   cam.zoom = Math.min(4, Math.max(0.4, cam.zoom * Math.exp(delta)));
@@ -2110,12 +2115,18 @@ function placeCamera(dt: number) {
       // Keep the view direction as she leaves the wingsuit for the upright orbit camera.
       const now = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
       cam.yaw = Math.atan2(now.x, now.z); cam.pitch = Math.asin(Math.max(-1, Math.min(1, -now.y)));
+      if (mounted) cam.yaw = chase.rideHeading(camera.quaternion, cam.yaw);
       flightLook.reset(); eased.settle = 2;
     }
     if (!bow.aiming) cam.pitch = THREE.MathUtils.clamp(cam.pitch, -1.2, 1.4);
     // (For a couple of seconds after a flight it comes back to looking a little down on her, from however the flight left it.)
     eased.settle = Math.max(0, eased.settle - dt);
-    if (eased.settle > 0 && !cam.dragging) cam.pitch += (0.25 - cam.pitch) * k(3);
+    if (eased.settle > 0 && (mounted || !cam.dragging)) {
+      // Start the pull out of a dive gently. Pointer lock alone is
+      // idle, while actual pitch input cancels the move in lookAround.
+      const rate = mounted ? 3 * THREE.MathUtils.smoothstep(2 - eased.settle, 0, 0.36) : 3;
+      cam.pitch += (0.25 - cam.pitch) * k(rate);
+    }
     look = orbitDirection();
     target = new THREE.Vector3(at[0], at[1] + fey.stepOffset + chase.lift, at[2]);
   }
@@ -2154,6 +2165,10 @@ function placeCamera(dt: number) {
     camera.lookAt(target);
     camera.rotateZ(-eased.roll);
     flightLook.aim(camera, dt);
+  } else if (mounted && chase.boardView(camera, target, eased.hers, dt)) {
+    camera.up.set(0, 1, 0);
+    eased.hers = false;
+    eased.roll = 0;
   } else {
     // (Whatever tilt the flight left it with is levelled off over a moment, not dropped.)
     const tilted = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion);
@@ -2675,11 +2690,11 @@ function frame(now: number) {
       if (plate) { hitStop = hitStopLength = 0.07; shake.boom = Math.max(shake.boom, 0.3); }
       if (hit) {
         if (hit.lastHit === 'sneak') banner('Sneak attack', 1);
-        const clip = flyer.attack && !flyer.attack.advancing ? ATTACKS[flyer.attack.move].clip : null;
-        const standingPunch = clip === 'punch1' || clip === 'punch2';
-        const hard = hit.down ? 1.2 : standingPunch ? 1 : blow === 'punch' ? 0.65 : 0.9;
-        // At the height of the standing fist the robot's waist sits behind its chest plate.
-        const [x, , z] = hit.pos, inset = standingPunch ? 0.16 : 0.3;
+        const clip = flyer.attack && ATTACKS[flyer.attack.move].clip;
+        const punch = clip === 'punch1' || clip === 'punch2';
+        const hard = hit.down ? 1.2 : punch && !flyer.attack?.advancing ? 1 : blow === 'punch' ? 0.65 : 0.9;
+        // Both ground punches meet the waist, inset from the chest plate.
+        const [x, , z] = hit.pos, inset = punch ? 0.16 : 0.3;
         effects.hit([x - dir[0] * inset, at[1], z - dir[2] * inset], [dir[0], 0.25, dir[2]], hard);
         sound.play('hit', Math.min(1, hard + 0.2), { rate: blow === 'kick' ? 0.88 : 1 });
         if (hit.down) sound.play('slam', 0.55);
@@ -2874,6 +2889,7 @@ export async function prepare(progress: (label: string, fraction: number) => voi
   flyer.runSpeed = fey.pace.run;
   flyer.sprintSpeed = fey.pace.sprint;
   setUpCity();
+  roofProps.group.name = 'rooftops';
   scene.add(roofProps.group);
   if (picture instanceof RasterScene) picture.batchPlayerShadow(fey.root);
   else {

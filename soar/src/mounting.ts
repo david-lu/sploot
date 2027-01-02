@@ -92,9 +92,6 @@ function poseCurve(keys: SupportKey[], channel: number) {
   };
 }
 
-// m/s remaining when the knees finish braking. Transfer that velocity
-// to the walrus at the instant the hips reach the seat.
-const vaultSeatSpeed = 1.18;
 const cushion = 0.04, flight = seat - cushion - release;
 function flightRemaining(t: number) {
   const left = Math.max(0, seat - t);
@@ -107,6 +104,10 @@ function flightRemaining(t: number) {
 function pushOff(catchAt: Vec3, low: Vec3, launch: Vec3, clearance: number) {
   const peak = (apex - release) / flight;
   const lift = (clearance - (1 - peak) * launch[1]) / (peak * (1 - peak));
+  // Sample the fall speed as the knees start braking. The longer drop
+  // from the flipper carries more weight into the seat than a side vault.
+  const fall = (launch[1] + lift * (1 - 2 * cushion / flight)) / (100 * BOARD.duration * flight);
+  const seatSpeed = 0.39 * fall;
   const incoming = low.map((v, i) => 1.4 * (v - catchAt[i]) / (load - grip));
   const transfer = launch.map((v, i) => i === 1 ? 0 : (v - catchAt[i]) / (release - grip));
   const impulse = launch.map((v, i) => ((i === 1 ? lift : 0) - v) / flight);
@@ -117,32 +118,33 @@ function pushOff(catchAt: Vec3, low: Vec3, launch: Vec3, clearance: number) {
     if (t < release) return low.map((v, i) => hermite(v, launch[i], transfer[i], impulse[i],
       (t - load) / (release - load), release - load)) as Vec3;
     const w = flightRemaining(t);
-    const sink = 100 * vaultSeatSpeed * BOARD.duration * (seat - t) * Math.max(0, 1 - (seat - t) / (2 * cushion)) ** 2;
+    const sink = 100 * seatSpeed * BOARD.duration * (seat - t) * Math.max(0, 1 - (seat - t) / (2 * cushion)) ** 2;
     return [launch[0] * w, (launch[1] + lift * (1 - w)) * w + sink, launch[2] * w];
   };
-  return { path, incoming };
+  return { path, incoming, seatSpeed };
 }
 
+// Key the pelvis and gaze independently so the eyes can find the seat
+// while the hips are still unwinding from the push.
 function pose(t: number, pitch: number, twist: number, lean: number,
-  left: Foot, right: Foot, palmL: Vec3, palmR: Vec3, pelvis?: number | Vec3) {
-  const frame = key(t, origin, pitch, twist, lean, left, right, palmL, palmR,
-    typeof pelvis === 'number' ? pelvis : undefined);
-  if (Array.isArray(pelvis)) frame[2] = pelvis;
+  left: Foot, right: Foot, palmL: Vec3, palmR: Vec3, pelvis?: Vec3, gaze?: Vec3) {
+  const frame = key(t, origin, pitch, twist, lean, left, right, palmL, palmR);
+  if (pelvis) frame[2] = pelvis;
+  if (gaze) frame[4] = gaze;
   return frame;
 }
 
-// The leading hip takes the seat first. The elbows yield as her weight
-// arrives, then the chest rises ahead of the chin. Keep all contacts fixed.
-function absorb(t: number, pitch: number, tilt: number, look: number) {
-  const frame = seated(t, pitch, look);
-  frame[2] = [5 + (pitch - 46) * 0.46, -0.45 * tilt, tilt * 0.35];
-  frame[3] = [pitch, tilt, -0.7 * tilt];
-  frame[4][2] = -0.4 * tilt;
-  return frame;
+// The near knee closes on the ribs first. The other heel is still
+// swinging out as she takes the seat, curls back and finally draws in.
+// Keep the planted palm still through the roll.
+const outside: Foot = [-46,-22,1,29,-10,-17];
+const trailing: Foot = [-42,-25,-11,51,-10,-29];
+function settle(t: number, hips: Vec3, chest: Vec3, gaze: Vec3, boot = footR, hand = palmR) {
+  return pose(t, ...chest, footL, boot, palmL, hand, hips, gaze);
 }
 
 // Keep yielding with the swimmer after control returns to the player.
-export const RIDE_LOAD = [absorb(0, 58, 0, 8), absorb(1, 76, 0, 26)];
+export const RIDE_LOAD = [settle(0, [10,0,0], [58,0,0], [8,0,0]), settle(1, [20,0,0], [78,0,0], [32,0,0])];
 
 // Solve independent damped followers in seconds during the bake. The
 // pelvis initiates the motion, the chest follows and the extremities
@@ -198,18 +200,39 @@ function move(heading: number, hold: Hold, push: ReturnType<typeof pushOff>, str
   turnStart = release, turnEnd = 0.78) {
   const keys = [
     pose(0, 9, 0, 0, [11,-81,-7,0,5,0], [-11,-81,8,0,-5,0], [25,-10,15], [-25,-9,12]),
-    pose(0.102, 49, -9, 5, [13,-54,-10,4,7,0], [-12,-54,12,1,-6,0], [35,-1,6], [-42,5,2], [29,5,-3]),
-    pose(0.163, 35, -5, -5, [16,-53,-6,21,8,0], [-12,-74,-1,20,-6,0], [35,18,43], [-43,5,23], [18,6,1]),
-    ...stroke, absorb(seat, 56, -5, 13), absorb(0.924, 76, 4, 26), absorb(1, 64, 2, 18),
+    // Load the far arm behind the hip. Start reaching with the near
+    // hand as the knee rises, ahead of the drive from the other boot.
+    pose(0.065, 35, -5, 3, [12,-62,-9,2,6,0], [-12,-62,10,0,-6,0], [30,-4,5], [-38,3,-12], [23,4,-2]),
+    pose(0.109, 53, -10, 6, [13,-52,-10,4,7,0], [-12,-52,12,1,-6,0], [32,10,19], [-45,6,-7], [33,6,-4]),
+    pose(0.17, 32, -15, -10, [16,-40,12,20,8,1], [-12,-75,-15,34,-6,0], [25,34,51], [-48,4,14], [17,9,4], [-4,-11,0]),
+    ...stroke,
+    // Catch on the near palm, bring the other down as the hips roll
+    // through, and let the head finish nodding after the elbows bend.
+    settle(seat, [15,7,-7], [55,-12,3], [15,-8,-3], outside),
+    settle(0.882, [26,-2,4], [71,-3,-8], [12,4,1], trailing),
+    settle(0.923, [23,-6,6], [86,10,-9], [32,14,-5]),
+    settle(0.961, [10,-2,2], [72,9,-2], [41,9,-7]),
+    settle(1, [5,2,-1], [51,-1,4], [11,-4,0]),
   ];
 
   const weight = (t: number) => ramp(t, grip - 0.09, grip) * (1 - ramp(t, release, release + 0.07));
+  const nearPlant = seat - 0.02;
   // Bake the handholds in Fey's turning frame. Leave an unplanted arm
   // entirely under the control of the authored swing.
   const poses = followThrough(keys, BOARD.duration, seat);
   const turn = spin(poses, heading, turnStart, turnEnd);
   for (const frame of poses) {
     const t = frame[0], held = Math.max(grip, Math.min(t, release)), yaw = turn(held), s = Math.sin(yaw), c = Math.cos(yaw);
+    // Sit back over the pushing leg before driving the other knee up.
+    // The soles stay where they are. The arms swing back with the hips.
+    if (t < 0.2) {
+      const coil = ramp(t, 0, 0.094) * (1 - ramp(t, 0.094, 0.2));
+      frame[1] = [-6.5 * coil, 0, -8.5 * coil];
+      for (const hand of [frame[7], frame[8]]) {
+        hand[0] += frame[1][0];
+        hand[2] += frame[1][2];
+      }
+    }
     // Roll off the ball of the trailing foot and uncurl as it leaves.
     frame[5][6] = -frame[5][3] * (1 - ramp(t, 0.11, 0.19));
     frame[6][6] = -frame[6][3] * (1 - ramp(t, 0.15, 0.235));
@@ -218,6 +241,12 @@ function move(heading: number, hold: Hold, push: ReturnType<typeof pushOff>, str
     frame[4][0] -= 17 * lookUp;
     frame[4][1] += (turn(Math.min(1, t + 0.056)) - turn(t)) * 180 / Math.PI;
     const [x, y, z] = push.path(held);
+    // Line up the palm first, then take up the last centimetres of hip
+    // travel. Compensating too early straightens the elbow in midair.
+    if (t < seat && t > nearPlant - 0.055) {
+      const hips = push.path(t), plant = ramp(t, nearPlant - 0.055, nearPlant);
+      for (let i = 0; i < 3; i++) frame[7][i] += plant * (palmL[i] - frame[7][i] - plant * hips[i]);
+    }
     for (const sign of [1, -1]) {
       const mark = hold.wrist(held, sign);
       if (!mark) continue;
@@ -233,7 +262,8 @@ function move(heading: number, hold: Hold, push: ReturnType<typeof pushOff>, str
     const a = (typeof hold.slope === 'number' ? hold.slope : hold.slope(t)) * plant;
     const along: Vec3 = [sign * 0.14, Math.sin(a), Math.cos(a)];
     const normal: Vec3 = [0, -Math.cos(a), Math.sin(a)];
-    const free = (1 - plant) * (1 - ramp(t, seat - 0.12, seat));
+    const land = side === 'L' ? nearPlant : seat;
+    const free = (1 - plant) * (1 - ramp(t, land - 0.06, land));
     return { sign, along, normal, free, grip: (hold.curl ?? 0) * plant };
   };
   // One hand or the midpoint of the pair, before fitting the move.
@@ -247,93 +277,134 @@ const vaults = {
   // scissors across the spine, then bring the other knee through.
   flank: move(-Math.PI / 2, { wrist: (_, s) => s > 0 ? [36,-31,0] : undefined, slope: 0.72 },
     pushOff([101,-23,-19], [91,-28,-22], [81,-3,-25], 63), [
-    pose(0.23, 40, -17, -8, [20,-44,-14,31,12,0], [-15,-71,-35,56,-7,0], [24,37,61], [-57,16,4], [16,9,-2]),
-    pose(grip, 72, 6, -12, [22,-53,-34,43,12,-3], [-31,-57,-44,57,-21,-7], [20,-8,65], [-62,26,-1], [53,4,-7]),
-    pose(load, 81, 9, -18, [26,-48,-36,53,17,-5], [-49,-33,-42,56,-34,-20], [22,-2,55], [-57,51,5], [57,-4,-12]),
-    pose(release, 75, 14, -25, [29,-42,-40,52,18,-7], [-63,-9,-23,44,-50,-32], [25,-28,46], [-38,82,27], [64,-9,-19]),
-    pose(0.535, 57, 25, -32, [27,-38,-32,45,15,-5], [-72,11,15,25,-61,-39], [35,-14,36], [-35,79,42], [46,-15,-21]),
-    pose(0.605, 32, 21, -22, [30,-34,-17,29,14,-4], [-59,1,34,20,-48,-25], [33,-2,35], [-44,68,37], [25,-15,-10]),
-    pose(0.705, 24, -2, 4, [42,-30,-3,23,12,5], [-46,-19,19,26,-26,-11], [26,1,40], [-43,36,39], [7,6,8]),
-    pose(0.79, 41, -9, 9, [40,-24,-8,42,10,28], [-42,-23,-3,38,-11,-21], [16,-5,40], [-33,10,44], [5,4,6]),
+    pose(0.231, 36, -21, -14, [19,-38,-9,30,11,2], [-14,-64,-43,58,-8,0], [18,39,63], [-56,10,-4], [17,13,0], [6,-14,6]),
+    pose(grip, 70, 3, -14, [23,-43,-39,46,13,-2], [-30,-48,-55,65,-23,-8], [19,-8,65], [-61,18,-4], [50,9,-10], [24,-2,-2]),
+    pose(load, 85, 10, -22, [24,-40,-47,56,16,-5], [-52,-24,-43,61,-36,-23], [22,-2,55], [-56,48,2], [62,-2,-19], [31,14,-8]),
+    pose(release, 71, 17, -33, [22,-39,-55,67,13,-5], [-68,0,-25,48,-57,-33], [25,-28,46], [-35,92,21], [60,-13,-27], [12,21,-15]),
+    pose(0.514, 52, 28, -39, [25,-34,-56,65,14,-2], [-73,18,2,31,-62,-41], [40,-11,28], [-23,82,48], [37,-18,-31], [0,26,-21]),
+    pose(0.589, 25, 23, -27, [28,-29,-43,55,17,0], [-59,13,37,15,-46,-25], [48,9,13], [-27,60,57], [12,-17,-13], [1,12,-11]),
+    pose(0.654, 8, 4, -6, [34,-26,-33,45,22,5], [-41,-3,42,3,-29,-13], [34,22,37], [-48,47,38], [-5,-5,7], [20,-16,1]),
+    pose(0.72, 24, -15, 12, [43,-25,-21,35,19,14], [-41,-13,29,8,-20,-12], [23,14,49], [-54,29,19], [6,12,8], [33,-24,4]),
+    pose(0.78, 45, -18, 8, [42,-23,-11,44,12,29], [-49,-17,15,17,-19,-17], [16,-2,40], [-39,13,35], [12,11,-3], [26,-16,1]),
   ], 0.39, 0.73),
 
   // Two palms above the brow. Rise clear of the tusks, gather the
   // arms across her chest for the half-turn and open into the landing.
   head: move(-Math.PI, { wrist: (_, s) => [-s * 16,-14,88], slope: 0.14 },
     pushOff([0,-4,155], [0,-10,149], [0,8,138], 71), [
-    pose(0.225, 34, -7, -3, [18,-48,-30,43,10,0], [-16,-68,-36,52,-10,0], [29,38,64], [-35,26,54], [17,5,-1]),
-    pose(grip, 74, 0, 0, [22,-43,-44,52,12,-3], [-21,-54,-42,56,-12,3], [16,-10,67], [-16,-10,67], 56),
-    pose(load, 82, 3, -3, [22,-35,-52,58,14,-4], [-23,-45,-49,54,-14,4], [16,-4,61], [-16,-4,61], [60,-4,1]),
-    pose(release, 75, 10, -5, [25,-32,-47,48,17,-4], [-25,-42,-59,65,-14,4], [16,-22,50], [-16,-22,50], [63,-9,4]),
-    pose(0.525, 48, 28, -13, [24,-29,-18,36,11,-3], [-19,-45,-51,56,-16,0], [43,5,42], [-29,19,49], [35,-16,7]),
-    pose(0.605, 17, 26, -16, [16,-23,11,20,6,0], [-15,-37,-20,38,-6,0], [14,43,36], [-9,30,35], [7,-15,5]),
-    pose(0.69, 14, 4, -4, [25,-28,7,18,10,3], [-30,-34,-7,32,-12,-5], [38,52,35], [-33,22,39], [2,4,-5]),
-    pose(0.76, 32, -13, 8, [40,-33,-2,28,13,12], [-41,-30,-10,37,-13,-14], [38,32,45], [-19,3,43], [7,8,-3]),
-    pose(0.812, 48, -8, 6, [41,-23,-6,42,9,29], [-41,-22,-8,44,-10,-30], [23,2,41], [-13,-6,37], [8,6,2]),
+    pose(0.227, 31, -11, -6, [19,-39,-25,34,13,0], [-17,-63,-46,58,-12,0], [23,47,55], [-38,24,56], [14,8,3], [4,-11,1]),
+    pose(grip, 74, -2, -2, [22,-38,-47,54,13,-3], [-21,-49,-54,61,-12,3], [16,-10,67], [-16,-10,67], [54,4,1], [14,4,-3]),
+    pose(load, 84, 5, -6, [24,-29,-53,64,14,-4], [-25,-41,-59,66,-14,4], [16,-4,61], [-16,-4,61], [61,-6,3], [27,16,-4]),
+    pose(release, 74, 13, -10, [26,-26,-40,51,17,-5], [-28,-36,-66,71,-14,5], [16,-22,50], [-16,-22,50], [61,-11,6], [10,21,-6]),
+    pose(0.518, 43, 32, -18, [25,-23,-13,32,12,-4], [-18,-41,-59,60,-17,0], [47,3,35], [-31,23,51], [29,-20,11], [-4,23,-8]),
+    pose(0.593, 14, 26, -20, [15,-22,11,20,7,-2], [-15,-38,-30,47,-7,0], [26,38,32], [-9,48,33], [1,-18,8], [8,16,4]),
+    pose(0.666, 4, 5, -8, [20,-24,13,18,9,3], [-24,-39,-17,43,-11,-3], [17,58,28], [-25,26,40], [-6,-4,-3], [21,-9,7]),
+    pose(0.733, 29, -15, 9, [36,-28,2,25,12,9], [-44,-27,8,24,-19,-12], [34,21,42], [-43,20,38], [6,8,5], [29,-23,3]),
+    pose(0.786, 47, -15, 7, [42,-24,-6,41,10,28], [-51,-20,10,18,-21,-18], [20,0,40], [-33,11,40], [13,11,-2], [23,-17,1]),
   ], 0.413, 0.805),
 
   // Spring forward off the tail kick. Reach over the rump, draw
   // both heels up under her and send the hands out ahead of the knees.
   tail: move(0, { wrist: (_, s) => [s * 16,-74,-143], slope: 0.65, curl: 0.6 },
     pushOff([0,-68,-208], [0,-75,-201], [0,-50,-190], 74), [
-    pose(0.22, 47, -3, -6, [16,-49,-25,37,5,0], [-14,-70,-32,46,-6,0], [22,27,66], [-32,17,56], [25,6,-2]),
-    pose(grip, 74, 2, -3, [18,-52,-28,34,12,-3], [-17,-60,-48,54,-9,0], [16,-6,65], [-16,-6,65], 56),
-    pose(load, 82, 5, -6, [20,-43,-32,42,16,-5], [-19,-50,-54,61,-11,0], [16,2,58], [-16,2,58], [61,-3,1]),
-    pose(release, 74, 1, -4, [19,-42,-49,51,12,-3], [-16,-39,-65,61,-11,0], [16,-24,47], [-16,-24,47], [65,-5,2]),
-    pose(0.525, 58, -8, 4, [17,-34,-60,66,9,0], [-18,-28,-65,60,-10,0], [31,5,28], [-33,-5,39], [38,4,-3]),
-    pose(0.596, 54, -10, 6, [23,-23,-19,41,12,-4], [-20,-22,-40,50,-12,3], [26,26,53], [-34,10,28], [32,8,-6]),
-    pose(apex, 52, -5, 4, [26,-19,0,27,11,-4], [-24,-20,-15,39,-10,4], [20,32,66], [-35,17,43], [27,6,-3]),
-    pose(0.727, 31, 8, -3, [40,-30,-6,32,13,8], [-35,-26,-11,34,-12,-7], [25,9,45], [-37,28,48], [7,-5,3]),
-    pose(0.8, 43, 3, 1, [41,-23,-8,44,9,30], [-41,-24,-9,42,-9,-25], [13,-3,40], [-20,3,43], 6),
+    pose(0.222, 43, -9, -8, [18,-42,-21,34,8,1], [-14,-66,-40,54,-10,0], [21,37,64], [-33,17,55], [21,9,-3], [7,-8,2]),
+    pose(grip, 74, 2, -4, [20,-44,-24,38,14,-3], [-17,-55,-53,61,-11,0], [16,-6,65], [-16,-6,65], [54,5,-3], [19,7,0]),
+    pose(load, 84, 6, -8, [22,-37,-34,51,17,-5], [-20,-45,-60,66,-13,0], [16,2,58], [-16,2,58], [64,-3,2], [31,12,-6]),
+    pose(release, 72, -1, -3, [21,-32,-47,56,14,-3], [-18,-32,-70,68,-14,0], [16,-24,47], [-16,-24,47], [63,-9,5], [13,-9,2]),
+    pose(0.521, 57, -15, 12, [20,-30,-43,57,13,-3], [-22,-24,-68,69,-16,-1], [32,14,41], [-46,-10,25], [40,6,0], [-1,-18,6]),
+    pose(0.596, 43, -20, 14, [24,-28,-18,34,14,-1], [-24,-24,-46,51,-17,-3], [27,42,56], [-49,10,26], [24,16,-9], [8,-16,8]),
+    pose(apex, 31, -10, 5, [31,-27,-4,24,13,4], [-31,-22,-27,41,-16,-6], [17,52,61], [-46,30,32], [11,9,-6], [22,0,3]),
+    pose(0.718, 25, 8, -8, [42,-24,3,32,14,16], [-41,-23,3,26,-20,-11], [19,19,48], [-39,37,36], [3,-4,4], [29,10,-6]),
+    pose(0.782, 50, -6, 3, [41,-23,-7,44,9,31], [-49,-21,8,18,-23,-17], [17,-2,42], [-32,11,38], [16,7,-2], [24,-7,0]),
   ]),
 
   // Catch the lowered web from underneath, swing out with its upstroke
   // and kick one knee high as the leading arm reaches over the shoulder.
   flipper: move(-Math.PI / 2, { wrist: paddle, slope: t => -paddleAngle(t), curl: 1 },
     pushOff([212,-195,29], [214,-196,29], [220,-115,29], 72), [
-    pose(0.223, -16, 9, -7, [18,-44,12,23,8,0], [-13,-72,-19,43,-8,0], [30,61,36], [-42,44,31], [5,-7,1]),
-    pose(grip, 24, 0, 0, [17,-50,-7,38,7,0], [-15,-65,-33,49,-7,0], [17,39,58], [-17,39,58]),
-    pose(load, 34, -4, 3, [21,-49,-4,36,10,-3], [-17,-60,-39,53,-7,0], [17,35,59], [-17,35,59], [17,5,-4]),
-    pose(release, 71, 3, -4, [27,-40,-12,29,17,-5], [-22,-47,-56,55,-14,0], [17,-3,44], [-17,-3,44], [54,4,-6]),
-    pose(0.545, 34, 17, -12, [25,-34,16,19,12,-4], [-19,-56,-50,58,-10,0], [35,45,56], [-35,8,14], [16,-9,-6]),
-    pose(0.628, 4, 17, -17, [21,-31,24,11,12,0], [-21,-65,-24,48,-8,0], [26,81,33], [-33,13,0], [-6,-12,4]),
-    pose(0.698, 18, 3, -7, [32,-29,11,17,14,4], [-35,-51,-16,38,-15,-4], [37,64,47], [-34,8,30], [5,4,6]),
-    pose(0.785, 37, -9, 7, [42,-25,-3,37,11,19], [-42,-25,-12,43,-11,-22], [35,17,43], [-17,-3,41], [7,6,-2]),
+    pose(0.226, -18, 14, -11, [22,-40,16,16,11,2], [-14,-72,-28,50,-8,0], [26,72,33], [-42,38,36], [5,-8,4], [-25,6,3]),
+    pose(grip, 24, 0, 0, [20,-45,-2,32,11,0], [-17,-62,-41,54,-8,0], [17,39,58], [-17,39,58], [8,4,-3], [-17,-4,2]),
+    pose(load, 35, -5, 4, [23,-44,-1,30,12,-3], [-17,-55,-51,59,-9,0], [17,35,59], [-17,35,59], [21,7,-5], [1,7,-3]),
+    pose(release, 73, 4, -5, [39,-32,-25,26,27,-6], [-23,-39,-64,68,-15,0], [17,-3,44], [-17,-3,44], [55,2,-7], [8,18,-3]),
+    pose(0.532, 42, 21, -15, [26,-26,15,15,13,-4], [-17,-54,-60,62,-13,0], [39,48,45], [-41,7,25], [18,-12,-8], [-10,21,-7]),
+    pose(0.612, 0, 19, -24, [21,-27,28,5,13,1], [-26,-65,-37,58,-12,0], [24,87,27], [-51,15,2], [-13,-16,-9], [-8,16,-12]),
+    pose(0.677, 4, 8, -14, [32,-28,16,12,16,5], [-39,-52,-12,39,-20,-6], [38,70,44], [-46,21,15], [-4,1,8], [19,-4,-5]),
+    pose(0.747, 34, -15, 9, [43,-24,-1,32,13,23], [-48,-29,6,20,-23,-13], [26,14,43], [-37,18,36], [8,12,4], [33,-21,4]),
+    pose(0.785, 51, -14, 4, [41,-23,-7,43,9,28], [-51,-21,9,19,-24,-17], [18,0,39], [-30,10,39], [15,10,-3], [23,-15,2]),
   ], 0.51, 0.79),
 };
 
-// The hips arrive first. Hands support the chest as the walrus gives
-// under her weight, then the shoulders and head recover in succession.
-function landing(duration: number, seat: number, poses: SupportKey[]) {
+// Both approach angles use the same supports and clock from the seat
+// onward. The airborne silhouette can change without moving the grips.
+const dropSeat = [
+  settle(0.48, [12,6,-7], [51,-11,6], [12,-2,0], outside, [-30,8,39]),
+  settle(0.557, [22,-2,1], [67,-4,-5], [9,6,-3], trailing),
+  settle(0.635, [21,-9,6], [81,9,-11], [30,16,-6]),
+  settle(0.713, [10,-4,3], [74,12,-5], [43,9,-8]),
+  settle(0.829, [1,4,-2], [44,-3,5], [12,-7,-3]),
+  settle(0.916, [3,2,-1], [37,-6,4], [-5,-8,2]), seated(1, 45),
+];
+const glideSeat = [
+  settle(0.54, [15,9,-7], [56,-15,7], [11,-2,0], outside, [-28,6,41]),
+  settle(0.607, [25,-3,2], [74,-2,-6], [15,9,-1], trailing),
+  settle(0.66, [22,-11,6], [85,11,-13], [33,21,-6]),
+  settle(0.732, [8,-5,4], [72,14,-6], [45,11,-9]),
+  settle(0.84, [0,3,-3], [42,-6,7], [9,-7,-2]),
+  settle(0.922, [4,3,-2], [37,-8,5], [-6,-8,3]), seated(1, 45),
+];
+function landing(kind: 'glide' | 'drop', approach: SupportKey[]) {
+  const finish = kind === 'glide' ? glideSeat : dropSeat;
+  const duration = kind === 'glide' ? 0.84 : 0.72, seat = finish[0][0];
   const hand = (t: number, side: 'L' | 'R') => {
     const sign: 1 | -1 = side === 'L' ? 1 : -1;
     const along: Vec3 = [sign * 0.14, 0, 1], normal: Vec3 = [0,-1,0];
-    return { sign, along, normal, free: 1 - ramp(t, seat - 0.25, seat), grip: 0 };
+    const plant = side === 'L' ? seat : seat + 0.08;
+    return { sign, along, normal, free: 1 - ramp(t, plant - 0.25, plant), grip: 0 };
   };
-  return { duration, seat, poses: followThrough(poses, duration, seat), hand };
+  return { duration, seat, poses: followThrough([...approach, ...finish], duration, seat), hand };
 }
 
 export const BOARDING = {
   ...vaults,
   // Drop feet first. Part the knees underneath the chest and sink
   // between them, keeping both arms wide until the heels clear.
-  drop: landing(0.72, 0.48, [
-    pose(0, 13, -8, -5, [20,-59,13,29,10,0], [-17,-74,-18,43,-9,0], [33,28,38], [-40,61,6], [7,5,3]),
-    pose(0.135, 13, -15, -11, [33,-37,12,21,15,1], [-32,-53,-20,42,-16,-2], [35,43,38], [-37,74,11], [3,10,6]),
-    pose(0.265, 26, -11, -9, [42,-31,0,25,16,9], [-41,-35,-17,37,-13,-9], [32,14,43], [-47,48,26], [6,7,4]),
-    pose(0.395, 39, -7, -5, [41,-24,-7,40,9,28], [-41,-26,-11,42,-9,-27], [19,-2,40], [-44,19,37], [8,4,2]),
-    pose(0.48, 53, -5, -3, footL, footR, palmL, [-27,4,42], 12),
-    absorb(0.56, 69, 3, 20), absorb(0.665, 77, 5, 32), absorb(0.83, 58, 0, 14), seated(1, 43),
+  drop: landing('drop', [
+    pose(0, 12, -14, -8, [19,-56,17,25,9,0], [-16,-73,-27,52,-8,0], [26,35,42], [-47,49,1], [5,7,5], [26,-8,-2]),
+    pose(0.138, 4, -19, -15, [30,-32,18,16,12,2], [-28,-57,-32,50,-10,-3], [37,28,49], [-32,81,18], [-7,14,8], [31,-18,-3]),
+    pose(0.249, 15, -22, -12, [37,-27,7,21,14,7], [-36,-42,-24,42,-9,-7], [28,10,54], [-45,69,34], [4,12,3], [35,-19,1]),
+    pose(0.359, 33, -16, 0, [41,-26,-4,37,11,24], [-42,-29,-6,30,-10,-13], [17,-5,45], [-55,37,22], [13,4,-4], [25,-10,5]),
+    pose(0.435, 41, -12, 8, [40,-22,-8,46,9,32], [-45,-24,0,24,-10,-16], [12,-8,37], [-42,19,35], [10,7,-8], [18,-6,1]),
+  ]),
+  // Fold the leading leg up to the chest while the other heel swings
+  // back and out to clear the ribs. The low palm takes the first load
+  // as the other arm is still out for balance.
+  dropAbove: landing('drop', [
+    pose(0, 23, 8, -5, [16,-47,19,23,8,1], [-14,-76,-14,37,-5,0], [41,60,16], [-44,72,-5], [9,-5,4], [51,-3,-4]),
+    pose(0.135, 34, 12, -12, [24,-31,25,21,8,2], [-21,-57,-30,50,-6,-1], [26,73,39], [-40,85,3], [16,-12,8], [58,4,-8]),
+    pose(0.234, 24, 3, -4, [32,-26,17,24,8,9], [-36,-35,-32,51,-8,-5], [38,41,40], [-44,72,17], [7,-4,-2], [53,-7,-4]),
+    pose(0.342, 17, -12, 6, [38,-22,2,32,10,22], [-45,-21,-17,40,-2,-12], [30,6,45], [-49,47,21], [-5,8,-7], [35,-15,1]),
+    pose(0.431, 38, -16, 11, [40,-21,-6,44,9,32], [-48,-20,-1,26,-7,-15], [13,-10,37], [-41,21,34], [5,10,-9], [23,-8,4]),
   ]),
   // Flare from prone. Let the boots trail, lead with the near knee and
   // catch the forward rotation on one palm before the other comes down.
-  glide: landing(0.84, 0.54, [
-    pose(0, -5, 3, -3, [23,-68,-28,39,10,0], [-16,-73,-22,34,-7,0], [42,39,34], [-55,18,11], -5),
-    pose(0.12, 27, -8, -6, [27,-51,-45,52,11,0], [-23,-65,-36,56,-13,0], [33,32,52], [-53,50,12], [20,5,0]),
-    pose(0.247, 57, -19, -15, [39,-39,-19,36,15,3], [-30,-47,-47,54,-11,-4], [29,9,54], [-55,49,9], [31,10,2]),
-    pose(0.37, 46, -15, -11, [43,-28,-6,33,16,15], [-42,-37,-25,47,-12,-14], [20,-2,47], [-48,27,30], [14,9,4]),
-    pose(0.47, 51, -7, -5, [40,-22,-8,46,9,31], [-41,-26,-13,44,-9,-25], [13,-8,37], [-34,8,42], [8,5,2]),
-    absorb(0.54, 61, -7, 14), absorb(0.685, 81, 6, 32), absorb(0.86, 53, 0, 12), seated(1, 43),
+  glide: landing('glide', [
+    pose(0, -7, 5, -6, [21,-66,-36,46,8,0], [-18,-74,-21,34,-9,0], [45,43,22], [-55,9,14], [-9,-3,7], [-12,9,-2]),
+    pose(0.115, 23, -11, -14, [28,-47,-48,57,13,2], [-21,-62,-46,62,-13,0], [27,39,56], [-55,49,1], [28,6,2], [5,-7,-3]),
+    pose(0.232, 62, -24, -22, [35,-36,-27,42,17,4], [-29,-44,-50,62,-14,-5], [20,2,62], [-43,68,23], [38,13,-4], [22,-28,-13]),
+    pose(0.35, 39, -19, -12, [40,-26,-3,29,18,13], [-38,-35,-26,46,-18,-10], [20,6,52], [-43,47,47], [13,15,4], [32,-26,-2]),
+    pose(0.435, 34, -6, 7, [42,-24,-4,38,13,24], [-46,-27,-9,32,-18,-15], [17,-2,45], [-51,24,27], [5,1,-5], [25,-5,7]),
+    pose(0.493, 42, -11, 11, [40,-21,-8,45,9,32], [-48,-21,0,25,-14,-18], [12,-9,37], [-39,13,38], [9,7,-9], [16,-6,4]),
+  ]),
+  // In a dive, reach through one wing and trail the other. Pull one
+  // knee forward as the opposite boot arcs around the turning hips.
+  // Reach the hide a beat before the pelvis finishes descending.
+  glideAbove: landing('glide', [
+    pose(0, -24, 9, -9, [22,-65,-30,48,10,0], [-17,-68,-41,49,-8,0], [44,23,31], [-57,40,-4], [-13,-8,3], [-36,5,-5]),
+    pose(0.125, -13, 16, -15, [27,-49,-38,55,11,2], [-21,-49,-58,64,-12,0], [32,47,47], [-52,56,1], [7,-15,6], [-19,7,-3]),
+    pose(0.233, 6, 9, -10, [32,-35,-8,36,9,5], [-31,-32,-55,63,-12,-4], [30,54,48], [-43,76,11], [18,-12,4], [13,-5,2]),
+    pose(0.337, 22, -9, 2, [36,-25,9,28,10,12], [-42,-21,-38,53,-7,-9], [34,29,48], [-46,61,19], [8,5,-6], [38,-14,1]),
+    pose(0.429, 31, -17, 11, [42,-21,-1,38,12,24], [-46,-19,-14,40,-1,-14], [20,0,45], [-51,36,25], [2,10,-8], [31,-11,4]),
+    pose(0.497, 45, -19, 13, [40,-21,-7,45,9,32], [-48,-20,-1,28,-8,-17], [12,-10,36], [-38,16,38], [10,12,-9], [21,-7,5]),
   ]),
 };
 
@@ -416,23 +487,42 @@ export function boardingPath(kind: keyof typeof vaults, from: Vec3, grounded: bo
   const [vx, vy, vz] = clip.incoming;
   const arrival = [vx * c + vz * s, vy, vz * c - vx * s];
   const start = grounded ? 0 : takeoff;
-  const crouch = grounded ? 22 : 0;
-  const launch = [x, y - crouch, z];
-  const incoming = velocity.map(v => grounded ? 0 : 100 * BOARD.duration * Math.max(-9, Math.min(9, v)));
-  if (grounded) incoming[1] = Math.min(390, Math.max(0, target[1] - launch[1]) * 3);
+  const incoming = velocity.map(v => 100 * BOARD.duration * Math.max(-9, Math.min(9, v)));
+  const launch: Vec3 = [...from];
+  const dt = grip - takeoff;
+  // Carry the end of a stride into the squat. Start extending the
+  // pushing leg on the roof so her hips are moving at toe-off.
+  const coil = 0.09, push = takeoff - coil;
+  const low = [x, y - 28, z], stride = [...incoming];
+  if (grounded) {
+    stride[1] = 0;
+    for (const i of [0, 2]) {
+      low[i] += 0.5 * coil * stride[i];
+      incoming[i] = (target[i] - low[i]) / (dt + push / 2);
+      launch[i] = low[i] + 0.5 * push * incoming[i];
+    }
+    const rise = target[1] - low[1];
+    incoming[1] = Math.min(1120, Math.max(280, 1.35 * rise / dt - 0.5 * arrival[1]));
+    launch[1] = low[1] + incoming[1] * push / 4;
+  }
   const path = (t: number): Vec3 => {
     if (t >= grip) return place(clip.path(t), t);
-    if (t <= takeoff) return [x, y - crouch * ramp(t, 0, takeoff), z];
-    const dt = grip - takeoff, u = (t - takeoff) / dt;
+    if (grounded && t < coil) return from.map((v, i) => hermite(v, low[i], stride[i], 0, t / coil, coil)) as Vec3;
+    if (grounded && t < takeoff) {
+      const u = (t - coil) / push;
+      return low.map((v, i) => v + (launch[i] - v) * (i === 1 ? u ** 4 : u * u)) as Vec3;
+    }
+    if (t <= takeoff) return launch;
+    const u = (t - takeoff) / dt;
     const p = launch.map((v, i) => hermite(v, target[i], incoming[i], arrival[i], u, dt)) as Vec3;
     // Drive the knee up early over the tusks. Underneath, clear the
     // belly sideways before swinging up to meet the paddle.
-    const lift = kind === 'head' ? 0.26 : kind === 'flipper' ? -0.12 : 0.07;
+    const lift = kind === 'head' ? (grounded ? 0.06 : 0.26) : kind === 'flipper' ? -0.12 : grounded ? 0 : 0.07;
     p[1] += Math.max(0, target[1] - launch[1]) * lift * 16 * u ** 2 * (1 - u) ** 2;
     return p;
   };
   const turn = (t: number) => clip.turn(t) + yaw * (1 - ramp(t, release, 0.78));
-  return { name: kind, start, duration: BOARD.duration, seat, seatSpeed: vaultSeatSpeed, path, turn, contact: place(clip.contact, grip) };
+  return { name: kind, start, duration: BOARD.duration, seat, seatSpeed: clip.seatSpeed, path, turn, contact: place(clip.contact, grip) };
 }
 
 // The impulse belongs to the simulation. Key only the push, flight and

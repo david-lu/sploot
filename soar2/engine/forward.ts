@@ -157,6 +157,7 @@ export class ForwardRenderer extends RasterScene {
   /** The city's opaque walls, for a depth pass before they are shaded. */
   walls: readonly THREE.InstancedMesh[] = [];
   private readonly prepass = new WallPrepass(this.scene);
+  private readonly nearWalls = new WallPrepass();
   roofShadowBounds: THREE.Box3 | undefined = undefined;
   private readonly targets = new FrameTargets(!!this.worldCamera,
     this.renderer.extensions.has('WEBGL_multisampled_render_to_texture'));
@@ -239,6 +240,11 @@ export class ForwardRenderer extends RasterScene {
       this.clouds.skylineScale = simple ? 0.5 : 1;
     };
     chooseVolume();
+    this.simpleVolume.nearWalls = () => {
+      if (!optimized('hiddenClouds')) return;
+      this.nearWalls.update(this.walls, true);
+      return { walls: this.nearWalls.group, camera: this.camera };
+    };
     onOptimization(key => {
       if (key !== 'simplePicture') return;
       chooseVolume();
