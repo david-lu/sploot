@@ -40,20 +40,21 @@ export async function checkFastFrame(page, url) {
       paint: !!picture.targets.toned,
     };
     // Percent of full range, on average, and the share of pixels off by over 5%.
-    const difference = pixels => {
+    const difference = (pixels, from = base) => {
       let sum = 0, far = 0;
       for (let i = 0; i < pixels.length; i += 4) {
-        const d = Math.max(...[0, 1, 2].map(c => Math.abs(pixels[i + c] - base[i + c])));
+        const d = Math.max(...[0, 1, 2].map(c => Math.abs(pixels[i + c] - from[i + c])));
         sum += d;
         if (d > 13) far++;
       }
       return [sum / pixels.length * 4 / 2.55, 400 * far / pixels.length];
     };
     const changes = { nothing: difference(await shot()) };
-    for (const key of ['hiddenClouds', 'shortPaint']) {
+    for (const key of ['hiddenClouds', 'shortPaint', 'shadowExits']) {
+      const before = await shot();
       optimizations.set(key, false, false);
       await frames(6);
-      changes[key] = difference(await shot());
+      changes[key] = difference(await shot(), before);
       optimizations.set(key, true, false);
       await frames(6);
     }
@@ -80,5 +81,8 @@ export async function checkFastFrame(page, url) {
   for (const [key, [mean, far]] of Object.entries(result.changes)) {
     assert.ok(mean < 0.5 && far < 1, `${key} changed the picture: mean ${mean.toFixed(3)}%, ${far.toFixed(3)}% of pixels by over 5%`);
   }
+  // The skipped shadow reads must not decide anything.
+  const [exits] = result.changes.shadowExits;
+  assert.ok(exits < 0.005, `shadowExits changed the picture by ${exits.toFixed(4)}%`);
   for (const [name, count] of result.units) assert.ok(count <= LIMIT, `${name} uses ${count} textures`);
 }
