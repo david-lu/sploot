@@ -23,6 +23,7 @@ export function checkWallLight() {
     #define CONCRETE_RELIEF
     uniform highp sampler3D tShelter;
     uniform highp sampler2DShadow directionalShadowMap[2];
+    uniform mat4 directionalShadowMatrix[2];
     uniform sampler2D plaster;
     uniform float gap, range, cloud, castStrength;
     uniform vec3 beamDirection;

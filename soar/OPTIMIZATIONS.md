@@ -100,7 +100,7 @@ add `-- --passes` to rank the passes or `-- --each` to time each switch.
 | `idleCity` | Takes buildings out of view out of the scene every pass walks through. | Script per frame 23.5 → 18.3 ms on a slow core | Same |
 | `airTable`, `skyRays`, `airVolume` | Physical air, open sky and lit haze from coarse grids, read at each pixel's own distance. | Atmosphere about 28% less at spawn | 0.015–0.063% |
 | `sunVolume` | Stores the sun through low clouds. Walls, contact light, wisps and shafts read it once instead of walking six steps. | Shafts about 50% less at spawn | 0.1–0.2 of full light can differ at cloud shadow edges 60–200 m up |
-| `singleSampleEffects`, `freshTargets` | Air, wisps and rain at one sample per pixel. Targets are cleared before they are covered. | Not visible in software | ≤0.02% |
+| `singleSampleEffects`, `freshTargets` | Air, wisps and rain at one sample per pixel. Targets are cleared before they are covered. Depth and colour that nothing reads are dropped instead of stored. | Not visible in software | ≤0.02% |
 | `tightWisps` | Trims updraft ribbons to their strokes. | Wisps 39–61% less | At the noise |
 | `leanKuwahara`, `foldedSmaa`, `strokesTogether` | Fewer samples in the paint filter, edge smoothing in the paint pass, both stroke sizes in one visit. | Three fewer full-screen passes | 0.01–0.06% together |
 
@@ -122,11 +122,21 @@ full-size crop as well.
 
 ## Soar2 wall depth pass
 
-`wallPrepass` draws the depth of the two near wall LODs before the world
-pass. Hidden walls then skip the concrete shader. Storeys that are dissolving
+`wallPrepass` draws the depth of the two near wall LODs at the start of the
+world pass. Hidden walls then skip the concrete shader. Storeys that are dissolving
 are left out, and so is anything from 140 m across the frame, where the paint
 frays the outline. The concrete shader can discard there. Beside a wall at
 800 × 450, each covered pixel was shaded about twice.
+
+The depth has to share the world's render pass. It was a pass of its own at
+first, and ended by storing and resolving all four samples, which the world then
+loaded back: about 695 MB a frame at 3024 × 1964 for nothing, counted from the
+sizes of the attachments.
+
+The wall and its depth come from two programs. `invariant gl_Position` asks for
+the same bits from both, but a compiler that falls short would leave holes where
+a wall lands behind its own depth. So the depth is laid 0.4% and one pixel of
+slope further away. Walls closer together than that are no longer rejected.
 
 There was no GPU on the test machine. These are medians from Chrome's software
 renderer at 800 × 450, alternating the switch inside one page beside a tower:
@@ -141,6 +151,108 @@ renderer at 800 × 450, alternating the switch inside one page beside a tower:
 Expect a different gain on a real GPU, and measure it there. In two views at
 most 9 of 1.4 million channel values changed by more than 2 levels, against
 12 between two unchanged frames.
+
+## Soar2 scene size
+
+`sceneScale` draws the world, contact light, clouds, air and wisps at 0.6 of
+the canvas each way, which is 36% of the pixels. An edge-directed upscale
+then fills the canvas, and the strokes and the paint filter run over that at
+full size. Four samples per scene pixel still resolve the silhouettes, and
+the upscale follows that coverage. It needs no motion vectors, jitter or
+history of its own, so nothing new can ghost.
+
+Three things keep the look of a full-size scene:
+
+- Materials measure texture detail in canvas pixels (`sceneDetail.ts`).
+  Otherwise plaster, moss and cloth lose a level of paint.
+- Bevels, rim strokes, cloud washes, haze blur and building lines scale
+  their reach in pixels with the scene.
+- A small pass rounds the steps that contact light leaves in hair and along
+  ledges, before they are enlarged.
+
+The scene never falls below one pixel per page pixel, so the switch does
+nothing on a 1× display. Players can turn it off with **Settings →
+Lower-resolution scene**. Try other sizes with `?scene=0.5` or `?scene=0.75`.
+
+Software renderer, one page per view at 3024 × 1964, High. CPU seconds per
+frame, then the mean absolute difference from the full-size scene:
+
+| View | Full size | 0.75 | 0.6 | 0.5 |
+|---|---|---|---|---|
+| spawn | 19.5–22.0 s | 14.4 s, 0.39% | 11.3 s, 0.46% | 7.9 s, 0.62% |
+| figure | 18.4–22.8 s | 14.3 s, 0.28% | 11.6 s, 0.30% | 7.8 s, 0.38% |
+| skyline | 15.9 s | – | 9.8 s, 0.19% | 7.4 s, 0.24% |
+| wall | 25.9 s | 17.6 s, 0.35% | 11.6 s, 0.45% | 12.9 s, 0.54% |
+
+The 0.75 column, spawn at 0.5 and the wall row were measured before the
+bevels followed the scene size. The machine was shared, so single times can
+be off by a fifth.
+
+In a 35 m/s flight the difference between neighbouring frames that isn't
+steady motion fell from 0.29% at full size to 0.26% at 0.6. There is no Mac
+timing yet.
+
+Laying the strokes at the scene's size too changed the mean by only 0.02–0.03%.
+It would leave just the upscale and the paint filter at full size, with
+softer bristles. It is not switched on. Try it with `?strokes=scene`.
+
+## Soar2 short pipeline
+
+`simplePicture` replaces the cloud, atmosphere and grading passes with fewer
+steps, in the manner of Unity's HDRP (`soar2/engine/simple/`):
+
+1. One cloud march at half the scene size. Empty space is skipped with a table of
+   distances to the nearest cloud, so the cloud surface mesh is not drawn.
+2. One small volume of lit air: shafts, painted haze and physical air for
+   every ray and distance.
+3. The far deck and the wisps at half the scene size.
+4. One pass that lays contact light, air, clouds, sky and the tone curve over
+   the world.
+
+The cloud brush is the code from `cloudBody.ts`, run in step 4 at each pixel, so
+its marks don't follow the size of the march. The strokes and the paint filter
+after it are unchanged. Looks with a moon or a separate palette by direction
+still use the older passes.
+
+The pass in step 4 uses all 16 textures that WebGL guarantees. Before anything
+in `ContactLight` or the composite reads another one, free a slot. The blurred
+cloud field that returns light to walls sits in spare channels of `SunVolume`
+for this reason.
+
+Three things keep it steady as the view turns and moves. Check them again after
+a change here, with a moving eye and not only a turning one:
+
+- Shafts use a 256 × 168 grid, twice as fine each way as the haze. At 128 × 84 a
+  shaft's edge breaks into beads that crawl along it. These grids cover the
+  screen at any resolution, so a small test window hides the fault.
+- The march looks for the surface of banks within about 1 km in half steps.
+  Longer ones leave dark smudges in shaded mist that jump from frame to frame.
+  This takes up to 30% more time in the march inside clouds and none in open sky.
+- The city shadow maps are bound again after the world pass, which can move them.
+
+The timings below are from before these changes.
+
+Software renderer, 756 × 492, High, medians of three alternating runs in ms per
+frame. "Small" has `sceneScale` on. The machine was shared, so single runs varied
+by up to a third. There is no Mac timing yet.
+
+| View | Old, full | New, full | Old, small | New, small | Less in all |
+|---|---|---|---|---|---|
+| spawn | 2668 | 2289 | 1199 | 1032 | 61% |
+| skyline | 1815 | 1292 | 1048 | 774 | 57% |
+| inclouds | 2224 | 1999 | 1334 | 1045 | 53% |
+| wall | 2756 | 2515 | 1476 | 1235 | 55% |
+
+Inside clouds the gain depends on the run. Five more alternating runs with both
+switches gave 2220 → 1363 ms, 39% less.
+
+With both switches on, four views at this size differ from `main` by 0.63–1.10%
+(spawn is the 1.10%).
+
+With everything else equal, the picture differs from the older passes by
+0.09–0.56% in five still views and 0.42–0.45% at three frozen moments in flight.
+At 3024 × 1964 it is 0.64% at the skyline and 0.61% inside clouds. Repeated frames
+differ by about 0.02%.
 
 ## Candidates not done yet
 
@@ -188,6 +300,21 @@ Tried, with no gain:
 - Check that the faster picture still looks painted, using the sheets in
   [Review a change](RENDERING.md#review-a-change). Smoother clouds, harder
   rims, missing washes or strokes that swim make it a quality setting.
+
+## Soar2 traced shade
+
+These two switches improve the picture and cost time. Turn them off to compare.
+
+| Switch | What it does | Without it |
+| --- | --- | --- |
+| `tracedSky` | Finds open sky and one sunlight bounce in a distance field of the nearby towers. | Depth buffer samples, which miss walls outside the view |
+| `softSun` | Widens near sun shadows with distance from the caster, on High and Ultra. | One fixed width |
+
+There was no GPU on the test machine. In Chrome's software renderer a whole
+frame took 2814 ms with both on and 2673 ms with both off, about 5% more, in
+one view. That was before the widest penumbra went from 0.9 to 1.5 metres,
+which keeps the number of samples. A grid takes about 0.4 s to build in a
+worker. Measure GPU time with `npm run benchmark --prefix soar2`.
 
 ## Soar2 cloud mesh
 

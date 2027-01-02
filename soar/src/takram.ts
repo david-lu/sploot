@@ -94,6 +94,19 @@ class WorldCamera extends THREE.PerspectiveCamera {
         #endif
         {
           soarReach = soarShadowEdge(vDirectionalShadowCoord[ i ], vSoarShadowEye[ i ], UNROLLED_LOOP_INDEX == 1 ? vec2(0.82, 0.95) : vec2(0.55, 0.86));
+          #if defined(SOAR_SOFT_SUN) && UNROLLED_LOOP_INDEX == 1
+            if (sunSoftness > 0.0) {
+              #ifdef USE_REVERSED_DEPTH_BUFFER
+                float softBias = -directionalLightShadow.shadowBias;
+              #else
+                float softBias = directionalLightShadow.shadowBias;
+              #endif
+              soarVisibility = (directLight.visible && receiveShadow && soarCascade > 0.0 && soarReach > 0.0)
+                ? softSun(directionalShadowMap[ i ], directionalShadowMatrix[ i ], vDirectionalShadowCoord[ i ].xyz, softBias,
+                    normalize(cross(dFdx(vViewPosition), dFdy(vViewPosition))) * mat3(viewMatrix), directLight.direction * mat3(viewMatrix), length(vViewPosition)) : 1.0;
+            } else
+          #endif
+          {
           #if defined(CONCRETE_RELIEF) && defined(SHADOWMAP_TYPE_PCF) && UNROLLED_LOOP_INDEX == 1
             // The close roof filter accounts for the slope in light space
             // in the first lookup. It doesn't need a second pass on edges.
@@ -113,6 +126,7 @@ class WorldCamera extends THREE.PerspectiveCamera {
                   vDirectionalShadowCoord[ i ], directionalLightShadow.shadowBias, soarVisibility, vSoarLevel);
               }
             #endif
+          }
           }
           #ifdef SOAR_CAST_RECEIVER
             #if defined(CITY_SHELTER) && UNROLLED_LOOP_INDEX == 0
@@ -284,6 +298,8 @@ class WorldPass extends RenderPass {
 /** Draw a layer using the world's resolved depth and the current cloud distances. */
 class LayerPass extends Pass {
   inputOverride?: THREE.WebGLRenderTarget;
+  /** Pixels of the picture in the input, when it holds more than that. */
+  sizeOverride?: THREE.Vector2;
   readonly uniforms = {
     tSceneDepth: { value: null as THREE.Texture | null }, tCloudDist: { value: null as THREE.Texture | null },
     tCloudNear: { value: null as THREE.Texture | null },
@@ -300,7 +316,7 @@ class LayerPass extends Pass {
   override render(r: THREE.WebGLRenderer, input: THREE.WebGLRenderTarget) {
     input = this.inputOverride ?? input;
     const u = this.uniforms;
-    u.uRes.value.set(input.width, input.height);
+    u.uRes.value.set(this.sizeOverride?.x ?? input.width, this.sizeOverride?.y ?? input.height);
     u.uProjInv.value.copy(this.cam.projectionMatrixInverse);
     const mask = this.cam.layers.mask, bg = this.world.background, auto = r.autoClear, shadows = r.shadowMap.needsUpdate;
     this.cam.layers.set(this.layer);

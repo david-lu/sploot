@@ -1,4 +1,5 @@
 import { CLOUD_SUN_GLSL } from './cloudLight';
+import { LEVEL_SHADE_GLSL } from './wallShade';
 
 // Eight opposite pairs keep the centre of the shadow fixed. Spread the
 // pairs over equal areas of a disc, rotating by a golden fraction of π.
@@ -56,13 +57,69 @@ export const SOFT_ACTORS_GLSL = /* glsl */ `
   }
 `;
 
+// The sun is a disc, so a shadow is crisp beside its caster and opens with
+// distance. Find how far away the caster is, then filter by that much. The
+// map only answers comparisons: move the lookup towards the sun until the
+// caster falls behind it. Every tap is fixed, without noise or history.
+export const SOFT_SUN_GLSL = /* glsl */ `
+  uniform float sunSoftness;
+  const vec2 sunDisc[16] = vec2[16](${pairs.flatMap(p => [p, '-' + p]).join(', ')});
+  float softSun(highp sampler2DShadow map, mat4 m, vec3 sc, float bias, vec3 n, vec3 sun, float metres) {
+    vec3 u = vec3(m[0][0], m[1][0], m[2][0]), v = vec3(m[0][1], m[1][1], m[2][1]), w = vec3(m[0][2], m[1][2], m[2][2]);
+    // Follow the receiving plane, so that a wide filter never shades a
+    // slope with itself. Limit it where the beam only grazes the surface.
+    vec3 perMetre = vec3(length(u), length(v), length(w));
+    vec3 facing = n * mat3(u / perMetre.x, v / perMetre.y, w / perMetre.z);
+    float turn = facing.z < 0. ? min(facing.z, -0.12) : max(facing.z, 0.12);
+    vec2 slope = -facing.xy / turn * perMetre.z;
+    float towards = dot(w, sun);
+    float texel = 1. / (float(textureSize(map, 0).x) * perMetre.x);
+    float size = 0.018 * sunSoftness * (1. - smoothstep(55., 100., metres));
+    float reach = max(1.2 * texel, min(1.5, 80. * size));
+    float ref = sc.z + bias;
+    float centre = texture(map, vec3(sc.xy, ref));
+    float lit = 0.;
+    for (int i = 0; i < 8; i++) {
+      vec2 d = reach * sunDisc[2 * i + (i & 1)];
+      lit += texture(map, vec3(sc.xy + d * perMetre.xy, ref + dot(d, slope)));
+    }
+    if (lit <= 0. && centre <= 0.) return 0.;
+    if (lit >= 8. && centre >= 1.) return 1.;
+    // Halve the range of distances, from 0.2 to 100 metres, five times.
+    float lo = -2.3, hi = 6.7, covered = 8. - lit;
+    for (int j = 0; j < 5 && covered > 0.; j++) {
+      float mid = 0.5 * (lo + hi), past = ref + towards * exp2(mid), left = 0.;
+      for (int i = 0; i < 8; i++) {
+        vec2 d = reach * sunDisc[2 * i + (i & 1)];
+        left += 1. - texture(map, vec3(sc.xy + d * perMetre.xy, past + dot(d, slope)));
+      }
+      if (left > 0.5 * covered) lo = mid;
+      else hi = mid;
+    }
+    float radius = clamp(exp2(0.5 * (lo + hi)) * size, 1.2 * texel, reach);
+    if (covered <= 0.) radius = 1.2 * texel;
+    float sum = 0.;
+    for (int i = 0; i < 16; i++) {
+      vec2 d = radius * sunDisc[i];
+      sum += texture(map, vec3(sc.xy + d * perMetre.xy, ref + dot(d, slope)));
+    }
+    return sum / 16.;
+  }
+`;
+
 // Shared by Lambert scenery, concrete, characters and vegetation. The
 // material still has the diffuse, specular and emissive terms available
 // separately when these visibility functions are evaluated.
 export const SURFACE_LIGHT_GLSL = /* glsl */ `
   #define SOAR_SKY_ACCESS
+  ${LEVEL_SHADE_GLSL}
   ${CLOUD_SUN_GLSL}
   uniform vec3 beamDirection;
+  #if defined(USE_SHADOWMAP) && defined(SHADOWMAP_TYPE_PCF) && NUM_DIR_LIGHT_SHADOWS > 1
+    #define SOAR_SOFT_SUN
+    uniform mat4 directionalShadowMatrix[NUM_DIR_LIGHT_SHADOWS];
+    ${SOFT_SUN_GLSL}
+  #endif
   #ifdef SOAR_CAST_RECEIVER
     ${SOFT_ACTORS_GLSL}
     // A real filtered edge contributes cover * (1 - cover). Distance

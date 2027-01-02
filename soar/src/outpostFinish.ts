@@ -25,7 +25,6 @@ const pigment = /* glsl */ `
     // Reuse the vertex shader's light transform. The receiver and the
     // piece of roof reflecting onto it can be on opposite sides of a
     // shadow edge, even when the roof is outside the camera frustum.
-    uniform mat4 directionalShadowMatrix[NUM_DIR_LIGHT_SHADOWS];
     float deckBounce(vec3 p, vec3 n, float rise, float distanceM) {
       float local = 1. - smoothstep(8., 20., distanceM);
       vec2 border = abs(vBed.xz - 0.5);

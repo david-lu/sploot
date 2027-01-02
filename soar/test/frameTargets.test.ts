@@ -42,3 +42,25 @@ for (const reverse of [false, true]) for (const direct of [false, true]) {
     expect(release).toHaveBeenCalledTimes(direct ? 0 : 4);
   });
 }
+
+it('draws the scene below the canvas size and paints at the canvas size', () => {
+  const targets = new FrameTargets(false, false);
+  targets.resize(1000, 600);
+  expect(targets.scene).toEqual([targets.a, targets.b]);
+  targets.resize(1000, 600, 600, 360);
+  const [c, d] = targets.scene;
+  for (const t of [targets.world, targets.depth.renderTarget!, c, d]) expect([t.width, t.height]).toEqual([600, 360]);
+  for (const t of [targets.a, targets.b]) expect([t.width, t.height]).toEqual([1000, 600]);
+  // The finished painting leaves the chain for one frame, and only that pair changes.
+  const painted = targets.b;
+  targets.remember(painted);
+  expect(targets.history).toBe(painted);
+  expect(targets.b).not.toBe(painted);
+  expect(targets.scene).toEqual([c, d]);
+  const release = vi.fn();
+  c.addEventListener('dispose', release);
+  targets.resize(1000, 600);
+  expect(release).toHaveBeenCalledOnce();
+  expect(targets.scene).toEqual([targets.a, targets.b]);
+  expect(targets.world.width).toBe(1000);
+});

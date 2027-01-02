@@ -3,8 +3,6 @@
 // patches beyond the edge of the screen. No extra scene or grid pass.
 export const WALL_BOUNCE = /* glsl */ `
   #if defined(USE_SHADOWMAP) && defined(SHADOWMAP_TYPE_PCF) && NUM_DIR_LIGHT_SHADOWS > 1
-    uniform mat4 directionalShadowMatrix[NUM_DIR_LIGHT_SHADOWS];
-
     float reflectedSun(vec3 p, vec3 n, vec3 axis, float gap, float width, float weight) {
       vec3 sourceN = -sign(gap) * axis;
       float incident = max(0., dot(sourceN, beamDirection)) * weight;
