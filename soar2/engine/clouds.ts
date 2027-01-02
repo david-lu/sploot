@@ -18,13 +18,17 @@ import { CANOPY_GLSL, DROPLETS_GLSL, PHASE_GLSL, SCATTER_LIGHT_GLSL, type CloudL
 
 // Render the field independently of scene depth. All four coverage samples
 // on a building edge can then share the same background and cloud front.
-const march = /* glsl */ `
+export const march = /* glsl */ `
   varying vec2 vUv;
   #ifdef CHORDS
   uniform sampler2D tChords;
   #endif
   #ifdef CLOUD_MESH
   uniform sampler2D tBank0, tBank1, tBank2;
+  #endif
+  #ifdef TRACED
+  uniform highp sampler3D tClearance;
+  uniform float fieldMetres; // across the whole range of the puff field
   #endif
   uniform mat4 ccProjInv, ccViewInv;
   uniform vec3 sunWorld, hazeBeam, hazeFill, hazeBelow;
@@ -79,6 +83,13 @@ const march = /* glsl */ `
     if (any(greaterThan(abs(coord - 0.5), vec3(0.5)))) return 0.;
     return textureLod(tPuff, coord.yxz, lod).r;
   }
+
+  #ifdef TRACED
+  float clearance(vec3 p) {
+    vec3 at = (p - puffMin) / (puffMax - puffMin);
+    return CLEARANCE_RANGE * textureLod(tClearance, at.yxz, 0.).r;
+  }
+  #endif
 
   // Integrate the beam through the broad mass. The first two probes
   // resolve the light at the surface, then the cone widens rapidly.
@@ -232,6 +243,51 @@ const march = /* glsl */ `
         vec3 p = eye + ray * d;
         float base = field(p, 0.);
         if (base <= emptyField) continue;
+    #elif defined(TRACED)
+    // Cross the clear air in strides no longer than the distance to the
+    // nearest cloud, then take short steps through its skin. Each stretch of
+    // skin has a single lighting solve, and so has what lies past a gap.
+    float nextStep = 0., beforeD = 0., beforeField = 0., skin = 0.;
+    int budget = TRACED;
+    for (int surface = 0; surface < 6; ++surface) {
+      if (through < 0.004 || t >= end || budget <= 0) break;
+      vec4 density = vec4(0.), pigment = vec4(0.), slopes = vec4(0.);
+      vec2 veilSum = vec2(0.);
+      float bandWeight = 0., ds = 1.;
+      int taken = 0;
+      for (; budget > 0; --budget) {
+        if (t >= end || through < 0.004 || (taken >= 6 && bandWeight > 0.05)) break;
+        float far = smoothstep(500., 5200., t);
+        float highBank = smoothstep(850., 1520., eye.y + t * ray.y);
+        float fineStep = (mix(3.5, 7., smoothstep(30., 260., t)) + 27. * far) * (1. + 1.5 * highBank);
+        // Once inside the skin, widen step by step. A step that followed the
+        // density would move every later sample, which shows as ripples.
+        if (skin > 0.) {
+          ds = min(skin, end - t);
+          skin = min(1.3 * skin, 4. * fineStep);
+        } else ds = min(max(nextStep, fineStep), end - t);
+        float d = t + 0.5 * ds;
+        vec3 p = eye + ray * d;
+        float base = field(p, 0.);
+        if (base <= emptyField) {
+          // The field measures the last metres, the clearance everything beyond.
+          float gap = max(0.9 * clearance(p), (emptyField - base) * fieldMetres * step(0.004, base));
+          beforeD = d;
+          beforeField = base;
+          t = d + max(0.45 * fineStep, gap);
+          nextStep = skin = 0.;
+          if (bandWeight > 0.02 && gap > 45.) break;
+          continue;
+        }
+        if (beforeField > 0.) {
+          // Start every ray at the same depth in the skin.
+          t = mix(beforeD, d, (emptyField - beforeField) / (base - beforeField));
+          beforeField = 0.;
+          continue;
+        }
+        t += ds;
+        nextStep = (0.33 - base) * fieldMetres;
+        taken++;
     #elif defined(PUFF_SHELLS)
     vec4 hits = texelFetch(tChords, ivec2(gl_FragCoord.xy), 0);
     if (hits.x == 0.) return;
@@ -317,6 +373,16 @@ const march = /* glsl */ `
       float rho = water(p, base, detail, soft, mark, dab);
       float pull = mark.x;
       rho *= smoothstep(2., 16., d);
+      #ifdef TRACED
+        // The lip is narrower than a step. Go back and find it, so that
+        // neighbouring rays meet it at the same depth.
+        if (skin == 0. && rho > 0.12) {
+          t -= ds;
+          skin = 0.28 * fineStep;
+          taken = 0;
+          continue;
+        }
+      #endif
       if (rho < 0.001) continue;
       float baseVeil;
       float moisture = veil(p, region.g, dab.r, baseVeil);
@@ -338,7 +404,7 @@ const march = /* glsl */ `
       float loss = 1. - exp(-sigma * rho * ds);
       float weight = through * loss;
       through *= 1. - loss;
-    #ifdef CLOUD_MESH
+    #if defined(CLOUD_MESH) || defined(TRACED)
         bandWeight += weight;
         density += weight * vec4(d, base, rho, pocket);
         slopes += weight * dab;

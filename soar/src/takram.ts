@@ -284,6 +284,8 @@ class WorldPass extends RenderPass {
 /** Draw a layer using the world's resolved depth and the current cloud distances. */
 class LayerPass extends Pass {
   inputOverride?: THREE.WebGLRenderTarget;
+  /** Pixels of the picture in the input, when it holds more than that. */
+  sizeOverride?: THREE.Vector2;
   readonly uniforms = {
     tSceneDepth: { value: null as THREE.Texture | null }, tCloudDist: { value: null as THREE.Texture | null },
     tCloudNear: { value: null as THREE.Texture | null },
@@ -300,7 +302,7 @@ class LayerPass extends Pass {
   override render(r: THREE.WebGLRenderer, input: THREE.WebGLRenderTarget) {
     input = this.inputOverride ?? input;
     const u = this.uniforms;
-    u.uRes.value.set(input.width, input.height);
+    u.uRes.value.set(this.sizeOverride?.x ?? input.width, this.sizeOverride?.y ?? input.height);
     u.uProjInv.value.copy(this.cam.projectionMatrixInverse);
     const mask = this.cam.layers.mask, bg = this.world.background, auto = r.autoClear, shadows = r.shadowMap.needsUpdate;
     this.cam.layers.set(this.layer);

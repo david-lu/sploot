@@ -88,6 +88,10 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
     float weight;
   };
   HazeView hazeView(vec3 ray, vec3 sky) {
+    #ifdef VIEW_AIR
+      // The table holds lit air. Only the response of a surface is left.
+      return HazeView(CityRay(vec3(0.), vec3(0.), vec2(0.)), sky, sky, sky, sky, 0., 0., 0., shadowHaze);
+    #endif
     float away = hazeAway(ray);
     float side = hazeSide(ray);
     float mu = max(0.0, dot(ray, sunWorld));
@@ -281,7 +285,9 @@ export const HAZE_LIGHTING_GLSL = /* glsl */ `
   // RGB carries the lit air and surface. Alpha is the transmission through
   // that same column, before the brightness-dependent highlight rolloff.
   vec4 litHaze(vec3 colour, vec3 ray, float metres, HazeView v, float shade, bool world, float fade) {
-    #ifdef AIR_VOLUME
+    #ifdef VIEW_AIR
+      vec4 lit = world ? surfaceAir(AIR_UV, metres) : paintedAir(AIR_UV, metres);
+    #elif defined(AIR_VOLUME)
       vec4 lit = fade > 0. ? airColumn(ray, metres, v, world, fade) : airAt(AIR_UV, metres);
     #else
       vec4 lit = airColumn(ray, metres, v, world, fade);

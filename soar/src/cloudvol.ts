@@ -668,6 +668,8 @@ export class CloudsEffect extends Effect {
 
   readonly haze = new DistanceHaze();
   readonly skyline: Skyline | null;
+  /** Pixels of the distant skyline to a cloud pixel, each way. */
+  skylineScale = 1;
   /** The balls' picture as the composite reads it (colour with how much cloud, and the distances). */
   private readonly out = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, count: 3, depthBuffer: false });
   private readonly edgeTiles = edgeBounds(this.out.textures[1], this.out.textures[2]);
@@ -1429,7 +1431,7 @@ export class CloudsEffect extends Effect {
         this.u('tCloudNear').value = layers.textures[2];
         this.u('nearPuffs').value = true;
         this.u('cloudSize').value.set(layers.width, layers.height);
-        this.skyline?.render(r, cam, cw, ch);
+        this.skyline?.render(r, cam, Math.ceil(cw * this.skylineScale), Math.ceil(ch * this.skylineScale));
       } finally {
         r.setRenderTarget(target);
       }
@@ -3638,6 +3640,9 @@ export const COMPOSITE_GLSL = /* glsl */ `
   // Uncovered samples at a silhouette see sky. After dusk take the physical sky from a nearby sky
   // pixel when possible. By day the painted sky is available directly along this ray.
   vec3 backgroundAt(vec2 uv, vec3 ray, vec3 skyCol) {
+    #ifdef VIEW_AIR
+      return viewOpen;
+    #endif
     if (paintDay > 0.999 && paintOn > 0.5) return paintedSky(ray, vec3(0.0, 1.0, 0.0), sunWorld, true);
     for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
       vec4 sample_ = texture(inputBuffer, uv + vec2(i, j) * texelSize);
@@ -3884,7 +3889,9 @@ export const COMPOSITE_GLSL = /* glsl */ `
   void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth, out vec4 outputColor) {
     // Sample the same sky behind clouds and city. Only open sky sees the disc.
     vec3 ray = rayAt(uv);
-    #ifdef SKY_RAYS
+    #ifdef VIEW_AIR
+      vec3 skyCol = viewSky;
+    #elif defined(SKY_RAYS)
       vec3 skyCol = textureLod(tRaySky, uv, 0.).rgb;
     #else
       vec3 skyCol = skyAlong(ray);
@@ -3909,7 +3916,11 @@ export const COMPOSITE_GLSL = /* glsl */ `
     vec4 data = textureLod(tCloudDist, uv, 0.0);
     // Only the colour difference uses the finer brush grid. Keep
     // coverage and layer depths on their native optical samples.
-    vec4 change = textureLod(tBasePigment, uv, 0.) * smoothstep(0.5, 0.72, data.a);
+    #ifdef CLOUD_BRUSH
+      vec4 change = cloudBrush(uv) * smoothstep(0.5, 0.72, data.a);
+    #else
+      vec4 change = textureLod(tBasePigment, uv, 0.) * smoothstep(0.5, 0.72, data.a);
+    #endif
     cl.rgb = max(vec3(0.), cl.rgb + change.rgb);
     data.z = clamp(data.z + change.a, 0., data.a);
     vec4 front = textureLod(tCloudNear, uv, 0.);
@@ -4045,7 +4056,9 @@ export const COMPOSITE_GLSL = /* glsl */ `
       needsHorizon = needsHorizon || (opacity > 0.0 && max(layers.x, layers.y) > horizonStart);
     #endif
     if ((background && opacity < seaCutoff) || (needsHorizon && !hidesHorizon && (background || here > horizonStart)))
-      #ifdef SKY_RAYS
+      #ifdef VIEW_AIR
+        mist = viewMist;
+      #elif defined(SKY_RAYS)
         mist = textureLod(tRayMist, uv, 0.);
       #else
         mist = skyMist(v, ray);
@@ -4090,7 +4103,11 @@ export const COMPOSITE_GLSL = /* glsl */ `
     // MSAA coverage is independent of which sample won the depth resolve. The uncovered samples always
     // see the cloud. For the covered samples, fade the cloud into the surface over the puff's own scale.
     float seaDist = 0.0;
-    vec4 sea = cl.a < seaCutoff && background ? distantView(uv, ray, v, horizon, seaDist) : vec4(0.0);
+    #ifdef VIEW_AIR
+      vec4 sea = cl.a < seaCutoff && background ? viewDeck(uv) : vec4(0.0);
+    #else
+      vec4 sea = cl.a < seaCutoff && background ? distantView(uv, ray, v, horizon, seaDist) : vec4(0.0);
+    #endif
     vec3 scene = inputColor.rgb;
     vec3 fogInk = v.fog;
     if (coverage > 0.0) {

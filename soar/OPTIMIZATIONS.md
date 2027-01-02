@@ -195,6 +195,40 @@ Laying the strokes at the scene's size too changed the mean by only 0.02–0.03%
 It would leave just the upscale and the paint filter at full size, with
 softer bristles. It is not switched on. Try it with `?strokes=scene`.
 
+## Soar2 short pipeline
+
+`simplePicture` replaces the cloud, atmosphere and grading passes with fewer
+steps, in the manner of Unity's HDRP (`soar2/engine/simple/`):
+
+1. One cloud march at half the scene size. Empty space is skipped with a table of
+   distances to the nearest cloud, so the cloud surface mesh is not drawn.
+2. One small volume of lit air: shafts, painted haze and physical air for
+   every ray and distance.
+3. The far deck and the wisps at half the scene size.
+4. One pass that lays contact light, air, clouds, sky and the tone curve over
+   the world.
+
+The cloud brush is the code from `cloudBody.ts`, run in step 4 at each pixel, so
+its marks don't follow the size of the march. The strokes and the paint filter
+after it are unchanged. Looks with a moon or a separate palette by direction
+still use the older passes.
+
+Software renderer, 756 × 492, High, medians of three alternating runs in ms per
+frame. "Small" has `sceneScale` on. The machine was shared, so single runs varied
+by up to a third. There is no Mac timing yet.
+
+| View | Old, full | New, full | Old, small | New, small | Less in all |
+|---|---|---|---|---|---|
+| spawn | 2668 | 2289 | 1199 | 1032 | 61% |
+| skyline | 1815 | 1292 | 1048 | 774 | 57% |
+| inclouds | 2224 | 1999 | 1334 | 1045 | 53% |
+| wall | 2756 | 2515 | 1476 | 1235 | 55% |
+
+With everything else equal, the picture differs from the older passes by
+0.09–0.56% in five still views and 0.42–0.45% at three frozen moments in flight.
+At 3024 × 1964 it is 0.64% at the skyline and 0.61% inside clouds. Repeated frames
+differ by about 0.02%.
+
 ## Candidates not done yet
 
 The estimates are for 1080p flight on Medium, where the GPU sets the frame

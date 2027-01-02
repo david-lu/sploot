@@ -119,6 +119,10 @@ export const OPTIMIZATIONS = {
     label: 'Soldier shadows: one scene walk',
     tip: 'Find the meshes that cast soldier shadows once a frame and reuse the list for all three soldier cascades, instead of walking the whole scene for each.',
   },
+  simplePicture: {
+    label: 'Soar2: one short pass for clouds, air and light',
+    tip: 'Replace the cloud, atmosphere and grading passes with a short pipeline in the manner of Unity HDRP: one half-size cloud march, one small volume of lit air, and one pass that lays both over the scene. Looks with blurred haze add the blur and the tone curve after it. The brush passes on top are the same.',
+  },
 } satisfies Record<string, { label: string; tip: string; off?: boolean; shader?: boolean }>;
 
 export type Optimization = keyof typeof OPTIMIZATIONS;
