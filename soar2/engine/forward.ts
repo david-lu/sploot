@@ -21,6 +21,7 @@ import { EnvironmentLighting } from './lighting';
 import type { Look } from '../../soar/src/looks';
 import { AirVolume, SkyRays } from './skyRays';
 import { Sunlight } from './sunlight';
+import { CastBounds } from './castBounds';
 import { SURFACE_LIGHT_GLSL } from './surfaceLight';
 import { FrameTargets, fresh } from './targets';
 import { WallPrepass } from './wallPrepass';
@@ -52,6 +53,13 @@ export class ForwardRenderer extends RasterScene {
   private readonly environment = new SkyEnvironment(this.lowExtinction, this.highExtinction);
   private readonly lighting = new EnvironmentLighting();
   private figure?: FeyDetail;
+
+  private readonly castBounds = new CastBounds();
+  private casters: readonly THREE.Object3D[] = [];
+  override playerShadow(roots: THREE.Object3D[]) {
+    this.casters = roots;
+    super.playerShadow(roots);
+  }
 
   override batchPlayerShadow(root: THREE.Object3D) {
     this.figure = new FeyDetail(root);
@@ -434,6 +442,8 @@ export class ForwardRenderer extends RasterScene {
     this.figure?.writeRider(this.contact.rider);
     this.skyField.enabled = optimized('tracedSky');
     this.skyField.update(this.camera.position);
+    this.castBounds.update(this.casters, SHADOW_UNIFORMS.shadowExits.value = optimized('shadowExits'));
+    this.concrete.nearRelief.value = optimized('nearRelief');
     SHADOW_UNIFORMS.sunSoftness.value = this.penumbrae && optimized('softSun') ? 1 : 0;
     const region = this.roofShadowBounds, sun = this.clouds.shadowLight;
     this.roofShadowBounds = undefined;
