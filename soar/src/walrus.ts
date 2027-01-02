@@ -18,6 +18,7 @@ const JUMP_SECTORS = ['leap', 'reach', 'side', 'twist', 'back'] as const;
 const HOP_LIFT = 2.65, MAX_HOP_DROP = 2.55, MAX_HOP_SPEED = 2, MAX_HOP_TURN = 0.8;
 const LIFT_RATIO = 0.8, LIFT_ACCEL = 24;
 const BOUNCE_SPEED = 4, RESTITUTION = 0.82;
+const SEAT_FREQUENCY = 8;
 const ease = (rate: number, dt: number) => 1 - Math.exp(-rate * dt);
 const clamp = (x: number, limit: number) => Math.max(-limit, Math.min(limit, x));
 const smooth = (x: number) => x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x);
@@ -55,10 +56,11 @@ export class Walrus {
   private launch = false;
   private seatedAt = -Infinity;
   private seatSpeed = 0;
+  private seatSide = 0;
   entry?: {
     kind: Boarding; side: number; move: ReturnType<typeof boardingPath | typeof landingPath>;
     phase: number; previousPhase: number; turn: number; previousTurn: number;
-    yawOffset: number; flying: boolean; catching: boolean; impact: number; floor?: number;
+    yawOffset: number; flying: boolean; catching: boolean; impact: number; steepness: number; floor?: number;
   };
   departure?: { kind: Dismount; side: number; turn: number; from: Vec3; time: number };
 
@@ -90,17 +92,21 @@ export class Walrus {
   get brace() {
     if (!this.entry || this.entry.catching) return 0;
     const t = this.entry.phase;
-    return smooth((t - BOARD.grip) / (BOARD.load - BOARD.grip)) * (1 - smooth((t - BOARD.release) / 0.13));
+    // He keeps sinking through the push, even after her elbows stop
+    // folding. His shoulders spring back only once her palms are free.
+    const catchLoad = smooth((t - BOARD.grip) / (BOARD.load - BOARD.grip));
+    const push = smooth((t - BOARD.grip) / (BOARD.release - BOARD.grip));
+    return (0.55 * catchLoad + 0.45 * push) * (1 - smooth((t - BOARD.release) / 0.13));
   }
 
   // Underdamped response to the remaining vertical speed at touchdown.
   // The shoulders sink before the longer, much smaller recovery stroke.
   get dip() {
-    const t = this.age - this.seatedAt, frequency = 8;
-    if (t >= 2 * Math.PI / frequency) return 0;
-    return this.seatSpeed * Math.exp(-6 * t) * Math.sin(frequency * t) / frequency;
+    const t = this.age - this.seatedAt;
+    if (t >= 2 * Math.PI / SEAT_FREQUENCY) return 0;
+    return this.seatSpeed * Math.exp(-6 * t) * Math.sin(SEAT_FREQUENCY * t) / SEAT_FREQUENCY;
   }
-  get heave() { return 0.064 * Math.sin(this.beat) - 0.046 * this.brace - this.dip - this.bump; }
+  get heave() { return 0.064 * Math.sin(this.beat) - 0.066 * this.brace - this.dip - this.bump; }
   get nod() { return this.pitch + 0.032 * Math.sin(this.beat - 0.8) + this.dip * 0.32; }
   // The moving hide and the cloth resting on it follow the same stroke.
   get sweep() { return (0.15 + 0.58 * this.effort) * Math.sin(this.beat - 0.8) + 0.89 * this.rudder; }
@@ -248,6 +254,14 @@ export class Walrus {
     return height + this.heave + (flying ? 0.28 : 0.18);
   }
 
+  // Crossfade from a passing approach at 30° to an overhead one at
+  // 75°. A rider matching his horizontal speed drops straight onto him.
+  landingSteepness(f: Flyer) {
+    const across = Math.hypot(f.vel[0] - this.velocity[0], f.vel[2] - this.velocity[2]);
+    const angle = Math.atan2(this.velocity[1] - f.vel[1], across);
+    return smooth((angle - Math.PI / 6) / (Math.PI / 4));
+  }
+
   /** How close a descending rider is to meeting the moving back. This
    * only anticipates the pose. The swept contact below decides when to board. */
   landingLead(f: Flyer, height: number) {
@@ -324,20 +338,23 @@ export class Walrus {
     const kind: Boarding = under ? 'flipper'
       : (x / 0.86) ** 2 + ((z + 0.18) / 1.13) ** 2 <= 1 && y > -0.3 ? 'back'
       : Math.abs(x) > Math.abs(z) * 0.85 ? 'flank' : z > 0 ? 'head' : 'tail';
+    const catching = kind === 'back' || (!jumping && f.mode !== 'ground');
+    // Measure before he takes up her forward speed. Keep that angle for
+    // the rest of this landing, even as the player starts steering.
+    const steepness = catching ? this.landingSteepness(f) : 0;
     if (flying) {
       const keep = Math.min(0.82, FAST_SWIM / Math.max(1, Math.hypot(f.vel[0], f.vel[2])));
       this.velocity[0] = f.vel[0] * keep;
       this.velocity[2] = f.vel[2] * keep;
     }
     const from: Vec3 = [x * side * 100, y * 100, z * 100];
-    const catching = kind === 'back' || (!jumping && f.mode !== 'ground');
     const floor = !catching && f.mode === 'ground' ? f.pos[1] - f.hip : undefined;
     const velocity = this.relativeVelocity(f, side);
     const move = catching ? landingPath(from, velocity, flying, impact) : boardingPath(kind, from, floor !== undefined, velocity);
     const phase = move.start, turn = side * move.turn(phase);
     const yawOffset = wrap(f.yaw - this.yaw - turn);
     this.entry = { kind, side, move, phase, previousPhase: phase, turn, previousTurn: turn,
-      yawOffset, flying, catching, impact, floor };
+      yawOffset, flying, catching, impact, steepness, floor };
     this.velocity[1] = 0;
   }
 
@@ -556,7 +573,10 @@ export class Walrus {
     this.pitch += (-0.68 * this.trim + load * clamp(0.06 * along, 0.065) - this.pitch) * ease(5, dt);
     // Keep the shoulder high enough for her to clear the paddle.
     const roll = this.entry?.kind === 'flipper' ? 0.048 : 0.13;
-    this.bank += (bank - load * clamp(0.16 * across, roll) - this.bank) * ease(6, dt);
+    // The first hip loads one shoulder before the other heel settles.
+    // Carry the roll back through centre during the upward stroke.
+    const rock = this.dip > 0 ? 1.5 * this.seatSide * this.dip * Math.cos(SEAT_FREQUENCY * (this.age - this.seatedAt)) : 0;
+    this.bank += (bank - load * clamp(0.16 * across, roll) - rock - this.bank) * ease(6, dt);
     this.rudder += (this.yawRate / rate - this.rudder) * ease(4, dt);
     const side = this.boardingSide(f);
     this.foreFold += clamp(side - this.foreFold, dt / (side ? 0.18 : 0.32));
@@ -583,6 +603,7 @@ export class Walrus {
     if (e.previousPhase < move.seat && t >= move.seat) {
       this.seatedAt = this.age - (t - move.seat) * move.duration;
       this.seatSpeed = move.seatSpeed;
+      this.seatSide = e.side;
     }
     if (t === 1) { this.entry = undefined; return; }
     const path = move.path(t);

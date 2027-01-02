@@ -423,13 +423,27 @@ describe('landing', () => {
   };
 
   it('steps down, runs out or rolls with increasing speed on a clear approach', () => {
-    for (const [forward, sink, how] of [[1, 2, 'brace'], [7, 2, 'run'], [22, 3, 'run'], [42, 4, 'run'], [60, 8, 'roll'], [60, 2, 'roll']] as const) {
+    for (const [forward, sink, how] of [[1, 2, 'brace'], [9, 2, 'run'], [22, 3, 'run'], [42, 4, 'run'], [60, 8, 'roll'], [60, 2, 'roll']] as const) {
       const f = land([0, -sink, forward]);
       expect(f.mode).toBe('ground');
       expect(f.landing).toBe(how);
       expect(f.landAs).toBe(how);
       expect(f.landingWarning).toBeNull();
     }
+  });
+
+  it('predicts a tucked roll for a steep glide below the hard fall threshold', () => {
+    const f = land([0, -2, 7]);
+    expect(f.landing).toBe('roll');
+    expect(f.rollStyle).toBe('tuck');
+    expect(f.landDrop).toBeLessThan(8);
+    expect(f.landingAngle).toBeGreaterThan(40 * Math.PI / 180);
+    // Same sink rate with more forward travel, or an ordinary running jump.
+    expect(landingFor(Math.hypot(10, 6), 6)).toBe('run');
+    expect(landingFor(Math.hypot(6, 6), 6)).toBe('roll');
+    expect(landingFor(Math.hypot(6, 6), 6, false)).toBe('run');
+    expect(landingFor(Math.hypot(3, 6), 6)).toBe('brace');
+    expect(landingFor(Math.hypot(4, 4), 4)).toBe('run');
   });
 
   it('brakes over more steps with more forward speed, even without input', () => {

@@ -109,6 +109,12 @@ describe('action sounds', () => {
     expect(time() - events.find(e => e.cue === 'swing')!.at).toBeCloseTo(0.095, 1);
   });
 
+  it('sounds a palm catch before the shoulder, then a step when the roll stops', () => {
+    const { step, cues } = listen(flying(empty, [0, 2.45, 0], [0, -3, 7]));
+    for (let i = 0; i < 120; i++) step();
+    expect(cues()).toEqual(['land', 'roll', 'bump', 'bump', 'step']);
+  });
+
   it.each([[60, 6, 'shoulder'], [60, 2, 'dive'], [20, 11, 'tuck']] as const)(
     'follows the %i m/s roll dropping at %i m/s (%s) through the recovery step', (speed, drop, style) => {
       const { f, step, events, cues } = listen(flying(empty, [0, 2.45, 0], [0, -drop, speed]));

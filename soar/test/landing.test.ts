@@ -24,18 +24,25 @@ function approach(speed: number, sink: number, brake = false, fps = 60, height =
   const prone = joint('head').sub(joint('hips'));
   expect(prone.dot(new Vector3(...f.bodyForward))).toBeGreaterThan(0.35);
   expect(fey.state.suit).toBeCloseTo(1);
-  let lead = '', gathered = false;
+  let lead = '', gathered = false, kneeDrive = false;
   for (let i = 0; i < 1.5 * fps && f.mode === 'flying'; i++) {
     const lower = joint('footL').y < joint('footR').y ? 'L' : 'R';
     advance();
     if (f.mode === 'flying' && f.contactIn > f.foldLead) expect(fey.state.land).toBe(0);
     if (fey.state.land > 0 && !lead) lead = lower;
     if (f.mode === 'flying' && fey.state.land > 0.25 && fey.state.land < 0.8) gathered = true;
+    if (lead && f.mode === 'flying' && f.contactIn > 0.1 && f.landAs === 'run') {
+      // Knee ahead of the hips, heel still tucked behind it, free leg
+      // extended and chest pitched forward. A rigid rotation can't do this.
+      const knee = joint('lowerLeg' + lead), hips = joint('hips');
+      kneeDrive ||= knee.z > hips.z + 0.16 && knee.z > joint('toe' + lead).z + 0.23 &&
+        joint(lead === 'L' ? 'toeR' : 'toeL').z < hips.z - 0.55 && joint('head').z > hips.z + 0.30;
+    }
   }
   expect(f.mode).toBe('ground');
   expect(f.flightLanding).toBe(true);
   expect(joint('head').y).toBeLessThan(1.15);
-  return { f, advance, lead, gathered };
+  return { f, advance, lead, gathered, kneeDrive };
 }
 
 describe('landing from horizontal flight', () => {
@@ -165,10 +172,11 @@ describe('landing from horizontal flight', () => {
     expect(f.mode).toBe('flying');
   });
 
-  it.each([[18, true, 30], [18, false, 60], [43, false, 60]] as const)(
+  it.each([[18, true, 30], [18, false, 60], [43, false, 60], [18, false, 120]] as const)(
     'plants the lower foot, compresses and steps through at %i m/s (brake %s, %i fps)', (speed, brake, fps) => {
-      const { f, advance, lead, gathered } = approach(speed, 2, brake, fps);
+      const { f, advance, lead, gathered, kneeDrive } = approach(speed, 2, brake, fps);
       expect(f.landing).toBe('run');
+      expect(kneeDrive).toBe(true);
       expect(f.busy).toBe(false);
       expect(gathered).toBe(true);
       const trail = lead === 'L' ? 'R' : 'L';
@@ -191,11 +199,111 @@ describe('landing from horizontal flight', () => {
       expect(toe().y).toBeGreaterThan(0.2);
     });
 
+  it('shortens the reach and takes more weight over one knee on a steeper run-out at the same speed', () => {
+    const catchStep = (speed: number, sink: number, height: number) => {
+      const { f, lead, advance } = approach(speed, sink, false, 60, height);
+      expect(f.landing).toBe('run');
+      const plant = joint('toe' + lead), reach = plant.z - f.pos[2], angle = f.landingAngle;
+      while (f.modeTime < 0.067) {
+        advance();
+        expect(joint('toe' + lead).distanceTo(plant)).toBeLessThan(0.055);
+      }
+      expect(f.landingAngle).toBe(angle);
+      return { speed: f.landSpeed, angle, reach, hips: joint('hips').y, hand: Math.min(joint('handL').y, joint('handR').y) };
+    };
+    const skim = catchStep(9, 1, 1.2), steep = catchStep(7.5, 2, 2.36);
+    expect(Math.abs(steep.speed - skim.speed)).toBeLessThan(0.2);
+    expect(steep.angle - skim.angle).toBeGreaterThan(0.30);
+    expect(steep.reach).toBeLessThan(skim.reach - 0.03);
+    expect(steep.hips).toBeLessThan(skim.hips - 0.07);
+    expect(steep.hand).toBeLessThan(skim.hand - 0.12);
+  });
+
+  it.each([[18, 2], [8, 2]])('carries the lean through the next stride while running forward from %i m/s', (speed, sink) => {
+    const { f, lead } = approach(speed, sink);
+    const trail = lead === 'L' ? 'R' : 'L';
+    const forward = keys({ forward: true });
+    const lean = () => joint('head').sub(joint('hips'));
+    const step = () => {
+      const prev = lean();
+      run(f, 1 / 60, forward);
+      fey.update(f, 1 / 60);
+      expect(f.busy).toBe(false);
+      if (f.modeTime > 0.16) expect(lean().distanceTo(prev)).toBeLessThan(0.055);
+    };
+    while (f.modeTime < LANDING_TIME.run) step();
+    expect(fey.state.land).toBe(0);
+    const drive = lean().z;
+    expect(drive).toBeGreaterThan(0.26);
+    while (f.modeTime < 0.4 && joint('toe' + trail).y > 0.055) step();
+    expect(joint('toe' + trail).y).toBeLessThan(0.055);
+    expect(joint('toe' + lead).y).toBeGreaterThan(0.2);
+    while (f.modeTime < 0.5) step();
+    expect(lean().z).toBeLessThan(drive - 0.08);
+  });
+
+  it.each([[6, 10, 3.55], [7, 3, 2.45]])('lands on staggered boots and rolls from %i m/s forward and %i down', (speed, sink, height) => {
+    const f = flying(empty, [0, height, 0], [0, -sink, speed]);
+    f.hip = fey.hipHeight;
+    for (let i = 0; i < 30; i++) fey.update(f, 1 / 30);
+    const step = () => {
+      run(f, 1 / 60, keys({ forward: true }));
+      fey.update(f, 1 / 60);
+    };
+    const preview = new Set<string>();
+    for (let i = 0; i < 30 && f.mode === 'flying'; i++) {
+      step();
+      if (Number.isFinite(f.contactIn)) preview.add(f.landAs);
+    }
+    expect([...preview]).toEqual(['roll']);
+    expect(f.landing).toBe('roll');
+    expect(f.rollStyle).toBe('tuck');
+    expect(f.rollStop).toBe(false);
+    expect(f.rollGather).toBeGreaterThan(0.75);
+    while (f.modeTime < 0.05) step();
+    const feet = [joint('toeL').y, joint('toeR').y];
+    expect(Math.min(...feet)).toBeLessThan(0.04);
+    expect(Math.max(...feet)).toBeGreaterThan(0.07);
+    while (f.modeTime < 0.22) {
+      step();
+      expect(joint('head').y).toBeGreaterThan(0.09);
+    }
+    expect(joint('footL').y).toBeGreaterThan(joint('head').y);
+  });
+
+  it.each([30, 60, 120])('takes a stopping roll on the palms and settles on both boots at %i fps', fps => {
+    const { f, advance } = approach(7, 3, false, fps);
+    expect(f.landing).toBe('roll');
+    expect(f.rollStop).toBe(true);
+    const palms = [joint('handL'), joint('handR')];
+    expect(Math.min(...palms.map(p => p.y))).toBeLessThan(0.045);
+    expect(Math.min(joint('toeL').y, joint('toeR').y)).toBeGreaterThan(0.25);
+    const chest = joint('chest').y;
+    while (f.modeTime < 0.04) advance();
+    expect(joint('chest').y).toBeLessThan(chest - 0.025);
+    for (const [i, side] of ['L', 'R'].entries()) {
+      expect(joint('hand' + side).distanceTo(palms[i])).toBeLessThan(0.055);
+    }
+    while (f.modeTime < 0.21) {
+      advance();
+      expect(joint('head').y).toBeGreaterThan(0.09);
+    }
+    expect(joint('footL').y).toBeGreaterThan(joint('head').y);
+    while (f.modeTime < 0.445) advance();
+    expect(Math.hypot(...f.vel)).toBeLessThan(0.01);
+    expect(joint('hips').y).toBeLessThan(0.60);
+    const at = f.pos[2];
+    while (f.modeTime < LANDING_TIME.roll + 0.05) advance();
+    expect(f.pos[2]).toBeCloseTo(at, 3);
+    expect(f.busy).toBe(false);
+  });
+
   it.each([[60, 6, 'shoulder'], [60, 2, 'dive'], [20, 11, 'tuck']] as const)(
     'rolls through a %i m/s approach dropping at %i m/s (%s)', (speed, sink, style) => {
       const { f, advance } = approach(speed, sink);
       expect(f.landing).toBe('roll');
       expect(f.rollStyle).toBe(style);
+      if (style !== 'tuck') expect(f.rollGather).toBe(0);
       const z = f.pos[2];
       while (f.modeTime < 0.21) advance();
       expect(joint('footL').y).toBeGreaterThan(joint('head').y);

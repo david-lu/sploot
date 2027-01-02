@@ -542,6 +542,9 @@ describe('sky walrus', () => {
       const acceleration = (t: number) => at(t - 0.01).add(at(t + 0.01)).addScaledVector(at(t), -2).y;
       expect(acceleration(0.55)).toBeLessThan(0);
       expect(acceleration(0.55)).toBeCloseTo(acceleration(0.71), 6);
+      // The shoulders take over without a pause or a second impulse.
+      const arrival = at(BOARD.seat - h).y / (h * BOARD.duration * 100);
+      expect(arrival).toBeCloseTo(move.seatSpeed, 2);
     });
 
   it.each([false, true])('descends directly from the actual approach without a second jump (suit %s)', flying => {
@@ -598,8 +601,11 @@ describe('sky walrus', () => {
     run(f, 0.16);
     const low = w.dip;
     expect(low).toBeGreaterThan(0.04);
+    const tilt = w.bank * side;
+    expect(tilt).toBeLessThan(-0.045);
     run(f, 0.1);
     expect(w.entry).toBeUndefined();
+    expect(w.bank * side).toBeGreaterThan(tilt + 0.025);
     expect(w.dip).toBeGreaterThan(0);
     expect(w.dip).toBeLessThan(low);
     expect(f.pos).toEqual(w.seat);
@@ -1080,6 +1086,29 @@ describe('sky walrus', () => {
     expect(w.landingLead(f, 0.74)).toBe(0);
   });
 
+  it('takes the descent angle relative to the swimmer before he picks up her speed', () => {
+    const f = new Flyer(world);
+    call(f);
+    const w = f.walrus!;
+    w.velocity[0] = 12;
+    w.velocity[1] = -3;
+    w.velocity[2] = 9;
+    f.mode = 'flying';
+    f.pos = [...w.seat];
+    f.pos[1] += 0.8;
+    const descend = (degrees: number) => {
+      const pitch = degrees * Math.PI / 180;
+      f.vel = [12 + 10 * Math.cos(pitch), -3 - 10 * Math.sin(pitch), 9];
+      return w.landingSteepness(f);
+    };
+    expect(descend(-20)).toBe(0);
+    expect(descend(25)).toBe(0);
+    expect(descend(90)).toBe(1);
+    expect(descend(52.5)).toBeCloseTo(0.5);
+    w.board(f);
+    expect(w.entry?.steepness).toBeCloseTo(0.5);
+  });
+
   it('sweeps the whole interval and rejects overhead, upward and obstructed passes', () => {
     const f = new Flyer(world);
     call(f);
@@ -1521,6 +1550,59 @@ describe('seated pose', () => {
     expect((palm('L').y - palm('R').y) * side).toBeGreaterThan(0.24);
   });
 
+  it('pulls out of a headfirst dive before the catch and keeps rotating smoothly into the seat', () => {
+    const waiting = new Flyer(world);
+    call(waiting);
+    const f = flying(empty, [0.12, 307, -0.7], [0, -25, 2]);
+    f.hip = fey.hipHeight;
+    const w = f.walrus = waiting.walrus!;
+    w.yaw = 0;
+    w.seat = [0, 300, 0];
+    w.previous = [...w.seat];
+    const dive = new Quaternion(), previous = new Quaternion();
+    let pullout = 0;
+    for (let i = 0; i < 45; i++) {
+      run(f, 1 / 60);
+      fey.update(f, 1 / 60);
+      const q = fey.root.quaternion;
+      if (!i) dive.copy(q);
+      else expect(q.angleTo(previous)).toBeLessThan(0.27);
+      if (f.mode === 'flying') pullout = q.angleTo(dive);
+      previous.copy(q);
+    }
+    expect(pullout).toBeGreaterThan(0.8);
+    expect(f.mode).toBe('mounted');
+  });
+
+  it.each(['drop', 'glide'] as const)('raises the hands progressively on a steep %s and keeps the same plant', name => {
+    const sample = (degrees: number) => {
+      const f = new Flyer(world);
+      f.hip = fey.hipHeight;
+      call(f);
+      const w = f.walrus!, pitch = degrees * Math.PI / 180;
+      w.yaw = 0;
+      w.seat = [0, 300, 0];
+      f.mode = name === 'glide' ? 'flying' : 'air';
+      f.pos = [0.12, 301, -0.16];
+      f.vel = [0, -18 * Math.sin(pitch), 18 * Math.cos(pitch)];
+      w.board(f);
+      f.mode = 'mounted';
+      const { duration, seat } = w.entry!.move;
+      const wrist = (phase: number) => {
+        f.modeTime = phase * duration;
+        w.carry(f);
+        fey.update(f, 1 / 60);
+        return fey.root.worldToLocal(fey.root.getObjectByName('handL')!.getWorldPosition(new Vector3()));
+      };
+      return { lift: wrist(name === 'glide' ? 0.35 : 0.28).y, plant: wrist(seat) };
+    };
+    const low = sample(20), angled = sample(52.5), above = sample(90);
+    expect(angled.lift - low.lift).toBeGreaterThan(0.07);
+    expect(above.lift - angled.lift).toBeGreaterThan(0.07);
+    expect(angled.plant.distanceTo(low.plant)).toBeLessThan(0.01);
+    expect(above.plant.distanceTo(low.plant)).toBeLessThan(0.01);
+  });
+
   it.each(['drop', 'glide'] as const)('carries the %s through the knees and wrists before the chest settles', name => {
     const f = new Flyer(world);
     f.hip = fey.hipHeight;
@@ -1552,7 +1634,13 @@ describe('seated pose', () => {
         // Folding the legs mustn't pull the falling hips toward the floor.
         expect(fey.root.position.y).toBeCloseTo(f.pos[1] + w.heave * w.follow, 4);
       } else {
-        if (!atSeat) atSeat = head;
+        if (!atSeat) {
+          atSeat = head;
+          expect(gap('hand')).toBeGreaterThan(0.035);
+          expect(Math.abs(point('footL').z - point('footR').z)).toBeGreaterThan(0.045);
+        }
+        if (w.entry.phase > w.entry.move.seat + 0.1) expect(gap('hand')).toBeLessThan(0.01);
+        if (w.entry.phase > w.entry.move.seat + 0.18) expect(point('footL').z).toBeCloseTo(point('footR').z, 2);
         lowest = Math.min(lowest, head);
       }
     }
@@ -1663,6 +1751,9 @@ describe('seated pose', () => {
     if (!jumping) {
       pose(BOARD.takeoff);
       expect(joint('hips').y).toBeLessThan(f.hip - 0.16);
+      const coil = fey.root.worldToLocal(joint('hips'));
+      expect(side * coil.x).toBeLessThan(-0.035);
+      expect(coil.z).toBeLessThan(-0.05);
       expect(Math.abs(Math.min(joint('toeL').y, joint('toeR').y) - 0.02)).toBeLessThan(0.02);
     }
     const planted = side > 0 ? 'L' : 'R', free = side > 0 ? 'R' : 'L';
@@ -1681,6 +1772,27 @@ describe('seated pose', () => {
     expect(hold().distanceTo(palm)).toBeLessThan(0.02);
     expect(view.worldToLocal(joint('hand' + free)).y).toBeGreaterThan(freeHand.y + 0.3);
     expect(side * (hips.x - view.worldToLocal(joint('hips')).x)).toBeGreaterThan(0.09);
+
+    // The outside boot swings above the hip, then forward past the
+    // tucked heel. Measure the scissor in her turning frame.
+    const local = (bone: string) => fey.root.worldToLocal(joint(bone));
+    pose(BOARD.release + 0.09);
+    expect(local('foot' + free).y - local('hips').y).toBeGreaterThan(0.12);
+    pose(BOARD.apex);
+    expect(local('foot' + free).z - local('foot' + planted).z).toBeGreaterThan(0.65);
+
+    // The near palm gets to the neck while the other hand and hips
+    // are still falling. It stays planted as both bodies take the load.
+    pose(BOARD.seat - 0.03);
+    const brace = hold();
+    const head = () => view.worldToLocal(joint('head')).y - view.worldToLocal(joint('hips')).y;
+    const high = head();
+    expect(view.worldToLocal(joint('hips')).y).toBeGreaterThan(0.025);
+    expect(view.worldToLocal(joint('hand' + free)).y).toBeGreaterThan(brace.y + 0.025);
+    pose(BOARD.seat + 0.085);
+    expect(hold().distanceTo(brace)).toBeLessThan(0.025);
+    expect(high - head()).toBeGreaterThan(0.1);
+    expect(w.dip).toBeGreaterThan(0.075);
   });
 
   it.each([[2.7, 0], [0.2, 3], [0.4, -3]])('keeps the elbows and wrists turning through takeoff from (%f, %f)', (x, z) => {
